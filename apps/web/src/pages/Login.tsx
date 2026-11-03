@@ -1,4 +1,4 @@
-import { AppIcon } from '../components/AppIcon';
+import { KrakenMascot } from '../components/AppIcon';
 import { FormEvent, useState } from 'react';
 import { useSession } from '../session';
 
@@ -26,7 +26,7 @@ export function Login() {
     <div className="login">
       <form className="login-card" onSubmit={submit}>
         <div className="login-brand">
-          <AppIcon icon="kraken" app="Kraken" size={60} />
+          <KrakenMascot size={84} />
           <div>
             <strong>Kraken</strong>
             <span>Bitte anmelden</span>

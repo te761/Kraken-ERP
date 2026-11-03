@@ -1255,8 +1255,10 @@ input[type='checkbox'] {
   gap: 0.8rem;
 }
 
-.login-brand .app-icon {
-  filter: drop-shadow(0 6px 10px rgb(16 60 60 / 0.3));
+.login-brand .kraken-mascot {
+  flex: none;
+  margin: -0.5rem -0.25rem -0.5rem -0.5rem;
+  filter: drop-shadow(0 6px 10px rgb(16 60 60 / 0.25));
 }
 
 .login-brand strong {
