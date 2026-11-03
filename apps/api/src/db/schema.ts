@@ -54,6 +54,8 @@ export const companies = pgTable('companies', {
   iban: varchar('iban', { length: 34 }),
   bic: varchar('bic', { length: 11 }),
   bankName: varchar('bank_name', { length: 100 }),
+  /** Hinweis unter jeder Rechnung, z. B. Factoring-Abtretung */
+  invoiceNote: text('invoice_note'),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -122,6 +124,10 @@ export const partners = pgTable(
     debitorNumber: integer('debitor_number'),
     creditorNumber: integer('creditor_number'),
     paymentTermDays: integer('payment_term_days'),
+    /** Bauleistungen nach § 13b UStG: Leistungsempfänger schuldet die Steuer */
+    reverseCharge: boolean('reverse_charge').notNull().default(false),
+    /** Leitweg-ID / Käuferreferenz für XRechnung (BT-10) */
+    buyerReference: varchar('buyer_reference', { length: 100 }),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
@@ -505,8 +511,199 @@ export const workReportLines = pgTable(
     description: varchar('description', { length: 250 }),
     quantity: numeric('quantity', { precision: 12, scale: 2 }).notNull(),
     uomId: integer('uom_id').references(() => uoms.id),
+    /** vom Bericht gespiegelt (Trigger): Bericht unterschrieben */
+    locked: boolean('locked').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
   (t) => [index('work_report_lines_report_idx').on(t.reportId)],
+);
+
+/* ───────────── Faktura: Auftrag → Aufmaß → Rechnung ─────────────
+ * Summen, Mengen, Sperren und Rechnungsnummern pflegt die Datenbank selbst (Trigger in 0006_billing.sql),
+ * damit sie auch bei direkten SQL-Zugriffen oder Importen stimmen.
+ */
+
+const amount = (name: string) => numeric(name, { precision: 14, scale: 2 }).notNull().default('0');
+const qty = (name: string) => numeric(name, { precision: 12, scale: 2 }).notNull().default('0');
+
+export const saleOrders = pgTable(
+  'sale_orders',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    name: varchar('name', { length: 200 }),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    projectId: integer('project_id').references(() => projects.id),
+    date: date('date').notNull().default(sql`current_date`),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    /** measured = nach Aufmaß (Einheitspreise), ordered = nach Auftrag (Pauschal/Festpreis) */
+    billingMethod: varchar('billing_method', { length: 20 }).notNull().default('measured'),
+    customerRef: varchar('customer_ref', { length: 100 }),
+    frameOrderRef: varchar('frame_order_ref', { length: 100 }),
+    paymentTermDays: integer('payment_term_days'),
+    handlingFeePercent: numeric('handling_fee_percent', { precision: 5, scale: 2 }),
+    amountUntaxed: amount('amount_untaxed'),
+    amountInvoiced: amount('amount_invoiced'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('sale_orders_number_uq').on(t.number), index('sale_orders_partner_idx').on(t.partnerId), index('sale_orders_project_idx').on(t.projectId)],
+);
+
+export const saleOrderLines = pgTable(
+  'sale_order_lines',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => saleOrders.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: qty('quantity'),
+    uomId: integer('uom_id').references(() => uoms.id),
+    unitPrice: amount('unit_price'),
+    discount: numeric('discount', { precision: 5, scale: 2 }).notNull().default('0'),
+    taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
+    qtyMeasured: qty('qty_measured'),
+    qtyInvoiced: qty('qty_invoiced'),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('sale_order_lines_order_idx').on(t.orderId)],
+);
+
+export const measurements = pgTable(
+  'measurements',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => saleOrders.id),
+    projectId: integer('project_id').references(() => projects.id),
+    partnerId: integer('partner_id').references(() => partners.id),
+    periodStart: date('period_start'),
+    periodEnd: date('period_end'),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    reviewedBy: integer('reviewed_by').references(() => users.id),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    rejectReason: varchar('reject_reason', { length: 500 }),
+    invoiceId: integer('invoice_id'),
+    amountUntaxed: amount('amount_untaxed'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('measurements_number_uq').on(t.number), index('measurements_order_idx').on(t.orderId)],
+);
+
+export const measurementLines = pgTable(
+  'measurement_lines',
+  {
+    id: serial('id').primaryKey(),
+    measurementId: integer('measurement_id')
+      .notNull()
+      .references(() => measurements.id, { onDelete: 'cascade' }),
+    orderLineId: integer('order_line_id').references(() => saleOrderLines.id),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: qty('quantity'),
+    uomId: integer('uom_id').references(() => uoms.id),
+    unitPrice: amount('unit_price'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    taskId: integer('task_id').references(() => tasks.id),
+    voucherNumber: varchar('voucher_number', { length: 50 }),
+    workReportLineId: integer('work_report_line_id').references(() => workReportLines.id),
+    include: boolean('include').notNull().default(true),
+    locked: boolean('locked').notNull().default(false),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('measurement_lines_measurement_idx').on(t.measurementId),
+    // jede Berichtszeile nur einmal ins Aufmaß
+    uniqueIndex('measurement_lines_wrl_uq').on(t.workReportLineId),
+  ],
+);
+
+export const invoices = pgTable(
+  'invoices',
+  {
+    id: serial('id').primaryKey(),
+    /** wird erst beim Buchen lückenlos vergeben */
+    number: varchar('number', { length: 30 }),
+    /** Anzeigename: Nummer, solange Entwurf „Entwurf #id“ */
+    displayName: varchar('display_name', { length: 40 }).generatedAlwaysAs(sql`coalesce(number, 'Entwurf #' || id)`),
+    kind: varchar('kind', { length: 20 }).notNull().default('invoice'),
+    invoiceType: varchar('invoice_type', { length: 20 }).notNull().default('standard'),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    orderId: integer('order_id').references(() => saleOrders.id),
+    projectId: integer('project_id').references(() => projects.id),
+    invoiceDate: date('invoice_date'),
+    serviceStart: date('service_start'),
+    serviceEnd: date('service_end'),
+    paymentTermDays: integer('payment_term_days'),
+    dueDate: date('due_date'),
+    customerRef: varchar('customer_ref', { length: 100 }),
+    frameOrderRef: varchar('frame_order_ref', { length: 100 }),
+    reverseCharge: boolean('reverse_charge').notNull().default(false),
+    introText: text('intro_text'),
+    footerText: text('footer_text'),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    amountUntaxed: amount('amount_untaxed'),
+    amountTax: amount('amount_tax'),
+    amountTotal: amount('amount_total'),
+    reversalOfId: integer('reversal_of_id').references((): AnyPgColumn => invoices.id),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    paidAt: date('paid_at'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('invoices_number_uq').on(t.companyId, t.number),
+    index('invoices_partner_idx').on(t.partnerId),
+    index('invoices_order_idx').on(t.orderId),
+  ],
+);
+
+export const invoiceLines = pgTable(
+  'invoice_lines',
+  {
+    id: serial('id').primaryKey(),
+    invoiceId: integer('invoice_id')
+      .notNull()
+      .references(() => invoices.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: qty('quantity'),
+    uomId: integer('uom_id').references(() => uoms.id),
+    unitPrice: amount('unit_price'),
+    discount: numeric('discount', { precision: 5, scale: 2 }).notNull().default('0'),
+    taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
+    orderLineId: integer('order_line_id').references(() => saleOrderLines.id),
+    measurementId: integer('measurement_id').references(() => measurements.id),
+    taskId: integer('task_id').references(() => tasks.id),
+    voucherNumber: varchar('voucher_number', { length: 50 }),
+    /** Zeile ist selbst ein Abschlag (Abschlagsrechnung) */
+    isDownPayment: boolean('is_down_payment').notNull().default(false),
+    /** Abzug einer früheren Abschlagsrechnung (Schlussrechnung) */
+    deductsInvoiceId: integer('deducts_invoice_id').references(() => invoices.id),
+    locked: boolean('locked').notNull().default(false),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('invoice_lines_invoice_idx').on(t.invoiceId)],
 );

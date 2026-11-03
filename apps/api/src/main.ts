@@ -9,7 +9,7 @@ import { seed } from './db/seed';
 import { registerAllModels } from './models';
 
 async function bootstrap() {
-  const log = new Logger('ERP');
+  const log = new Logger('Kraken');
   registerAllModels();
   if (config.migrateOnStart) {
     await runMigrations();

@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ActionMeta, api, ApiError, FieldMeta, ListResult, ModelMeta, openPdf, Rec } from '../api';
 import { ActionDialog } from '../components/ActionDialog';
 import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
 import { History, One2Many } from '../components/Related';
-import { displayName } from '../format';
+import { displayName, matches } from '../format';
 import { useMeta, useModel } from '../session';
 
 export function FormView() {
@@ -47,6 +47,12 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const [draftDisplay, setDraftDisplay] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
+  const location = useLocation();
+  // Meldung einer Aktion, die hierher weitergeleitet hat (z. B. „Rechnungsentwurf erstellt“)
+  useEffect(() => {
+    const flash = (location.state as { flash?: string } | null)?.flash;
+    setMessage(flash ? { kind: 'ok', text: flash } : null);
+  }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const [dialog, setDialog] = useState<ActionMeta | null>(null);
 
   // Anzeigenamen für vorbelegte Verknüpfungen (z. B. "Gehört zu" beim Anlegen eines Ansprechpartners) nachladen
@@ -72,7 +78,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const values: Record<string, unknown> = { ...(record ?? {}), ...draft };
   const display: Record<string, unknown> = { ...(record?._display ?? {}), ...draftDisplay };
   const dirty = Object.keys(draft).some((k) => isNew || !sameValue(draft[k], record?.[k]));
-  const locked = !isNew && !!def.readonlyIf && !!record && Object.entries(def.readonlyIf).every(([k, v]) => record[k] === v);
+  const locked = !isNew && !!def.readonlyIf && !!record && matches(def.readonlyIf, record);
   const canEdit = (isNew ? def.access.create : def.access.write) && !locked;
 
   useEffect(() => {
@@ -116,12 +122,15 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   });
 
   async function runAction(a: ActionMeta, input: Record<string, unknown>) {
-    const res = await api<{ message: string; record: Rec }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
+    const res = await api<{ message: string; record: Rec; open?: { model: string; id: number } }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
     qc.setQueryData(['record', def.name, id], res.record);
     qc.invalidateQueries({ queryKey: ['history', def.name, id] });
     qc.invalidateQueries({ queryKey: ['attachments', def.name, id] });
     qc.invalidateQueries({ queryKey: ['list'] });
-    setMessage({ kind: 'ok', text: res.message });
+    qc.invalidateQueries({ queryKey: ['record'] });
+    // Aktion hat einen neuen Beleg erzeugt (z. B. Rechnung aus Auftrag): direkt dorthin
+    if (res.open) navigate(`/m/${res.open.model}/${res.open.id}`, { state: { flash: res.message } });
+    else setMessage({ kind: 'ok', text: res.message });
   }
 
   function startAction(a: ActionMeta) {
@@ -169,7 +178,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   }
   if (!isNew && !record) return <div className="page"><p className="muted">Lädt …</p></div>;
 
-  const visible = (f: FieldMeta) => !f.showIf || Object.entries(f.showIf).every(([k, v]) => (values[k] ?? false) === v);
+  const visible = (f: FieldMeta) => !f.hidden && matches(f.showIf, values);
   const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
   const title = isNew ? `${def.label} anlegen` : displayName(record, def.displayField);
 
@@ -189,7 +198,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
         <div className="toolbar">
           {!isNew &&
             def.actions
-              .filter((a) => !a.visibleIf || Object.entries(a.visibleIf).every(([k, v]) => (record?.[k] ?? false) === v))
+              .filter((a) => matches(a.visibleIf, record))
               .map((a) => (
                 <button key={a.key} type="button" className={`btn${a.primary ? ' primary' : ''}`} disabled={dirty} title={dirty ? 'Erst speichern' : undefined} onClick={() => startAction(a)}>
                   {a.label}
@@ -271,7 +280,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
           )}
         </form>
         {!isNew && id && <History def={def} id={id} />}
-        {dialog && <ActionDialog action={dialog} onRun={(input) => runAction(dialog, input)} onClose={() => setDialog(null)} />}
+        {dialog && <ActionDialog action={dialog} recordPath={`/models/${def.name}/${id}`} onRun={(input) => runAction(dialog, input)} onClose={() => setDialog(null)} />}
       </div>
     </div>
   );

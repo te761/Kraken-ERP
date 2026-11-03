@@ -55,7 +55,8 @@ export class RecordsController {
             visibleIf: a.visibleIf,
             confirm: a.confirm,
             primary: !!a.primary,
-            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation })),
+            hasDefaults: !!a.defaults,
+            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf })),
           })),
         kanban: m.kanban,
         archivable: !!columns(m).active,
@@ -76,6 +77,7 @@ export class RecordsController {
           search: !!f.search,
           group: f.group,
           showIf: f.showIf,
+          hidden: !!f.hidden,
           default: staticDefault(m, key),
         })),
       }));
@@ -195,6 +197,16 @@ export class RecordsController {
     await this.records.audit(db, def, a.recordId, 'detach', user, { name: a.name });
   }
 
+  @Get('models/:model/:id/actions/:key/defaults')
+  actionDefaults(
+    @CurrentUser() user: UserContext,
+    @Param('model') model: string,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('key') key: string,
+  ) {
+    return this.records.actionDefaults(this.model(model, user, 'read'), user, id, key);
+  }
+
   @Post('models/:model/:id/actions/:key')
   @HttpCode(200)
   action(
@@ -219,6 +231,17 @@ export class RecordsController {
   ) {
     const def = this.model(model, user, 'read');
     const row = await this.records.read(def, user, id);
+    if (def.pdfDocument) {
+      const doc = await def.pdfDocument(row, { tx: db, user });
+      const companyIdDoc = typeof row.companyId === 'number' ? row.companyId : user.companyId;
+      const [comp] = await db.select().from(companies).where(eq(companies.id, companyIdDoc));
+      const buf = doc.archived ?? (await renderLetter({ company: comp, recipient: doc.recipient, info: doc.info, subject: doc.subject, body: doc.body }));
+      res
+        .status(200)
+        .set({ 'content-type': 'application/pdf', 'content-disposition': contentDisposition(doc.fileName, 'inline') })
+        .send(buf);
+      return;
+    }
     const children = [];
     for (const [key, f] of Object.entries(def.fields)) {
       if (f.type !== 'one2many') continue;

@@ -1,4 +1,4 @@
-# ERP – Start: `cp .env.example .env`, Werte anpassen, dann `docker compose up -d --build`
+# Kraken (ERP) – Start: `cp .env.example .env`, Werte anpassen, dann `docker compose up -d --build`
 services:
   db:
     image: postgres:16-alpine

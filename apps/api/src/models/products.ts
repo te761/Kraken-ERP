@@ -21,7 +21,7 @@ export const productCategoryModel = defineModel({
   label: 'Produktkategorie',
   labelPlural: 'Produktkategorien',
   app: 'Produkte',
-  icon: 'folder',
+  icon: 'tag',
   table: productCategories,
   displayField: 'name',
   fields: {

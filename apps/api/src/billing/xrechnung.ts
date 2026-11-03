@@ -1,0 +1,202 @@
+/**
+ * XRechnung 3.0 (EN 16931) in der CII-Syntax (UN/CEFACT Cross Industry Invoice).
+ * Pflicht für Rechnungen an öffentliche Auftraggeber, seit 2025 im B2B-Bereich empfangspflichtig.
+ * Eigene Umsetzung ohne Fremdcode; Feldkennungen (BT-…) stehen als Kommentar dabei.
+ */
+
+export interface XInvoice {
+  number: string;
+  kind: 'invoice' | 'credit_note';
+  invoiceType: string;
+  invoiceDate: string;
+  dueDate: string | null;
+  serviceStart: string | null;
+  serviceEnd: string | null;
+  buyerReference: string | null;
+  customerRef: string | null;
+  frameOrderRef: string | null;
+  projectName: string | null;
+  reverseCharge: boolean;
+  note: string | null;
+  precedingInvoice?: { number: string; date: string } | null;
+  amountUntaxed: number;
+  amountTax: number;
+  amountTotal: number;
+  seller: XParty & { iban: string | null; bic: string | null; taxNumber: string | null; phone: string | null; contactName: string };
+  buyer: XParty;
+  lines: XLine[];
+}
+
+interface XParty {
+  name: string;
+  street: string | null;
+  zip: string | null;
+  city: string | null;
+  countryCode: string;
+  email: string | null;
+  vatId: string | null;
+}
+
+export interface XLine {
+  description: string;
+  quantity: number;
+  unitSymbol: string | null;
+  unitPrice: number;
+  discount: number;
+  taxRate: number;
+  subtotal: number;
+}
+
+/** Maßeinheit → UN/ECE Recommendation 20 */
+const UNIT_CODES: Record<string, string> = {
+  Stk: 'H87',
+  h: 'HUR',
+  Tag: 'DAY',
+  m: 'MTR',
+  'm²': 'MTK',
+  'm³': 'MTQ',
+  kg: 'KGM',
+  t: 'TNE',
+  l: 'LTR',
+  psch: 'LS',
+};
+
+const esc = (v: unknown) =>
+  String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+const d102 = (iso: string) => iso.slice(0, 10).replace(/-/g, '');
+const amt = (n: number) => n.toFixed(2);
+const el = (tag: string, value: unknown, attrs = '') => (value === null || value === undefined || value === '' ? '' : `<${tag}${attrs}>${esc(value)}</${tag}>`);
+
+/** Rechnungsart → UNTDID 1001 */
+function typeCode(inv: XInvoice) {
+  if (inv.kind === 'credit_note') return '381';
+  if (inv.invoiceType === 'down_payment') return '875'; // Abschlagsrechnung (Bauleistung)
+  if (inv.invoiceType === 'final') return '877'; // Schlussrechnung (Bauleistung)
+  return '380';
+}
+
+function category(inv: XInvoice, rate: number) {
+  if (inv.reverseCharge) return 'AE';
+  return rate > 0 ? 'S' : 'Z';
+}
+
+function party(p: XParty, extra = '') {
+  return `<ram:Name>${esc(p.name)}</ram:Name>${extra}
+      <ram:PostalTradeAddress>${el('ram:PostcodeCode', p.zip)}${el('ram:LineOne', p.street)}${el('ram:CityName', p.city)}<ram:CountryID>${esc(p.countryCode || 'DE')}</ram:CountryID></ram:PostalTradeAddress>
+      ${p.email ? `<ram:URIUniversalCommunication><ram:URIID schemeID="EM">${esc(p.email)}</ram:URIID></ram:URIUniversalCommunication>` : ''}`;
+}
+
+/** Erzeugt die XML-Datei und meldet fehlende Pflichtangaben (die Datei entsteht trotzdem). */
+export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[] } {
+  const warnings: string[] = [];
+  const need = (ok: unknown, text: string) => !ok && warnings.push(text);
+  need(inv.seller.email, 'E-Mail des eigenen Unternehmens fehlt (BT-34)');
+  need(inv.seller.phone, 'Telefon des eigenen Unternehmens fehlt (BT-42)');
+  need(inv.seller.vatId || inv.seller.taxNumber, 'USt-IdNr. oder Steuernummer des eigenen Unternehmens fehlt (BT-31/32)');
+  need(inv.seller.iban, 'IBAN des eigenen Unternehmens fehlt (BT-84)');
+  need(inv.buyer.email, 'E-Mail des Kunden fehlt (BT-49)');
+  need(inv.buyer.street && inv.buyer.zip && inv.buyer.city, 'Anschrift des Kunden unvollständig');
+  if (inv.reverseCharge) need(inv.buyer.vatId, 'USt-IdNr. des Kunden fehlt – bei § 13b Pflicht (BR-AE-02)');
+
+  const lines = inv.lines
+    .map((l, i) => {
+      const gross = l.unitPrice;
+      const net = Math.round(gross * (1 - l.discount / 100) * 100) / 100;
+      const allowance = l.discount
+        ? `<ram:GrossPriceProductTradePrice><ram:ChargeAmount>${amt(gross)}</ram:ChargeAmount><ram:AppliedTradeAllowanceCharge><ram:ChargeIndicator><udt:Indicator>false</udt:Indicator></ram:ChargeIndicator><ram:ActualAmount>${amt(gross - net)}</ram:ActualAmount></ram:AppliedTradeAllowanceCharge></ram:GrossPriceProductTradePrice>`
+        : '';
+      return `
+    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument><ram:LineID>${i + 1}</ram:LineID></ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct><ram:Name>${esc(l.description)}</ram:Name></ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement>${allowance}<ram:NetPriceProductTradePrice><ram:ChargeAmount>${amt(net)}</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="${UNIT_CODES[l.unitSymbol ?? ''] ?? 'C62'}">${l.quantity}</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:ApplicableTradeTax><ram:TypeCode>VAT</ram:TypeCode><ram:CategoryCode>${category(inv, l.taxRate)}</ram:CategoryCode><ram:RateApplicablePercent>${inv.reverseCharge ? 0 : l.taxRate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>${amt(l.subtotal)}</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>`;
+    })
+    .join('');
+
+  // Steueraufschlüsselung je Satz (BG-23)
+  const groups = new Map<number, number>();
+  for (const l of inv.lines) groups.set(inv.reverseCharge ? 0 : l.taxRate, (groups.get(inv.reverseCharge ? 0 : l.taxRate) ?? 0) + l.subtotal);
+  const taxes = [...groups.entries()]
+    .map(([rate, base]) => {
+      const cat = category(inv, rate);
+      const reason = cat === 'AE' ? '<ram:ExemptionReason>Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG)</ram:ExemptionReason>' : '';
+      const reasonCode = cat === 'AE' ? '<ram:ExemptionReasonCode>VATEX-EU-AE</ram:ExemptionReasonCode>' : '';
+      return `
+      <ram:ApplicableTradeTax><ram:CalculatedAmount>${amt(cat === 'S' ? Math.round(base * rate) / 100 : 0)}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode>${reason}<ram:BasisAmount>${amt(base)}</ram:BasisAmount><ram:CategoryCode>${cat}</ram:CategoryCode>${reasonCode}<ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`;
+    })
+    .join('');
+
+  const s = inv.seller;
+  const sellerExtra = `
+      <ram:DefinedTradeContact><ram:PersonName>${esc(s.contactName)}</ram:PersonName>${s.phone ? `<ram:TelephoneUniversalCommunication><ram:CompleteNumber>${esc(s.phone)}</ram:CompleteNumber></ram:TelephoneUniversalCommunication>` : ''}${s.email ? `<ram:EmailURIUniversalCommunication><ram:URIID>${esc(s.email)}</ram:URIID></ram:EmailURIUniversalCommunication>` : ''}</ram:DefinedTradeContact>`;
+  const sellerTax = [s.vatId && `<ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${esc(s.vatId)}</ram:ID></ram:SpecifiedTaxRegistration>`, s.taxNumber && `<ram:SpecifiedTaxRegistration><ram:ID schemeID="FC">${esc(s.taxNumber)}</ram:ID></ram:SpecifiedTaxRegistration>`]
+    .filter(Boolean)
+    .join('');
+  const buyerTax = inv.buyer.vatId ? `<ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${esc(inv.buyer.vatId)}</ram:ID></ram:SpecifiedTaxRegistration>` : '';
+  const period =
+    inv.serviceStart && inv.serviceEnd
+      ? `<ram:BillingSpecifiedPeriod><ram:StartDateTime><udt:DateTimeString format="102">${d102(inv.serviceStart)}</udt:DateTimeString></ram:StartDateTime><ram:EndDateTime><udt:DateTimeString format="102">${d102(inv.serviceEnd)}</udt:DateTimeString></ram:EndDateTime></ram:BillingSpecifiedPeriod>`
+      : '';
+  const terms = `<ram:SpecifiedTradePaymentTerms><ram:Description>${inv.dueDate ? `Zahlbar ohne Abzug bis ${inv.dueDate.split('-').reverse().join('.')}` : 'Zahlbar sofort ohne Abzug'}</ram:Description>${inv.dueDate ? `<ram:DueDateDateTime><udt:DateTimeString format="102">${d102(inv.dueDate)}</udt:DateTimeString></ram:DueDateDateTime>` : ''}</ram:SpecifiedTradePaymentTerms>`;
+  const preceding = inv.precedingInvoice
+    ? `<ram:InvoiceReferencedDocument><ram:IssuerAssignedID>${esc(inv.precedingInvoice.number)}</ram:IssuerAssignedID><ram:FormattedIssueDateTime><qdt:DateTimeString format="102">${d102(inv.precedingInvoice.date)}</qdt:DateTimeString></ram:FormattedIssueDateTime></ram:InvoiceReferencedDocument>`
+    : '';
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocumentContext>
+    <ram:BusinessProcessSpecifiedDocumentContextParameter><ram:ID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</ram:ID></ram:BusinessProcessSpecifiedDocumentContextParameter>
+    <ram:GuidelineSpecifiedDocumentContextParameter><ram:ID>urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0</ram:ID></ram:GuidelineSpecifiedDocumentContextParameter>
+  </rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocument>
+    <ram:ID>${esc(inv.number)}</ram:ID>
+    <ram:TypeCode>${typeCode(inv)}</ram:TypeCode>
+    <ram:IssueDateTime><udt:DateTimeString format="102">${d102(inv.invoiceDate)}</udt:DateTimeString></ram:IssueDateTime>
+    ${inv.note ? `<ram:IncludedNote><ram:Content>${esc(inv.note)}</ram:Content></ram:IncludedNote>` : ''}
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>${lines}
+    <ram:ApplicableHeaderTradeAgreement>
+      <ram:BuyerReference>${esc(inv.buyerReference || inv.customerRef || 'n/a')}</ram:BuyerReference>
+      <ram:SellerTradeParty>
+      ${party(s, sellerExtra)}
+      ${sellerTax}
+      </ram:SellerTradeParty>
+      <ram:BuyerTradeParty>
+      ${party(inv.buyer)}
+      ${buyerTax}
+      </ram:BuyerTradeParty>
+      ${inv.customerRef ? `<ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>${esc(inv.customerRef)}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>` : ''}
+      ${inv.frameOrderRef ? `<ram:ContractReferencedDocument><ram:IssuerAssignedID>${esc(inv.frameOrderRef)}</ram:IssuerAssignedID></ram:ContractReferencedDocument>` : ''}
+      ${inv.projectName ? `<ram:SpecifiedProcuringProject><ram:ID>${esc(inv.projectName.slice(0, 30))}</ram:ID><ram:Name>${esc(inv.projectName)}</ram:Name></ram:SpecifiedProcuringProject>` : ''}
+    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeDelivery/>
+    <ram:ApplicableHeaderTradeSettlement>
+      <ram:PaymentReference>${esc(inv.number)}</ram:PaymentReference>
+      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>58</ram:TypeCode>${s.iban ? `<ram:PayeePartyCreditorFinancialAccount><ram:IBANID>${esc(s.iban.replace(/\s/g, ''))}</ram:IBANID></ram:PayeePartyCreditorFinancialAccount>` : ''}${s.bic ? `<ram:PayeeSpecifiedCreditorFinancialInstitution><ram:BICID>${esc(s.bic)}</ram:BICID></ram:PayeeSpecifiedCreditorFinancialInstitution>` : ''}</ram:SpecifiedTradeSettlementPaymentMeans>${taxes}
+      ${period}
+      ${terms}
+      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:LineTotalAmount>${amt(inv.amountUntaxed)}</ram:LineTotalAmount>
+        <ram:TaxBasisTotalAmount>${amt(inv.amountUntaxed)}</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="EUR">${amt(inv.amountTax)}</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>${amt(inv.amountTotal)}</ram:GrandTotalAmount>
+        <ram:DuePayableAmount>${amt(inv.amountTotal)}</ram:DuePayableAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+      ${preceding}
+    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>
+`;
+  return { xml: xml.replace(/\n\s*\n/g, '\n'), warnings };
+}

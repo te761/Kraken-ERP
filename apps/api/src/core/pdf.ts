@@ -6,7 +6,7 @@
  * Später bauen Angebote, Aufträge und Rechnungen auf demselben Briefbogen auf.
  */
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
-import { FieldDef, ModelDef, resolveOptions } from './model';
+import { FieldDef, matchesCondition, ModelDef, resolveOptions } from './model';
 import pdfmake = require('pdfmake');
 
 pdfmake.setFonts({
@@ -17,9 +17,9 @@ pdfmake.setUrlAccessPolicy(() => false);
 const STANDARD_FONTS = ['Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique', 'Helvetica-BoldOblique'];
 pdfmake.setLocalAccessPolicy((path) => STANDARD_FONTS.includes(path));
 
-const mm = (v: number) => (v * 72) / 25.4;
-const BRAND = '#1f7a7a';
-const GREY = '#5c6b6e';
+export const mm = (v: number) => (v * 72) / 25.4;
+export const BRAND = '#1f7a7a';
+export const GREY = '#5c6b6e';
 
 type Row = Record<string, unknown> & { _display?: Record<string, unknown> };
 
@@ -52,8 +52,8 @@ export interface Letter {
   body: Content[];
 }
 
-const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
-const dateFmt = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' });
+export const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
+export const dateFmt = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' });
 const dateTimeFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' });
 
 export function formatIban(iban: string) {
@@ -124,7 +124,7 @@ export function renderLetter(l: Letter): Promise<Buffer> {
     pageSize: 'A4',
     // Folgeseiten: Text ab 27 mm; Seite 1 schiebt den Text per Abstand auf 98,46 mm.
     pageMargins: [mm(25), mm(27), mm(20), mm(30)],
-    info: { title: l.subject, author: c.name, creator: 'ERP' },
+    info: { title: l.subject, author: c.name, creator: 'Kraken' },
     defaultStyle: { font: 'Helvetica', fontSize: 10, lineHeight: 1.2, color: '#1b2a2c' },
     background: (page) => {
       const marks = [
@@ -186,7 +186,7 @@ export function recordSheet(
   const first = groups[0].key;
   for (const g of groups) {
     const fields = Object.entries(def.fields).filter(
-      ([, f]) => (f.group ?? first) === g.key && !['one2many', 'password'].includes(f.type) && !(f.showIf && !matches(f.showIf, row)),
+      ([, f]) => (f.group ?? first) === g.key && !['one2many', 'password'].includes(f.type) && !f.hidden && matchesCondition(f.showIf, row),
     );
     const pairs = fields.map(([k, f]) => [f.label, textValue(f, k, row)] as const).filter(([, v]) => v !== '');
     const sub = children.filter((c) => (def.fields[c.key]?.group ?? first) === g.key);
@@ -209,7 +209,7 @@ export function recordSheet(
 
 function childTable(c: { def: ModelDef; inverse: string; rows: Row[] }): Content {
   const cols = Object.entries(c.def.fields)
-    .filter(([k, f]) => f.list && k !== c.inverse && !['one2many', 'many2many', 'password'].includes(f.type))
+    .filter(([k, f]) => f.list && !f.hidden && k !== c.inverse && !['one2many', 'many2many', 'password'].includes(f.type))
     .slice(0, 4);
   if (!c.rows.length) return { text: '—', color: GREY };
   return {
@@ -225,6 +225,9 @@ function childTable(c: { def: ModelDef; inverse: string; rows: Row[] }): Content
   };
 }
 
-function matches(cond: Record<string, unknown>, row: Row) {
-  return Object.entries(cond).every(([k, v]) => (row[k] ?? false) === v);
+/** ISO-Datum (JJJJ-MM-TT) als TT.MM.JJJJ */
+export function formatDate(v: unknown): string {
+  if (!v) return '';
+  const [y, m, d] = String(v).slice(0, 10).split('-').map(Number);
+  return dateFmt.format(new Date(Date.UTC(y, m - 1, d, 12)));
 }

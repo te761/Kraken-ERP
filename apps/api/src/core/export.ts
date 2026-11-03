@@ -40,7 +40,7 @@ function cellValue(f: FieldDef, key: string, row: Row): unknown {
 
 export async function toXlsx(def: ModelDef, fields: [string, FieldDef][], rows: Row[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'ERP';
+  wb.creator = 'Kraken';
   wb.created = new Date();
   const ws = wb.addWorksheet(def.labelPlural.slice(0, 31), { views: [{ state: 'frozen', ySplit: 1 }] });
   ws.columns = fields.map(([key, f]) => ({

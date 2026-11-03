@@ -1,6 +1,6 @@
-# ERP
+# Kraken
 
-Eigenes ERP als Ablösung für Odoo 18. Stand: **Fundament & Stammdaten** – Unternehmen, Benutzer/Rollen/Rechte, Kontakte mit Ansprechpartnern und Bankverbindungen, Mitarbeiter und Abteilungen, Produkte mit Kategorien und Einheiten, Nummernkreise, Änderungsprotokoll.
+**Kraken** ist unser eigenes ERP als Ablösung für Odoo 18 – viele Arme, ein Kopf: Stammdaten, Projekte, Einsatzplanung, Außendienst und Faktura in einem System. Stand: Stufen 1–3 fertig, Außendienst (Stufe 4) und Faktura (Stufe 5) im ersten Ausbau.
 
 ## Starten mit Docker
 
@@ -135,6 +135,23 @@ Welche Bibliotheken unter welchen Lizenzen verwendet werden: [BIBLIOTHEKEN.md](B
 - **Mein Tag** (mobil zuerst): eigene Einsätze des Tages mit Kolonne, Fahrzeug, Baustellen, Route und direktem Weg zum Bautagesbericht. Disposition kann jeden Mitarbeiter auswählen.
 - **Bautagesbericht** zur Aufgabe: Kolonne, Arbeitszeit, Pause, Wetter, ausgeführte Arbeiten, Behinderungen, Leistungen und Material (Grundlage fürs Aufmaß), Fotos. **Unterschreiben** mit Finger oder Stift; danach ist der Bericht gesperrt – keine Änderung, keine neuen Fotos, kein Löschen. PDF nach DIN 5008 mit Fotos und Unterschrift.
 - Rolle **Monteur**: Berichte erfassen, Aufgaben und Einsätze nur lesen.
+- Die Sperre nach der Unterschrift sitzt **in der Datenbank** (Trigger): Berichtszeilen, Kolonne und Fotos lassen sich auch per SQL oder Import nicht mehr ändern oder löschen.
+
+### Faktura (Stufe 5, erster Teil)
+
+Ablauf wie in Odoo Verkauf + LHInvoice: **Auftrag → Aufmaß → Prüfung/Freigabe → Rechnung → Buchen**.
+
+- **Auftrag** mit Positionen (Preis und Steuer aus dem Produkt), Bestell- und Rahmenbestellnummer des Kunden, Zahlungsziel, Handlingsfee. Auftragswert, aufgemessene und berechnete Mengen rechnet die Datenbank selbst.
+- **Aufmaß erstellen** übernimmt die Leistungszeilen aller unterschriebenen Bautagesberichte des Projekts (im Zeitraum, nie doppelt) mit Belegnummer der Aufgabe. Zeilen ohne passende Auftragsposition gelten als Nachtrag und werden nicht berechnet. Danach **Zur Prüfung → Freigeben/Ablehnen** (mit Grund); freigegebene Aufmaße sind gesperrt.
+- **Rechnung erstellen** – die Faktura entscheidet jedes Mal:
+  - *Rechnungsart:* Rechnung über erbrachte Leistungen, **Abschlagsrechnung** (Prozent oder Betrag, nach Steuersätzen aufgeteilt) oder **Schlussrechnung** (zieht alle gebuchten Abschläge ab)
+  - *Abrechnen nach:* freigegebenem **Aufmaß** oder **Auftrag** (Pauschal/Festpreis: offene Auftragsmengen)
+  - *Gliederung:* je Auftragsposition zusammengefasst oder **je Beleg / Hausanschluss** einzeln
+  - *Sammelrechnung:* weitere Aufträge desselben Kunden einbeziehen
+- **Buchen** vergibt die Rechnungsnummer **lückenlos je Jahr** (RE-2026-00001, Gutschriften GS-2026-00001) in derselben Transaktion – ein abgebrochenes Buchen verbraucht keine Nummer, Entwürfe haben keine. Gebuchte Rechnungen sind unveränderbar und nicht löschbar (GoBD), durchgesetzt per Datenbank-Trigger. PDF (DIN 5008) und **XRechnung 3.0 (CII)** werden beim Buchen archiviert; der Ausdruck liefert danach immer genau diese Fassung. Fehlende Pflichtangaben für die XRechnung stehen im Verlauf.
+- **Stornieren** bucht eine Gutschrift über den vollen Betrag; die Aufmaße werden wieder abrechenbar. Ein schon verrechneter Abschlag lässt sich erst nach Storno der Schlussrechnung stornieren.
+- **§ 13b UStG** (Bauleistungen an Bauleister) am Kunden einstellbar: Rechnungen ohne Umsatzsteuer mit Pflichthinweis, XRechnung mit Kategorie AE. Leitweg-ID für öffentliche Auftraggeber am Kunden.
+- Rolle **Faktura**: Aufträge, Aufmaße, Rechnungen; Stammdaten lesend.
 
 ### Für alle Bereiche
 
@@ -152,7 +169,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel), Fahrzeuge · offen: Abwesenheiten auf der Plantafel, Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
 | 4 ◐ | ✔ Mein Tag, Bautagesbericht mit Fotos und Unterschrift · offen: Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, Risikoanalyse, offline | Studio-Worksheets |
-| 5 | Aufmaß → Prüfung → Auftrag → Rechnung, Angebote, Aufträge, PDF nach DIN 5008 | Verkauf, LHInvoice |
+| 5 ◐ | ✔ Auftrag, Aufmaß mit Prüfung/Freigabe, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Storno, XRechnung · offen: Angebote, ZUGFeRD-PDF, Mahnwesen, Aufmaßblatt-Upload/OCR | Verkauf, LHInvoice |
 | 6 | Einkauf mit Freigabegrenzen, Lager mit Barcode, Großhändler-Schnittstelle | Einkauf, Lager, Approvals |
 | 7 | Fuhrpark, Übergabeprotokolle, Tank-/Servicekarten, Arbeitssicherheit, Unfälle | Fuhrpark, Studio-Objekte |
 | 8 | Zeiterfassung, Anwesenheit, Urlaub, Spesen/Verpflegungspauschalen | HR-Module |

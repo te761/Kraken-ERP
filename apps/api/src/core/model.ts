@@ -55,8 +55,16 @@ export interface FieldDef {
   search?: boolean;
   /** Abschnitt im Formular. */
   group?: string;
-  /** Feld nur zeigen, wenn ein anderes Feld einen Wert hat, z. B. { isCompany: false }. */
+  /** Feld nur zeigen, wenn ein anderes Feld einen Wert hat, z. B. { isCompany: false }; Liste = einer der Werte. */
   showIf?: Record<string, unknown>;
+  /** Technisches Feld: nicht in Formular und Liste zeigen (z. B. von der Datenbank gepflegte Sperre). */
+  hidden?: boolean;
+}
+
+/** Bedingung { feld: wert } bzw. { feld: [wert1, wert2] } gegen einen Datensatz prüfen. */
+export function matchesCondition(cond: Record<string, unknown> | undefined, row: Record<string, unknown>) {
+  if (!cond) return true;
+  return Object.entries(cond).every(([k, v]) => (Array.isArray(v) ? v.includes(row[k]) : (row[k] ?? false) === v));
 }
 
 export interface UserContext {
@@ -94,8 +102,15 @@ export interface ActionDef {
   /** benötigtes Recht am Modell (Standard: write) */
   permission?: 'write' | 'create' | 'delete';
   primary?: boolean;
-  /** Rückgabe = Meldung für den Benutzer */
-  run: (record: Record<string, unknown>, input: Record<string, unknown>, ctx: ActionContext) => Promise<string | void>;
+  /** Vorbelegung des Dialogs aus dem Datensatz (z. B. Abrechnungsart des Auftrags) */
+  defaults?: (record: Record<string, unknown>, ctx: HookContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  /** Rückgabe = Meldung für den Benutzer, optional mit Datensatz, der danach geöffnet wird */
+  run: (record: Record<string, unknown>, input: Record<string, unknown>, ctx: ActionContext) => Promise<ActionResult | string | void>;
+}
+
+export interface ActionResult {
+  message: string;
+  open?: { model: string; id: number };
 }
 
 export interface ModelDef {
@@ -119,8 +134,13 @@ export interface ModelDef {
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */
   hideInMenu?: boolean;
   actions?: ActionDef[];
-  /** Formular schreibgeschützt anzeigen, wenn der Datensatz diese Werte hat (z. B. { state: 'signed' }). */
+  /** Formular schreibgeschützt anzeigen, wenn der Datensatz diese Werte hat (z. B. { state: 'signed' } oder { state: ['posted', 'paid'] }). */
   readonlyIf?: Record<string, unknown>;
+  /** Eigener Beleg statt Stammdatenblatt (z. B. Rechnung); gebuchte Belege liefert das Archiv. */
+  pdfDocument?: (
+    record: Record<string, unknown>,
+    ctx: { tx: Tx; user: UserContext },
+  ) => Promise<{ subject: string; recipient: string[]; info: [string, string][]; body: import('pdfmake/interfaces').Content[]; fileName: string; archived?: Buffer }>;
   /** Zusätzlicher Inhalt am Ende des PDFs (z. B. Unterschrift, Fotos). */
   pdfAppend?: (record: Record<string, unknown>, ctx: { tx: Tx }) => Promise<import('pdfmake/interfaces').Content[]>;
   /** Ansicht beim Öffnen aus dem Menü. */

@@ -54,6 +54,7 @@ export const companyModel = defineModel({
     iban: { label: 'IBAN', type: 'char', maxLength: 34, group: 'legal' },
     bic: { label: 'BIC', type: 'char', maxLength: 11, group: 'legal' },
     bankName: { label: 'Bank', type: 'char', group: 'legal' },
+    invoiceNote: { label: 'Hinweis auf Rechnungen', type: 'text', group: 'legal', help: 'z. B. Factoring-Abtretung; erscheint unter jeder Rechnung' },
   },
   hooks: {
     beforeCreate: normalizeIban,

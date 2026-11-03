@@ -1,3 +1,4 @@
+import { AppIcon } from '../components/AppIcon';
 import { FormEvent, useState } from 'react';
 import { useSession } from '../session';
 
@@ -24,8 +25,13 @@ export function Login() {
   return (
     <div className="login">
       <form className="login-card" onSubmit={submit}>
-        <div className="login-mark" aria-hidden />
-        <h1>Anmelden</h1>
+        <div className="login-brand">
+          <AppIcon icon="kraken" app="Kraken" size={60} />
+          <div>
+            <strong>Kraken</strong>
+            <span>Bitte anmelden</span>
+          </div>
+        </div>
         <label className="stack">
           <span>E-Mail</span>
           <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />

@@ -39,6 +39,13 @@ export async function seed() {
           .concat(['task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
       },
       {
+        name: 'Faktura',
+        description: 'Aufträge, Aufmaße prüfen und freigeben, Rechnungen erstellen, buchen und stornieren',
+        permissions: ['sale_order', 'sale_order_line', 'measurement', 'measurement_line', 'invoice', 'invoice_line']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
+          .concat(['partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read']),
+      },
+      {
         name: 'Nur Lesen',
         description: 'Stammdaten ansehen',
         permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle'].map(
@@ -56,6 +63,11 @@ export async function seed() {
       { code: 'task', name: 'Aufgabennummer', prefix: 'A-', padding: 5, nextNumber: 1 },
       { code: 'assignment', name: 'Einsatznummer', prefix: 'E-', padding: 5, nextNumber: 1 },
       { code: 'work_report', name: 'Bautagesbericht', prefix: 'BTB-', padding: 5, nextNumber: 1 },
+      { code: 'sale_order', name: 'Auftrag', prefix: 'AU-', padding: 5, nextNumber: 1 },
+      { code: 'measurement', name: 'Aufmaß', prefix: 'AM-', padding: 5, nextNumber: 1 },
+      // Vorlage für die Jahreskreise RE-2026-00001 usw. (legt die Datenbank beim Buchen an)
+      { code: 'invoice', name: 'Rechnung', prefix: 'RE-', padding: 5, nextNumber: 1 },
+      { code: 'credit_note', name: 'Gutschrift', prefix: 'GS-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 

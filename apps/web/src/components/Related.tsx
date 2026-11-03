@@ -21,7 +21,7 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
   const inverseField = target.fields.find((f) => f.key === field.inverse);
   const defaults = new URLSearchParams({ [`default.${field.inverse}`]: String(parentId) });
   for (const [k, v] of Object.entries(inverseField?.showIf ?? {})) defaults.set(`default.${k}`, String(v));
-  const cols = target.fields.filter((f) => f.list && f.key !== field.inverse && !['one2many', 'many2many'].includes(f.type)).slice(0, 5);
+  const cols = target.fields.filter((f) => f.list && !f.hidden && f.key !== field.inverse && !['one2many', 'many2many'].includes(f.type)).slice(0, 7);
 
   return (
     <div className="o2m">

@@ -72,6 +72,7 @@ export interface FieldMeta {
   search: boolean;
   group?: string;
   showIf?: Record<string, unknown>;
+  hidden?: boolean;
   default?: unknown;
 }
 
@@ -99,6 +100,7 @@ export interface ActionMeta {
   visibleIf?: Record<string, unknown>;
   confirm?: string;
   primary: boolean;
+  hasDefaults?: boolean;
   input: FieldMeta[];
 }
 

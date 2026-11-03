@@ -35,7 +35,14 @@ export class ErrorFilter implements ExceptionFilter {
     }
     // drizzle verpackt den pg-Fehler in `cause`
     const pg = (err as { cause?: { code?: string; detail?: string; constraint?: string } })?.cause ?? (err as { code?: string });
-    const known = pg && 'code' in pg && pg.code ? PG_MESSAGES[pg.code] : undefined;
+    // Geschäftsregeln aus Datenbank-Triggern (SQLSTATE KR409 = gesperrt, KR400 = ungültig): Meldung direkt anzeigen
+    const code = pg && 'code' in pg ? pg.code : undefined;
+    if (code === 'KR409' || code === 'KR400') {
+      const msg = (pg as { message?: string }).message ?? (err as Error).message;
+      res.status(code === 'KR409' ? 409 : 400).json({ message: msg });
+      return;
+    }
+    const known = code ? PG_MESSAGES[code] : undefined;
     if (known) {
       const detail = (pg as { detail?: string }).detail;
       res.status(known[0]).json({ message: known[1], detail });

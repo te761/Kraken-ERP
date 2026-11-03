@@ -194,12 +194,15 @@ export const workReportLineModel = defineModel({
   table: workReportLines,
   displayField: 'description',
   hideInMenu: true,
+  readonlyIf: { locked: true },
   fields: {
     reportId: { label: 'Bericht', type: 'many2one', relation: 'work_report', required: true, list: true },
     productId: { label: 'Produkt / Leistung', type: 'many2one', relation: 'product', list: true },
     description: { label: 'Beschreibung', type: 'char', maxLength: 250, list: true, search: true, help: 'Leer = Produktname' },
     quantity: { label: 'Menge', type: 'decimal', required: true, list: true },
     uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true, help: 'Leer = Einheit des Produkts' },
+    // von der Datenbank gepflegt: Bericht unterschrieben (Trigger work_report_mirror_lock)
+    locked: { label: 'Gesperrt', type: 'bool', readonly: true, hidden: true },
   },
   hooks: {
     async beforeCreate(data, ctx) {

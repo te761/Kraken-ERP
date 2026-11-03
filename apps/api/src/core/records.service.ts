@@ -6,7 +6,7 @@ import { db, Tx } from '../db/client';
 import { attachments, auditLog, messages, users } from '../db/schema';
 import { hashPassword } from '../auth/password';
 import { UserError } from './errors';
-import { ActionContext, HookContext, isColumnField, ModelDef, UserContext } from './model';
+import { ActionContext, ActionResult, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
 import { columns, getModel } from './registry';
 import { nextSequence } from './sequences';
 import { actionSchema, createSchema, updateSchema } from './validation';
@@ -182,7 +182,7 @@ export class RecordsService {
 
   /** Gesperrte Datensätze (z. B. unterschriebener Bericht): keine Dateien ändern, nicht löschen. */
   assertNotLocked(def: ModelDef, row: Row) {
-    if (def.readonlyIf && Object.entries(def.readonlyIf).every(([k, v]) => row[k] === v)) {
+    if (def.readonlyIf && matchesCondition(def.readonlyIf, row)) {
       throw new UserError(`${def.label} ist gesperrt und kann nicht mehr geändert werden`, 409);
     }
   }
@@ -225,14 +225,22 @@ export class RecordsService {
 
   /* ───────────── Aktionen ───────────── */
 
+  /** Vorbelegung eines Aktionsdialogs für diesen Datensatz */
+  async actionDefaults(def: ModelDef, user: UserContext, id: number, key: string) {
+    const action = def.actions?.find((a) => a.key === key);
+    if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
+    const row = await this.read(def, user, id);
+    return (await action.defaults?.(row, this.hookContext(db, user))) ?? {};
+  }
+
   async runAction(def: ModelDef, user: UserContext, id: number, key: string, input: unknown) {
     const action = def.actions?.find((a) => a.key === key);
     if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
     const data: Row = actionSchema(action.input).parse(input ?? {});
-    let message: string | void = undefined;
+    let result: ActionResult | string | void = undefined;
     await db.transaction(async (tx) => {
       const row = await this.fetchRow(tx, def, user, id, true);
-      if (action.visibleIf && !Object.entries(action.visibleIf).every(([k, v]) => (row[k] ?? false) === v)) {
+      if (!matchesCondition(action.visibleIf, row)) {
         throw new UserError(`„${action.label}“ ist in diesem Zustand nicht möglich`, 409);
       }
       const cols = columns(def);
@@ -256,10 +264,12 @@ export class RecordsService {
           await tx.insert(messages).values({ model: def.name, recordId: id, body: text, createdBy: user.id });
         },
       };
-      message = await action.run(row, data, ctx);
+      result = await action.run(row, data, ctx);
       await this.audit(tx, def, id, 'action', user, { action: action.label });
     });
-    return { message: message ?? `„${action.label}“ ausgeführt`, record: await this.read(def, user, id) };
+    const r = result as ActionResult | string | void;
+    const message = typeof r === 'string' ? r : (r?.message ?? `„${action.label}“ ausgeführt`);
+    return { message, open: typeof r === 'object' ? r.open : undefined, record: await this.read(def, user, id) };
   }
 
   /* ───────────── Schreiben ───────────── */

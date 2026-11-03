@@ -76,6 +76,13 @@ export const partnerModel = defineModel({
     debitorNumber: { label: 'Debitorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Kunden automatisch vergeben' },
     creditorNumber: { label: 'Kreditorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Lieferanten automatisch vergeben' },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'sales' },
+    reverseCharge: {
+      label: 'Bauleistung § 13b UStG',
+      type: 'bool',
+      group: 'sales',
+      help: 'Kunde ist selbst Bauleister: Rechnungen ohne Umsatzsteuer (Reverse Charge)',
+    },
+    buyerReference: { label: 'Leitweg-ID / Käuferreferenz', type: 'char', maxLength: 100, group: 'sales', help: 'Für XRechnung an öffentliche Auftraggeber' },
     childIds: {
       label: 'Ansprechpartner',
       type: 'one2many',

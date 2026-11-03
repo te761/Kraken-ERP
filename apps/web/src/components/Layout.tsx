@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import type { ModelMeta } from '../api';
 import { useMeta, useSession } from '../session';
+import { AppIcon } from './AppIcon';
 
 /** Modelle nach App gruppieren, Reihenfolge wie vom Server geliefert. */
 export function groupByApp(models: ModelMeta[]) {
@@ -27,9 +28,9 @@ export function Layout() {
     <div className={`shell${open ? ' nav-open' : ''}`}>
       <aside className="rail" aria-label="Hauptnavigation">
         <Link to="/" className="rail-brand">
-          <span className="rail-mark" aria-hidden />
+          <AppIcon icon="kraken" app="Kraken" size={38} />
           <span>
-            <strong>ERP</strong>
+            <strong>Kraken</strong>
             <small>{company?.name}</small>
           </span>
         </Link>
@@ -39,11 +40,11 @@ export function Layout() {
               <div className="rail-app-name">Außendienst</div>
               <ul>
                 <li>
-                  <NavLink to="/heute">Mein Tag</NavLink>
+                  <NavLink to="/heute"><AppIcon icon="sun" app="Außendienst" size={22} />Mein Tag</NavLink>
                 </li>
                 {models.filter((m) => m.app === 'Außendienst' && !m.hideInMenu).map((m) => (
                   <li key={m.name}>
-                    <NavLink to={`/m/${m.name}`}>{m.labelPlural}</NavLink>
+                    <NavLink to={`/m/${m.name}`}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>
                   </li>
                 ))}
               </ul>
@@ -55,7 +56,7 @@ export function Layout() {
               <ul>
                 {list.map((m) => (
                   <li key={m.name}>
-                    <NavLink to={`/m/${m.name}`}>{m.labelPlural}</NavLink>
+                    <NavLink to={`/m/${m.name}`}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>
                   </li>
                 ))}
               </ul>

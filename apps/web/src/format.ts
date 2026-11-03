@@ -68,3 +68,9 @@ export function fromLocalInput(v: string): string | null {
   const d = new Date(v);
   return isNaN(d.getTime()) ? null : d.toISOString();
 }
+
+/** Bedingung { feld: wert } bzw. { feld: [werte] } gegen Werte prüfen (wie der Server). */
+export function matches(cond: Record<string, unknown> | undefined, values: Record<string, unknown> | undefined): boolean {
+  if (!cond) return true;
+  return Object.entries(cond).every(([k, v]) => (Array.isArray(v) ? v.includes(values?.[k]) : (values?.[k] ?? false) === v));
+}
