@@ -15,7 +15,7 @@ import { Reflector } from '@nestjs/core';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { companies, roles, userCompanies, userRoles, users } from '../db/schema';
+import { companies, employees, roles, userCompanies, userRoles, users } from '../db/schema';
 import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
 import { verifyPassword } from './password';
@@ -105,10 +105,12 @@ export class AuthController {
       .select({ id: companies.id, name: companies.name })
       .from(companies)
       .where(inArray(companies.id, ctx.companyIds));
+    const [emp] = await db.select({ id: employees.id }).from(employees).where(and(eq(employees.userId, ctx.id), eq(employees.active, true))).limit(1);
     return {
       id: ctx.id,
       name: ctx.name,
       login: ctx.login,
+      employeeId: emp?.id ?? null,
       companyId: ctx.companyId,
       companies: comps,
       permissions: [...ctx.permissions],

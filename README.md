@@ -130,6 +130,18 @@ Welche Bibliotheken unter welchen Lizenzen verwendet werden: [BIBLIOTHEKEN.md](B
 - **Fahrzeuge** als Grundlage; Wartung, Karten und Übergaben folgen in Stufe 7.
 - Rolle **Disposition**: plant Projekte, Aufgaben und Einsätze, sieht Stammdaten nur lesend.
 
+### Außendienst (Stufe 4, erster Teil)
+
+- **Mein Tag** (mobil zuerst): eigene Einsätze des Tages mit Kolonne, Fahrzeug, Baustellen, Route und direktem Weg zum Bautagesbericht. Disposition kann jeden Mitarbeiter auswählen.
+- **Bautagesbericht** zur Aufgabe: Kolonne, Arbeitszeit, Pause, Wetter, ausgeführte Arbeiten, Behinderungen, Leistungen und Material (Grundlage fürs Aufmaß), Fotos. **Unterschreiben** mit Finger oder Stift; danach ist der Bericht gesperrt – keine Änderung, keine neuen Fotos, kein Löschen. PDF nach DIN 5008 mit Fotos und Unterschrift.
+- Rolle **Monteur**: Berichte erfassen, Aufgaben und Einsätze nur lesen.
+
+### Für alle Bereiche
+
+- **Fotos und Dateien** an jedem Datensatz; Fotos werden vor dem Hochladen auf 1600 px verkleinert. Kaputte Bilddateien verhindern keinen Ausdruck; HTML/SVG werden nie im Browser angezeigt, nur heruntergeladen.
+- **Notizen** im Verlauf jedes Datensatzes (Ersatz für den Odoo-Chatter).
+- **Aktionen** als Knopf mit Eingabedialog (z. B. „Unterschreiben“), mit Rechteprüfung und Verlaufseintrag; Datensätze können sich nach einer Aktion sperren.
+
 ## Fahrplan zur Odoo-Ablösung
 
 Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittweise abgeschaltet werden kann.
@@ -139,7 +151,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel), Fahrzeuge · offen: Abwesenheiten auf der Plantafel, Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
-| 4 | Formulare im Außendienst: Hausanschlusskontrolle, Netzbetreiber-Beleg, Bautagesbericht, PSA, Risikoanalyse – mobil, offline-fähig, mit Unterschrift | Studio-Worksheets |
+| 4 ◐ | ✔ Mein Tag, Bautagesbericht mit Fotos und Unterschrift · offen: Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, Risikoanalyse, offline | Studio-Worksheets |
 | 5 | Aufmaß → Prüfung → Auftrag → Rechnung, Angebote, Aufträge, PDF nach DIN 5008 | Verkauf, LHInvoice |
 | 6 | Einkauf mit Freigabegrenzen, Lager mit Barcode, Großhändler-Schnittstelle | Einkauf, Lager, Approvals |
 | 7 | Fuhrpark, Übergabeprotokolle, Tank-/Servicekarten, Arbeitssicherheit, Unfälle | Fuhrpark, Studio-Objekte |

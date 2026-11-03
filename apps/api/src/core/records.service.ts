@@ -3,13 +3,13 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, desc, eq, gt, gte, ilike, inArray, is, isNull, lt, lte, or, SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db, Tx } from '../db/client';
-import { auditLog, users } from '../db/schema';
+import { attachments, auditLog, messages, users } from '../db/schema';
 import { hashPassword } from '../auth/password';
 import { UserError } from './errors';
-import { HookContext, isColumnField, ModelDef, UserContext } from './model';
+import { ActionContext, HookContext, isColumnField, ModelDef, UserContext } from './model';
 import { columns, getModel } from './registry';
 import { nextSequence } from './sequences';
-import { createSchema, updateSchema } from './validation';
+import { actionSchema, createSchema, updateSchema } from './validation';
 
 export interface ListParams {
   q?: string;
@@ -144,8 +144,16 @@ export class RecordsService {
       .orderBy(desc(auditLog.at), desc(auditLog.id))
       .limit(200);
 
+    const notes = await db
+      .select({ id: messages.id, body: messages.body, at: messages.createdAt, userName: users.name })
+      .from(messages)
+      .leftJoin(users, eq(users.id, messages.createdBy))
+      .where(and(eq(messages.model, def.name), eq(messages.recordId, id)))
+      .orderBy(desc(messages.createdAt))
+      .limit(200);
+
     // Für geänderte Verknüpfungen die Namen mitliefern: names.feld["5"] = "Netzbetreiber GmbH"
-    return Promise.all(
+    const audit = await Promise.all(
       entries.map(async (e) => {
         const names: Record<string, Record<string, string>> = {};
         for (const [key, pair] of Object.entries((e.changes ?? {}) as Record<string, unknown>)) {
@@ -158,6 +166,100 @@ export class RecordsService {
         return { ...e, names };
       }),
     );
+    const merged = [
+      ...audit,
+      ...notes.map((n) => ({ id: -n.id, action: 'note', changes: { body: n.body }, at: n.at, userId: null, userName: n.userName, names: {} })),
+    ];
+    return merged.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+  }
+
+  /* ───────────── Notizen und Anhänge ───────────── */
+
+  /** Prüft, ob der Benutzer den Datensatz sehen darf (Mandant), wirft sonst 404. */
+  async assertVisible(def: ModelDef, user: UserContext, id: number) {
+    return this.fetchRow(db, def, user, id);
+  }
+
+  /** Gesperrte Datensätze (z. B. unterschriebener Bericht): keine Dateien ändern, nicht löschen. */
+  assertNotLocked(def: ModelDef, row: Row) {
+    if (def.readonlyIf && Object.entries(def.readonlyIf).every(([k, v]) => row[k] === v)) {
+      throw new UserError(`${def.label} ist gesperrt und kann nicht mehr geändert werden`, 409);
+    }
+  }
+
+  async addNote(def: ModelDef, user: UserContext, id: number, body: string) {
+    await this.assertVisible(def, user, id);
+    const text = body.trim();
+    if (!text) throw new UserError('Die Notiz ist leer');
+    if (text.length > 10_000) throw new UserError('Die Notiz ist zu lang');
+    await db.insert(messages).values({ model: def.name, recordId: id, body: text, createdBy: user.id });
+  }
+
+  async listAttachments(def: ModelDef, user: UserContext, id: number) {
+    await this.assertVisible(def, user, id);
+    return db
+      .select({
+        id: attachments.id,
+        name: attachments.name,
+        mimeType: attachments.mimeType,
+        size: attachments.size,
+        purpose: attachments.purpose,
+        createdAt: attachments.createdAt,
+        userName: users.name,
+      })
+      .from(attachments)
+      .leftJoin(users, eq(users.id, attachments.createdBy))
+      .where(and(eq(attachments.model, def.name), eq(attachments.recordId, id)))
+      .orderBy(desc(attachments.createdAt));
+  }
+
+  async addAttachment(def: ModelDef, user: UserContext, id: number, file: { name: string; mimeType: string; data: Buffer }) {
+    this.assertNotLocked(def, await this.assertVisible(def, user, id));
+    const [row] = await db
+      .insert(attachments)
+      .values({ model: def.name, recordId: id, name: file.name, mimeType: file.mimeType, size: file.data.length, data: file.data, createdBy: user.id })
+      .returning({ id: attachments.id });
+    await this.audit(db, def, id, 'attach', user, { name: file.name });
+    return row.id;
+  }
+
+  /* ───────────── Aktionen ───────────── */
+
+  async runAction(def: ModelDef, user: UserContext, id: number, key: string, input: unknown) {
+    const action = def.actions?.find((a) => a.key === key);
+    if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
+    const data: Row = actionSchema(action.input).parse(input ?? {});
+    let message: string | void = undefined;
+    await db.transaction(async (tx) => {
+      const row = await this.fetchRow(tx, def, user, id, true);
+      if (action.visibleIf && !Object.entries(action.visibleIf).every(([k, v]) => (row[k] ?? false) === v)) {
+        throw new UserError(`„${action.label}“ ist in diesem Zustand nicht möglich`, 409);
+      }
+      const cols = columns(def);
+      const ctx: ActionContext = {
+        ...this.hookContext(tx, user),
+        set: async (values) => {
+          const changes: Record<string, [unknown, unknown]> = {};
+          for (const [k, v] of Object.entries(values)) if (!same(row[k], v)) changes[k] = [row[k] ?? null, v];
+          await tx.update(def.table).set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any).where(eq(cols.id, id));
+          Object.assign(row, values);
+          if (Object.keys(changes).length) await this.audit(tx, def, id, 'write', user, changes);
+        },
+        attach: async (file) => {
+          const [a] = await tx
+            .insert(attachments)
+            .values({ model: def.name, recordId: id, name: file.name, mimeType: file.mimeType, size: file.data.length, purpose: file.purpose, data: file.data, createdBy: user.id })
+            .returning({ id: attachments.id });
+          return a.id;
+        },
+        note: async (text) => {
+          await tx.insert(messages).values({ model: def.name, recordId: id, body: text, createdBy: user.id });
+        },
+      };
+      message = await action.run(row, data, ctx);
+      await this.audit(tx, def, id, 'action', user, { action: action.label });
+    });
+    return { message: message ?? `„${action.label}“ ausgeführt`, record: await this.read(def, user, id) };
   }
 
   /* ───────────── Schreiben ───────────── */
@@ -245,6 +347,7 @@ export class RecordsService {
   async remove(def: ModelDef, user: UserContext, id: number) {
     await db.transaction(async (tx) => {
       const old = await this.fetchRow(tx, def, user, id, true);
+      this.assertNotLocked(def, old);
       await tx.delete(def.table).where(eq(columns(def).id, id));
       await this.audit(tx, def, id, 'delete', user, this.loggable(def, old));
     });
@@ -268,7 +371,7 @@ export class RecordsService {
     }
   }
 
-  private async fetchRow(tx: Tx, def: ModelDef, user: UserContext, id: number, forUpdate = false) {
+  async fetchRow(tx: Tx, def: ModelDef, user: UserContext, id: number, forUpdate = false) {
     if (!Number.isInteger(id)) throw new NotFoundException({ message: 'Datensatz nicht gefunden' });
     let q = tx
       .select(this.selection(def))
@@ -379,7 +482,7 @@ export class RecordsService {
     return out;
   }
 
-  private async audit(tx: Tx, def: ModelDef, recordId: number, action: string, user: UserContext, changes: unknown) {
+  async audit(tx: Tx, def: ModelDef, recordId: number, action: string, user: UserContext, changes: unknown) {
     await tx.insert(auditLog).values({ model: def.name, recordId, action, changes, userId: user.id });
   }
 

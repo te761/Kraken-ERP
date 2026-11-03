@@ -1,11 +1,12 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { FormEvent, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, FieldMeta, HistoryEntry, ListResult, ModelMeta } from '../api';
 import { formatDateTime, formatValue } from '../format';
 import { useModel } from '../session';
 
 /** Untergeordnete Datensätze (one2many), z. B. Ansprechpartner eines Kunden. */
-export function One2Many({ field, parentId }: { field: FieldMeta; parentId: number | null }) {
+export function One2Many({ field, parentId, readOnly = false }: { field: FieldMeta; parentId: number | null; readOnly?: boolean }) {
   const target = useModel(field.relation);
   const navigate = useNavigate();
   const filter = `f.${field.inverse}=${parentId}`;
@@ -46,7 +47,7 @@ export function One2Many({ field, parentId }: { field: FieldMeta; parentId: numb
           )}
           {data && !data.items.length && <p className="muted">Noch keine {field.label}.</p>}
           <div className="o2m-actions">
-            {target.access.create && (
+            {target.access.create && !readOnly && (
               <Link className="btn small" to={`/m/${target.name}/new?${defaults}`}>
                 {target.label} hinzufügen
               </Link>
@@ -67,14 +68,33 @@ const ACTIONS: Record<HistoryEntry['action'], string> = {
   archive: 'archiviert',
   unarchive: 'wiederhergestellt',
   delete: 'gelöscht',
+  note: 'eine Notiz geschrieben',
+  action: 'ausgeführt',
+  attach: 'eine Datei hinzugefügt',
+  detach: 'eine Datei gelöscht',
 };
 
 /** Änderungsverlauf: wer hat wann was geändert. */
 export function History({ def, id }: { def: ModelMeta; id: number }) {
+  const qc = useQueryClient();
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
   const { data } = useQuery({
     queryKey: ['history', def.name, id],
     queryFn: () => api<HistoryEntry[]>(`/models/${def.name}/${id}/history`),
   });
+  async function addNote(e: FormEvent) {
+    e.preventDefault();
+    if (!text.trim()) return;
+    try {
+      await api(`/models/${def.name}/${id}/notes`, { method: 'POST', body: { text } });
+      setText('');
+      setError('');
+      qc.invalidateQueries({ queryKey: ['history', def.name, id] });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
   const fieldOf = (k: string) => def.fields.find((f) => f.key === k);
   const show = (f: FieldMeta | undefined, v: unknown, names?: Record<string, string>) => {
     if (f?.type === 'many2one' && v != null) return names?.[String(v)] ?? `#${v}`;
@@ -85,15 +105,23 @@ export function History({ def, id }: { def: ModelMeta; id: number }) {
   return (
     <aside className="history" aria-label="Verlauf">
       <h2>Verlauf</h2>
+      <form className="note-form" onSubmit={addNote}>
+        <textarea rows={2} placeholder="Notiz schreiben …" aria-label="Notiz" value={text} onChange={(e) => setText(e.target.value)} />
+        {text.trim() && <button className="btn small primary">Notiz speichern</button>}
+        {error && <p className="field-error">{error}</p>}
+      </form>
       {data && !data.length && <p className="muted">Noch keine Änderungen erfasst.</p>}
       <ol>
         {data?.map((e) => (
           <li key={e.id}>
             <div className="history-head">
               <strong>{e.userName ?? 'System'}</strong> hat {e.action === 'create' ? 'den Datensatz ' : ''}
+              {e.action === 'action' ? `„${(e.changes as { action?: string })?.action}“ ` : ''}
               {ACTIONS[e.action]}
+              {(e.action === 'attach' || e.action === 'detach') && `: ${(e.changes as { name?: string })?.name}`}
               <time dateTime={e.at}>{formatDateTime(e.at)}</time>
             </div>
+            {e.action === 'note' && <p className="note-body">{String((e.changes as { body?: string })?.body ?? '')}</p>}
             {e.action === 'write' && e.changes && (
               <dl>
                 {Object.entries(e.changes as Record<string, [unknown, unknown]>).map(([k, [from, to]]) => {

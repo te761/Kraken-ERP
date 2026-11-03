@@ -36,6 +36,13 @@
       "when": 1793733060978,
       "tag": "0004_projects_planning",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1793734923518,
+      "tag": "0005_field_service",
+      "breakpoints": true
     }
   ]
 }

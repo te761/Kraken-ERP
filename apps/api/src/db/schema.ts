@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm';
 import {
   AnyPgColumn,
   boolean,
+  customType,
   date,
   index,
   integer,
@@ -417,4 +418,95 @@ export const assignments = pgTable(
     index('assignments_employee_start_idx').on(t.employeeId, t.start),
     index('assignments_range_idx').on(t.start, t.end),
   ],
+);
+
+/* ───────────── Anhänge und Notizen an beliebigen Datensätzen (Ersatz für den Odoo-Chatter) ───────────── */
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
+export const attachments = pgTable(
+  'attachments',
+  {
+    id: serial('id').primaryKey(),
+    model: varchar('model', { length: 50 }).notNull(),
+    recordId: integer('record_id').notNull(),
+    name: varchar('name', { length: 255 }).notNull(),
+    mimeType: varchar('mime_type', { length: 100 }).notNull(),
+    size: integer('size').notNull(),
+    /** z. B. "signature" für Unterschriften; leer = normale Datei */
+    purpose: varchar('purpose', { length: 30 }),
+    data: bytea('data').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdBy: integer('created_by'),
+  },
+  (t) => [index('attachments_record_idx').on(t.model, t.recordId)],
+);
+
+export const messages = pgTable(
+  'messages',
+  {
+    id: serial('id').primaryKey(),
+    model: varchar('model', { length: 50 }).notNull(),
+    recordId: integer('record_id').notNull(),
+    body: text('body').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdBy: integer('created_by'),
+  },
+  (t) => [index('messages_record_idx').on(t.model, t.recordId)],
+);
+
+/* ───────────── Außendienst: Bautagesbericht ───────────── */
+
+export const workReports = pgTable(
+  'work_reports',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => tasks.id),
+    projectId: integer('project_id').references(() => projects.id),
+    date: date('date').notNull(),
+    workStart: varchar('work_start', { length: 5 }),
+    workEnd: varchar('work_end', { length: 5 }),
+    breakMinutes: integer('break_minutes'),
+    weather: varchar('weather', { length: 20 }),
+    temperature: integer('temperature'),
+    activities: text('activities'),
+    obstacles: text('obstacles'),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    signedBy: varchar('signed_by', { length: 120 }),
+    signedAt: timestamp('signed_at', { withTimezone: true }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('work_reports_number_uq').on(t.number), index('work_reports_task_idx').on(t.taskId)],
+);
+
+export const workReportCrew = pgTable(
+  'work_report_crew',
+  {
+    reportId: integer('report_id').notNull().references(() => workReports.id, { onDelete: 'cascade' }),
+    employeeId: integer('employee_id').notNull().references(() => employees.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.reportId, t.employeeId] })],
+);
+
+/** Leistungen und Material je Bericht – Grundlage für das Aufmaß (Stufe 5) */
+export const workReportLines = pgTable(
+  'work_report_lines',
+  {
+    id: serial('id').primaryKey(),
+    reportId: integer('report_id')
+      .notNull()
+      .references(() => workReports.id, { onDelete: 'cascade' }),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 250 }),
+    quantity: numeric('quantity', { precision: 12, scale: 2 }).notNull(),
+    uomId: integer('uom_id').references(() => uoms.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('work_report_lines_report_idx').on(t.reportId)],
 );

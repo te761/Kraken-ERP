@@ -7,7 +7,7 @@ z.config(z.locales.de());
 /** Leere Zeichenketten aus Formularen als "kein Wert" behandeln. */
 const emptyToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
 
-function fieldSchema(f: FieldDef): z.ZodType {
+export function fieldSchema(f: FieldDef): z.ZodType {
   let s: z.ZodType;
   switch (f.type) {
     case 'char':
@@ -66,6 +66,12 @@ function fieldSchema(f: FieldDef): z.ZodType {
     case 'password':
       s = z.string().min(8, 'Mindestens 8 Zeichen');
       break;
+    case 'signature':
+      s = z
+        .string()
+        .regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/, 'Bitte unterschreiben')
+        .max(1_500_000, 'Unterschrift zu groß');
+      break;
     default:
       throw new Error(`Feldtyp ${f.type} nicht schreibbar`);
   }
@@ -115,4 +121,11 @@ export function fieldErrors(err: z.ZodError): Record<string, string> {
     if (!out[key]) out[key] = issue.code === 'invalid_type' && issue.input === undefined ? 'Pflichtfeld' : issue.message;
   }
   return out;
+}
+
+/** Eingaben eines Aktionsdialogs prüfen */
+export function actionSchema(input: Record<string, FieldDef> = {}) {
+  const shape: Record<string, z.ZodType> = {};
+  for (const [k, f] of Object.entries(input)) shape[k] = f.required ? fieldSchema(f) : fieldSchema(f).optional();
+  return z.object(shape).strict();
 }

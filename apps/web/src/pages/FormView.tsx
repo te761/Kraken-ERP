@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, ApiError, FieldMeta, ModelMeta, openPdf, Rec } from '../api';
+import { ActionMeta, api, ApiError, FieldMeta, ListResult, ModelMeta, openPdf, Rec } from '../api';
+import { ActionDialog } from '../components/ActionDialog';
+import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
 import { History, One2Many } from '../components/Related';
 import { displayName } from '../format';
@@ -36,7 +38,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     for (const [k, v] of params) {
       if (!k.startsWith('default.')) continue;
       const f = def.fields.find((x) => x.key === k.slice(8));
-      if (f) d[f.key] = ['many2one', 'int'].includes(f.type) ? Number(v) : f.type === 'bool' ? v === 'true' : v;
+      if (f) d[f.key] = ['many2one', 'int'].includes(f.type) ? Number(v) : f.type === 'many2many' ? v.split(',').map(Number) : f.type === 'bool' ? v === 'true' : v;
     }
     return d;
   }, [isNew, def, params]);
@@ -45,12 +47,20 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const [draftDisplay, setDraftDisplay] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
+  const [dialog, setDialog] = useState<ActionMeta | null>(null);
 
   // Anzeigenamen für vorbelegte Verknüpfungen (z. B. "Gehört zu" beim Anlegen eines Ansprechpartners) nachladen
   useEffect(() => {
     if (!isNew) return;
     for (const f of def.fields) {
       const v = initialDraft[f.key];
+      if (f.type === 'many2many' && Array.isArray(v) && v.length) {
+        const shownM2m = models?.find((m) => m.name === f.relation)?.displayField ?? 'name';
+        api<ListResult>(`/models/${f.relation}?f.id=${v.join(',')}`)
+          .then((r) => setDraftDisplay((d) => ({ ...d, [f.key]: r.items.map((x) => ({ id: x.id, name: String(x[shownM2m] ?? `#${x.id}`) })) })))
+          .catch(() => undefined);
+        continue;
+      }
       if (f.type !== 'many2one' || typeof v !== 'number') continue;
       const shown = models?.find((m) => m.name === f.relation)?.displayField ?? 'name';
       api<Rec>(`/models/${f.relation}/${v}`)
@@ -62,7 +72,8 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const values: Record<string, unknown> = { ...(record ?? {}), ...draft };
   const display: Record<string, unknown> = { ...(record?._display ?? {}), ...draftDisplay };
   const dirty = Object.keys(draft).some((k) => isNew || !sameValue(draft[k], record?.[k]));
-  const canEdit = isNew ? def.access.create : def.access.write;
+  const locked = !isNew && !!def.readonlyIf && !!record && Object.entries(def.readonlyIf).every(([k, v]) => record[k] === v);
+  const canEdit = (isNew ? def.access.create : def.access.write) && !locked;
 
   useEffect(() => {
     if (!dirty) return;
@@ -103,6 +114,21 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     },
     onError: (err) => setMessage({ kind: 'error', text: (err as Error).message }),
   });
+
+  async function runAction(a: ActionMeta, input: Record<string, unknown>) {
+    const res = await api<{ message: string; record: Rec }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
+    qc.setQueryData(['record', def.name, id], res.record);
+    qc.invalidateQueries({ queryKey: ['history', def.name, id] });
+    qc.invalidateQueries({ queryKey: ['attachments', def.name, id] });
+    qc.invalidateQueries({ queryKey: ['list'] });
+    setMessage({ kind: 'ok', text: res.message });
+  }
+
+  function startAction(a: ActionMeta) {
+    if (a.input.length) return setDialog(a);
+    if (a.confirm && !confirm(a.confirm)) return;
+    runAction(a, {}).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }));
+  }
 
   function submit(e?: FormEvent) {
     e?.preventDefault();
@@ -157,9 +183,18 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
           <h1>
             {title}
             {record?.active === false && <span className="badge">Archiviert</span>}
+            {locked && <span className="badge lock">Gesperrt</span>}
           </h1>
         </div>
         <div className="toolbar">
+          {!isNew &&
+            def.actions
+              .filter((a) => !a.visibleIf || Object.entries(a.visibleIf).every(([k, v]) => (record?.[k] ?? false) === v))
+              .map((a) => (
+                <button key={a.key} type="button" className={`btn${a.primary ? ' primary' : ''}`} disabled={dirty} title={dirty ? 'Erst speichern' : undefined} onClick={() => startAction(a)}>
+                  {a.label}
+                </button>
+              ))}
           {canEdit && (
             <>
               <button type="submit" form="record-form" className="btn primary" disabled={!dirty || save.isPending}>
@@ -188,7 +223,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
               {record?.active === false ? 'Wiederherstellen' : 'Archivieren'}
             </button>
           )}
-          {!isNew && def.access.delete && (
+          {!isNew && def.access.delete && !locked && (
             <button
               type="button"
               className="btn danger"
@@ -214,7 +249,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
               {s.label && <h2>{s.label}</h2>}
               {s.fields.map((f) =>
                 f.type === 'one2many' ? (
-                  <One2Many key={f.key} field={f} parentId={id} />
+                  <One2Many key={f.key} field={f} parentId={id} readOnly={locked} />
                 ) : (
                   <FieldRow
                     key={f.key}
@@ -229,8 +264,14 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
               )}
             </section>
           ))}
+          {!isNew && id && (
+            <div className="sheet-section full">
+              <Attachments model={def.name} id={id} canWrite={def.access.write && !locked} />
+            </div>
+          )}
         </form>
         {!isNew && id && <History def={def} id={id} />}
+        {dialog && <ActionDialog action={dialog} onRun={(input) => runAction(dialog, input)} onClose={() => setDialog(null)} />}
       </div>
     </div>
   );

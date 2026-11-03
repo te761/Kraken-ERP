@@ -34,7 +34,22 @@ export function Layout() {
           </span>
         </Link>
         <nav className="rail-nav">
-          {groupByApp(models ?? []).map(([app, list]) => (
+          {models?.some((m) => m.name === 'assignment') && (
+            <div className="rail-app">
+              <div className="rail-app-name">Außendienst</div>
+              <ul>
+                <li>
+                  <NavLink to="/heute">Mein Tag</NavLink>
+                </li>
+                {models.filter((m) => m.app === 'Außendienst' && !m.hideInMenu).map((m) => (
+                  <li key={m.name}>
+                    <NavLink to={`/m/${m.name}`}>{m.labelPlural}</NavLink>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {groupByApp((models ?? []).filter((m) => !(m.app === 'Außendienst' && models?.some((x) => x.name === 'assignment')))).map(([app, list]) => (
             <div className="rail-app" key={app}>
               <div className="rail-app-name">{app}</div>
               <ul>

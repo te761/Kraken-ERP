@@ -32,13 +32,14 @@ node scripts/licenses.js apps/web
 | react-router-dom | Seiten und Adressen | MIT |
 | @tanstack/react-query | Laden und Zwischenspeichern von Daten | MIT |
 | @tanstack/react-table | Listen: Spalten wählen, Breite ziehen, Mehrfachauswahl | MIT |
+| signature_pad | Unterschrift mit Finger oder Stift im Bautagesbericht | MIT |
 | vis-timeline (Standalone) | Plantafel der Einsatzplanung; bündelt moment, hammer.js, xss, uuid, vis-data (alle MIT bzw. Apache-2.0/MIT) | Apache-2.0 oder MIT |
 | @fontsource/barlow, barlow-semi-condensed | Schrift, selbst gehostet (kein Google-Abruf, DSGVO) | OFL-1.1 |
 
 ## Indirekte Abhängigkeiten (Stand der Prüfung)
 
 - **Backend:** 309 Pakete, davon 274 MIT, 17 ISC, 6 Apache-2.0, 3 BSD-3-Clause, Rest ebenfalls freizügig.
-- **Oberfläche:** 14 Pakete, alle MIT, Apache-2.0/MIT bzw. OFL-1.1.
+- **Oberfläche:** 15 Pakete, alle MIT, Apache-2.0/MIT bzw. OFL-1.1.
 
 Sonderfälle, bewusst geprüft:
 

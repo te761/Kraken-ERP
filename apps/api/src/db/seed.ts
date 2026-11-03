@@ -27,9 +27,16 @@ export async function seed() {
       {
         name: 'Disposition',
         description: 'Projekte, Aufgaben und Einsätze planen; Stammdaten lesen',
-        permissions: ['project', 'task', 'assignment', 'vehicle']
+        permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['assignment.delete', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read']),
+      },
+      {
+        name: 'Monteur',
+        description: 'Eigene Einsätze sehen, Bautagesberichte mit Fotos und Unterschrift erfassen',
+        permissions: ['work_report', 'work_report_line']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
       },
       {
         name: 'Nur Lesen',
@@ -48,6 +55,7 @@ export async function seed() {
       { code: 'employee', name: 'Personalnummer', prefix: '', padding: 5, nextNumber: 1 },
       { code: 'task', name: 'Aufgabennummer', prefix: 'A-', padding: 5, nextNumber: 1 },
       { code: 'assignment', name: 'Einsatznummer', prefix: 'E-', padding: 5, nextNumber: 1 },
+      { code: 'work_report', name: 'Bautagesbericht', prefix: 'BTB-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 

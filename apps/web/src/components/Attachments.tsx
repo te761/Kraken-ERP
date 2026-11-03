@@ -1,0 +1,101 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { api, AttachmentMeta, fileToUpload, fileUrl } from '../api';
+
+/** Fotos und Dateien am Datensatz. Fotos werden vor dem Hochladen verkleinert. */
+export function Attachments({ model, id, canWrite }: { model: string; id: number; canWrite: boolean }) {
+  const qc = useQueryClient();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const key = ['attachments', model, id];
+  const { data = [] } = useQuery({ queryKey: key, queryFn: () => api<AttachmentMeta[]>(`/models/${model}/${id}/attachments`) });
+
+  async function upload(files: FileList | null) {
+    if (!files?.length) return;
+    setBusy(true);
+    setError('');
+    try {
+      for (const f of Array.from(files)) {
+        await api(`/models/${model}/${id}/attachments`, { method: 'POST', body: await fileToUpload(f) });
+      }
+      qc.invalidateQueries({ queryKey: key });
+      qc.invalidateQueries({ queryKey: ['history', model, id] });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = '';
+    }
+  }
+
+  async function remove(a: AttachmentMeta) {
+    if (!confirm(`„${a.name}“ löschen?`)) return;
+    try {
+      await api(`/attachments/${a.id}`, { method: 'DELETE' });
+      qc.invalidateQueries({ queryKey: key });
+      qc.invalidateQueries({ queryKey: ['history', model, id] });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  return (
+    <section className="files" aria-label="Fotos und Dateien">
+      <div className="files-head">
+        <h2>Fotos und Dateien</h2>
+        {canWrite && (
+          <>
+            <input
+              ref={input}
+              type="file"
+              accept="image/*,application/pdf"
+              multiple
+              hidden
+              onChange={(e) => upload(e.target.files)}
+            />
+            <button type="button" className="btn small" disabled={busy} onClick={() => input.current?.click()}>
+              {busy ? 'Lädt hoch …' : 'Foto oder Datei hinzufügen'}
+            </button>
+          </>
+        )}
+      </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      {!data.length && <p className="muted">Noch keine Fotos oder Dateien.</p>}
+      <ul className="files-grid">
+        {data.map((a) => (
+          <li key={a.id}>
+            <FileTile a={a} />
+            {canWrite && a.purpose !== 'signature' && (
+              <button type="button" className="files-del" aria-label={`${a.name} löschen`} onClick={() => remove(a)}>
+                ×
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function FileTile({ a }: { a: AttachmentMeta }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const isImage = a.mimeType.startsWith('image/');
+  useEffect(() => {
+    if (!isImage) return;
+    let url: string | null = null;
+    fileUrl(`/attachments/${a.id}`)
+      .then((u) => setSrc((url = u)))
+      .catch(() => undefined);
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [a.id, isImage]);
+  const open = async () => window.open(await fileUrl(`/attachments/${a.id}`), '_blank');
+  return (
+    <button type="button" className={`file-tile${a.purpose === 'signature' ? ' sig-tile' : ''}`} onClick={open} title={a.name}>
+      {isImage ? src ? <img src={src} alt={a.name} /> : <span className="file-ph" /> : <span className="file-ext">{a.name.split('.').pop()?.toUpperCase()}</span>}
+      <span className="file-name">{a.purpose === 'signature' ? 'Unterschrift' : a.name}</span>
+    </button>
+  );
+}

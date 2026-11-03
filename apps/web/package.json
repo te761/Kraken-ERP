@@ -16,6 +16,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.5",
+    "signature_pad": "^5.1.4",
     "vis-timeline": "^8.5.6"
   },
   "devDependencies": {

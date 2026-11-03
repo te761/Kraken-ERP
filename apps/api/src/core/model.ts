@@ -26,7 +26,8 @@ export type FieldType =
   | 'many2one'
   | 'many2many'
   | 'one2many'
-  | 'password';
+  | 'password'
+  | 'signature';
 
 export type Options = [value: string, label: string][];
 
@@ -73,6 +74,30 @@ export interface HookContext {
   nextSequence: (code: string) => Promise<string>;
 }
 
+/** Kontext für Aktionen: schreibt am Datensatz vorbei an Sperren/Hooks, aber mit Verlauf. */
+export interface ActionContext extends HookContext {
+  set: (values: Record<string, unknown>) => Promise<void>;
+  attach: (file: { name: string; mimeType: string; data: Buffer; purpose?: string }) => Promise<number>;
+  note: (text: string) => Promise<void>;
+}
+
+/** Knopf am Datensatz, optional mit Eingabedialog (z. B. „Unterschreiben“, „Zuschnitt“). */
+export interface ActionDef {
+  key: string;
+  label: string;
+  /** Nur anzeigen/erlauben, wenn der Datensatz diese Werte hat, z. B. { state: 'draft' } */
+  visibleIf?: Record<string, unknown>;
+  /** Eingabefelder des Dialogs */
+  input?: Record<string, FieldDef>;
+  /** Sicherheitsabfrage vor dem Ausführen */
+  confirm?: string;
+  /** benötigtes Recht am Modell (Standard: write) */
+  permission?: 'write' | 'create' | 'delete';
+  primary?: boolean;
+  /** Rückgabe = Meldung für den Benutzer */
+  run: (record: Record<string, unknown>, input: Record<string, unknown>, ctx: ActionContext) => Promise<string | void>;
+}
+
 export interface ModelDef {
   /** Technischer Name, z. B. "partner" – Teil der URL und der Rechte ("partner.read"). */
   name: string;
@@ -93,6 +118,11 @@ export interface ModelDef {
   groups?: { key: string; label: string }[];
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */
   hideInMenu?: boolean;
+  actions?: ActionDef[];
+  /** Formular schreibgeschützt anzeigen, wenn der Datensatz diese Werte hat (z. B. { state: 'signed' }). */
+  readonlyIf?: Record<string, unknown>;
+  /** Zusätzlicher Inhalt am Ende des PDFs (z. B. Unterschrift, Fotos). */
+  pdfAppend?: (record: Record<string, unknown>, ctx: { tx: Tx }) => Promise<import('pdfmake/interfaces').Content[]>;
   /** Ansicht beim Öffnen aus dem Menü. */
   defaultView?: 'list' | 'kanban' | 'planning';
   /** Kanban-Board: Spalten nach einer Verknüpfung (z. B. Phase), Karten zeigen die genannten Felder. */
@@ -118,7 +148,7 @@ export const TEXT_TYPES: FieldType[] = ['char', 'text', 'email', 'phone', 'url']
 
 /** Felder, die eine eigene Spalte in der Tabelle haben. */
 export function isColumnField(f: FieldDef) {
-  return !['one2many', 'many2many', 'password'].includes(f.type);
+  return !['one2many', 'many2many', 'password', 'signature'].includes(f.type);
 }
 
 export function resolveOptions(f: FieldDef): Options {

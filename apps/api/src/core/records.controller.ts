@@ -18,12 +18,13 @@ import type { Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { companies } from '../db/schema';
+import { attachments, companies } from '../db/schema';
 import { exportableFields, toCsv, toXlsx } from './export';
 import { renderLetter, recordSheet } from './pdf';
 import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
 import { ListParams } from './records.service';
+import { UserError } from './errors';
 import { RecordsService } from './records.service';
 import { allModels, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
 
@@ -45,6 +46,17 @@ export class RecordsController {
         displayField: m.displayField,
         hideInMenu: !!m.hideInMenu,
         defaultView: m.defaultView ?? 'list',
+        readonlyIf: m.readonlyIf,
+        actions: (m.actions ?? [])
+          .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'write'))
+          .map((a) => ({
+            key: a.key,
+            label: a.label,
+            visibleIf: a.visibleIf,
+            confirm: a.confirm,
+            primary: !!a.primary,
+            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation })),
+          })),
         kanban: m.kanban,
         archivable: !!columns(m).active,
         groups: m.groups ?? [],
@@ -127,6 +139,76 @@ export class RecordsController {
     return { done, errors };
   }
 
+  /* ───────────── Notizen, Anhänge, Aktionen ───────────── */
+
+  @Post('models/:model/:id/notes')
+  async note(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const { text } = z.object({ text: z.string() }).parse(body);
+    await this.records.addNote(this.model(model, user, 'read'), user, id, text);
+    return { ok: true };
+  }
+
+  @Get('models/:model/:id/attachments')
+  listAttachments(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('id', ParseIntPipe) id: number) {
+    return this.records.listAttachments(this.model(model, user, 'read'), user, id);
+  }
+
+  @Post('models/:model/:id/attachments')
+  async addAttachment(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const f = z
+      .object({ name: z.string().trim().min(1).max(255), mimeType: z.string().max(100), data: z.string().min(1) })
+      .parse(body);
+    const data = Buffer.from(f.data, 'base64');
+    if (data.length > MAX_FILE) throw new UserError(`Datei zu groß (höchstens ${MAX_FILE / 1024 / 1024} MB)`, 413);
+    const newId = await this.records.addAttachment(this.model(model, user, 'write'), user, id, { name: f.name, mimeType: f.mimeType || 'application/octet-stream', data });
+    return { id: newId };
+  }
+
+  @Get('attachments/:id')
+  async attachment(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const [a] = await db.select().from(attachments).where(eq(attachments.id, id));
+    if (!a) throw new NotFoundException({ message: 'Datei nicht gefunden' });
+    const def = this.model(a.model, user, 'read');
+    await this.records.assertVisible(def, user, a.recordId);
+    // Nur Bilder und PDFs im Browser anzeigen; alles andere (auch HTML/SVG) nur herunterladen
+    const inline = /^image\/(png|jpeg|gif|webp)$|^application\/pdf$/.test(a.mimeType);
+    res
+      .status(200)
+      .set({
+        'content-type': inline ? a.mimeType : 'application/octet-stream',
+        'content-disposition': contentDisposition(a.name, inline ? 'inline' : 'attachment'),
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+      })
+      .send(a.data);
+  }
+
+  @Delete('attachments/:id')
+  @HttpCode(204)
+  async deleteAttachment(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    const [a] = await db.select({ model: attachments.model, recordId: attachments.recordId, purpose: attachments.purpose, name: attachments.name }).from(attachments).where(eq(attachments.id, id));
+    if (!a) throw new NotFoundException({ message: 'Datei nicht gefunden' });
+    const def = this.model(a.model, user, 'write');
+    this.records.assertNotLocked(def, await this.records.assertVisible(def, user, a.recordId));
+    if (a.purpose === 'signature') throw new UserError('Unterschriften können nicht gelöscht werden', 409);
+    await db.delete(attachments).where(eq(attachments.id, id));
+    await this.records.audit(db, def, a.recordId, 'detach', user, { name: a.name });
+  }
+
+  @Post('models/:model/:id/actions/:key')
+  @HttpCode(200)
+  action(
+    @CurrentUser() user: UserContext,
+    @Param('model') model: string,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('key') key: string,
+    @Body() body: unknown,
+  ) {
+    const def = getModel(model);
+    const action = def?.actions?.find((a) => a.key === key);
+    return this.records.runAction(this.model(model, user, action?.permission ?? 'write'), user, id, key, body);
+  }
+
   /** Stammdatenblatt als PDF nach DIN 5008. */
   @Get('models/:model/:id/pdf')
   async pdf(
@@ -164,7 +246,7 @@ export class RecordsController {
       recipient: (def.pdfAddress?.(row) ?? []).filter((l): l is string => !!l && l.trim() !== ''),
       info,
       subject: `Stammdatenblatt ${def.label}: ${display}`,
-      body: recordSheet(def, row, children),
+      body: [...recordSheet(def, row, children), ...((await def.pdfAppend?.(row, { tx: db })) ?? [])],
     });
     res
       .status(200)
@@ -224,6 +306,7 @@ function staticDefault(m: ModelDef, key: string): unknown {
 }
 
 const EXPORT_LIMIT = 20_000;
+const MAX_FILE = 15 * 1024 * 1024;
 
 const bulkSchema = z.object({
   ids: z.array(z.number().int().positive()).min(1).max(1000),

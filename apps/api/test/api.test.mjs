@@ -49,6 +49,8 @@ before(async () => {
   let log = '';
   server.stdout.on('data', (d) => (log += d));
   server.stderr.on('data', (d) => (log += d));
+  // Serverfehler bei Bedarf sichtbar machen: DEBUG_API=1 npm test
+  if (process.env.DEBUG_API) for (const s of [server.stdout, server.stderr]) s.on('data', (d) => process.stderr.write(d));
   for (let i = 0; i < 100; i++) {
     try {
       if ((await fetch(`${BASE}/health`)).ok) break;
@@ -437,5 +439,100 @@ describe('Projekte, Aufgaben, Einsatzplanung', () => {
     assert.equal((await dora.get('/models/partner')).status, 200);
     const meta = (await dora.get('/meta')).data.find((m) => m.name === 'assignment');
     assert.equal(meta.defaultView, 'planning');
+  });
+});
+
+describe('Außendienst: Bautagesbericht, Anhänge, Notizen, Aktionen', () => {
+  let taskId, reportId, token;
+  // gültiges 1×1-PNG
+  const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const p = (await admin.post('/models/project', { name: 'Bericht-Projekt', state: 'active' })).data.id;
+    taskId = (await admin.post('/models/task', { name: 'HA Teststraße 1', projectId: p })).data.id;
+  });
+
+  test('Bericht: Nummer, Projekt von der Aufgabe, Zeitprüfung', async () => {
+    const bad = await admin.post('/models/work_report', { taskId, date: '2026-11-04', workStart: '7 Uhr' });
+    assert.equal(bad.status, 400);
+    const r = await admin.post('/models/work_report', { taskId, date: '2026-11-04', workStart: '07:00', workEnd: '15:30' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    reportId = r.data.id;
+    assert.match(r.data.number, /^BTB-\d{5}$/);
+    assert.equal(r.data._display.projectId, 'Bericht-Projekt');
+    assert.equal(r.data.state, 'draft');
+    const line = await admin.post('/models/work_report_line', { reportId, description: 'Kopfloch', quantity: '2' });
+    assert.equal(line.status, 201);
+  });
+
+  test('Notizen und Anhänge erscheinen im Verlauf; HTML wird nur heruntergeladen', async () => {
+    assert.equal((await admin.post(`/models/work_report/${reportId}/notes`, { text: '  ' })).status, 400);
+    await admin.post(`/models/work_report/${reportId}/notes`, { text: 'Wurzeln im Graben' });
+    const up = await admin.post(`/models/work_report/${reportId}/attachments`, {
+      name: 'foto.png', mimeType: 'image/png', data: Buffer.from('bild').toString('base64'),
+    });
+    assert.equal(up.status, 201);
+    const evil = await admin.post(`/models/work_report/${reportId}/attachments`, {
+      name: 'x.html', mimeType: 'text/html', data: Buffer.from('<script>alert(1)</script>').toString('base64'),
+    });
+    const res = await fetch(`${BASE}/attachments/${evil.data.id}`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(res.headers.get('content-type'), 'application/octet-stream');
+    assert.match(res.headers.get('content-disposition'), /^attachment/);
+    const img = await fetch(`${BASE}/attachments/${up.data.id}`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(img.headers.get('content-type'), 'image/png');
+    const h = (await admin.get(`/models/work_report/${reportId}/history`)).data;
+    assert.ok(h.some((e) => e.action === 'note' && e.changes.body === 'Wurzeln im Graben'));
+    assert.equal(h.filter((e) => e.action === 'attach').length, 2);
+  });
+
+  test('Unterschreiben: erst mit Arbeiten, danach gesperrt', async () => {
+    const meta = (await admin.get('/meta')).data.find((m) => m.name === 'work_report');
+    assert.deepEqual(meta.actions[0].input.map((f) => f.type), ['char', 'signature']);
+    assert.deepEqual(meta.readonlyIf, { state: 'signed' });
+
+    let r = await admin.post(`/models/work_report/${reportId}/actions/sign`, { signedBy: 'Bauüberwachung', signature: SIG });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields.activities);
+    r = await admin.post(`/models/work_report/${reportId}/actions/sign`, { signedBy: 'Bauüberwachung', signature: 'kaputt' });
+    assert.equal(r.status, 400);
+    // abgeschnittenes PNG wird abgelehnt (wäre im PDF nicht darstellbar)
+    await admin.patch(`/models/work_report/${reportId}`, { activities: 'HA Gas hergestellt' });
+    r = await admin.post(`/models/work_report/${reportId}/actions/sign`, { signedBy: 'X', signature: SIG.slice(0, 60) });
+    assert.equal(r.status, 400);
+
+    r = await admin.post(`/models/work_report/${reportId}/actions/sign`, { signedBy: 'Bauüberwachung', signature: SIG });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'signed');
+    assert.equal(r.data.record.signedBy, 'Bauüberwachung');
+
+    assert.equal((await admin.patch(`/models/work_report/${reportId}`, { obstacles: 'x' })).status, 409);
+    assert.equal((await admin.post('/models/work_report_line', { reportId, description: 'Nachtrag', quantity: 1 })).status, 409);
+    assert.equal((await admin.post(`/models/work_report/${reportId}/actions/sign`, { signedBy: 'X', signature: SIG })).status, 409);
+
+    // gesperrt: keine Fotos mehr, nichts löschen
+    assert.equal((await admin.post(`/models/work_report/${reportId}/attachments`, { name: 'spät.jpg', mimeType: 'image/jpeg', data: 'YQ==' })).status, 409);
+    assert.equal((await admin.del(`/models/work_report/${reportId}`)).status, 409);
+    const files = (await admin.get(`/models/work_report/${reportId}/attachments`)).data;
+    const sig = files.find((f) => f.purpose === 'signature');
+    assert.ok(sig);
+    assert.equal((await admin.del(`/attachments/${sig.id}`)).status, 409);
+    const photo = files.find((f) => f.name === 'foto.png');
+    assert.equal((await admin.del(`/attachments/${photo.id}`)).status, 409);
+    // PDF trotz kaputter „foto.png“ (siehe oben) – die Datei wird einfach nicht eingebettet
+    const pdf = await fetch(`${BASE}/models/work_report/${reportId}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(pdf.status, 200);
+  });
+
+  test('Monteur: schreibt Berichte, aber keine Aufgaben; Leser darf keine Dateien hochladen', async () => {
+    const { data: roles } = await admin.get('/models/role?q=Monteur');
+    await admin.post('/models/user', { name: 'Max Monteur', login: 'max@example.com', password: 'monteur123', companyId: 1, roleIds: [roles.items[0].id] });
+    const max = await login('max@example.com', 'monteur123');
+    assert.equal((await max.post('/models/work_report', { taskId, date: '2026-11-05' })).status, 201);
+    assert.equal((await max.patch(`/models/task/${taskId}`, { name: 'x' })).status, 403);
+    const { data: reader } = await admin.get('/models/role?q=Nur Lesen');
+    await admin.post('/models/user', { name: 'Lisa Leser', login: 'lisa@example.com', password: 'leser1234', companyId: 1, roleIds: [reader.items[0].id] });
+    const lisa = await login('lisa@example.com', 'leser1234');
+    const up = await lisa.post(`/models/partner/1/attachments`, { name: 'a.txt', mimeType: 'text/plain', data: 'YQ==' });
+    assert.equal(up.status, 403);
   });
 });

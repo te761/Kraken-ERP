@@ -55,7 +55,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 
 export type FieldType =
   | 'char' | 'text' | 'email' | 'phone' | 'url' | 'int' | 'money' | 'decimal' | 'bool' | 'date' | 'datetime'
-  | 'selection' | 'multiselect' | 'many2one' | 'many2many' | 'one2many' | 'password';
+  | 'selection' | 'multiselect' | 'many2one' | 'many2many' | 'one2many' | 'password' | 'signature';
 
 export interface FieldMeta {
   key: string;
@@ -85,16 +85,38 @@ export interface ModelMeta {
   hideInMenu: boolean;
   defaultView: 'list' | 'kanban' | 'planning';
   kanban?: { groupBy: string; fields: string[] };
+  actions: ActionMeta[];
+  readonlyIf?: Record<string, unknown>;
   archivable: boolean;
   groups: { key: string; label: string }[];
   access: { read: boolean; create: boolean; write: boolean; delete: boolean };
   fields: FieldMeta[];
 }
 
+export interface ActionMeta {
+  key: string;
+  label: string;
+  visibleIf?: Record<string, unknown>;
+  confirm?: string;
+  primary: boolean;
+  input: FieldMeta[];
+}
+
+export interface AttachmentMeta {
+  id: number;
+  name: string;
+  mimeType: string;
+  size: number;
+  purpose: string | null;
+  createdAt: string;
+  userName: string | null;
+}
+
 export interface Me {
   id: number;
   name: string;
   login: string;
+  employeeId: number | null;
   companyId: number;
   companies: { id: number; name: string }[];
   permissions: string[];
@@ -109,7 +131,7 @@ export interface ListResult {
 
 export interface HistoryEntry {
   id: number;
-  action: 'create' | 'write' | 'archive' | 'unarchive' | 'delete';
+  action: 'create' | 'write' | 'archive' | 'unarchive' | 'delete' | 'note' | 'action' | 'attach' | 'detach';
   changes: Record<string, unknown> | null;
   at: string;
   userName: string | null;
@@ -155,4 +177,31 @@ export async function openPdf(path: string) {
     win?.close();
     throw err;
   }
+}
+
+/** Datei als Base64 lesen; Fotos werden auf max. 1600 px verkleinert (spart mobiles Datenvolumen). */
+export async function fileToUpload(file: File): Promise<{ name: string; mimeType: string; data: string }> {
+  if (/^image\/(jpeg|png|webp)$/.test(file.type)) {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    if (scale < 1 || file.type !== 'image/png') {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      return { name: file.name.replace(/\.\w+$/, '') + '.jpg', mimeType: 'image/jpeg', data: dataUrl.split(',')[1] };
+    }
+  }
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return { name: file.name, mimeType: file.type || 'application/octet-stream', data: btoa(bin) };
+}
+
+/** Geschützte Datei (mit Anmeldung) als Objekt-URL, z. B. für Vorschaubilder. */
+export async function fileUrl(path: string): Promise<string> {
+  const res = await fetch(`/api${path}`, { headers: memoryToken ? { authorization: `Bearer ${memoryToken}` } : {} });
+  if (!res.ok) throw new ApiError(`Fehler ${res.status}`, res.status);
+  return URL.createObjectURL(await res.blob());
 }

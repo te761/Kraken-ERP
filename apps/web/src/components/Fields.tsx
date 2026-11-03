@@ -3,6 +3,7 @@ import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'reac
 import { Link } from 'react-router-dom';
 import { api, FieldMeta, ListResult } from '../api';
 import { formatValue, fromLocalInput, toLocalInput } from '../format';
+import { SignatureInput } from './Signature';
 import { useModel } from '../session';
 
 export interface FieldProps {
@@ -18,7 +19,7 @@ export interface FieldProps {
 export function FieldRow(props: FieldProps) {
   const { field, error } = props;
   const id = useId();
-  const wide = ['text', 'multiselect'].includes(field.type);
+  const wide = ['text', 'multiselect', 'signature'].includes(field.type);
   return (
     <div className={`field${wide ? ' wide' : ''}${error ? ' invalid' : ''}`}>
       <label htmlFor={id} className={field.required && !props.readOnly ? 'req' : undefined}>
@@ -87,6 +88,8 @@ function FieldInput({ field, value, display, readOnly, onChange, id }: FieldProp
           onChange={onChange}
         />
       );
+    case 'signature':
+      return <SignatureInput id={id} onChange={(v) => onChange(v)} />;
     case 'password':
       return <input id={id} type="password" autoComplete="new-password" value={str} onChange={(e) => onChange(e.target.value)} />;
     default: {
