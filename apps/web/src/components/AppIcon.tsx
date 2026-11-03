@@ -49,7 +49,7 @@ export function AppIcon({ icon, app, size = 44, title }: { icon?: string; app: s
       <path d={SQUIRCLE} fill={`url(#g${id})`} />
       <path d={SQUIRCLE_TOP} fill={`url(#h${id})`} />
       <path d={SQUIRCLE_EDGE} fill="none" stroke="#fff" strokeOpacity=".3" strokeWidth="1.2" />
-      <svg x="4" y="5" width="56" height="56" viewBox="0 0 200 200" dangerouslySetInnerHTML={{ __html: krakenScene(icon) }} />
+      <svg x="3" y="3" width="58" height="58" viewBox="0 0 400 400" dangerouslySetInnerHTML={{ __html: krakenScene(icon) }} />
     </svg>
   );
 }
@@ -61,7 +61,7 @@ export function KrakenMascot({ size = 120, title }: { size?: number; title?: str
       className="kraken-mascot"
       width={size}
       height={size}
-      viewBox="0 0 200 200"
+      viewBox="0 0 400 400"
       role={title ? 'img' : undefined}
       aria-hidden={title ? undefined : true}
       aria-label={title}
