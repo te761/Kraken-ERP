@@ -97,6 +97,8 @@ export function textValue(f: FieldDef, key: string, row: Row): string {
       return ((row._display?.[key] as { name: string }[]) ?? []).map((d) => d.name).join(', ');
     case 'password':
       return '';
+    case 'json':
+      return JSON.stringify(v);
     default:
       return key.toLowerCase().includes('iban') ? formatIban(String(v)) : String(v);
   }

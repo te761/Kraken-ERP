@@ -840,3 +840,93 @@ describe('Faktura: Angebot, ZUGFeRD, Mahnung, DATEV', () => {
     assert.ok(csv.some((l) => /;8337;/.test(l)));
   });
 });
+
+describe('Außendienst-Formulare (Baukasten)', () => {
+  const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  let token, taskId, lmra, entryId;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const p = (await admin.post('/models/project', { name: 'Formular-Projekt', state: 'active' })).data.id;
+    taskId = (await admin.post('/models/task', { name: 'HA Formularweg 1', projectId: p, voucherNumber: 'B-123', siteStreet: 'Formularweg 1', siteZip: '45000', siteCity: 'Musterstadt' })).data.id;
+  });
+
+  test('Startvorlagen sind angelegt, Aufbau abrufbar', async () => {
+    const t = (await admin.get('/forms/templates')).data;
+    assert.deepEqual(t.map((x) => x.code), ['hausanschlusskontrolle', 'netzbetreiber-beleg', 'psa-pruefung', 'lmra', 'uebergabe-fahrzeug']);
+    lmra = t.find((x) => x.code === 'lmra');
+    const s = (await admin.get(`/forms/schema/${lmra.id}`)).data;
+    assert.equal(s.schema.sections[0].fields.length, 8);
+    assert.equal((await admin.get('/forms/field-types')).data.length, 11);
+  });
+
+  test('Entwurf: lückenhaft erlaubt, Vorbelegung aus der Aufgabe, falsche Werte abgelehnt', async () => {
+    const hak = (await admin.get('/forms/templates')).data.find((x) => x.code === 'netzbetreiber-beleg');
+    const r = await admin.post('/models/form_entry', { templateId: hak.id, taskId, data: { sichtpruefung: 'nio' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.match(r.data.number, /^FB-\d{5}$/);
+    assert.equal(r.data.data.belegnummer, 'B-123');
+    assert.equal(r.data.data.strasse, 'Formularweg 1');
+    assert.equal(r.data.issueCount, 1);
+    assert.equal(r.data._display.projectId, 'Formular-Projekt');
+    const bad = await admin.patch(`/models/form_entry/${r.data.id}`, { data: { sichtpruefung: 'super', erfunden: 1 } });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields['data.sichtpruefung']);
+    assert.ok(bad.data.fields['data.erfunden']);
+    // ohne Aufgabe geht ein Aufgaben-Formular nicht
+    assert.equal((await admin.post('/models/form_entry', { templateId: hak.id, data: {} })).status, 400);
+  });
+
+  test('Abschließen erst mit Pflichtfeldern, danach gesperrt (auch per SQL)', async () => {
+    entryId = (await admin.post('/models/form_entry', { templateId: lmra.id, taskId, data: { f1: 'Ja' } })).data.id;
+    let r = await act('form_entry', entryId, 'complete');
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields['data.f2']);
+    assert.ok(r.data.fields['data.unterschrift']);
+    const data = { f1: 'Ja', f2: 'Ja', f3: 'Ja', f4: 'Ja', f5: 'Nein', f6: 'Ja', f7: 'Ja', f8: 'Ja', ergebnis: 'Erst nach Maßnahmen beginnen', massnahmen: 'PSA nachgeholt', unterschrift: SIG };
+    r = await admin.patch(`/models/form_entry/${entryId}`, { data });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.issueCount, 1);
+    r = await act('form_entry', entryId, 'complete');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'done');
+    assert.equal((await admin.patch(`/models/form_entry/${entryId}`, { data: { ...data, massnahmen: 'x' } })).status, 409);
+    assert.equal((await admin.del(`/models/form_entry/${entryId}`)).status, 409);
+    assert.equal((await admin.post(`/models/form_entry/${entryId}/attachments`, { name: 'a.jpg', mimeType: 'image/jpeg', data: 'YQ==' })).status, 409);
+    const c = new pg.Client(DB);
+    await c.connect();
+    await assert.rejects(c.query(`UPDATE form_entries SET data = '{}' WHERE id = $1`, [entryId]), /abgeschlossen/);
+    // Suche im Inhalt über den GIN-Index
+    const { rows } = await c.query(`SELECT id FROM form_entries WHERE data @> '{"f5":"Nein"}'`);
+    assert.ok(rows.some((x) => x.id === entryId));
+    await c.end();
+    const pdf = await fetch(`${BASE}/models/form_entry/${entryId}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(pdf.status, 200);
+  });
+
+  test('Vorlage ändern = neue Version; alte Einträge behalten ihren Aufbau', async () => {
+    const tpl = (await admin.get(`/models/form_template/${lmra.id}`)).data;
+    const schema = structuredClone(tpl.schema);
+    schema.sections[0].fields.push({ key: 'f9', label: 'Ist der Notruf bekannt?', type: 'select', options: ['Ja', 'Nein'] });
+    const r = await admin.patch(`/models/form_template/${lmra.id}`, { schema });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.version, 2);
+    const old = (await admin.get(`/models/form_entry/${entryId}`)).data;
+    assert.equal(old.templateVersion, 1);
+    const s1 = (await admin.get(`/forms/schema/${lmra.id}?version=1`)).data;
+    assert.equal(s1.schema.sections[0].fields.length, 8);
+    const fresh = (await admin.post('/models/form_entry', { templateId: lmra.id, taskId, data: { f9: 'Ja' } })).data;
+    assert.equal(fresh.templateVersion, 2);
+    // ungültiger Aufbau wird abgelehnt
+    const bad = await admin.patch(`/models/form_template/${lmra.id}`, { schema: { sections: [{ key: 'a', title: 'A', fields: [{ key: 'x', label: 'X', type: 'select' }] }] } });
+    assert.equal(bad.status, 400);
+  });
+
+  test('Übergabeprotokoll braucht ein Fahrzeug', async () => {
+    const t = (await admin.get('/forms/templates')).data.find((x) => x.code === 'uebergabe-fahrzeug');
+    assert.equal((await admin.post('/models/form_entry', { templateId: t.id, data: {} })).status, 400);
+    const v = (await admin.post('/models/vehicle', { name: 'Crafter 1', type: 'van', licensePlate: 'e-kr 100' })).data.id;
+    const r = await admin.post('/models/form_entry', { templateId: t.id, vehicleId: v, data: { vorgang: 'Ausgabe', kilometerstand: 12345 } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+  });
+});

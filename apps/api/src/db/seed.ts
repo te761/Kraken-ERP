@@ -2,7 +2,8 @@ import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
 import { db } from './client';
-import { companies, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
+import { companies, formTemplates, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
+import { START_TEMPLATES } from '../forms/templates';
 
 /**
  * Grunddaten anlegen. Idempotent: läuft bei jedem Start, legt aber nur an, was fehlt,
@@ -27,16 +28,16 @@ export async function seed() {
       {
         name: 'Disposition',
         description: 'Projekte, Aufgaben und Einsätze planen; Stammdaten lesen',
-        permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line']
+        permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['assignment.delete', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read']),
+          .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read']),
       },
       {
         name: 'Monteur',
         description: 'Eigene Einsätze sehen, Bautagesberichte mit Fotos und Unterschrift erfassen',
-        permissions: ['work_report', 'work_report_line']
+        permissions: ['work_report', 'work_report_line', 'form_entry']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
+          .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
       },
       {
         name: 'Faktura',
@@ -48,7 +49,7 @@ export async function seed() {
       {
         name: 'Nur Lesen',
         description: 'Stammdaten ansehen',
-        permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle'].map(
+        permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle', 'form_entry', 'form_template'].map(
           (m) => `${m}.read`,
         ),
       },
@@ -64,6 +65,7 @@ export async function seed() {
       { code: 'assignment', name: 'Einsatznummer', prefix: 'E-', padding: 5, nextNumber: 1 },
       { code: 'work_report', name: 'Bautagesbericht', prefix: 'BTB-', padding: 5, nextNumber: 1 },
       { code: 'sale_order', name: 'Auftrag', prefix: 'AU-', padding: 5, nextNumber: 1 },
+      { code: 'form_entry', name: 'Außendienst-Formular', prefix: 'FB-', padding: 5, nextNumber: 1 },
       { code: 'measurement', name: 'Aufmaß', prefix: 'AM-', padding: 5, nextNumber: 1 },
       // Vorlage für die Jahreskreise RE-2026-00001 usw. (legt die Datenbank beim Buchen an)
       { code: 'invoice', name: 'Rechnung', prefix: 'RE-', padding: 5, nextNumber: 1 },
@@ -84,6 +86,14 @@ export async function seed() {
       ['Pauschal', 'psch'],
     ];
     for (const [name, symbol] of uomDefs) await tx.insert(uoms).values({ name, symbol }).onConflictDoNothing({ target: uoms.symbol });
+
+    // Startvorlagen der Außendienst-Formulare: nur fehlende anlegen, nie Änderungen überschreiben
+    for (const t of START_TEMPLATES) {
+      await tx
+        .insert(formTemplates)
+        .values({ code: t.code, name: t.name, appliesTo: t.appliesTo, sequence: t.sequence, description: t.description, schema: t.schema })
+        .onConflictDoNothing({ target: formTemplates.code });
+    }
 
     // Aufgabenphasen nur beim allerersten Start anlegen – danach gehören sie der Firma
     const [{ stages }] = await tx.select({ stages: sql<number>`count(*)::int` }).from(taskStages);

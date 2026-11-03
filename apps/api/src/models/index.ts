@@ -7,6 +7,7 @@ import { projectModel, taskModel, taskStageModel } from './projects';
 import { assignmentModel } from './planning';
 import { vehicleModel } from './fleet';
 import { workReportLineModel, workReportModel } from './fieldservice';
+import { formEntryModel, formTemplateModel } from './forms';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
 
 /** Reihenfolge = Reihenfolge im Menü. Neue Module hier eintragen. */
@@ -20,6 +21,7 @@ export function registerAllModels() {
     assignmentModel,
     workReportModel,
     workReportLineModel,
+    formEntryModel,
     saleOrderModel,
     saleOrderLineModel,
     measurementModel,
@@ -36,5 +38,6 @@ export function registerAllModels() {
     userModel,
     roleModel,
     sequenceModel,
+    formTemplateModel,
   ]);
 }

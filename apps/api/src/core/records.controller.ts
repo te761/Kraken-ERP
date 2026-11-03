@@ -87,6 +87,7 @@ export class RecordsController {
           group: f.group,
           showIf: f.showIf,
           hidden: !!f.hidden,
+          widget: f.widget,
           default: staticDefault(m, key),
         })),
       }));

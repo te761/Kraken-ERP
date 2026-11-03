@@ -139,6 +139,7 @@ export const taskModel = defineModel({
     { key: 'site', label: 'Baustelle' },
     { key: 'ha', label: 'Hausanschluss' },
     { key: 'sub', label: 'Unteraufgaben' },
+    { key: 'forms', label: 'Formulare' },
     { key: 'notes', label: 'Beschreibung' },
   ],
   fields: {
@@ -186,6 +187,7 @@ export const taskModel = defineModel({
     },
     nvpRequestedAt: { label: 'NVP gestellt am', type: 'date', group: 'ha' },
     childIds: { label: 'Unteraufgaben', type: 'one2many', relation: 'task', inverse: 'parentId', group: 'sub' },
+    formIds: { label: 'Formulare', type: 'one2many', relation: 'form_entry', inverse: 'taskId', group: 'forms' },
     description: { label: 'Beschreibung', type: 'text', group: 'notes' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },

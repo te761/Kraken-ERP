@@ -28,6 +28,7 @@ export const vehicleModel = defineModel({
       ],
     },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company' },
+    formIds: { label: 'Übergabeprotokolle und Formulare', type: 'one2many', relation: 'form_entry', inverse: 'vehicleId' },
   },
   hooks: {
     beforeCreate(data) {

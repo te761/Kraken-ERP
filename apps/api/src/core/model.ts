@@ -27,7 +27,8 @@ export type FieldType =
   | 'many2many'
   | 'one2many'
   | 'password'
-  | 'signature';
+  | 'signature'
+  | 'json';
 
 export type Options = [value: string, label: string][];
 
@@ -59,6 +60,8 @@ export interface FieldDef {
   showIf?: Record<string, unknown>;
   /** Technisches Feld: nicht in Formular und Liste zeigen (z. B. von der Datenbank gepflegte Sperre). */
   hidden?: boolean;
+  /** json: Eingabe-Baustein der Oberfläche, z. B. „formdata“ (Formular ausfüllen) oder „formschema“ (Vorlage bauen) */
+  widget?: string;
 }
 
 /** Bedingung { feld: wert } bzw. { feld: [wert1, wert2] } gegen einen Datensatz prüfen. */

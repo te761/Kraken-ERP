@@ -716,3 +716,66 @@ export const invoiceLines = pgTable(
   },
   (t) => [index('invoice_lines_invoice_idx').on(t.invoiceId)],
 );
+
+/* ───────────── Außendienst-Formulare (Baukasten) ─────────────
+ * Eine Vorlage beschreibt Abschnitte und Felder (JSONB). Jede Änderung der Felder erzeugt per Trigger eine neue
+ * Version; ein Eintrag merkt sich die Version, mit der er ausgefüllt wurde. Abgeschlossene Einträge sperrt die Datenbank.
+ */
+
+export const formTemplates = pgTable('form_templates', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 150 }).notNull(),
+  code: varchar('code', { length: 50 }).notNull().unique(),
+  /** wofür das Formular ausgefüllt wird: task | vehicle | none */
+  appliesTo: varchar('applies_to', { length: 20 }).notNull().default('task'),
+  description: text('description'),
+  schema: jsonb('schema').notNull().default(sql`'{"sections":[]}'::jsonb`),
+  version: integer('version').notNull().default(1),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const formTemplateVersions = pgTable(
+  'form_template_versions',
+  {
+    templateId: integer('template_id')
+      .notNull()
+      .references(() => formTemplates.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    schema: jsonb('schema').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.templateId, t.version] })],
+);
+
+export const formEntries = pgTable(
+  'form_entries',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    templateId: integer('template_id')
+      .notNull()
+      .references(() => formTemplates.id),
+    templateVersion: integer('template_version').notNull().default(1),
+    taskId: integer('task_id').references(() => tasks.id),
+    projectId: integer('project_id').references(() => projects.id),
+    vehicleId: integer('vehicle_id').references(() => vehicles.id),
+    employeeId: integer('employee_id').references(() => employees.id),
+    date: date('date').notNull().default(sql`current_date`),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    data: jsonb('data').notNull().default(sql`'{}'::jsonb`),
+    /** Anzahl offener Mängel/„n.i.O.“-Prüfpunkte, beim Speichern berechnet */
+    issueCount: integer('issue_count').notNull().default(0),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    completedBy: integer('completed_by').references(() => users.id),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('form_entries_number_uq').on(t.number),
+    index('form_entries_task_idx').on(t.taskId),
+    index('form_entries_template_idx').on(t.templateId),
+  ],
+);

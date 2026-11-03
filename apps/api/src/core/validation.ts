@@ -66,6 +66,9 @@ export function fieldSchema(f: FieldDef): z.ZodType {
     case 'password':
       s = z.string().min(8, 'Mindestens 8 Zeichen');
       break;
+    case 'json':
+      s = z.record(z.string(), z.unknown());
+      break;
     case 'signature':
       s = z
         .string()
