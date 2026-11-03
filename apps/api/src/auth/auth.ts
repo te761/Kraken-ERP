@@ -1,0 +1,117 @@
+import {
+  Body,
+  CanActivate,
+  Controller,
+  createParamDecorator,
+  ExecutionContext,
+  Get,
+  HttpCode,
+  Injectable,
+  Post,
+  SetMetadata,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { and, eq, inArray } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db/client';
+import { companies, roles, userCompanies, userRoles, users } from '../db/schema';
+import { UserError } from '../core/errors';
+import { UserContext } from '../core/model';
+import { verifyPassword } from './password';
+import { issueToken, verifyToken } from './token';
+
+export const PUBLIC = 'isPublic';
+/** Route ohne Anmeldung erreichbar. */
+export const Public = () => SetMetadata(PUBLIC, true);
+
+export const CurrentUser = createParamDecorator((_: unknown, ctx: ExecutionContext): UserContext => {
+  return ctx.switchToHttp().getRequest().user;
+});
+
+/** Lädt Benutzer, Unternehmen und Rechte frisch aus der Datenbank – Rechteänderungen wirken sofort. */
+export async function loadUserContext(userId: number): Promise<UserContext | null> {
+  const [u] = await db.select().from(users).where(and(eq(users.id, userId), eq(users.active, true)));
+  if (!u) return null;
+  const comp = await db.select({ id: userCompanies.companyId }).from(userCompanies).where(eq(userCompanies.userId, u.id));
+  const roleRows = await db
+    .select({ permissions: roles.permissions })
+    .from(userRoles)
+    .innerJoin(roles, eq(roles.id, userRoles.roleId))
+    .where(and(eq(userRoles.userId, u.id), eq(roles.active, true)));
+  return {
+    id: u.id,
+    name: u.name,
+    login: u.login,
+    companyId: u.companyId,
+    companyIds: [...new Set([u.companyId, ...comp.map((c) => c.id)])],
+    permissions: new Set(roleRows.flatMap((r) => r.permissions)),
+  };
+}
+
+@Injectable()
+export class AuthGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(PUBLIC, [ctx.getHandler(), ctx.getClass()]);
+    if (isPublic) return true;
+    const req = ctx.switchToHttp().getRequest();
+    const header: string = req.headers.authorization ?? '';
+    const userId = header.startsWith('Bearer ') ? verifyToken(header.slice(7)) : null;
+    const user = userId ? await loadUserContext(userId) : null;
+    if (!user) throw new UnauthorizedException({ message: 'Bitte anmelden' });
+    req.user = user;
+    return true;
+  }
+}
+
+/** Einfacher Schutz gegen Passwort-Raten: max. 10 Fehlversuche pro Login in 15 Minuten. */
+const failures = new Map<string, { count: number; until: number }>();
+const WINDOW_MS = 15 * 60 * 1000;
+
+const loginSchema = z.object({ login: z.string().trim().toLowerCase().min(1), password: z.string().min(1) });
+
+@Controller('auth')
+export class AuthController {
+  @Public()
+  @Post('login')
+  @HttpCode(200)
+  async login(@Body() body: unknown) {
+    const { login, password } = loginSchema.parse(body);
+    const f = failures.get(login);
+    if (f && f.until > Date.now() && f.count >= 10) {
+      throw new UserError('Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.', 429);
+    }
+    const [u] = await db.select().from(users).where(and(eq(users.login, login), eq(users.active, true)));
+    if (!u || !(await verifyPassword(password, u.passwordHash))) {
+      const cur = f && f.until > Date.now() ? f : { count: 0, until: Date.now() + WINDOW_MS };
+      failures.set(login, { count: cur.count + 1, until: cur.until });
+      throw new UserError('E-Mail oder Passwort falsch', 401);
+    }
+    failures.delete(login);
+    await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, u.id));
+    return { token: issueToken(u.id), user: await this.describe(u.id) };
+  }
+
+  @Get('me')
+  async me(@CurrentUser() user: UserContext) {
+    return this.describe(user.id);
+  }
+
+  private async describe(userId: number) {
+    const ctx = (await loadUserContext(userId))!;
+    const comps = await db
+      .select({ id: companies.id, name: companies.name })
+      .from(companies)
+      .where(inArray(companies.id, ctx.companyIds));
+    return {
+      id: ctx.id,
+      name: ctx.name,
+      login: ctx.login,
+      companyId: ctx.companyId,
+      companies: comps,
+      permissions: [...ctx.permissions],
+    };
+  }
+}

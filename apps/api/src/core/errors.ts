@@ -1,0 +1,47 @@
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import type { Response } from 'express';
+import { ZodError } from 'zod';
+import { fieldErrors } from './validation';
+
+/** Fachlicher Fehler mit Meldung für den Benutzer. */
+export class UserError extends HttpException {
+  constructor(message: string, status = 400, fields?: Record<string, string>) {
+    super({ message, fields }, status);
+  }
+}
+
+const PG_MESSAGES: Record<string, [number, string]> = {
+  '23505': [409, 'Dieser Wert ist bereits vergeben'],
+  '23503': [409, 'Der Datensatz wird noch verwendet oder ein verknüpfter Datensatz existiert nicht. Archivieren statt Löschen?'],
+  '23502': [400, 'Ein Pflichtfeld fehlt'],
+  '22001': [400, 'Ein Text ist zu lang'],
+};
+
+/** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */
+@Catch()
+export class ErrorFilter implements ExceptionFilter {
+  private readonly log = new Logger('Fehler');
+
+  catch(err: unknown, host: ArgumentsHost) {
+    const res = host.switchToHttp().getResponse<Response>();
+    if (err instanceof HttpException) {
+      const body = err.getResponse();
+      res.status(err.getStatus()).json(typeof body === 'string' ? { message: body } : body);
+      return;
+    }
+    if (err instanceof ZodError) {
+      res.status(400).json({ message: 'Bitte die markierten Felder prüfen', fields: fieldErrors(err) });
+      return;
+    }
+    // drizzle verpackt den pg-Fehler in `cause`
+    const pg = (err as { cause?: { code?: string; detail?: string; constraint?: string } })?.cause ?? (err as { code?: string });
+    const known = pg && 'code' in pg && pg.code ? PG_MESSAGES[pg.code] : undefined;
+    if (known) {
+      const detail = (pg as { detail?: string }).detail;
+      res.status(known[0]).json({ message: known[1], detail });
+      return;
+    }
+    this.log.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+    res.status(500).json({ message: 'Interner Fehler' });
+  }
+}

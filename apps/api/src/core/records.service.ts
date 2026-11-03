@@ -1,0 +1,346 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- generischer Zugriff auf beliebige Tabellen */
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { and, asc, desc, eq, ilike, inArray, is, isNull, or, SQL } from 'drizzle-orm';
+import type { PgColumn } from 'drizzle-orm/pg-core';
+import { db, Tx } from '../db/client';
+import { auditLog, users } from '../db/schema';
+import { hashPassword } from '../auth/password';
+import { UserError } from './errors';
+import { HookContext, isColumnField, ModelDef, UserContext } from './model';
+import { columns, getModel } from './registry';
+import { nextSequence } from './sequences';
+import { createSchema, updateSchema } from './validation';
+
+export interface ListParams {
+  q?: string;
+  filters: Record<string, string>;
+  active: 'true' | 'false' | 'all';
+  sort?: string;
+  limit: number;
+  offset: number;
+}
+
+type Row = Record<string, any>;
+
+const SYSTEM_COLUMNS = ['id', 'active', 'createdAt', 'updatedAt'];
+
+@Injectable()
+export class RecordsService {
+  /* ───────────── Lesen ───────────── */
+
+  async list(def: ModelDef, user: UserContext, p: ListParams) {
+    const cols = columns(def);
+    const where: SQL[] = [...this.accessFilter(def, user)];
+
+    if (cols.active && p.active !== 'all') where.push(eq(cols.active, p.active === 'true'));
+
+    if (p.q?.trim()) {
+      const term = `%${p.q.trim().replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+      const searchCols = Object.entries(def.fields)
+        .filter(([k, f]) => f.search && cols[k])
+        .map(([k]) => ilike(cols[k], term));
+      if (searchCols.length) where.push(or(...searchCols)!);
+    }
+
+    for (const [key, raw] of Object.entries(p.filters)) {
+      const col = cols[key];
+      const f = def.fields[key];
+      if (!col || (!f && key !== 'id')) throw new UserError(`Filter auf unbekanntes Feld "${key}"`);
+      if (raw === 'null') where.push(isNull(col));
+      else if (f?.type === 'bool') where.push(eq(col, raw === 'true'));
+      else if (key === 'id' || ['many2one', 'int'].includes(f!.type)) {
+        const ids = raw.split(',').map(Number);
+        if (ids.some((n) => !Number.isInteger(n))) throw new UserError(`Ungültiger Filterwert für "${key}"`);
+        where.push(inArray(col, ids));
+      } else where.push(eq(col, raw));
+    }
+
+    const cond = where.length ? and(...where) : undefined;
+    const total = await db.$count(def.table, cond);
+
+    const rows = await db
+      .select(this.selection(def))
+      .from(def.table as any)
+      .where(cond)
+      .orderBy(...this.ordering(def, p.sort))
+      .limit(p.limit)
+      .offset(p.offset);
+
+    await this.attachDisplay(def, rows);
+    return { items: rows, total: Number(total) };
+  }
+
+  async read(def: ModelDef, user: UserContext, id: number, tx: Tx = db) {
+    const row = await this.fetchRow(tx, def, user, id);
+    await this.attachDisplay(def, [row], tx);
+    for (const [key, f] of Object.entries(def.fields)) {
+      if (f.type !== 'many2many') continue;
+      const ids = await this.m2mIds(tx, f, id);
+      row[key] = ids;
+      const target = getModel(f.relation!)!;
+      row._display ??= {};
+      row._display[key] = await this.displayNames(tx, target, ids);
+    }
+    return row;
+  }
+
+  async history(def: ModelDef, user: UserContext, id: number) {
+    await this.fetchRow(db, def, user, id); // Zugriff prüfen
+    const entries = await db
+      .select({
+        id: auditLog.id,
+        action: auditLog.action,
+        changes: auditLog.changes,
+        at: auditLog.at,
+        userId: auditLog.userId,
+        userName: users.name,
+      })
+      .from(auditLog)
+      .leftJoin(users, eq(users.id, auditLog.userId))
+      .where(and(eq(auditLog.model, def.name), eq(auditLog.recordId, id)))
+      .orderBy(desc(auditLog.at), desc(auditLog.id))
+      .limit(200);
+
+    // Für geänderte Verknüpfungen die Namen mitliefern: names.feld["5"] = "Netzbetreiber GmbH"
+    return Promise.all(
+      entries.map(async (e) => {
+        const names: Record<string, Record<string, string>> = {};
+        for (const [key, pair] of Object.entries((e.changes ?? {}) as Record<string, unknown>)) {
+          const f = def.fields[key];
+          if (!f || !['many2one', 'many2many'].includes(f.type) || !Array.isArray(pair)) continue;
+          const ids = pair.flat().filter((v): v is number => typeof v === 'number');
+          const found = await this.displayNames(db, getModel(f.relation!)!, [...new Set(ids)]);
+          names[key] = Object.fromEntries(found.map((d) => [String(d.id), d.name]));
+        }
+        return { ...e, names };
+      }),
+    );
+  }
+
+  /* ───────────── Schreiben ───────────── */
+
+  async create(def: ModelDef, user: UserContext, input: unknown) {
+    const data: Row = createSchema(def).parse(input ?? {});
+    const id = await db.transaction(async (tx) => {
+      const ctx = this.hookContext(tx, user);
+      if (def.companyField && def.companyField !== 'id' && data[def.companyField] === undefined) {
+        data[def.companyField] = user.companyId;
+      }
+      this.checkCompany(def, user, data);
+      await def.hooks?.beforeCreate?.(data, ctx);
+
+      const { values, m2m } = await this.split(def, data, 'create');
+      values.createdBy = user.id;
+      values.updatedBy = user.id;
+      const cols = columns(def);
+      const [row] = await tx
+        .insert(def.table)
+        .values(values as any)
+        .returning({ id: cols.id });
+      const id = row.id as number;
+      for (const [key, ids] of Object.entries(m2m)) await this.writeM2m(tx, def.fields[key], id, ids);
+
+      await this.audit(tx, def, id, 'create', user, this.loggable(def, data));
+      await def.hooks?.afterCreate?.({ ...data, id }, ctx);
+      return id;
+    });
+    return this.read(def, user, id);
+  }
+
+  async update(def: ModelDef, user: UserContext, id: number, input: unknown) {
+    const data: Row = updateSchema(def).parse(input ?? {});
+    await db.transaction(async (tx) => {
+      const old = await this.fetchRow(tx, def, user, id, true);
+      for (const [key, f] of Object.entries(def.fields)) {
+        if (f.type === 'many2many') old[key] = await this.m2mIds(tx, f, id);
+      }
+      this.checkCompany(def, user, data);
+      await def.hooks?.beforeWrite?.(data, old, this.hookContext(tx, user));
+
+      const changes: Record<string, [unknown, unknown]> = {};
+      for (const [key, value] of Object.entries(data)) {
+        const f = def.fields[key];
+        if (f?.type === 'password') changes[key] = ['***', '***'];
+        else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
+      }
+      if (!Object.keys(changes).length) return;
+
+      const { values, m2m } = await this.split(def, data, 'update');
+      const cols = columns(def);
+      if (Object.keys(values).length) {
+        await tx
+          .update(def.table)
+          .set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any)
+          .where(eq(cols.id, id));
+      } else {
+        await tx
+          .update(def.table)
+          .set({ updatedBy: user.id, updatedAt: new Date() } as any)
+          .where(eq(cols.id, id));
+      }
+      for (const [key, ids] of Object.entries(m2m)) await this.writeM2m(tx, def.fields[key], id, ids);
+
+      const action = Object.keys(changes).length === 1 && 'active' in changes
+        ? (data.active ? 'unarchive' : 'archive')
+        : 'write';
+      await this.audit(tx, def, id, action, user, changes);
+    });
+    return this.read(def, user, id);
+  }
+
+  async remove(def: ModelDef, user: UserContext, id: number) {
+    await db.transaction(async (tx) => {
+      const old = await this.fetchRow(tx, def, user, id, true);
+      await tx.delete(def.table).where(eq(columns(def).id, id));
+      await this.audit(tx, def, id, 'delete', user, this.loggable(def, old));
+    });
+  }
+
+  /* ───────────── Hilfsfunktionen ───────────── */
+
+  /** Zeilen-Sichtbarkeit: Mandantentrennung (entspricht Odoo record rules für company_id). */
+  private accessFilter(def: ModelDef, user: UserContext): SQL[] {
+    if (!def.companyField) return [];
+    const col = columns(def)[def.companyField];
+    if (def.companyField === 'id') return [inArray(col, user.companyIds)];
+    return [or(isNull(col), inArray(col, user.companyIds))!];
+  }
+
+  private checkCompany(def: ModelDef, user: UserContext, data: Row) {
+    if (!def.companyField || def.companyField === 'id') return;
+    const c = data[def.companyField];
+    if (c != null && !user.companyIds.includes(c)) {
+      throw new UserError('Kein Zugriff auf dieses Unternehmen', 403, { [def.companyField]: 'Nicht erlaubt' });
+    }
+  }
+
+  private async fetchRow(tx: Tx, def: ModelDef, user: UserContext, id: number, forUpdate = false) {
+    if (!Number.isInteger(id)) throw new NotFoundException({ message: 'Datensatz nicht gefunden' });
+    let q = tx
+      .select(this.selection(def))
+      .from(def.table as any)
+      .where(and(eq(columns(def).id, id), ...this.accessFilter(def, user)))
+      .$dynamic();
+    if (forUpdate) q = q.for('update');
+    const [row] = await q;
+    if (!row) throw new NotFoundException({ message: `${def.label} nicht gefunden` });
+    return row as Row;
+  }
+
+  private selection(def: ModelDef): Record<string, PgColumn> {
+    const cols = columns(def);
+    const sel: Record<string, PgColumn> = {};
+    for (const k of SYSTEM_COLUMNS) if (cols[k]) sel[k] = cols[k];
+    for (const [k, f] of Object.entries(def.fields)) if (isColumnField(f)) sel[k] = cols[k];
+    return sel;
+  }
+
+  private ordering(def: ModelDef, sort?: string): SQL[] {
+    const cols = columns(def);
+    const allowed = (k: string) => cols[k] && (def.fields[k] ? isColumnField(def.fields[k]) : SYSTEM_COLUMNS.includes(k));
+    const spec = sort && allowed(sort.replace(/^-/, '')) ? sort : (def.order ?? def.displayField);
+    const key = spec.replace(/^-/, '');
+    const order = [spec.startsWith('-') ? desc(cols[key]) : asc(cols[key])];
+    if (key !== 'id') order.push(asc(cols.id));
+    return order;
+  }
+
+  /** Anzeigenamen für many2one-Felder nachladen: row._display.feld = "Name". */
+  private async attachDisplay(def: ModelDef, rows: Row[], tx: Tx = db) {
+    for (const [key, f] of Object.entries(def.fields)) {
+      if (f.type !== 'many2one') continue;
+      const ids = [...new Set(rows.map((r) => r[key]).filter((v) => v != null))] as number[];
+      if (!ids.length) continue;
+      const target = getModel(f.relation!)!;
+      const names = new Map((await this.displayNames(tx, target, ids)).map((d) => [d.id, d.name]));
+      for (const r of rows) {
+        if (r[key] == null) continue;
+        r._display ??= {};
+        r._display[key] = names.get(r[key]) ?? `#${r[key]}`;
+      }
+    }
+  }
+
+  private async displayNames(tx: Tx, def: ModelDef, ids: number[]) {
+    if (!ids.length) return [];
+    const cols = columns(def);
+    const rows = await tx
+      .select({ id: cols.id, name: cols[def.displayField] })
+      .from(def.table as any)
+      .where(inArray(cols.id, ids));
+    return rows as { id: number; name: string }[];
+  }
+
+  private async m2mIds(tx: Tx, f: ModelDef['fields'][string], id: number): Promise<number[]> {
+    const t = columns({ table: f.through!.table } as ModelDef);
+    const rows = await tx
+      .select({ v: t[f.through!.to] })
+      .from(f.through!.table as any)
+      .where(eq(t[f.through!.from], id));
+    return rows.map((r) => r.v as number).sort((a, b) => a - b);
+  }
+
+  private async writeM2m(tx: Tx, f: ModelDef['fields'][string], id: number, ids: number[]) {
+    const t = columns({ table: f.through!.table } as ModelDef);
+    await tx.delete(f.through!.table).where(eq(t[f.through!.from], id));
+    const unique = [...new Set(ids)];
+    if (unique.length) {
+      await tx.insert(f.through!.table).values(unique.map((v) => ({ [f.through!.from]: id, [f.through!.to]: v })) as any);
+    }
+  }
+
+  /**
+   * Eingabe in Tabellenspalten, many2many-Listen und Passwort-Hashes aufteilen.
+   * Leere Werte für Pflichtspalten mit Standardwert (z. B. Preis 0, Häkchen) nimmt die Datenbank-Vorgabe.
+   */
+  private async split(def: ModelDef, data: Row, mode: 'create' | 'update') {
+    const values: Row = {};
+    const m2m: Record<string, number[]> = {};
+    const cols = columns(def);
+    for (const [key, value] of Object.entries(data)) {
+      const f = def.fields[key];
+      const col = cols[key];
+      if (value === null && col?.notNull && col.hasDefault) {
+        if (mode === 'create') continue;
+        if (col.default !== undefined && !is(col.default, SQL)) {
+          values[key] = col.default;
+          continue;
+        }
+      }
+      if (!f) values[key] = value; // z. B. active
+      else if (f.type === 'many2many') m2m[key] = (value as number[] | null) ?? [];
+      else if (f.type === 'password') {
+        if (value) values[f.hashColumn!] = await hashPassword(value as string);
+      } else values[key] = value;
+    }
+    return { values, m2m };
+  }
+
+  private loggable(def: ModelDef, data: Row) {
+    const out: Row = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (k === '_display' || v === undefined || v === null) continue;
+      out[k] = def.fields[k]?.type === 'password' ? '***' : v;
+    }
+    return out;
+  }
+
+  private async audit(tx: Tx, def: ModelDef, recordId: number, action: string, user: UserContext, changes: unknown) {
+    await tx.insert(auditLog).values({ model: def.name, recordId, action, changes, userId: user.id });
+  }
+
+  private hookContext(tx: Tx, user: UserContext): HookContext {
+    return { tx, user, nextSequence: (code) => nextSequence(tx, code) };
+  }
+}
+
+function norm(v: unknown): unknown {
+  if (v instanceof Date) return v.toISOString();
+  if (v === undefined || v === '') return null;
+  return v;
+}
+
+function same(a: unknown, b: unknown) {
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+

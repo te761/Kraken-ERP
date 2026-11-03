@@ -1,0 +1,299 @@
+import { useQuery } from '@tanstack/react-query';
+import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api, FieldMeta, ListResult } from '../api';
+import { formatValue } from '../format';
+import { useModel } from '../session';
+
+export interface FieldProps {
+  field: FieldMeta;
+  value: unknown;
+  display?: unknown;
+  readOnly: boolean;
+  error?: string;
+  onChange: (value: unknown, display?: unknown) => void;
+}
+
+/** Eine Formularzeile: Beschriftung, Eingabe, Hinweis oder Fehler. */
+export function FieldRow(props: FieldProps) {
+  const { field, error } = props;
+  const id = useId();
+  const wide = ['text', 'multiselect'].includes(field.type);
+  return (
+    <div className={`field${wide ? ' wide' : ''}${error ? ' invalid' : ''}`}>
+      <label htmlFor={id} className={field.required && !props.readOnly ? 'req' : undefined}>
+        {field.label}
+      </label>
+      <div className="field-input">
+        <FieldInput {...props} id={id} />
+        {error ? (
+          <p className="field-error" role="alert">{error}</p>
+        ) : (
+          field.help && !props.readOnly && <p className="field-help">{field.help}</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function FieldInput({ field, value, display, readOnly, onChange, id }: FieldProps & { id: string }) {
+  if (readOnly && !['bool', 'many2one', 'many2many', 'multiselect'].includes(field.type)) {
+    const text = formatValue(field, value, display);
+    if (field.type === 'email' && text) return <a href={`mailto:${text}`} className="ro">{text}</a>;
+    if (field.type === 'phone' && text) return <a href={`tel:${text.replace(/\s/g, '')}`} className="ro">{text}</a>;
+    return <span className={`ro${field.type === 'text' ? ' pre' : ''}`}>{text || '—'}</span>;
+  }
+  const str = value === null || value === undefined ? '' : String(value);
+  switch (field.type) {
+    case 'text':
+      return <textarea id={id} rows={4} value={str} onChange={(e) => onChange(e.target.value)} />;
+    case 'int':
+      return <input id={id} type="number" step={1} value={str} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
+    case 'money':
+      return <input id={id} inputMode="decimal" className="right num" value={str} onChange={(e) => onChange(e.target.value)} />;
+    case 'bool':
+      return (
+        <input id={id} type="checkbox" className="check" checked={!!value} disabled={readOnly} onChange={(e) => onChange(e.target.checked)} />
+      );
+    case 'date':
+      return <input id={id} type="date" value={str} onChange={(e) => onChange(e.target.value || null)} />;
+    case 'selection':
+      return (
+        <select id={id} value={str} onChange={(e) => onChange(e.target.value || null)}>
+          {(!field.required || !str) && <option value="">—</option>}
+          {field.options?.map(([k, l]) => (
+            <option key={k} value={k}>{l}</option>
+          ))}
+        </select>
+      );
+    case 'multiselect':
+      return <MultiSelect id={id} field={field} value={(value as string[]) ?? []} readOnly={readOnly} onChange={onChange} />;
+    case 'many2one':
+      return <Many2One id={id} field={field} value={value as number | null} display={display as string | undefined} readOnly={readOnly} onChange={onChange} />;
+    case 'many2many':
+      return (
+        <Many2Many
+          id={id}
+          field={field}
+          value={(value as number[]) ?? []}
+          display={(display as { id: number; name: string }[]) ?? []}
+          readOnly={readOnly}
+          onChange={onChange}
+        />
+      );
+    case 'password':
+      return <input id={id} type="password" autoComplete="new-password" value={str} onChange={(e) => onChange(e.target.value)} />;
+    default: {
+      const type = field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : field.type === 'url' ? 'url' : 'text';
+      return <input id={id} type={type} maxLength={field.maxLength} value={str} onChange={(e) => onChange(e.target.value)} />;
+    }
+  }
+}
+
+/* ───────────── Verknüpfung (many2one) mit Suche ───────────── */
+
+function useNameSearch(relation: string, term: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['namesearch', relation, term],
+    queryFn: () => api<ListResult>(`/models/${relation}?limit=8&q=${encodeURIComponent(term)}`),
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
+function Many2One(props: {
+  id: string;
+  field: FieldMeta;
+  value: number | null;
+  display?: string;
+  readOnly: boolean;
+  onChange: (v: unknown, d?: unknown) => void;
+}) {
+  const { field, value, display, readOnly, onChange } = props;
+  const target = useModel(field.relation);
+  if (readOnly) {
+    if (!value) return <span className="ro">—</span>;
+    return target ? <Link className="ro" to={`/m/${field.relation}/${value}`}>{display ?? `#${value}`}</Link> : <span className="ro">{display}</span>;
+  }
+  return (
+    <Combobox
+      id={props.id}
+      relation={field.relation!}
+      displayField={target?.displayField ?? 'name'}
+      text={value ? (display ?? `#${value}`) : ''}
+      onPick={(id, name) => onChange(id, name)}
+      onClear={value ? () => onChange(null, undefined) : undefined}
+      openLink={value && target ? `/m/${field.relation}/${value}` : undefined}
+    />
+  );
+}
+
+function Combobox(props: {
+  id: string;
+  relation: string;
+  displayField: string;
+  text: string;
+  exclude?: number[];
+  onPick: (id: number, name: string) => void;
+  onClear?: () => void;
+  openLink?: string;
+  placeholder?: string;
+}) {
+  const [term, setTerm] = useState<string | null>(null);
+  const [cursor, setCursor] = useState(0);
+  const listId = useId();
+  const open = term !== null;
+  const { data } = useNameSearch(props.relation, term ?? '', open);
+  const options = useMemo(
+    () => (data?.items ?? []).filter((r) => !props.exclude?.includes(r.id)),
+    [data, props.exclude],
+  );
+  const blurTimer = useRef<number>(undefined);
+
+  useEffect(() => setCursor(0), [term]);
+
+  function pick(i: number) {
+    const r = options[i];
+    if (!r) return;
+    props.onPick(r.id, String(r[props.displayField] ?? `#${r.id}`));
+    setTerm(null);
+  }
+
+  function onKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) setTerm('');
+      setCursor((c) => Math.min(c + 1, options.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setCursor((c) => Math.max(c - 1, 0));
+    } else if (e.key === 'Enter' && open) {
+      e.preventDefault();
+      pick(cursor);
+    } else if (e.key === 'Escape') {
+      setTerm(null);
+    }
+  }
+
+  return (
+    <div className="combo">
+      <input
+        id={props.id}
+        role="combobox"
+        aria-expanded={open}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        autoComplete="off"
+        placeholder={props.placeholder ?? 'Suchen …'}
+        value={term ?? props.text}
+        onFocus={() => setTerm('')}
+        onChange={(e) => setTerm(e.target.value)}
+        onKeyDown={onKey}
+        onBlur={() => (blurTimer.current = window.setTimeout(() => setTerm(null), 150))}
+      />
+      {props.onClear && (
+        <button type="button" className="combo-clear" aria-label="Auswahl entfernen" onClick={props.onClear}>
+          ×
+        </button>
+      )}
+      {props.openLink && (
+        <Link className="combo-open" to={props.openLink} title="Datensatz öffnen" aria-label="Datensatz öffnen">
+          ↗
+        </Link>
+      )}
+      {open && (
+        <ul className="combo-list" id={listId} role="listbox" onMouseDown={() => clearTimeout(blurTimer.current)}>
+          {options.map((r, i) => (
+            <li
+              key={r.id}
+              role="option"
+              aria-selected={i === cursor}
+              className={i === cursor ? 'cur' : undefined}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pick(i)}
+            >
+              {String(r[props.displayField] ?? `#${r.id}`)}
+            </li>
+          ))}
+          {data && !options.length && <li className="muted">Keine Treffer</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/* ───────────── Mehrfachverknüpfung (many2many) als Schlagwörter ───────────── */
+
+function Many2Many(props: {
+  id: string;
+  field: FieldMeta;
+  value: number[];
+  display: { id: number; name: string }[];
+  readOnly: boolean;
+  onChange: (v: unknown, d?: unknown) => void;
+}) {
+  const { field, value, display, readOnly, onChange } = props;
+  const target = useModel(field.relation);
+  const names = new Map(display.map((d) => [d.id, d.name]));
+  const tags = value.map((id) => ({ id, name: names.get(id) ?? `#${id}` }));
+  return (
+    <div className="tags">
+      {tags.map((t) => (
+        <span key={t.id} className="tag">
+          {t.name}
+          {!readOnly && (
+            <button
+              type="button"
+              aria-label={`${t.name} entfernen`}
+              onClick={() => onChange(value.filter((v) => v !== t.id), tags.filter((x) => x.id !== t.id))}
+            >
+              ×
+            </button>
+          )}
+        </span>
+      ))}
+      {readOnly && !tags.length && <span className="ro">—</span>}
+      {!readOnly && (
+        <Combobox
+          id={props.id}
+          relation={field.relation!}
+          displayField={target?.displayField ?? 'name'}
+          text=""
+          exclude={value}
+          placeholder="Hinzufügen …"
+          onPick={(id, name) => onChange([...value, id], [...tags, { id, name }])}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ───────────── Mehrfachauswahl (z. B. Rechte), gruppiert nach "Bereich: Aktion" ───────────── */
+
+function MultiSelect(props: { id: string; field: FieldMeta; value: string[]; readOnly: boolean; onChange: (v: unknown) => void }) {
+  const { field, value, readOnly, onChange } = props;
+  const groups = new Map<string, [string, string][]>();
+  for (const [k, l] of field.options ?? []) {
+    const [g, item] = l.includes(': ') ? l.split(': ') : ['', l];
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g)!.push([k, item]);
+  }
+  const toggle = (k: string) => onChange(value.includes(k) ? value.filter((v) => v !== k) : [...value, k]);
+  return (
+    <div className="multi" id={props.id}>
+      {[...groups.entries()].map(([g, opts]) => (
+        <div className="multi-row" key={g}>
+          {g && <span className="multi-group">{g}</span>}
+          <span className="multi-opts">
+            {opts.map(([k, l]) => (
+              <label key={k} className="multi-opt">
+                <input type="checkbox" checked={value.includes(k)} disabled={readOnly} onChange={() => toggle(k)} />
+                {l}
+              </label>
+            ))}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}

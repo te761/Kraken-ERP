@@ -1,0 +1,28 @@
+import { Controller, Get, Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { sql } from 'drizzle-orm';
+import { AuthController, AuthGuard, Public } from './auth/auth';
+import { ErrorFilter } from './core/errors';
+import { RecordsController } from './core/records.controller';
+import { RecordsService } from './core/records.service';
+import { db } from './db/client';
+
+@Controller('health')
+class HealthController {
+  @Public()
+  @Get()
+  async health() {
+    await db.execute(sql`select 1`);
+    return { status: 'ok' };
+  }
+}
+
+@Module({
+  controllers: [HealthController, AuthController, RecordsController],
+  providers: [
+    RecordsService,
+    { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_FILTER, useClass: ErrorFilter },
+  ],
+})
+export class AppModule {}

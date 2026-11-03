@@ -1,0 +1,241 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { api, ApiError, FieldMeta, ModelMeta, Rec } from '../api';
+import { FieldRow } from '../components/Fields';
+import { History, One2Many } from '../components/Related';
+import { displayName } from '../format';
+import { useMeta, useModel } from '../session';
+
+export function FormView() {
+  const { model = '', id: idParam = '' } = useParams();
+  const def = useModel(model);
+  if (!def) return <div className="page"><p className="muted">Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.</p></div>;
+  // key: beim Wechsel des Datensatzes Formularzustand zurücksetzen
+  return <Form key={`${model}/${idParam}`} def={def} idParam={idParam} />;
+}
+
+function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
+  const isNew = idParam === 'new';
+  const id = isNew ? null : Number(idParam);
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [params] = useSearchParams();
+  const { data: models } = useMeta();
+
+  const { data: record, error: loadError } = useQuery({
+    queryKey: ['record', def.name, id],
+    queryFn: () => api<Rec>(`/models/${def.name}/${id}`),
+    enabled: !isNew,
+  });
+
+  const initialDraft = useMemo(() => {
+    if (!isNew) return {};
+    const d: Record<string, unknown> = {};
+    for (const f of def.fields) if (f.default !== undefined) d[f.key] = f.default;
+    for (const [k, v] of params) {
+      if (!k.startsWith('default.')) continue;
+      const f = def.fields.find((x) => x.key === k.slice(8));
+      if (f) d[f.key] = ['many2one', 'int'].includes(f.type) ? Number(v) : f.type === 'bool' ? v === 'true' : v;
+    }
+    return d;
+  }, [isNew, def, params]);
+
+  const [draft, setDraft] = useState<Record<string, unknown>>(initialDraft);
+  const [draftDisplay, setDraftDisplay] = useState<Record<string, unknown>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
+
+  // Anzeigenamen für vorbelegte Verknüpfungen (z. B. "Gehört zu" beim Anlegen eines Ansprechpartners) nachladen
+  useEffect(() => {
+    if (!isNew) return;
+    for (const f of def.fields) {
+      const v = initialDraft[f.key];
+      if (f.type !== 'many2one' || typeof v !== 'number') continue;
+      const shown = models?.find((m) => m.name === f.relation)?.displayField ?? 'name';
+      api<Rec>(`/models/${f.relation}/${v}`)
+        .then((r) => setDraftDisplay((d) => ({ ...d, [f.key]: r[shown] ?? `#${v}` })))
+        .catch(() => undefined);
+    }
+  }, [isNew, def, initialDraft, models]);
+
+  const values: Record<string, unknown> = { ...(record ?? {}), ...draft };
+  const display: Record<string, unknown> = { ...(record?._display ?? {}), ...draftDisplay };
+  const dirty = Object.keys(draft).some((k) => isNew || !sameValue(draft[k], record?.[k]));
+  const canEdit = isNew ? def.access.create : def.access.write;
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  const save = useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      isNew
+        ? api<Rec>(`/models/${def.name}`, { method: 'POST', body })
+        : api<Rec>(`/models/${def.name}/${id}`, { method: 'PATCH', body }),
+    onSuccess: (rec, body) => {
+      qc.setQueryData(['record', def.name, rec.id], rec);
+      qc.invalidateQueries({ queryKey: ['list'] });
+      qc.invalidateQueries({ queryKey: ['count'] });
+      qc.invalidateQueries({ queryKey: ['history', def.name, rec.id] });
+      setDraft({});
+      setDraftDisplay({});
+      setFieldErrors({});
+      if (isNew) navigate(`/m/${def.name}/${rec.id}`, { replace: true });
+      else if ('active' in body && Object.keys(body).length === 1) setMessage({ kind: 'ok', text: body.active ? 'Wiederhergestellt' : 'Archiviert' });
+      else setMessage({ kind: 'ok', text: 'Gespeichert' });
+    },
+    onError: (err) => {
+      setFieldErrors((err as ApiError).fields ?? {});
+      setMessage({ kind: 'error', text: (err as Error).message });
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: () => api(`/models/${def.name}/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['list'] });
+      qc.invalidateQueries({ queryKey: ['count'] });
+      navigate(`/m/${def.name}`, { replace: true });
+    },
+    onError: (err) => setMessage({ kind: 'error', text: (err as Error).message }),
+  });
+
+  function submit(e?: FormEvent) {
+    e?.preventDefault();
+    if (!dirty || save.isPending) return;
+    const body: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(draft)) if (isNew || !sameValue(v, record?.[k])) body[k] = v;
+    save.mutate(body);
+  }
+
+  // Strg+S speichert
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        submitRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  function change(key: string, value: unknown, disp?: unknown) {
+    setDraft((d) => ({ ...d, [key]: value }));
+    if (disp !== undefined || display[key] !== undefined) setDraftDisplay((d) => ({ ...d, [key]: disp }));
+    setFieldErrors(({ [key]: _, ...rest }) => rest);
+    setMessage(null);
+  }
+
+  if (loadError) {
+    return (
+      <div className="page">
+        <p className="banner error">{(loadError as Error).message}</p>
+        <Link to={`/m/${def.name}`}>Zur Übersicht {def.labelPlural}</Link>
+      </div>
+    );
+  }
+  if (!isNew && !record) return <div className="page"><p className="muted">Lädt …</p></div>;
+
+  const visible = (f: FieldMeta) => !f.showIf || Object.entries(f.showIf).every(([k, v]) => (values[k] ?? false) === v);
+  const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
+  const title = isNew ? `${def.label} anlegen` : displayName(record, def.displayField);
+
+  return (
+    <div className="page form-page">
+      <header className="page-head">
+        <div>
+          <nav className="crumbs" aria-label="Pfad">
+            <Link to={`/m/${def.name}`}>{def.labelPlural}</Link>
+          </nav>
+          <h1>
+            {title}
+            {record?.active === false && <span className="badge">Archiviert</span>}
+          </h1>
+        </div>
+        <div className="toolbar">
+          {canEdit && (
+            <>
+              <button type="submit" form="record-form" className="btn primary" disabled={!dirty || save.isPending}>
+                {save.isPending ? 'Speichert …' : 'Speichern'}
+              </button>
+              {dirty && !isNew && (
+                <button type="button" className="btn" onClick={() => { setDraft({}); setDraftDisplay({}); setFieldErrors({}); setMessage(null); }}>
+                  Verwerfen
+                </button>
+              )}
+            </>
+          )}
+          {!isNew && def.archivable && def.access.write && (
+            <button type="button" className="btn" disabled={dirty} onClick={() => save.mutate({ active: record?.active === false })}>
+              {record?.active === false ? 'Wiederherstellen' : 'Archivieren'}
+            </button>
+          )}
+          {!isNew && def.access.delete && (
+            <button
+              type="button"
+              className="btn danger"
+              disabled={remove.isPending}
+              onClick={() => confirm(`„${title}“ endgültig löschen? Das lässt sich nicht rückgängig machen.`) && remove.mutate()}
+            >
+              Löschen
+            </button>
+          )}
+        </div>
+      </header>
+
+      {message && (
+        <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
+          {message.text}
+        </p>
+      )}
+
+      <div className="form-layout">
+        <form id="record-form" className="sheet" onSubmit={submit} noValidate>
+          {sections.map((s) => (
+            <section key={s.key} className={`sheet-section${s.fields.some((f) => f.type === 'one2many') ? ' full' : ''}`}>
+              {s.label && <h2>{s.label}</h2>}
+              {s.fields.map((f) =>
+                f.type === 'one2many' ? (
+                  <One2Many key={f.key} field={f} parentId={id} />
+                ) : (
+                  <FieldRow
+                    key={f.key}
+                    field={f}
+                    value={values[f.key]}
+                    display={display[f.key]}
+                    readOnly={!canEdit || f.readonly}
+                    error={fieldErrors[f.key]}
+                    onChange={(v, d) => change(f.key, v, d)}
+                  />
+                ),
+              )}
+            </section>
+          ))}
+        </form>
+        {!isNew && id && <History def={def} id={id} />}
+      </div>
+    </div>
+  );
+}
+
+function buildSections(def: ModelMeta) {
+  if (!def.groups.length) return [{ key: 'main', label: '', fields: def.fields }];
+  const first = def.groups[0].key;
+  return def.groups.map((g) => ({
+    key: g.key,
+    label: g.label,
+    fields: def.fields.filter((f) => (f.group ?? first) === g.key),
+  }));
+}
+
+function sameValue(a: unknown, b: unknown) {
+  const n = (v: unknown) => (v === '' || v === undefined ? null : v);
+  return JSON.stringify(n(a)) === JSON.stringify(n(b));
+}

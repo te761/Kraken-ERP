@@ -1,0 +1,110 @@
+import { departments, employees } from '../db/schema';
+import { UserError } from '../core/errors';
+import { defineModel } from '../core/model';
+
+export const departmentModel = defineModel({
+  name: 'department',
+  label: 'Abteilung',
+  labelPlural: 'Abteilungen',
+  app: 'Mitarbeiter',
+  icon: 'sitemap',
+  table: departments,
+  displayField: 'name',
+  companyField: 'companyId',
+  fields: {
+    name: { label: 'Name', type: 'char', required: true, list: true, search: true },
+    parentId: { label: 'Übergeordnete Abteilung', type: 'many2one', relation: 'department', list: true },
+    managerId: { label: 'Leitung', type: 'many2one', relation: 'employee', list: true },
+    costCenter: { label: 'Kostenstelle', type: 'char', maxLength: 20, list: true, search: true },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company' },
+    employeeIds: { label: 'Mitarbeiter', type: 'one2many', relation: 'employee', inverse: 'departmentId' },
+  },
+  hooks: {
+    beforeWrite(data, old) {
+      if (data.parentId != null && data.parentId === old.id) {
+        throw new UserError('Eine Abteilung kann nicht sich selbst untergeordnet sein', 400, { parentId: 'Ungültig' });
+      }
+    },
+  },
+});
+
+export const employeeModel = defineModel({
+  name: 'employee',
+  label: 'Mitarbeiter',
+  labelPlural: 'Mitarbeiter',
+  app: 'Mitarbeiter',
+  icon: 'id-card',
+  table: employees,
+  displayField: 'fullName',
+  order: 'lastName',
+  companyField: 'companyId',
+  groups: [
+    { key: 'main', label: 'Allgemein' },
+    { key: 'work', label: 'Arbeit' },
+    { key: 'contract', label: 'Beschäftigung' },
+    { key: 'private', label: 'Privat' },
+    { key: 'notes', label: 'Notizen' },
+  ],
+  fields: {
+    fullName: { label: 'Name', type: 'char', readonly: true, list: true, search: true, group: 'main' },
+    personnelNumber: {
+      label: 'Personalnummer',
+      type: 'char',
+      maxLength: 20,
+      list: true,
+      search: true,
+      group: 'main',
+      help: 'Wird automatisch vergeben, wenn leer',
+    },
+    firstName: { label: 'Vorname', type: 'char', search: true, group: 'main' },
+    lastName: { label: 'Nachname', type: 'char', required: true, search: true, group: 'main' },
+    jobTitle: { label: 'Stellenbezeichnung', type: 'char', list: true, search: true, group: 'work' },
+    departmentId: { label: 'Abteilung', type: 'many2one', relation: 'department', list: true, group: 'work' },
+    managerId: { label: 'Vorgesetzte/r', type: 'many2one', relation: 'employee', group: 'work' },
+    userId: { label: 'Benutzerkonto', type: 'many2one', relation: 'user', group: 'work' },
+    workEmail: { label: 'E-Mail (Arbeit)', type: 'email', list: true, search: true, group: 'work' },
+    workPhone: { label: 'Telefon (Arbeit)', type: 'phone', group: 'work' },
+    mobile: { label: 'Mobil', type: 'phone', list: true, group: 'work' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'work' },
+    employmentType: {
+      label: 'Beschäftigungsart',
+      type: 'selection',
+      options: [
+        ['full', 'Vollzeit'],
+        ['part', 'Teilzeit'],
+        ['mini', 'Minijob'],
+        ['trainee', 'Auszubildende/r'],
+        ['student', 'Werkstudent/in'],
+        ['external', 'Extern / Leiharbeit'],
+      ],
+      group: 'contract',
+    },
+    entryDate: { label: 'Eintritt', type: 'date', group: 'contract' },
+    exitDate: { label: 'Austritt', type: 'date', group: 'contract' },
+    // Straße und Hausnummer getrennt – so verlangt es der Lohn-Export (DATEV LODAS).
+    privateStreet: { label: 'Straße', type: 'char', group: 'private' },
+    privateHouseNumber: { label: 'Hausnummer', type: 'char', maxLength: 20, group: 'private' },
+    privateZip: { label: 'PLZ', type: 'char', maxLength: 20, group: 'private' },
+    privateCity: { label: 'Ort', type: 'char', group: 'private' },
+    birthday: { label: 'Geburtsdatum', type: 'date', group: 'private' },
+    notes: { label: 'Notizen', type: 'text', group: 'notes' },
+  },
+  hooks: {
+    async beforeCreate(data, ctx) {
+      if (!data.personnelNumber) data.personnelNumber = await ctx.nextSequence('employee');
+      checkDates(data, {});
+    },
+    beforeWrite(data, old) {
+      if (data.managerId != null && data.managerId === old.id) {
+        throw new UserError('Niemand ist sich selbst vorgesetzt', 400, { managerId: 'Ungültig' });
+      }
+      checkDates(data, old);
+    },
+  },
+});
+
+function checkDates(data: Record<string, unknown>, old: Record<string, unknown>) {
+  const entry = (data.entryDate !== undefined ? data.entryDate : old.entryDate) as string | null;
+  const exit = (data.exitDate !== undefined ? data.exitDate : old.exitDate) as string | null;
+  if (entry && exit && exit < entry) throw new UserError('Austritt liegt vor dem Eintritt', 400, { exitDate: 'Vor Eintritt' });
+}
