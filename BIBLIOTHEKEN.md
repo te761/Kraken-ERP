@@ -21,6 +21,7 @@ node scripts/licenses.js apps/web
 | zod | Prüfung aller Eingaben | MIT |
 | exceljs | Excel-Export (.xlsx) | MIT |
 | pdfmake | PDF-Belege nach DIN 5008 | MIT |
+| csv-parse | CSV-Exporte aus Odoo einlesen | MIT |
 | reflect-metadata, rxjs | von NestJS benötigt | Apache-2.0 |
 
 ### Oberfläche (`apps/web`)
@@ -35,7 +36,7 @@ node scripts/licenses.js apps/web
 
 ## Indirekte Abhängigkeiten (Stand der Prüfung)
 
-- **Backend:** 308 Pakete, davon 274 MIT, 17 ISC, 6 Apache-2.0, 3 BSD-3-Clause, Rest ebenfalls freizügig.
+- **Backend:** 309 Pakete, davon 274 MIT, 17 ISC, 6 Apache-2.0, 3 BSD-3-Clause, Rest ebenfalls freizügig.
 - **Oberfläche:** 13 Pakete, alle MIT bzw. OFL-1.1.
 
 Sonderfälle, bewusst geprüft:

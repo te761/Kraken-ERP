@@ -1,0 +1,6 @@
+id,acc_number,acc_holder_name,partner_id/id,bank_id/id,active
+__export__.res_partner_bank_1_8b7d3669,DE59 3704 0044 4021 8873 00,,__export__.res_partner_101_cf915980,__export__.res_bank_3_5bb04fc5,True
+__export__.res_partner_bank_2_ba595e64,DE83 3605 0105 0001 2345 67,,__export__.res_partner_105_da4c9c41,__export__.res_bank_1_7bf830e6,True
+__export__.res_partner_bank_3_6ff1dd1f,DE08 3704 0044 7766 5544 00,Glasfaser Westfalen GmbH,__export__.res_partner_110_54271c36,__export__.res_bank_3_5bb04fc5,True
+__export__.res_partner_bank_4_b63b2830,DE30 3605 0105 0098 7654 32,,__export__.res_partner_117_4c1db808,__export__.res_bank_1_7bf830e6,True
+__export__.res_partner_bank_5_58778ba2,DE05 3606 0488 3344 5566 01,,__export__.res_partner_119_ee4a1361,__export__.res_bank_2_56dedce8,True

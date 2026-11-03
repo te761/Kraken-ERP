@@ -1,0 +1,88 @@
+/**
+ * Odoo-Import von der Kommandozeile.
+ *
+ *   Aus CSV-Exporten:   node dist/importer/cli.js --csv ./odoo-export
+ *   Live aus Odoo:      ODOO_URL=https://firma.odoo.com ODOO_DB=firma ODOO_USER=import@firma.de ODOO_API_KEY=… \
+ *                       node dist/importer/cli.js --odoo
+ *   Demodaten laden:    node dist/importer/cli.js --demo
+ *
+ * In Docker:            docker compose exec api node dist/importer/cli.js --demo
+ * Der Bericht wird ausgegeben und zusätzlich als JSON gespeichert (--report datei.json).
+ */
+import 'reflect-metadata';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pool, runMigrations } from '../db/client';
+import { seed } from '../db/seed';
+import { registerAllModels } from '../models';
+import { ImportReport, OdooImport } from './run';
+import { CsvSource, OdooApiSource, Source } from './source';
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  if (i === -1) return undefined;
+  const next = process.argv[i + 1];
+  return next && !next.startsWith('--') ? next : '';
+}
+
+function need(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`Umgebungsvariable ${name} fehlt`);
+  return v;
+}
+
+export function printReport(r: ImportReport) {
+  const labels: Record<string, string> = {
+    uom: 'Maßeinheiten',
+    product_category: 'Produktkategorien',
+    partner: 'Kontakte',
+    partner_bank: 'Bankkonten',
+    department: 'Abteilungen',
+    employee: 'Mitarbeiter',
+    product: 'Produkte',
+  };
+  console.log(`\nOdoo-Import aus ${r.source}\n`);
+  console.log('Bereich'.padEnd(20) + 'neu'.padStart(6) + 'geändert'.padStart(10) + 'gleich'.padStart(8) + 'Fehler'.padStart(8));
+  for (const [model, s] of Object.entries(r.models)) {
+    console.log(
+      (labels[model] ?? model).padEnd(20) +
+        String(s.created).padStart(6) +
+        String(s.updated).padStart(10) +
+        String(s.unchanged).padStart(8) +
+        String(s.failed).padStart(8),
+    );
+  }
+  if (r.errors.length) {
+    console.log(`\nNicht übernommen (${r.errors.length}):`);
+    for (const e of r.errors) console.log(`  ${e.model} – ${e.name}: ${e.message}`);
+  }
+}
+
+async function main() {
+  let source: Source;
+  if (arg('demo') !== undefined) source = new CsvSource(path.join(__dirname, '..', '..', 'demo', 'odoo-export'));
+  else if (arg('csv')) source = new CsvSource(path.resolve(arg('csv')!));
+  else if (arg('odoo') !== undefined) {
+    source = new OdooApiSource({ url: need('ODOO_URL'), db: need('ODOO_DB'), user: need('ODOO_USER'), apiKey: need('ODOO_API_KEY') });
+  } else {
+    console.log('Aufruf: --demo | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict]');
+    process.exit(2);
+  }
+
+  registerAllModels();
+  await runMigrations();
+  await seed();
+  const report = await new OdooImport(source).run();
+  printReport(report);
+  const file = arg('report');
+  if (file) writeFileSync(file, JSON.stringify(report, null, 2));
+  await pool.end();
+  // Exit-Code 1 nur mit --strict, damit einzelne Datenfehler einen Lauf nicht als gescheitert markieren
+  process.exit(report.errors.length && arg('strict') !== undefined ? 1 : 0);
+}
+
+main().catch(async (err) => {
+  console.error(`\nImport abgebrochen: ${err instanceof Error ? err.message : err}`);
+  await pool.end().catch(() => undefined);
+  process.exit(2);
+});

@@ -123,11 +123,12 @@ export const partners = pgTable(
     paymentTermDays: integer('payment_term_days'),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
-    odooId: integer('odoo_id'),
+    odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
   (t) => [
+    uniqueIndex('partners_odoo_ref_uq').on(t.odooRef),
     uniqueIndex('partners_ref_uq').on(t.ref),
     uniqueIndex('partners_debitor_uq').on(t.debitorNumber),
     uniqueIndex('partners_creditor_uq').on(t.creditorNumber),
@@ -147,6 +148,7 @@ export const partnerBanks = pgTable(
     bic: varchar('bic', { length: 11 }),
     bankName: varchar('bank_name', { length: 100 }),
     accountHolder: varchar('account_holder', { length: 200 }),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
@@ -162,6 +164,7 @@ export const departments = pgTable('departments', {
   managerId: integer('manager_id').references((): AnyPgColumn => employees.id),
   costCenter: varchar('cost_center', { length: 20 }),
   companyId: integer('company_id').references(() => companies.id),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -193,11 +196,12 @@ export const employees = pgTable(
     employmentType: varchar('employment_type', { length: 20 }),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
-    odooId: integer('odoo_id'),
+    odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
   (t) => [
+    uniqueIndex('employees_odoo_ref_uq').on(t.odooRef),
     uniqueIndex('employees_personnel_number_uq').on(t.companyId, t.personnelNumber),
     index('employees_department_idx').on(t.departmentId),
   ],
@@ -217,6 +221,7 @@ export const productCategories = pgTable('product_categories', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 100 }).notNull(),
   parentId: integer('parent_id').references((): AnyPgColumn => productCategories.id),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -240,11 +245,11 @@ export const products = pgTable(
     canBePurchased: boolean('can_be_purchased').notNull().default(true),
     description: text('description'),
     companyId: integer('company_id').references(() => companies.id),
-    odooId: integer('odoo_id'),
+    odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [uniqueIndex('products_barcode_uq').on(t.barcode), index('products_code_idx').on(t.defaultCode)],
+  (t) => [uniqueIndex('products_odoo_ref_uq').on(t.odooRef), uniqueIndex('products_barcode_uq').on(t.barcode), index('products_code_idx').on(t.defaultCode)],
 );
 
 /* ───────────── System ───────────── */

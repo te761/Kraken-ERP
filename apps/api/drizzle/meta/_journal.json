@@ -15,6 +15,20 @@
       "when": 1793724710858,
       "tag": "0001_company_letterhead",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793731625751,
+      "tag": "0002_odoo_ref",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1793731626862,
+      "tag": "0003_drop_odoo_id",
+      "breakpoints": true
     }
   ]
 }

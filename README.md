@@ -22,6 +22,40 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 
 Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Caddy oder Traefik).
 
+## Daten aus Odoo übernehmen
+
+Der Import übernimmt Kontakte (mit Ansprechpartnern und Bankkonten), Abteilungen, Mitarbeiter, Produktkategorien und Produkte. Jeder Datensatz durchläuft dieselbe Prüfung wie eine Eingabe in der Oberfläche; im Verlauf steht „Odoo-Import“. Ein erneuter Lauf aktualisiert nur, was sich in Odoo geändert hat – Odoo und ERP können also eine Weile parallel laufen.
+
+```bash
+# Demodaten (fiktiver Netzbau-Betrieb, 24 Kontakte, 21 Mitarbeiter, 30 Produkte)
+docker compose exec api node dist/importer/cli.js --demo
+
+# Live aus Odoo (API-Schlüssel: in Odoo unter Mein Profil › Kontosicherheit › Neuer API-Schlüssel)
+docker compose exec -e ODOO_URL=https://firma.odoo.com -e ODOO_DB=firma \
+  -e ODOO_USER=import@firma.de -e ODOO_API_KEY=… api node dist/importer/cli.js --odoo
+
+# Aus CSV-Exporten (Odoo: Liste › Exportieren › „Importkompatibler Export“, Datei je Modell, z. B. res.partner.csv)
+docker compose cp ./odoo-export api:/tmp/odoo-export
+docker compose exec api node dist/importer/cli.js --csv /tmp/odoo-export
+```
+
+Am Ende steht ein Bericht: neu, geändert, unverändert, Fehler – und für jeden nicht übernommenen Datensatz der Grund (z. B. ungültige IBAN). Die Demodaten enthalten absichtlich eine falsche IBAN, damit man das sieht. `--report bericht.json` speichert den Bericht, `--strict` beendet mit Fehlercode, sobald etwas nicht übernommen wurde.
+
+Abbildung der Odoo-Felder (u. a.):
+
+| Odoo | ERP |
+| --- | --- |
+| `l10n_de_datev_identifier_customer` / `l10n_de_datev_identifier` | Debitoren- / Kreditorennummer |
+| `customer_rank`, `supplier_rank` | Kunde, Lieferant |
+| `property_payment_term_id` | Zahlungsziel in Tagen |
+| `x_studio_personnel_number` (sonst `registration_number`) | Personalnummer |
+| `private_street_name` + `private_street_number` (sonst aus `private_street` getrennt) | Straße, Hausnummer |
+| `employee_type`, `x_studio_weekly_hours` | Beschäftigungsart |
+| `type` + `is_storable` | Produktart |
+| `taxes_id` | Umsatzsteuersatz |
+
+Nummernkreise laufen nach dem Import hinter den höchsten Odoo-Nummern weiter. Benutzerkonten werden bewusst nicht übernommen.
+
 ## Entwickeln ohne Docker
 
 Voraussetzungen: Node.js 22, PostgreSQL 16 mit Datenbank `erp` (Benutzer/Passwort `erp`).
@@ -90,7 +124,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | Stufe | Inhalt | Ersetzt in Odoo |
 | --- | --- | --- |
 | 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
-| 2 | Odoo-Import für Stammdaten (JSON-RPC), Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
+| 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 | Projekte, Aufgaben, Einsatzplanung, Technikerplanung | Projekt, Planung, Field Service |
 | 4 | Formulare im Außendienst: Hausanschlusskontrolle, Netzbetreiber-Beleg, Bautagesbericht, PSA, Risikoanalyse – mobil, offline-fähig, mit Unterschrift | Studio-Worksheets |
 | 5 | Aufmaß → Prüfung → Auftrag → Rechnung, Angebote, Aufträge, PDF nach DIN 5008 | Verkauf, LHInvoice |

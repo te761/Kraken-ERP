@@ -22,6 +22,12 @@ export interface ListParams {
 
 type Row = Record<string, any>;
 
+export interface WriteOptions {
+  system?: Row;
+  /** Meldet nach dem Speichern, ob sich tatsächlich etwas geändert hat. */
+  onResult?: (changed: boolean) => void;
+}
+
 const SYSTEM_COLUMNS = ['id', 'active', 'createdAt', 'updatedAt'];
 
 @Injectable()
@@ -119,7 +125,10 @@ export class RecordsService {
 
   /* ───────────── Schreiben ───────────── */
 
-  async create(def: ModelDef, user: UserContext, input: unknown) {
+  /**
+   * @param opts.system Werte für Spalten, die nicht über die Oberfläche schreibbar sind (z. B. odooRef beim Import).
+   */
+  async create(def: ModelDef, user: UserContext, input: unknown, opts: WriteOptions = {}) {
     const data: Row = createSchema(def).parse(input ?? {});
     const id = await db.transaction(async (tx) => {
       const ctx = this.hookContext(tx, user);
@@ -130,6 +139,7 @@ export class RecordsService {
       await def.hooks?.beforeCreate?.(data, ctx);
 
       const { values, m2m } = await this.split(def, data, 'create');
+      Object.assign(values, opts.system);
       values.createdBy = user.id;
       values.updatedBy = user.id;
       const cols = columns(def);
@@ -147,8 +157,9 @@ export class RecordsService {
     return this.read(def, user, id);
   }
 
-  async update(def: ModelDef, user: UserContext, id: number, input: unknown) {
+  async update(def: ModelDef, user: UserContext, id: number, input: unknown, opts: WriteOptions = {}) {
     const data: Row = updateSchema(def).parse(input ?? {});
+    let changed = false;
     await db.transaction(async (tx) => {
       const old = await this.fetchRow(tx, def, user, id, true);
       for (const [key, f] of Object.entries(def.fields)) {
@@ -164,6 +175,7 @@ export class RecordsService {
         else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
       }
       if (!Object.keys(changes).length) return;
+      changed = true;
 
       const { values, m2m } = await this.split(def, data, 'update');
       const cols = columns(def);
@@ -185,6 +197,7 @@ export class RecordsService {
         : 'write';
       await this.audit(tx, def, id, action, user, changes);
     });
+    opts.onResult?.(changed);
     return this.read(def, user, id);
   }
 
