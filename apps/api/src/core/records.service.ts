@@ -269,7 +269,15 @@ export class RecordsService {
     });
     const r = result as ActionResult | string | void;
     const message = typeof r === 'string' ? r : (r?.message ?? `„${action.label}“ ausgeführt`);
-    return { message, open: typeof r === 'object' ? r.open : undefined, record: await this.read(def, user, id) };
+    return { message, open: typeof r === 'object' ? r.open : undefined, download: typeof r === 'object' ? r.download : undefined, record: await this.read(def, user, id) };
+  }
+
+  async runListAction(def: ModelDef, user: UserContext, key: string, input: unknown) {
+    const action = def.listActions?.find((a) => a.key === key);
+    if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
+    const data: Row = actionSchema(action.input).parse(input ?? {});
+    const res = await db.transaction((tx) => action.run(data, this.hookContext(tx, user)));
+    return { message: res.message, file: res.file ? { name: res.file.name, mimeType: res.file.mimeType, base64: res.file.data.toString('base64') } : undefined };
   }
 
   /* ───────────── Schreiben ───────────── */

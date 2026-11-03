@@ -317,41 +317,24 @@ export function invoiceTitle(inv: Loaded['inv']) {
   return { standard: 'Rechnung', down_payment: 'Abschlagsrechnung', final: 'Schlussrechnung' }[inv.invoiceType] ?? 'Rechnung';
 }
 
-export function invoiceDocument(d: Loaded) {
-  const { inv, lines, partner } = d;
-  const draft = inv.state === 'draft';
-  const title = invoiceTitle(inv);
-  const recipient = [partner.name, partner.street, partner.street2, [partner.zip, partner.city].filter(Boolean).join(' ')].filter((x): x is string => !!x);
-  const period = inv.serviceStart ? (inv.serviceEnd && inv.serviceEnd !== inv.serviceStart ? `${formatDate(inv.serviceStart)} – ${formatDate(inv.serviceEnd)}` : formatDate(inv.serviceStart)) : '';
-  const info: [string, string][] = [
-    [inv.kind === 'credit_note' ? 'Gutschrift-Nr.' : 'Rechnungs-Nr.', inv.number ?? 'Entwurf'],
-    ['Datum', formatDate(inv.invoiceDate ?? today())],
-    ...(partner.debitorNumber ? [['Kunden-Nr.', String(partner.debitorNumber)] as [string, string]] : []),
-    ...(inv.customerRef ? [['Ihre Bestellung', inv.customerRef] as [string, string]] : []),
-    ...(inv.frameOrderRef ? [['Rahmenvertrag', inv.frameOrderRef] as [string, string]] : []),
-    ...(d.order?.number ? [['Unser Auftrag', d.order.number] as [string, string]] : []),
-    ...(period ? [['Leistungszeitraum', period] as [string, string]] : []),
-  ];
-  const cell = (text: string, extra: Record<string, unknown> = {}) => ({ text, fontSize: 8.5, ...extra });
+type PdfLine = { description: string; discount: string | null; quantity: string; unitPrice: string; subtotal: string | null; uom: string | null };
+
+const cell = (text: string, extra: Record<string, unknown> = {}) => ({ text, fontSize: 8.5, ...extra });
+
+/** Positionstabelle für Angebot, Auftragsbestätigung und Rechnung */
+export function positionsTable(lines: PdfLine[]): Content {
   const head = ['Pos.', 'Beschreibung', 'Menge', 'Einheit', 'Einzelpreis', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i >= 2 && i !== 3 ? 'right' : 'left' }));
-  const body: Content[] = [];
-  if (draft) body.push({ text: 'ENTWURF – kein gültiger Beleg', color: '#b3261e', bold: true, margin: [0, 0, 0, mm(3)] });
-  if (inv.kind === 'credit_note' && d.reversed) {
-    body.push({ text: `Hiermit stornieren wir die Rechnung ${d.reversed.number} vom ${formatDate(d.reversed.invoiceDate)} vollständig.`, margin: [0, 0, 0, mm(3)] });
-  }
-  body.push({ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] });
-  if (inv.introText) body.push({ text: inv.introText, margin: [0, 0, 0, mm(4)] });
-  body.push({
+  return {
     table: {
       headerRows: 1,
       widths: [mm(9), '*', mm(16), mm(13), mm(22), mm(24)],
       body: [
         head,
-        ...lines.map(({ l, uom }, i) => [
+        ...lines.map((l, i) => [
           cell(String(i + 1)),
           cell(l.description + (num(l.discount) ? `\nabzüglich ${num(l.discount).toLocaleString('de-DE')} % Rabatt` : '')),
           cell(num(l.quantity).toLocaleString('de-DE', { maximumFractionDigits: 2 }), { alignment: 'right' }),
-          cell(uom ?? ''),
+          cell(l.uom ?? ''),
           cell(money.format(num(l.unitPrice)), { alignment: 'right' }),
           cell(money.format(num(l.subtotal)), { alignment: 'right' }),
         ]),
@@ -364,17 +347,24 @@ export function invoiceDocument(d: Loaded) {
       paddingTop: () => 3,
       paddingBottom: () => 3,
     },
-  });
+  };
+}
 
-  // Steuer je Satz wie in der Datenbank berechnet (gerundet je Satz)
+/** Summenblock; Steuer je Satz gerundet wie in der Datenbank */
+export function totalsBlock(lines: { taxRate: string; subtotal: string | null }[], net: number, total: number | null, reverseCharge: boolean, label: string): Content {
   const rates = new Map<string, number>();
-  for (const { l } of lines) rates.set(l.taxRate, (rates.get(l.taxRate) ?? 0) + num(l.subtotal));
-  const totals: [string, string, boolean?][] = [['Nettobetrag', money.format(num(inv.amountUntaxed))]];
-  if (!inv.reverseCharge) {
-    for (const [rate, net] of [...rates.entries()].sort()) totals.push([`zzgl. ${rate} % USt auf ${money.format(net)}`, money.format(r2((net * Number(rate)) / 100))]);
+  for (const l of lines) rates.set(l.taxRate, (rates.get(l.taxRate) ?? 0) + num(l.subtotal));
+  const totals: [string, string, boolean?][] = [['Nettobetrag', money.format(net)]];
+  let tax = 0;
+  if (!reverseCharge) {
+    for (const [rate, base] of [...rates.entries()].sort()) {
+      const t = r2((base * Number(rate)) / 100);
+      tax += t;
+      totals.push([`zzgl. ${rate} % USt auf ${money.format(base)}`, money.format(t)]);
+    }
   }
-  totals.push([inv.kind === 'credit_note' ? 'Gutschriftsbetrag' : 'Rechnungsbetrag', money.format(num(inv.amountTotal)), true]);
-  body.push({
+  totals.push([label, money.format(total ?? r2(net + tax)), true]);
+  return {
     unbreakable: true,
     margin: [0, mm(3), 0, mm(4)],
     columns: [
@@ -391,7 +381,44 @@ export function invoiceDocument(d: Loaded) {
         layout: { hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === node.table.body.length - 1 ? 0.8 : 0), vLineWidth: () => 0, hLineColor: () => BRAND },
       },
     ],
-  });
+  };
+}
+
+const addressOf = (p: { name: string; street: string | null; street2: string | null; zip: string | null; city: string | null }) =>
+  [p.name, p.street, p.street2, [p.zip, p.city].filter(Boolean).join(' ')].filter((x): x is string => !!x);
+
+export function invoiceDocument(d: Loaded) {
+  const { inv, lines, partner } = d;
+  const draft = inv.state === 'draft';
+  const title = invoiceTitle(inv);
+  const recipient = addressOf(partner);
+  const period = inv.serviceStart ? (inv.serviceEnd && inv.serviceEnd !== inv.serviceStart ? `${formatDate(inv.serviceStart)} – ${formatDate(inv.serviceEnd)}` : formatDate(inv.serviceStart)) : '';
+  const info: [string, string][] = [
+    [inv.kind === 'credit_note' ? 'Gutschrift-Nr.' : 'Rechnungs-Nr.', inv.number ?? 'Entwurf'],
+    ['Datum', formatDate(inv.invoiceDate ?? today())],
+    ...(partner.debitorNumber ? [['Kunden-Nr.', String(partner.debitorNumber)] as [string, string]] : []),
+    ...(inv.customerRef ? [['Ihre Bestellung', inv.customerRef] as [string, string]] : []),
+    ...(inv.frameOrderRef ? [['Rahmenvertrag', inv.frameOrderRef] as [string, string]] : []),
+    ...(d.order?.number ? [['Unser Auftrag', d.order.number] as [string, string]] : []),
+    ...(period ? [['Leistungszeitraum', period] as [string, string]] : []),
+  ];
+  const body: Content[] = [];
+  if (draft) body.push({ text: 'ENTWURF – kein gültiger Beleg', color: '#b3261e', bold: true, margin: [0, 0, 0, mm(3)] });
+  if (inv.kind === 'credit_note' && d.reversed) {
+    body.push({ text: `Hiermit stornieren wir die Rechnung ${d.reversed.number} vom ${formatDate(d.reversed.invoiceDate)} vollständig.`, margin: [0, 0, 0, mm(3)] });
+  }
+  body.push({ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] });
+  if (inv.introText) body.push({ text: inv.introText, margin: [0, 0, 0, mm(4)] });
+  body.push(positionsTable(lines.map(({ l, uom }) => ({ ...l, uom }))));
+  body.push(
+    totalsBlock(
+      lines.map(({ l }) => l),
+      num(inv.amountUntaxed),
+      num(inv.amountTotal),
+      inv.reverseCharge,
+      inv.kind === 'credit_note' ? 'Gutschriftsbetrag' : 'Rechnungsbetrag',
+    ),
+  );
 
   const notes: string[] = [];
   if (inv.reverseCharge) notes.push('Steuerschuldnerschaft des Leistungsempfängers gemäß § 13b UStG. Die Umsatzsteuer schuldet der Leistungsempfänger.');
@@ -423,7 +450,6 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
   const d = await loadInvoice(tx, id);
   if (!d.company) throw new UserError('Die Rechnung ist keinem Unternehmen zugeordnet');
   const doc = invoiceDocument(d);
-  const pdf = await renderLetter({ company: d.company, recipient: doc.recipient, info: doc.info, subject: doc.subject, body: doc.body });
   const { xml, warnings } = buildXRechnung({
     number: d.inv.number!,
     kind: d.inv.kind as 'invoice' | 'credit_note',
@@ -455,6 +481,15 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
     })),
   });
   const xmlBuf = Buffer.from(xml, 'utf8');
+  // Hybride E-Rechnung (ZUGFeRD 2.3, Profil XRECHNUNG): lesbares PDF mit eingebetteten Rechnungsdaten
+  const pdf = await renderLetter({
+    company: d.company,
+    recipient: doc.recipient,
+    info: doc.info,
+    subject: doc.subject,
+    body: doc.body,
+    einvoice: { xml: xmlBuf, fileName: 'xrechnung.xml', conformance: 'XRECHNUNG' },
+  });
   await tx.insert(attachments).values([
     { model: 'invoice', recordId: id, name: doc.fileName, mimeType: 'application/pdf', size: pdf.length, data: pdf, purpose: 'invoice_pdf', createdBy: user.id },
     { model: 'invoice', recordId: id, name: `XRechnung_${d.inv.number}.xml`, mimeType: 'application/xml', size: xmlBuf.length, data: xmlBuf, purpose: 'xrechnung', createdBy: user.id },
@@ -529,4 +564,171 @@ export async function reverseInvoice(tx: Tx, user: UserContext, id: number): Pro
   const warnings = await archiveInvoice(tx, cn.id, user);
   await tx.insert(auditLog).values({ model: 'invoice', recordId: cn.id, action: 'create', userId: user.id, changes: { storno: d.inv.number } });
   return { id: cn.id, number: posted.number!, warnings };
+}
+
+/* ───────────── Angebot / Auftragsbestätigung ───────────── */
+
+export async function orderDocument(tx: Tx, id: number) {
+  const [o] = await tx.select().from(saleOrders).where(eq(saleOrders.id, id));
+  const [partner] = await tx.select().from(partners).where(eq(partners.id, o.partnerId));
+  const lines = await tx
+    .select({ l: saleOrderLines, uom: uoms.symbol })
+    .from(saleOrderLines)
+    .leftJoin(uoms, eq(uoms.id, saleOrderLines.uomId))
+    .where(and(eq(saleOrderLines.orderId, id), eq(saleOrderLines.active, true)))
+    .orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id));
+  const quote = ['draft', 'sent'].includes(o.state);
+  const title = quote ? 'Angebot' : 'Auftragsbestätigung';
+  const info: [string, string][] = [
+    [quote ? 'Angebots-Nr.' : 'Auftrags-Nr.', o.number ?? ''],
+    ['Datum', formatDate(o.date)],
+    ...(partner.debitorNumber ? [['Kunden-Nr.', String(partner.debitorNumber)] as [string, string]] : []),
+    ...(o.customerRef ? [['Ihre Bestellung', o.customerRef] as [string, string]] : []),
+    ...(o.frameOrderRef ? [['Rahmenvertrag', o.frameOrderRef] as [string, string]] : []),
+    ...(quote && o.validUntil ? [['Gültig bis', formatDate(o.validUntil)] as [string, string]] : []),
+  ];
+  const body: Content[] = [{ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] }];
+  body.push({
+    text: o.introText || (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:'),
+    margin: [0, 0, 0, mm(4)],
+  });
+  body.push(positionsTable(lines.map(({ l, uom }) => ({ ...l, uom }))));
+  body.push(totalsBlock(lines.map(({ l }) => l), num(o.amountUntaxed), null, !!partner.reverseCharge, quote ? 'Angebotssumme' : 'Auftragssumme'));
+  const notes: string[] = [];
+  if (o.billingMethod === 'measured') notes.push('Abgerechnet wird nach tatsächlichem Aufmaß zu den genannten Einheitspreisen.');
+  if (partner.reverseCharge) notes.push('Die Leistungen unterliegen der Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG).');
+  if (o.paymentTermDays) notes.push(`Zahlungsziel: ${o.paymentTermDays} Tage nach Rechnungsdatum ohne Abzug.`);
+  if (quote && o.validUntil) notes.push(`Dieses Angebot gilt bis zum ${formatDate(o.validUntil)}.`);
+  body.push({ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 });
+  body.push({ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] });
+  return { subject: `${title} ${o.number}${o.name ? ` – ${o.name}` : ''}`, recipient: addressOf(partner), info, body, fileName: `${title}_${o.number}.pdf` };
+}
+
+/* ───────────── Mahnwesen ───────────── */
+
+export const DUNNING = [
+  null,
+  { title: 'Zahlungserinnerung', fee: 0, text: 'sicher haben Sie es nur übersehen: Die folgende Rechnung ist noch offen. Bitte überweisen Sie den Betrag innerhalb von 7 Tagen.' },
+  { title: '1. Mahnung', fee: 5, text: 'trotz unserer Zahlungserinnerung konnten wir zu der folgenden Rechnung noch keinen Zahlungseingang feststellen. Bitte überweisen Sie den offenen Betrag innerhalb von 7 Tagen.' },
+  { title: 'Letzte Mahnung', fee: 10, text: 'die folgende Rechnung ist weiterhin offen. Wir bitten letztmalig um Zahlung innerhalb von 7 Tagen. Danach behalten wir uns weitere Schritte vor. Ab Verzugseintritt fallen Verzugszinsen von 9 Prozentpunkten über dem Basiszinssatz an (§ 288 Abs. 2 BGB).' },
+] as const;
+
+export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
+  const d = await loadInvoice(tx, id);
+  const step = DUNNING[level]!;
+  const daysOver = Math.round((Date.parse(today()) - Date.parse(d.inv.dueDate!)) / 86_400_000);
+  const body: Content[] = [
+    { text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] },
+    { text: step.text, margin: [0, 0, 0, mm(4)] },
+    {
+      table: {
+        headerRows: 1,
+        widths: [mm(32), mm(26), mm(26), '*', mm(28)],
+        body: [
+          ['Rechnung', 'vom', 'fällig seit', 'Tage überfällig', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i === 4 ? 'right' : 'left' })),
+          [cell(d.inv.number!), cell(formatDate(d.inv.invoiceDate)), cell(formatDate(d.inv.dueDate)), cell(String(daysOver)), cell(money.format(num(d.inv.amountTotal)), { alignment: 'right' })],
+          ...(step.fee ? [[cell('Mahngebühr'), cell(''), cell(''), cell(''), cell(money.format(step.fee), { alignment: 'right' })]] : []),
+          [cell('Offener Betrag', { bold: true }), cell(''), cell(''), cell(''), cell(money.format(num(d.inv.amountTotal) + step.fee), { alignment: 'right', bold: true, color: BRAND })],
+        ],
+      },
+      layout: 'lightHorizontalLines',
+    },
+    {
+      text: `Bitte überweisen Sie auf das Konto IBAN ${d.company?.iban ? formatIban(d.company.iban) : '—'} unter Angabe der Rechnungsnummer. Sollten Sie inzwischen gezahlt haben, betrachten Sie dieses Schreiben bitte als gegenstandslos.`,
+      margin: [0, mm(4), 0, 0],
+      fontSize: 9,
+    },
+    { text: 'Mit freundlichen Grüßen', margin: [0, mm(4), 0, 0] },
+    { text: d.company?.name ?? '', margin: [0, mm(1), 0, 0] },
+  ];
+  const pdf = await renderLetter({
+    company: d.company!,
+    recipient: addressOf(d.partner),
+    info: [
+      ['Datum', formatDate(today())],
+      ...(d.partner.debitorNumber ? [['Kunden-Nr.', String(d.partner.debitorNumber)] as [string, string]] : []),
+      ['Rechnung', d.inv.number!],
+    ],
+    subject: `${step.title} zur Rechnung ${d.inv.number}`,
+    body,
+  });
+  return { pdf, fileName: `${step.title.replace(/\W+/g, '_')}_${d.inv.number}.pdf`, title: step.title };
+}
+
+/* ───────────── DATEV: Buchungsstapel der Ausgangsrechnungen ───────────── */
+
+const ACCOUNTS: Record<string, Record<string, string>> = {
+  // Erlöskonten mit Automatikfunktion (Standardkontenrahmen); § 13b = Erlöse aus Bauleistungen ohne USt-Ausweis
+  '03': { '19': '8400', '7': '8300', '0': '8120', rc: '8337' },
+  '04': { '19': '4400', '7': '4300', '0': '4120', rc: '4337' },
+};
+
+export async function datevExport(tx: Tx, companyId: number, from: string, to: string) {
+  const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
+  const rows = await tx
+    .select({ inv: invoices, partner: partners })
+    .from(invoices)
+    .innerJoin(partners, eq(partners.id, invoices.partnerId))
+    .where(and(eq(invoices.companyId, companyId), inArray(invoices.state, ['posted', 'paid', 'cancelled']), gte(invoices.invoiceDate, from), lte(invoices.invoiceDate, to)))
+    .orderBy(asc(invoices.invoiceDate), asc(invoices.number));
+  const missing = [...new Set(rows.filter((r) => !r.partner.debitorNumber).map((r) => r.partner.name))];
+  if (missing.length) throw new UserError(`Ohne Debitorennummer: ${missing.join(', ')} – bitte beim Kontakt „Ist Kunde“ setzen`);
+  const acc = ACCOUNTS[company.datevChart] ?? ACCOUNTS['03'];
+  const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const dec = (n: number) => n.toFixed(2).replace('.', ',');
+  const ddmm = (iso: string) => iso.slice(8, 10) + iso.slice(5, 7);
+  const lines: string[] = [];
+  let count = 0;
+  for (const { inv, partner } of rows) {
+    const groups = await tx
+      .select({ taxRate: invoiceLines.taxRate, net: sql<string>`sum(${invoiceLines.subtotal})` })
+      .from(invoiceLines)
+      .where(and(eq(invoiceLines.invoiceId, inv.id), eq(invoiceLines.active, true)))
+      .groupBy(invoiceLines.taxRate);
+    for (const g of groups) {
+      const net = num(g.net);
+      const gross = inv.reverseCharge ? net : r2(net + r2((net * Number(g.taxRate)) / 100));
+      if (!gross) continue;
+      // Rechnung: Debitor im Soll; Gutschrift: im Haben; negative Summen drehen das Kennzeichen
+      const credit = (inv.kind === 'credit_note') !== gross < 0;
+      lines.push(
+        [
+          dec(Math.abs(gross)),
+          q(credit ? 'H' : 'S'),
+          q('EUR'),
+          '',
+          '',
+          '',
+          String(partner.debitorNumber),
+          inv.reverseCharge ? acc.rc : (acc[g.taxRate] ?? acc['19']),
+          '',
+          ddmm(inv.invoiceDate!),
+          q(inv.number!),
+          q(inv.dueDate ? inv.dueDate.slice(8, 10) + inv.dueDate.slice(5, 7) + inv.dueDate.slice(2, 4) : ''),
+          '',
+          q(`${inv.kind === 'credit_note' ? 'Gutschrift' : 'Rechnung'} ${partner.name}`.slice(0, 60)),
+        ].join(';'),
+      );
+      count++;
+    }
+  }
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 17);
+  const header = [
+    q('EXTF'), '700', '21', q('Buchungsstapel'), '13', stamp, '', q('RE'), q('Kraken'), q(''),
+    company.datevConsultantNumber ?? '', company.datevClientNumber ?? '',
+    `${from.slice(0, 4)}0101`, '4', from.replace(/-/g, ''), to.replace(/-/g, ''),
+    q(`Ausgangsrechnungen ${formatDate(from)}–${formatDate(to)}`), q(''), '1', '0', '0', q('EUR'), '', q(''), '', '', q(company.datevChart), '', '', q(''), q(''),
+  ].join(';');
+  const columns = ['Umsatz (ohne Soll/Haben-Kz)', 'Soll/Haben-Kennzeichen', 'WKZ Umsatz', 'Kurs', 'Basis-Umsatz', 'WKZ Basis-Umsatz', 'Konto', 'Gegenkonto (ohne BU-Schlüssel)', 'BU-Schlüssel', 'Belegdatum', 'Belegfeld 1', 'Belegfeld 2', 'Skonto', 'Buchungstext']
+    .map(q)
+    .join(';');
+  // DATEV erwartet Windows-1252
+  const text = [header, columns, ...lines].join('\r\n') + '\r\n';
+  return {
+    data: Buffer.from(text.replace(/[^\x00-\xff]/g, '?'), 'latin1'),
+    fileName: `EXTF_Buchungsstapel_${from}_${to}.csv`,
+    count,
+    missingConsultant: !company.datevConsultantNumber || !company.datevClientNumber,
+  };
 }

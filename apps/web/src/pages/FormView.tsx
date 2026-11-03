@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ActionMeta, api, ApiError, FieldMeta, ListResult, ModelMeta, openPdf, Rec } from '../api';
+import { ActionMeta, api, ApiError, download, FieldMeta, ListResult, ModelMeta, openPdf, Rec } from '../api';
 import { ActionDialog } from '../components/ActionDialog';
 import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
@@ -122,13 +122,14 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   });
 
   async function runAction(a: ActionMeta, input: Record<string, unknown>) {
-    const res = await api<{ message: string; record: Rec; open?: { model: string; id: number } }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
+    const res = await api<{ message: string; record: Rec; open?: { model: string; id: number }; download?: number }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
     qc.setQueryData(['record', def.name, id], res.record);
     qc.invalidateQueries({ queryKey: ['history', def.name, id] });
     qc.invalidateQueries({ queryKey: ['attachments', def.name, id] });
     qc.invalidateQueries({ queryKey: ['list'] });
     qc.invalidateQueries({ queryKey: ['record'] });
     // Aktion hat einen neuen Beleg erzeugt (z. B. Rechnung aus Auftrag): direkt dorthin
+    if (res.download) download(`/attachments/${res.download}`).catch(() => undefined);
     if (res.open) navigate(`/m/${res.open.model}/${res.open.id}`, { state: { flash: res.message } });
     else setMessage({ kind: 'ok', text: res.message });
   }
@@ -280,7 +281,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
           )}
         </form>
         {!isNew && id && <History def={def} id={id} />}
-        {dialog && <ActionDialog action={dialog} recordPath={`/models/${def.name}/${id}`} onRun={(input) => runAction(dialog, input)} onClose={() => setDialog(null)} />}
+        {dialog && <ActionDialog action={dialog} defaultsUrl={`/models/${def.name}/${id}/actions/${dialog.key}/defaults`} onRun={(input) => runAction(dialog, input)} onClose={() => setDialog(null)} />}
       </div>
     </div>
   );

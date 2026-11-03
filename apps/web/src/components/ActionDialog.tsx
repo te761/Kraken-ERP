@@ -6,8 +6,8 @@ import { FieldRow } from './Fields';
 /** Dialog für eine Aktion mit Eingaben (z. B. Name + Unterschrift). */
 export function ActionDialog(props: {
   action: ActionMeta;
-  /** Pfad des Datensatzes für die Vorbelegung, z. B. /models/sale_order/4 */
-  recordPath?: string;
+  /** Adresse der Vorbelegung, z. B. /models/sale_order/4/actions/invoice/defaults */
+  defaultsUrl?: string;
   onRun: (input: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
 }) {
@@ -20,8 +20,8 @@ export function ActionDialog(props: {
 
   useEffect(() => {
     ref.current?.showModal();
-    if (props.action.hasDefaults && props.recordPath) {
-      api<Record<string, unknown>>(`${props.recordPath}/actions/${props.action.key}/defaults`)
+    if (props.action.hasDefaults && props.defaultsUrl) {
+      api<Record<string, unknown>>(props.defaultsUrl)
         .then((d) => setValues((v) => ({ ...d, ...v })))
         .catch(() => undefined);
     }

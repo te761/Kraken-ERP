@@ -111,6 +111,19 @@ export interface ActionDef {
 export interface ActionResult {
   message: string;
   open?: { model: string; id: number };
+  /** Datei, die der Browser gleich herunterlädt (Anhang des Datensatzes) */
+  download?: number;
+}
+
+/** Aktion ohne Datensatz, z. B. „DATEV-Export“ in der Liste; liefert optional eine Datei. */
+export interface ListActionDef {
+  key: string;
+  label: string;
+  input?: Record<string, FieldDef>;
+  defaults?: () => Record<string, unknown>;
+  /** benötigtes Recht am Modell (Standard: read) */
+  permission?: 'read' | 'write' | 'create' | 'delete';
+  run: (input: Record<string, unknown>, ctx: HookContext) => Promise<{ message: string; file?: { name: string; mimeType: string; data: Buffer } }>;
 }
 
 export interface ModelDef {
@@ -134,6 +147,7 @@ export interface ModelDef {
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */
   hideInMenu?: boolean;
   actions?: ActionDef[];
+  listActions?: ListActionDef[];
   /** Formular schreibgeschützt anzeigen, wenn der Datensatz diese Werte hat (z. B. { state: 'signed' } oder { state: ['posted', 'paid'] }). */
   readonlyIf?: Record<string, unknown>;
   /** Eigener Beleg statt Stammdatenblatt (z. B. Rechnung); gebuchte Belege liefert das Archiv. */

@@ -10,7 +10,8 @@ import {
 } from '@tanstack/react-table';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, download, FieldMeta, ListResult, ModelMeta, Rec } from '../api';
+import { ActionMeta, api, download, FieldMeta, ListResult, ModelMeta, Rec, saveFile } from '../api';
+import { ActionDialog } from '../components/ActionDialog';
 import { formatValue } from '../format';
 import { ViewSwitch } from '../components/ViewSwitch';
 import { KanbanView } from './KanbanView';
@@ -76,6 +77,13 @@ function List({ def }: { def: ModelMeta }) {
   const [search, setSearch] = useState(q);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [listAction, setListAction] = useState<ActionMeta | null>(null);
+
+  async function runListAction(a: ActionMeta, input: Record<string, unknown>) {
+    const res = await api<{ message: string; file?: { name: string; mimeType: string; base64: string } }>(`/models/${def.name}/list-actions/${a.key}`, { method: 'POST', body: input });
+    if (res.file) saveFile(res.file);
+    setMessage({ kind: 'ok', text: res.message });
+  }
 
   const fields = useMemo(() => def.fields.filter(COLUMN_TYPES), [def]);
   const initial = useMemo(() => {
@@ -289,6 +297,11 @@ function List({ def }: { def: ModelMeta }) {
               </button>
             </div>
           </details>
+          {def.listActions?.map((a) => (
+            <button key={a.key} type="button" className="btn" onClick={() => setListAction(a)}>
+              {a.label}
+            </button>
+          ))}
           <details className="menu">
             <summary className="btn">Exportieren</summary>
             <div className="menu-panel">
@@ -350,6 +363,14 @@ function List({ def }: { def: ModelMeta }) {
         </p>
       )}
       {error && <p className="banner error">{(error as Error).message}</p>}
+      {listAction && (
+        <ActionDialog
+          action={listAction}
+          defaultsUrl={`/models/${def.name}/list-actions/${listAction.key}/defaults`}
+          onRun={(input) => runListAction(listAction, input)}
+          onClose={() => setListAction(null)}
+        />
+      )}
 
       <div className={`table-wrap${isFetching ? ' busy' : ''}`}>
         <table className="grid resizable" style={{ width: table.getTotalSize() }}>

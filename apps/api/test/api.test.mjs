@@ -769,3 +769,74 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
     assert.equal((await max.get('/models/invoice')).status, 403);
   });
 });
+
+describe('Faktura: Angebot, ZUGFeRD, Mahnung, DATEV', () => {
+  let token, customer, orderId;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const raw = async (url) => Buffer.from(await (await fetch(BASE + url, { headers: { authorization: `Bearer ${token}` } })).arrayBuffer());
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    customer = (await admin.post('/models/partner', { name: 'Stadtwerke Muster', isCustomer: true, street: 'Am Rathaus 1', zip: '45000', city: 'Musterstadt', email: 're@sw.example', paymentTermDays: 14 })).data.id;
+  });
+
+  test('Angebot → versendet → beauftragt, PDF als Angebot', async () => {
+    orderId = (await admin.post('/models/sale_order', { partnerId: customer, billingMethod: 'ordered', name: 'Netzumbau Ost' })).data.id;
+    await admin.post('/models/sale_order_line', { orderId, description: 'Pauschale Umbau', quantity: '1', unitPrice: '2000' });
+    const sent = await act('sale_order', orderId, 'send');
+    assert.equal(sent.status, 200, JSON.stringify(sent.data));
+    assert.equal(sent.data.record.state, 'sent');
+    assert.ok(sent.data.record.validUntil);
+    const pdf = await fetch(`${BASE}/models/sale_order/${orderId}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(pdf.status, 200);
+    assert.match(pdf.headers.get('content-disposition'), /Angebot_AU-/);
+    assert.equal((await act('sale_order', orderId, 'confirm')).data.record.state, 'confirmed');
+  });
+
+  test('Gebuchte Rechnung ist ZUGFeRD (PDF/A-3 mit eingebetteter XRechnung)', async () => {
+    const inv = (await act('sale_order', orderId, 'invoice', { invoiceType: 'standard', basis: 'ordered', invoiceDate: '2026-01-10' })).data.open.id;
+    const p = await act('invoice', inv, 'post');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    assert.equal(p.data.record.dueDate, '2026-01-24');
+    const pdf = (await raw(`/models/invoice/${inv}/pdf`)).toString('latin1');
+    assert.match(pdf, /xrechnung\.xml/);
+    assert.match(pdf, /AFRelationship \/Alternative/);
+    assert.match(pdf, /Barlow/);
+  });
+
+  test('Mahnen: drei Stufen mit Schreiben, danach Schluss; Rechnung bleibt gesperrt', async () => {
+    const { data } = await admin.get(`/models/invoice?f.orderId=${orderId}`);
+    const id = data.items[0].id;
+    for (const level of [1, 2, 3]) {
+      const r = await act('invoice', id, 'dun');
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.record.dunningLevel, level);
+      assert.ok(r.data.download);
+    }
+    assert.equal((await act('invoice', id, 'dun')).status, 409);
+    const files = (await admin.get(`/models/invoice/${id}/attachments`)).data;
+    assert.equal(files.filter((f) => f.purpose === 'dunning').length, 3);
+    assert.equal((await admin.patch(`/models/invoice/${id}`, { footerText: 'x' })).status, 409);
+    // noch nicht fällige Rechnung kann nicht gemahnt werden
+    const fresh = (await admin.get('/models/invoice?f.state=posted&sort=-id&limit=50')).data.items.find((i) => i.dueDate > '2026-11-03' && i.kind === 'invoice');
+    if (fresh) assert.equal((await act('invoice', fresh.id, 'dun')).status, 409);
+  });
+
+  test('DATEV-Export als Buchungsstapel', async () => {
+    await admin.patch('/models/company/1', { datevConsultantNumber: '1234567', datevClientNumber: '10001' });
+    const meta = (await admin.get('/meta')).data.find((m) => m.name === 'invoice');
+    assert.equal(meta.listActions[0].key, 'datev');
+    const bad = await admin.post('/models/invoice/list-actions/datev', { from: '2026-12-01', to: '2026-01-01' });
+    assert.equal(bad.status, 400);
+    const r = await admin.post('/models/invoice/list-actions/datev', { from: '2026-01-01', to: '2026-12-31' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const csv = Buffer.from(r.data.file.base64, 'base64').toString('latin1').split('\r\n');
+    assert.match(csv[0], /^"EXTF";700;21;"Buchungsstapel";13;/);
+    assert.match(csv[0], /;1234567;10001;20260101;4;20260101;20261231;/);
+    assert.match(csv[1], /"Umsatz \(ohne Soll\/Haben-Kz\)"/);
+    // Januar-Rechnung über 2000 € + 19 % = 2380,00 an Debitor, Erlöskonto 8400
+    assert.ok(csv.some((l) => /^2380,00;"S";"EUR";;;;\d+;8400;;1001;/.test(l)), csv.join('\n'));
+    // Gutschrift (Storno) erscheint im Haben, § 13b auf 8337
+    assert.ok(csv.some((l) => /;"H";/.test(l)));
+    assert.ok(csv.some((l) => /;8337;/.test(l)));
+  });
+});

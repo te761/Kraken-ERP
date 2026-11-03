@@ -7,9 +7,17 @@
  */
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
 import { FieldDef, matchesCondition, ModelDef, resolveOptions } from './model';
+import fs from 'node:fs';
+import path from 'node:path';
 import pdfmake = require('pdfmake');
 
+// Barlow (OFL) wie in der Oberfläche, eingebettet – Pflicht für PDF/A (ZUGFeRD) und einheitliches Schriftbild
+const FONT_DIR = path.join(__dirname, '..', '..', 'assets', 'fonts');
+const BARLOW = { normal: 'Barlow-Regular.woff', bold: 'Barlow-SemiBold.woff', italics: 'Barlow-Italic.woff', bolditalics: 'Barlow-SemiBoldItalic.woff' };
+const vfs = (pdfmake as unknown as { virtualfs: { writeFileSync(name: string, data: Buffer): void } }).virtualfs;
+for (const file of Object.values(BARLOW)) vfs.writeFileSync(file, fs.readFileSync(path.join(FONT_DIR, file)));
 pdfmake.setFonts({
+  Barlow: BARLOW,
   Helvetica: { normal: 'Helvetica', bold: 'Helvetica-Bold', italics: 'Helvetica-Oblique', bolditalics: 'Helvetica-BoldOblique' },
 });
 // Keine externen Dateien oder URLs nachladen – Belege enthalten nur, was wir hineingeben.
@@ -50,6 +58,8 @@ export interface Letter {
   info: [string, string][];
   subject: string;
   body: Content[];
+  /** ZUGFeRD/Factur-X: XML einbetten und als PDF/A-3b ausgeben */
+  einvoice?: { xml: Buffer; fileName: string; conformance: string };
 }
 
 export const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
@@ -116,7 +126,7 @@ function footer(c: Company): Content {
   };
 }
 
-export function renderLetter(l: Letter): Promise<Buffer> {
+export async function renderLetter(l: Letter): Promise<Buffer> {
   const c = l.company;
   const senderLine = join([c.name, c.street, join([c.zip, c.city])], ', ');
 
@@ -125,7 +135,7 @@ export function renderLetter(l: Letter): Promise<Buffer> {
     // Folgeseiten: Text ab 27 mm; Seite 1 schiebt den Text per Abstand auf 98,46 mm.
     pageMargins: [mm(25), mm(27), mm(20), mm(30)],
     info: { title: l.subject, author: c.name, creator: 'Kraken' },
-    defaultStyle: { font: 'Helvetica', fontSize: 10, lineHeight: 1.2, color: '#1b2a2c' },
+    defaultStyle: { font: 'Barlow', fontSize: 10, lineHeight: 1.2, color: '#1b2a2c' },
     background: (page) => {
       const marks = [
         // Falzmarken und Lochmarke
@@ -172,7 +182,53 @@ export function renderLetter(l: Letter): Promise<Buffer> {
       section: { bold: true, fontSize: 10, color: BRAND, margin: [0, mm(4), 0, mm(1.5)] },
     },
   };
-  return pdfmake.createPdf(doc).getBuffer();
+  if (!l.einvoice) return pdfmake.createPdf(doc).getBuffer();
+
+  // ZUGFeRD 2.3 / Factur-X: PDF/A-3b mit eingebetteter Rechnungs-XML (Beziehung „Alternative“) und XMP-Erweiterung
+  Object.assign(doc, { version: '1.7', subset: 'PDF/A-3b', language: 'de-DE' });
+  const out = pdfmake.createPdf(doc) as unknown as { pdfDocumentPromise: Promise<PdfKitDoc>; getBuffer(): Promise<Buffer> };
+  const kit = await out.pdfDocumentPromise;
+  kit.file(l.einvoice.xml, {
+    name: l.einvoice.fileName,
+    type: 'text/xml',
+    relationship: 'Alternative',
+    description: 'Rechnungsdaten (XRechnung, CII)',
+    creationDate: new Date(),
+    modifiedDate: new Date(),
+  });
+  kit.appendXML(facturXmp(l.einvoice.fileName, l.einvoice.conformance));
+  return out.getBuffer();
+}
+
+interface PdfKitDoc {
+  file(src: Buffer, options: Record<string, unknown>): void;
+  appendXML(xml: string): void;
+}
+
+function facturXmp(fileName: string, conformance: string) {
+  const prop = (name: string, description: string) =>
+    `<rdf:li rdf:parseType="Resource"><pdfaProperty:name>${name}</pdfaProperty:name><pdfaProperty:valueType>Text</pdfaProperty:valueType><pdfaProperty:category>external</pdfaProperty:category><pdfaProperty:description>${description}</pdfaProperty:description></rdf:li>`;
+  return `
+        <rdf:Description xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#" rdf:about="">
+            <fx:DocumentType>INVOICE</fx:DocumentType>
+            <fx:DocumentFileName>${fileName}</fx:DocumentFileName>
+            <fx:Version>1.0</fx:Version>
+            <fx:ConformanceLevel>${conformance}</fx:ConformanceLevel>
+        </rdf:Description>
+        <rdf:Description xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#" rdf:about="">
+            <pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType="Resource">
+                <pdfaSchema:schema>Factur-X PDFA Extension Schema</pdfaSchema:schema>
+                <pdfaSchema:namespaceURI>urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#</pdfaSchema:namespaceURI>
+                <pdfaSchema:prefix>fx</pdfaSchema:prefix>
+                <pdfaSchema:property><rdf:Seq>
+                    ${prop('DocumentFileName', 'name of the embedded XML invoice file')}
+                    ${prop('DocumentType', 'INVOICE')}
+                    ${prop('Version', 'The actual version of the Factur-X XML schema')}
+                    ${prop('ConformanceLevel', 'The conformance level of the embedded Factur-X data')}
+                </rdf:Seq></pdfaSchema:property>
+            </rdf:li></rdf:Bag></pdfaExtension:schemas>
+        </rdf:Description>
+        `;
 }
 
 /** Stammdatenblatt: alle Felder eines Datensatzes nach Formularabschnitten, dazu untergeordnete Listen. */

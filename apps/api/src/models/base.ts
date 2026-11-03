@@ -55,6 +55,18 @@ export const companyModel = defineModel({
     bic: { label: 'BIC', type: 'char', maxLength: 11, group: 'legal' },
     bankName: { label: 'Bank', type: 'char', group: 'legal' },
     invoiceNote: { label: 'Hinweis auf Rechnungen', type: 'text', group: 'legal', help: 'z. B. Factoring-Abtretung; erscheint unter jeder Rechnung' },
+    datevConsultantNumber: { label: 'DATEV Beraternummer', type: 'char', maxLength: 10, group: 'legal' },
+    datevClientNumber: { label: 'DATEV Mandantennummer', type: 'char', maxLength: 10, group: 'legal' },
+    datevChart: {
+      label: 'Kontenrahmen',
+      type: 'selection',
+      required: true,
+      group: 'legal',
+      options: [
+        ['03', 'SKR 03'],
+        ['04', 'SKR 04'],
+      ],
+    },
   },
   hooks: {
     beforeCreate: normalizeIban,

@@ -56,6 +56,10 @@ export const companies = pgTable('companies', {
   bankName: varchar('bank_name', { length: 100 }),
   /** Hinweis unter jeder Rechnung, z. B. Factoring-Abtretung */
   invoiceNote: text('invoice_note'),
+  // DATEV-Übergabe der Ausgangsrechnungen
+  datevConsultantNumber: varchar('datev_consultant_number', { length: 10 }),
+  datevClientNumber: varchar('datev_client_number', { length: 10 }),
+  datevChart: varchar('datev_chart', { length: 2 }).notNull().default('03'),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -538,6 +542,8 @@ export const saleOrders = pgTable(
       .references(() => partners.id),
     projectId: integer('project_id').references(() => projects.id),
     date: date('date').notNull().default(sql`current_date`),
+    validUntil: date('valid_until'),
+    introText: text('intro_text'),
     state: varchar('state', { length: 20 }).notNull().default('draft'),
     /** measured = nach Aufmaß (Einheitspreise), ordered = nach Auftrag (Pauschal/Festpreis) */
     billingMethod: varchar('billing_method', { length: 20 }).notNull().default('measured'),
@@ -666,6 +672,9 @@ export const invoices = pgTable(
     reversalOfId: integer('reversal_of_id').references((): AnyPgColumn => invoices.id),
     postedAt: timestamp('posted_at', { withTimezone: true }),
     paidAt: date('paid_at'),
+    /** Mahnstufe: 0 = keine, 1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung */
+    dunningLevel: integer('dunning_level').notNull().default(0),
+    dunnedAt: date('dunned_at'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,

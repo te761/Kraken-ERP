@@ -58,6 +58,15 @@ export class RecordsController {
             hasDefaults: !!a.defaults,
             input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf })),
           })),
+        listActions: (m.listActions ?? [])
+          .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'read'))
+          .map((a) => ({
+            key: a.key,
+            label: a.label,
+            primary: false,
+            hasDefaults: !!a.defaults,
+            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf })),
+          })),
         kanban: m.kanban,
         archivable: !!columns(m).active,
         groups: m.groups ?? [],
@@ -195,6 +204,20 @@ export class RecordsController {
     if (a.purpose === 'signature') throw new UserError('Unterschriften können nicht gelöscht werden', 409);
     await db.delete(attachments).where(eq(attachments.id, id));
     await this.records.audit(db, def, a.recordId, 'detach', user, { name: a.name });
+  }
+
+  /** Aktionen ohne Datensatz (Listenansicht), z. B. DATEV-Export */
+  @Get('models/:model/list-actions/:key/defaults')
+  listActionDefaults(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('key') key: string) {
+    const def = this.model(model, user, 'read');
+    return def.listActions?.find((a) => a.key === key)?.defaults?.() ?? {};
+  }
+
+  @Post('models/:model/list-actions/:key')
+  @HttpCode(200)
+  listAction(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('key') key: string, @Body() body: unknown) {
+    const action = getModel(model)?.listActions?.find((a) => a.key === key);
+    return this.records.runListAction(this.model(model, user, action?.permission ?? 'read'), user, key, body);
   }
 
   @Get('models/:model/:id/actions/:key/defaults')

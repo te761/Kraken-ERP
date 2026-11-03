@@ -87,11 +87,25 @@ export interface ModelMeta {
   defaultView: 'list' | 'kanban' | 'planning';
   kanban?: { groupBy: string; fields: string[] };
   actions: ActionMeta[];
+  listActions: ActionMeta[];
   readonlyIf?: Record<string, unknown>;
   archivable: boolean;
   groups: { key: string; label: string }[];
   access: { read: boolean; create: boolean; write: boolean; delete: boolean };
   fields: FieldMeta[];
+}
+
+/** Datei aus einer Aktion (Base64) im Browser speichern */
+export function saveFile(file: { name: string; mimeType: string; base64: string }) {
+  const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: file.mimeType }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export interface ActionMeta {

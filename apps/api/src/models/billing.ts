@@ -7,7 +7,7 @@ import { and, eq } from 'drizzle-orm';
 import { invoiceLines, invoices, measurementLines, measurements, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
-import { archivedPdf, archiveInvoice, createInvoiceFromOrder, importReportLines, invoiceDocument, loadInvoice, reverseInvoice } from '../billing/invoicing';
+import { archivedPdf, archiveInvoice, createInvoiceFromOrder, datevExport, dunningLetter, importReportLines, invoiceDocument, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 const TAX: Options = [
   ['19', '19 %'],
@@ -64,6 +64,9 @@ export const saleOrderModel = defineModel({
   order: '-date',
   companyField: 'companyId',
   readonlyIf: { state: ['done', 'cancel'] },
+  async pdfDocument(record, { tx }) {
+    return orderDocument(tx, record.id as number);
+  },
   groups: [
     { key: 'main', label: 'Auftrag' },
     { key: 'billing', label: 'Abrechnung' },
@@ -76,7 +79,8 @@ export const saleOrderModel = defineModel({
     name: { label: 'Bezeichnung', type: 'char', maxLength: 200, list: true, search: true, group: 'main' },
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', required: true, list: true, group: 'main' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', list: true, group: 'main', help: 'Bautagesberichte des Projekts werden ins Aufmaß übernommen' },
-    date: { label: 'Auftragsdatum', type: 'date', list: true, group: 'main' },
+    date: { label: 'Datum', type: 'date', list: true, group: 'main' },
+    validUntil: { label: 'Angebot gültig bis', type: 'date', group: 'main', showIf: { state: ['draft', 'sent'] } },
     state: {
       label: 'Status',
       type: 'selection',
@@ -84,7 +88,8 @@ export const saleOrderModel = defineModel({
       list: true,
       group: 'main',
       options: [
-        ['draft', 'Entwurf'],
+        ['draft', 'Angebot'],
+        ['sent', 'Angebot versendet'],
         ['confirmed', 'Beauftragt'],
         ['done', 'Abgeschlossen'],
         ['cancel', 'Storniert'],
@@ -100,16 +105,28 @@ export const saleOrderModel = defineModel({
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'sale_order_line', inverse: 'orderId', group: 'lines' },
     measurementIds: { label: 'Aufmaße', type: 'one2many', relation: 'measurement', inverse: 'orderId', group: 'docs' },
     invoiceIds: { label: 'Rechnungen', type: 'one2many', relation: 'invoice', inverse: 'orderId', group: 'docs' },
-    notes: { label: 'Notizen', type: 'text', group: 'notes' },
+    introText: { label: 'Einleitungstext (Angebot)', type: 'text', group: 'notes', help: 'Leer = Standardtext' },
+    notes: { label: 'Interne Notizen', type: 'text', group: 'notes' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
   pdfAddress: (r) => [String((r._display as Record<string, string> | undefined)?.partnerId ?? '')],
   actions: [
     {
+      key: 'send',
+      label: 'Angebot versendet',
+      visibleIf: { state: 'draft' },
+      async run(record, _input, ctx) {
+        const lines = await ctx.tx.select({ id: saleOrderLines.id }).from(saleOrderLines).where(and(eq(saleOrderLines.orderId, record.id as number), eq(saleOrderLines.active, true))).limit(1);
+        if (!lines.length) throw new UserError('Das Angebot hat noch keine Positionen');
+        await ctx.set({ state: 'sent', validUntil: record.validUntil ?? new Date(Date.now() + 30 * 86_400_000).toLocaleDateString('sv-SE') });
+        return 'Als versendet markiert – „Drucken“ erzeugt das Angebot als PDF';
+      },
+    },
+    {
       key: 'confirm',
       label: 'Beauftragen',
       primary: true,
-      visibleIf: { state: 'draft' },
+      visibleIf: { state: ['draft', 'sent'] },
       async run(record, _input, ctx) {
         const lines = await ctx.tx.select({ id: saleOrderLines.id }).from(saleOrderLines).where(and(eq(saleOrderLines.orderId, record.id as number), eq(saleOrderLines.active, true))).limit(1);
         if (!lines.length) throw new UserError('Der Auftrag hat noch keine Positionen');
@@ -225,7 +242,7 @@ export const saleOrderModel = defineModel({
     {
       key: 'cancel',
       label: 'Stornieren',
-      visibleIf: { state: ['draft', 'confirmed'] },
+      visibleIf: { state: ['draft', 'sent', 'confirmed'] },
       confirm: 'Auftrag stornieren?',
       async run(record, _input, ctx) {
         if (Number(record.amountInvoiced) !== 0) throw new UserError('Der Auftrag ist bereits (teilweise) berechnet und kann nicht storniert werden', 409);
@@ -532,6 +549,8 @@ export const invoiceModel = defineModel({
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'refs' },
     dueDate: { label: 'Fällig am', type: 'date', list: true, group: 'refs', help: 'Leer = Rechnungsdatum + Zahlungsziel' },
     paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'refs' },
+    dunningLevel: { label: 'Mahnstufe', type: 'int', readonly: true, list: true, group: 'refs', help: '1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung' },
+    dunnedAt: { label: 'Zuletzt gemahnt am', type: 'date', readonly: true, group: 'refs' },
     postedAt: { label: 'Gebucht am', type: 'datetime', readonly: true, group: 'refs' },
     reversalOfId: { label: 'Storno zu', type: 'many2one', relation: 'invoice', readonly: true, group: 'refs' },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'invoice_line', inverse: 'invoiceId', group: 'lines' },
@@ -566,6 +585,23 @@ export const invoiceModel = defineModel({
       },
     },
     {
+      key: 'dun',
+      label: 'Mahnen',
+      visibleIf: { state: 'posted', kind: 'invoice' },
+      async run(record, _input, ctx) {
+        const due = record.dueDate as string | null;
+        if (!due || due >= today()) throw new UserError('Die Rechnung ist noch nicht fällig', 409);
+        const level = Number(record.dunningLevel ?? 0);
+        if (level >= 3) throw new UserError('Die letzte Mahnung ist bereits verschickt – bitte Inkasso oder Mahnbescheid prüfen', 409);
+        const next = (level + 1) as 1 | 2 | 3;
+        const letter = await dunningLetter(ctx.tx, record.id as number, next);
+        const id = await ctx.attach({ name: letter.fileName, mimeType: 'application/pdf', data: letter.pdf, purpose: 'dunning' });
+        await ctx.set({ dunningLevel: next, dunnedAt: today() });
+        await ctx.note(`${letter.title} erstellt.`);
+        return { message: `${letter.title} erstellt`, download: id };
+      },
+    },
+    {
       key: 'reverse',
       label: 'Stornieren',
       visibleIf: { state: ['posted', 'paid'], kind: 'invoice' },
@@ -574,6 +610,30 @@ export const invoiceModel = defineModel({
         const cn = await reverseInvoice(ctx.tx, ctx.user, record.id as number);
         await ctx.note(`Storniert durch Gutschrift ${cn.number}.`);
         return { message: `Storniert – Gutschrift ${cn.number} gebucht`, open: { model: 'invoice', id: cn.id } };
+      },
+    },
+  ],
+  listActions: [
+    {
+      key: 'datev',
+      label: 'DATEV-Export',
+      input: {
+        from: { label: 'Rechnungsdatum von', type: 'date', required: true },
+        to: { label: 'bis', type: 'date', required: true },
+      },
+      defaults: () => {
+        const n = new Date();
+        const first = new Date(n.getFullYear(), n.getMonth() - 1, 1);
+        const last = new Date(n.getFullYear(), n.getMonth(), 0);
+        return { from: first.toLocaleDateString('sv-SE'), to: last.toLocaleDateString('sv-SE') };
+      },
+      async run(input, ctx) {
+        if ((input.to as string) < (input.from as string)) throw new UserError('Das Enddatum liegt vor dem Anfang', 400, { to: 'Vor „von“' });
+        const res = await datevExport(ctx.tx, ctx.user.companyId, input.from as string, input.to as string);
+        return {
+          message: `${res.count} Buchungen exportiert${res.missingConsultant ? ' – Hinweis: Berater- und Mandantennummer unter Einstellungen › Unternehmen eintragen' : ''}`,
+          file: { name: res.fileName, mimeType: 'text/csv', data: res.data },
+        };
       },
     },
   ],

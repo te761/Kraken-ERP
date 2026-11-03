@@ -6,10 +6,11 @@ import { groupByApp } from '../components/Layout';
 import { useMeta, useSession } from '../session';
 
 /** Was auf der Kachel als „zu erledigen“ zählt (roter Punkt) */
-const TODO: Record<string, { filter: string; label: string }> = {
-  measurement: { filter: 'f.state=submitted', label: 'zur Prüfung' },
-  invoice: { filter: 'f.state=draft', label: 'Entwürfe' },
-  work_report: { filter: 'f.state=draft', label: 'offen' },
+const todayIso = () => new Date().toLocaleDateString('sv-SE');
+const TODO: Record<string, { filter: () => string; label: string }> = {
+  measurement: { filter: () => 'f.state=submitted', label: 'zur Prüfung' },
+  invoice: { filter: () => `f.state=posted&f.kind=invoice&f.dueDate__lt=${todayIso()}`, label: 'überfällig' },
+  work_report: { filter: () => 'f.state=draft', label: 'offen' },
 };
 
 /** Schnellzugriff unten im Dock, falls vorhanden */
@@ -28,7 +29,7 @@ export function Home() {
   const counts = useQueries({
     queries: todo.map((m) => ({
       queryKey: ['count', m.name, 'todo'],
-      queryFn: () => api<ListResult>(`/models/${m.name}?limit=1&${TODO[m.name].filter}`),
+      queryFn: () => api<ListResult>(`/models/${m.name}?limit=1&${TODO[m.name].filter()}`),
     })),
   });
   const todoOf = (name: string) => counts[todo.findIndex((m) => m.name === name)]?.data?.total ?? 0;
