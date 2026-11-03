@@ -6,6 +6,7 @@
  * Doppelklick auf freie Fläche = neuer Einsatz an diesem Tag, Doppelklick auf Balken = Einsatz öffnen,
  * Entf auf ausgewähltem Balken = löschen. Überschneidungen (Mitarbeiter oder Fahrzeug doppelt) werden rot markiert.
  */
+import { PageHead } from '../components/PageHead';
 import 'vis-timeline/styles/vis-timeline-graph2d.min.css';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -296,12 +297,7 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
 
   return (
     <div className="page page-wide">
-      <header className="page-head">
-        <div>
-          <h1>Einsatzplanung</h1>
-          <p className="plan-range">{rangeLabel}</p>
-        </div>
-        <div className="toolbar">
+      <PageHead icon={def.icon} app={def.app} title="Plantafel" sub={rangeLabel}>
           <ViewSwitch def={def} current="planning" />
           <div className="btn-group" role="group" aria-label="Zeitraum">
             <button type="button" className="btn" onClick={() => shift(-1)} aria-label="Zurück">‹</button>
@@ -333,8 +329,7 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
               Neu
             </Link>
           )}
-        </div>
-      </header>
+      </PageHead>
       {message && (
         <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
           {message.text}

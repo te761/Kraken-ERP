@@ -1,3 +1,4 @@
+import { PageHead } from '../components/PageHead';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ColumnDef,
@@ -255,9 +256,7 @@ function List({ def }: { def: ModelMeta }) {
 
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>{def.labelPlural}</h1>
-        <div className="toolbar">
+      <PageHead icon={def.icon} app={def.app} title={def.labelPlural}>
           <ViewSwitch def={def} current="list" />
           <input
             type="search"
@@ -319,8 +318,7 @@ function List({ def }: { def: ModelMeta }) {
               Neu
             </Link>
           )}
-        </div>
-      </header>
+      </PageHead>
 
       {selectedIds.length > 0 && (
         <div className="bulkbar" role="region" aria-label="Aktionen für Auswahl">

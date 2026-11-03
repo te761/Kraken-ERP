@@ -1,3 +1,4 @@
+import { PageHead } from '../components/PageHead';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DragEvent, KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -194,11 +195,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
 
   return (
     <div className="page page-wide">
-      <header className="page-head">
-        <div>
-          <h1>{def.labelPlural}</h1>
-        </div>
-        <div className="toolbar">
+      <PageHead icon={def.icon} app={def.app} title={def.labelPlural}>
           <ViewSwitch def={def} current="kanban" />
           <input
             type="search"
@@ -213,8 +210,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
               Neu
             </Link>
           )}
-        </div>
-      </header>
+      </PageHead>
       {filtered && (
         <p className="banner">
           Gefilterte Ansicht.{' '}

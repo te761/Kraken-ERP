@@ -1,3 +1,4 @@
+import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -185,18 +186,18 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
 
   return (
     <div className="page form-page">
-      <header className="page-head">
-        <div>
-          <nav className="crumbs" aria-label="Pfad">
-            <Link to={`/m/${def.name}`}>{def.labelPlural}</Link>
-          </nav>
-          <h1>
+      <PageHead
+        icon={def.icon}
+        app={def.app}
+        crumbs={[{ label: def.app }, { label: def.labelPlural, to: `/m/${def.name}` }]}
+        title={
+          <>
             {title}
             {record?.active === false && <span className="badge">Archiviert</span>}
             {locked && <span className="badge lock">Gesperrt</span>}
-          </h1>
-        </div>
-        <div className="toolbar">
+          </>
+        }
+      >
           {!isNew &&
             def.actions
               .filter((a) => matches(a.visibleIf, record))
@@ -243,8 +244,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
               Löschen
             </button>
           )}
-        </div>
-      </header>
+      </PageHead>
 
       {message && (
         <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>

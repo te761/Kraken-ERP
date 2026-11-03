@@ -1,3 +1,4 @@
+import { PageHead } from '../components/PageHead';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ListResult, Rec } from '../api';
@@ -77,12 +78,7 @@ export function MyDay() {
 
   return (
     <div className="page myday">
-      <header className="page-head">
-        <div>
-          <h1>Mein Tag</h1>
-          <p className="plan-range">{dayFmt.format(day)}{person ? ` – ${person.fullName}` : ''}</p>
-        </div>
-        <div className="toolbar">
+      <PageHead icon="sun" app="Außendienst" title="Mein Tag" sub={`${dayFmt.format(day)}${person ? ` – ${person.fullName}` : ''}`}>
           <div className="btn-group" role="group" aria-label="Tag">
             <button type="button" className="btn" aria-label="Vortag" onClick={() => set('d', iso(new Date(day.getTime() - DAY / 2 - DAY / 2)))}>‹</button>
             <button type="button" className="btn" onClick={() => set('d', null)}>Heute</button>
@@ -96,8 +92,7 @@ export function MyDay() {
               ))}
             </select>
           )}
-        </div>
-      </header>
+      </PageHead>
 
       {!employeeId && <p className="banner">Ihr Benutzer ist keinem Mitarbeiter zugeordnet. Wählen Sie oben, wessen Tag angezeigt werden soll.</p>}
       {employeeId && dayAssignments.data && !mine.length && <p className="empty">Für diesen Tag ist nichts eingeplant.</p>}
