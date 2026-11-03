@@ -1,0 +1,8 @@
+id,name,sequence,fold
+__export__.project_task_type_1_1eb7e532,Neu,1,False
+__export__.project_task_type_2_3e2bf6b6,Vorbereitung / NVP,2,False
+__export__.project_task_type_3_29e52cf3,Geplant,3,False
+__export__.project_task_type_4_d613ce20,In Ausführung,4,False
+__export__.project_task_type_5_92774e3f,Fertig gemeldet,5,False
+__export__.project_task_type_6_1a2679ad,Abgerechnet,6,True
+__export__.project_task_type_7_9a14f82e,Storniert,7,True

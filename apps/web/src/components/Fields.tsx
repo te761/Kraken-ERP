@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, FieldMeta, ListResult } from '../api';
-import { formatValue } from '../format';
+import { formatValue, fromLocalInput, toLocalInput } from '../format';
 import { useModel } from '../session';
 
 export interface FieldProps {
@@ -57,6 +57,12 @@ function FieldInput({ field, value, display, readOnly, onChange, id }: FieldProp
       );
     case 'date':
       return <input id={id} type="date" value={str} onChange={(e) => onChange(e.target.value || null)} />;
+    case 'datetime':
+      return (
+        <input id={id} type="datetime-local" step={900} value={toLocalInput(value)} onChange={(e) => onChange(fromLocalInput(e.target.value))} />
+      );
+    case 'decimal':
+      return <input id={id} inputMode="decimal" className="right num" value={str} onChange={(e) => onChange(e.target.value)} />;
     case 'selection':
       return (
         <select id={id} value={str} onChange={(e) => onChange(e.target.value || null)}>

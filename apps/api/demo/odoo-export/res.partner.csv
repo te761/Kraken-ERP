@@ -23,3 +23,23 @@ __export__.res_partner_121_fa2943b8,Tiefbau Kaya GmbH,True,,contact,,L-2004,Zech
 __export__.res_partner_122_a4121889,Horizontalbohrtechnik Ruhr GmbH,True,,contact,,L-2005,Bohrturmweg 2,,44579,Castrop-Ost,base.de,info@hdd-ruhr.example,,,,,0,3,70005,,account.account_payment_term_30days,,True
 __export__.res_partner_123_1ba8acb5,Mietpark Ruhr West GmbH,True,,contact,,L-2006,Gewerbepark 5,,46049,Oberhafen,base.de,miete@mietpark-ruhrwest.example,,,,,0,9,70006,,account.account_payment_term_14days,,True
 __export__.res_partner_124_feaee93f,Altlieferant Rohrbau Meyer,True,,contact,,L-1999,,,45127,Emscherstadt,base.de,,,,,,0,1,70000,,,Geschäft aufgegeben 2024.,False
+__export__.res_partner_125_5649a850,Heinz und Brigitte Albers,False,,contact,,,Ginsterweg 3,,45138,Emscherstadt,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_126_9dabefa1,Sandra Kühn,False,,contact,,,Ginsterweg 7,,45138,Emscherstadt,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_127_5ea3377c,Familie Özdemir,False,,contact,,,Ginsterweg 11,,45138,Emscherstadt,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_128_3834bd2a,Rüdiger Peters,False,,contact,,,Ahornstraße 22,,45139,Emscherstadt,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_129_3a610759,Elke Marx,False,,contact,,,Ahornstraße 26,,45139,Emscherstadt,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_130_5812172c,Familie Nowicki,False,,contact,,,Zum Steinbruch 2,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_131_8d383ca8,Jan und Lea Hoppe,False,,contact,,,Zum Steinbruch 9,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_132_b25a568f,Bernd Schmitz,False,,contact,,,Lippeufer 14,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_133_b23f450e,Familie Dragović,False,,contact,,,Lippeufer 18,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_134_c126a75b,Ursula Lange,False,,contact,,,Am Wasserturm 31,,45130,Emscherstadt,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_135_1d23bd0c,Michael Brenner,False,,contact,,,Am Wasserturm 35,,45130,Emscherstadt,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_136_e6ce32f7,Familie Yıldız,False,,contact,,,Talstraße 5,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_137_374688c9,Hans-Peter Wolf,False,,contact,,,Talstraße 9,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_138_74f5404d,Christina Berger,False,,contact,,,Heideweg 40,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_139_580678d5,Familie Kaminski,False,,contact,,,Heideweg 44,,45721,Haltern-Lippetal,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_140_01dd5f85,Wohnbau Ruhrbogen – Haus A,False,,contact,,,Quartiersplatz 1,,45879,Gelsenbruch,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_141_5ff3cb80,Wohnbau Ruhrbogen – Haus B,False,,contact,,,Quartiersplatz 3,,45879,Gelsenbruch,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_142_414e79e2,Wohnbau Ruhrbogen – Haus C,False,,contact,,,Quartiersplatz 5,,45879,Gelsenbruch,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_143_81fff4ef,Gemeindewerke Haldenbach – Pumpwerk,False,,contact,,,Bachstraße 60,,46286,Haldenbach,base.de,,,,,,0,0,,,,,True
+__export__.res_partner_144_67ec754f,Detlef Kramer,False,,contact,,,Birkenweg 8,,45138,Emscherstadt,base.de,,,,,,0,0,,,,,True

@@ -67,6 +67,8 @@ export function textValue(f: FieldDef, key: string, row: Row): string {
   switch (f.type) {
     case 'money':
       return money.format(Number(v));
+    case 'decimal':
+      return Number(v).toLocaleString('de-DE', { maximumFractionDigits: 2 });
     case 'bool':
       return v ? 'Ja' : 'Nein';
     case 'date': {

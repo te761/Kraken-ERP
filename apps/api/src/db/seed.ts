@@ -2,7 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
 import { db } from './client';
-import { companies, roles, sequences, uoms, userCompanies, userRoles, users } from './schema';
+import { companies, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
 
 /**
  * Grunddaten anlegen. Idempotent: läuft bei jedem Start, legt aber nur an, was fehlt,
@@ -25,9 +25,16 @@ export async function seed() {
           .concat(['company.read', 'user.read']),
       },
       {
+        name: 'Disposition',
+        description: 'Projekte, Aufgaben und Einsätze planen; Stammdaten lesen',
+        permissions: ['project', 'task', 'assignment', 'vehicle']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['assignment.delete', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read']),
+      },
+      {
         name: 'Nur Lesen',
         description: 'Stammdaten ansehen',
-        permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company'].map(
+        permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle'].map(
           (m) => `${m}.read`,
         ),
       },
@@ -39,6 +46,8 @@ export async function seed() {
       { code: 'debitor', name: 'Debitorennummer (DATEV)', prefix: '', padding: 0, nextNumber: 10000 },
       { code: 'creditor', name: 'Kreditorennummer (DATEV)', prefix: '', padding: 0, nextNumber: 70000 },
       { code: 'employee', name: 'Personalnummer', prefix: '', padding: 5, nextNumber: 1 },
+      { code: 'task', name: 'Aufgabennummer', prefix: 'A-', padding: 5, nextNumber: 1 },
+      { code: 'assignment', name: 'Einsatznummer', prefix: 'E-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 
@@ -55,6 +64,20 @@ export async function seed() {
       ['Pauschal', 'psch'],
     ];
     for (const [name, symbol] of uomDefs) await tx.insert(uoms).values({ name, symbol }).onConflictDoNothing({ target: uoms.symbol });
+
+    // Aufgabenphasen nur beim allerersten Start anlegen – danach gehören sie der Firma
+    const [{ stages }] = await tx.select({ stages: sql<number>`count(*)::int` }).from(taskStages);
+    if (stages === 0) {
+      await tx.insert(taskStages).values([
+        { name: 'Neu', sequence: 10 },
+        { name: 'Vorbereitung', sequence: 20 },
+        { name: 'Geplant', sequence: 30 },
+        { name: 'In Ausführung', sequence: 40 },
+        { name: 'Fertig gemeldet', sequence: 50 },
+        { name: 'Abgeschlossen', sequence: 60, folded: true, closed: true },
+        { name: 'Storniert', sequence: 70, folded: true, closed: true },
+      ]);
+    }
 
     const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(users);
     if (n === 0) {

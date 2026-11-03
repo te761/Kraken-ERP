@@ -341,3 +341,101 @@ describe('Export, Massenaktionen, PDF', () => {
     assert.equal(bad.status, 400);
   });
 });
+
+describe('Projekte, Aufgaben, Einsatzplanung', () => {
+  let partnerId, projectId, empA, empB, vehicleId;
+  before(async () => {
+    partnerId = (await admin.post('/models/partner', { name: 'Netz AG', street: 'Netzweg 1', zip: '45127', city: 'Essen' })).data.id;
+    empA = (await admin.post('/models/employee', { firstName: 'Anna', lastName: 'Planer' })).data.id;
+    empB = (await admin.post('/models/employee', { firstName: 'Bernd', lastName: 'Bau' })).data.id;
+    vehicleId = (await admin.post('/models/vehicle', { name: 'Crafter', licensePlate: 'mu-nb 1', type: 'van' })).data.id;
+  });
+
+  test('Fahrzeug: Kennzeichen in Großbuchstaben, Pflichtfelder', async () => {
+    assert.equal((await admin.get(`/models/vehicle/${vehicleId}`)).data.licensePlate, 'MU-NB 1');
+    assert.equal((await admin.post('/models/vehicle', { name: 'X', licensePlate: 'MU-NB 1', type: 'van' })).status, 409);
+  });
+
+  test('Projekt: Kurzbezeichnung optional und eindeutig, Datumsprüfung', async () => {
+    const r = await admin.post('/models/project', { name: 'HA Gas Los 1', code: 'LOS1', partnerId, state: 'active' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    projectId = r.data.id;
+    assert.equal((await admin.post('/models/project', { name: 'Ohne Kürzel', state: 'active' })).data.code, null);
+    assert.equal((await admin.post('/models/project', { name: 'Doppelt', code: 'LOS1', state: 'active' })).status, 409);
+    assert.equal((await admin.patch(`/models/project/${projectId}`, { startDate: '2026-05-01', endDate: '2026-04-01' })).status, 400);
+  });
+
+  test('Aufgabe: Nummer, Startphase, Kunde und Baustelle vom Projekt', async () => {
+    const r = await admin.post('/models/task', { name: 'HA Birkenweg 4', projectId, assigneeIds: [empB, empA, empB], allocatedHours: '6,5' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.match(r.data.number, /^A-\d{5}$/);
+    assert.equal(r.data._display.stageId, 'Neu');
+    assert.equal(r.data.partnerId, partnerId);
+    assert.equal(r.data.siteStreet, 'Netzweg 1');
+    assert.equal(r.data.allocatedHours, '6.50');
+    assert.deepEqual(r.data.assigneeIds, [empA, empB].sort((a, b) => a - b));
+    // gleiche Personen in anderer Reihenfolge sind keine Änderung
+    await admin.patch(`/models/task/${r.data.id}`, { assigneeIds: [empB, empA] });
+    const h = await admin.get(`/models/task/${r.data.id}/history`);
+    assert.deepEqual(h.data.map((e) => e.action), ['create']);
+    assert.equal((await admin.patch(`/models/task/${r.data.id}`, { parentId: r.data.id })).status, 400);
+    assert.equal(
+      (await admin.patch(`/models/task/${r.data.id}`, { plannedStart: '2026-11-04T08:00:00Z', plannedEnd: '2026-11-04T07:00:00Z' })).status,
+      400,
+    );
+  });
+
+  test('Liste liefert Ausführende nur auf Anfrage mit', async () => {
+    const plain = await admin.get(`/models/task?f.projectId=${projectId}`);
+    assert.equal(plain.data.items[0].assigneeIds, undefined);
+    const withPeople = await admin.get(`/models/task?f.projectId=${projectId}&include=assigneeIds`);
+    assert.deepEqual(withPeople.data.items[0]._display.assigneeIds.map((p) => p.name).sort(), ['Anna Planer', 'Bernd Bau']);
+  });
+
+  test('Einsatz: Label vom Projekt, Projekt von der Aufgabe, Zeiten geprüft', async () => {
+    const { data: task } = await admin.get(`/models/task?f.projectId=${projectId}`);
+    const r = await admin.post('/models/assignment', {
+      employeeId: empA,
+      taskId: task.items[0].id,
+      vehicleId,
+      start: '2026-11-04T06:00:00Z',
+      end: '2026-11-04T15:00:00Z',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.projectId, projectId);
+    assert.equal(r.data.label, 'LOS1');
+    assert.match(r.data.number, /^E-\d{5}$/);
+    const bad = await admin.post('/models/assignment', { employeeId: empA, start: '2026-11-04T15:00:00Z', end: '2026-11-04T06:00:00Z' });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields.end);
+
+    // Projektwechsel: automatisches Label folgt, eigenes Label bleibt
+    const other = (await admin.post('/models/project', { name: 'Glasfaser', code: 'GF', state: 'active' })).data.id;
+    assert.equal((await admin.patch(`/models/assignment/${r.data.id}`, { projectId: other })).data.label, 'GF');
+    await admin.patch(`/models/assignment/${r.data.id}`, { label: 'Kolonne A' });
+    assert.equal((await admin.patch(`/models/assignment/${r.data.id}`, { projectId })).data.label, 'Kolonne A');
+  });
+
+  test('Zeitraumfilter für die Plantafel', async () => {
+    await admin.post('/models/assignment', { employeeId: empB, start: '2026-11-10T06:00:00Z', end: '2026-11-10T15:00:00Z' });
+    const week = await admin.get('/models/assignment?f.start__lt=2026-11-09T00:00:00Z&f.end__gt=2026-11-02T00:00:00Z');
+    assert.equal(week.data.total, 1);
+    const both = await admin.get('/models/assignment?f.start__lt=2026-11-16T00:00:00Z&f.end__gt=2026-11-02T00:00:00Z');
+    assert.equal(both.data.total, 2);
+    assert.equal((await admin.get('/models/assignment?f.start__lt=kaputt')).status, 400);
+    assert.equal((await admin.get('/models/assignment?f.label__lt=x')).status, 400);
+  });
+
+  test('Rolle Disposition: plant, aber pflegt keine Kontakte', async () => {
+    const { data: roles } = await admin.get('/models/role?q=Disposition');
+    await admin.post('/models/user', { name: 'Dora Dispo', login: 'dora@example.com', password: 'dispo1234', companyId: 1, roleIds: [roles.items[0].id] });
+    const dora = await login('dora@example.com', 'dispo1234');
+    const created = await dora.post('/models/assignment', { employeeId: empB, start: '2026-11-11T06:00:00Z', end: '2026-11-11T15:00:00Z' });
+    assert.equal(created.status, 201);
+    assert.equal((await dora.del(`/models/assignment/${created.data.id}`)).status, 204);
+    assert.equal((await dora.post('/models/partner', { name: 'X' })).status, 403);
+    assert.equal((await dora.get('/models/partner')).status, 200);
+    const meta = (await dora.get('/meta')).data.find((m) => m.name === 'assignment');
+    assert.equal(meta.defaultView, 'planning');
+  });
+});

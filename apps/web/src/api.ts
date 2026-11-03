@@ -54,7 +54,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 /* ───────────── Typen der Metadaten ───────────── */
 
 export type FieldType =
-  | 'char' | 'text' | 'email' | 'phone' | 'url' | 'int' | 'money' | 'bool' | 'date' | 'datetime'
+  | 'char' | 'text' | 'email' | 'phone' | 'url' | 'int' | 'money' | 'decimal' | 'bool' | 'date' | 'datetime'
   | 'selection' | 'multiselect' | 'many2one' | 'many2many' | 'one2many' | 'password';
 
 export interface FieldMeta {
@@ -83,6 +83,8 @@ export interface ModelMeta {
   icon?: string;
   displayField: string;
   hideInMenu: boolean;
+  defaultView: 'list' | 'kanban' | 'planning';
+  kanban?: { groupBy: string; fields: string[] };
   archivable: boolean;
   groups: { key: string; label: string }[];
   access: { read: boolean; create: boolean; write: boolean; delete: boolean };

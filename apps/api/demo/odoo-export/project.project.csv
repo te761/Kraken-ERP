@@ -1,0 +1,7 @@
+id,name,partner_id/id,date_start,date,x_studio_digital_measurements,description,company_id/id,active
+__export__.project_project_1_4ba9e565,HA Gas/Wasser Rheinruhr 2026 – Los 3,__export__.res_partner_101_cf915980,2026-09-03,2027-03-02,True,"Rahmenvertrag, Abruf über Belegnummern. Aufmaß digital.",base.main_company,True
+__export__.project_project_2_fca82faa,Netzerneuerung Wasser Am Wasserturm,__export__.res_partner_105_da4c9c41,2026-10-12,2026-12-17,False,Erneuerung DN 150 auf 420 m inkl. Umbindung der Hausanschlüsse.,base.main_company,True
+__export__.project_project_3_f6a7ad7c,FTTH Haltern Süd – Los 2,__export__.res_partner_110_54271c36,2026-08-04,2027-04-01,True,"Mikrorohr im Gehweg, Hausanschlüsse mit HÜP.",base.main_company,True
+__export__.project_project_4_82999a48,Gas-Hausanschlüsse Lippetal 2026,__export__.res_partner_108_2a2b8647,2026-10-03,2027-01-31,True,,base.main_company,True
+__export__.project_project_5_7eef2a19,Neubau Quartier Ruhrbogen – Versorgung,__export__.res_partner_112_bc99f807,2026-11-02,2027-01-01,False,"Gas, Wasser, Leerrohr für 3 Mehrfamilienhäuser.",base.main_company,True
+__export__.project_project_6_edfe2c9a,Störungsdienst und Kleinaufträge 2026,,2026-01-06,2027-01-01,False,Laufende Kleinaufträge ohne eigenes Projekt.,base.main_company,True

@@ -281,3 +281,140 @@ export const auditLog = pgTable(
   },
   (t) => [index('audit_log_record_idx').on(t.model, t.recordId)],
 );
+
+/* ───────────── Fuhrpark (Grundlage für die Einsatzplanung) ───────────── */
+
+export const vehicles = pgTable('vehicles', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  licensePlate: varchar('license_plate', { length: 20 }).unique(),
+  type: varchar('type', { length: 20 }).notNull().default('van'),
+  companyId: integer('company_id').references(() => companies.id),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/* ───────────── Projekte und Aufgaben ───────────── */
+
+export const projects = pgTable(
+  'projects',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    /** Kurzbezeichnung, erscheint auf der Plantafel (in Odoo: Label der Einsatzplanung) */
+    code: varchar('code', { length: 30 }),
+    partnerId: integer('partner_id').references(() => partners.id),
+    managerId: integer('manager_id').references(() => employees.id),
+    departmentId: integer('department_id').references(() => departments.id),
+    state: varchar('state', { length: 20 }).notNull().default('active'),
+    startDate: date('start_date'),
+    endDate: date('end_date'),
+    costCenter: varchar('cost_center', { length: 30 }),
+    digitalMeasurements: boolean('digital_measurements').notNull().default(false),
+    description: text('description'),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('projects_code_uq').on(t.code)],
+);
+
+export const taskStages = pgTable('task_stages', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  /** Spalte im Board standardmäßig eingeklappt */
+  folded: boolean('folded').notNull().default(false),
+  /** Aufgaben in dieser Phase gelten als erledigt */
+  closed: boolean('closed').notNull().default(false),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const tasks = pgTable(
+  'tasks',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    name: varchar('name', { length: 250 }).notNull(),
+    projectId: integer('project_id').references(() => projects.id),
+    stageId: integer('stage_id').references(() => taskStages.id),
+    parentId: integer('parent_id').references((): AnyPgColumn => tasks.id),
+    partnerId: integer('partner_id').references(() => partners.id),
+    departmentId: integer('department_id').references(() => departments.id),
+    priority: varchar('priority', { length: 1 }).notNull().default('0'),
+    deadline: date('deadline'),
+    plannedStart: timestamp('planned_start', { withTimezone: true }),
+    plannedEnd: timestamp('planned_end', { withTimezone: true }),
+    allocatedHours: numeric('allocated_hours', { precision: 8, scale: 2 }),
+    // Baustelle
+    siteStreet: varchar('site_street', { length: 200 }),
+    siteZip: varchar('site_zip', { length: 20 }),
+    siteCity: varchar('site_city', { length: 100 }),
+    coordinates: varchar('coordinates', { length: 60 }),
+    region: varchar('region', { length: 100 }),
+    // Hausanschluss (aus den Odoo-Studio-Feldern)
+    gridOperator: varchar('grid_operator', { length: 100 }),
+    voucherNumber: varchar('voucher_number', { length: 50 }),
+    objectId: varchar('object_id', { length: 50 }),
+    connectionCommitmentUntil: date('connection_commitment_until'),
+    offerSentAt: date('offer_sent_at'),
+    offerAcceptedAt: date('offer_accepted_at'),
+    nvpStatus: varchar('nvp_status', { length: 20 }),
+    nvpRequestedAt: date('nvp_requested_at'),
+    visitMinutes: integer('visit_minutes'),
+    arrivalWindowHours: integer('arrival_window_hours'),
+    description: text('description'),
+    sequence: integer('sequence').notNull().default(10),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('tasks_number_uq').on(t.number),
+    index('tasks_project_idx').on(t.projectId),
+    index('tasks_stage_idx').on(t.stageId),
+  ],
+);
+
+export const taskAssignees = pgTable(
+  'task_assignees',
+  {
+    taskId: integer('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+    employeeId: integer('employee_id').notNull().references(() => employees.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.taskId, t.employeeId] })],
+);
+
+/* ───────────── Einsatzplanung (in Odoo: Studio-Objekt x_assignment) ───────────── */
+
+export const assignments = pgTable(
+  'assignments',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    projectId: integer('project_id').references(() => projects.id),
+    taskId: integer('task_id').references(() => tasks.id),
+    vehicleId: integer('vehicle_id').references(() => vehicles.id),
+    start: timestamp('start', { withTimezone: true }).notNull(),
+    end: timestamp('end', { withTimezone: true }).notNull(),
+    label: varchar('label', { length: 60 }),
+    note: text('note'),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('assignments_number_uq').on(t.number),
+    index('assignments_employee_start_idx').on(t.employeeId, t.start),
+    index('assignments_range_idx').on(t.start, t.end),
+  ],
+);

@@ -27,4 +27,4 @@ for (const d of Object.keys(pkg.dependencies)) walk(d, root);
 const direct = Object.keys(pkg.dependencies).map((d) => [...seen.values()].find((v) => v.name === d));
 const summary = {};
 for (const v of seen.values()) summary[v.lic] = (summary[v.lic] || 0) + 1;
-console.log(JSON.stringify({ app, total: seen.size, summary, direct, nonPermissive: [...seen.values()].filter((v) => !/^(MIT|MIT-0|ISC|Apache-2\.0|BSD-2-Clause|BSD-3-Clause|0BSD|BlueOak-1\.0\.0|OFL-1\.1|CC0-1\.0|Unlicense|Python-2\.0|\(MIT OR Apache-2\.0\)|\(MIT OR CC0-1\.0\)|MIT OR Apache-2\.0)$/.test(v.lic)) }, null, 1));
+console.log(JSON.stringify({ app, total: seen.size, summary, direct, nonPermissive: [...seen.values()].filter((v) => !/^(MIT|MIT-0|ISC|Apache-2\.0|BSD-2-Clause|BSD-3-Clause|0BSD|BlueOak-1\.0\.0|OFL-1\.1|CC0-1\.0|Unlicense|Python-2\.0|\(MIT OR Apache-2\.0\)|\(Apache-2\.0 OR MIT\)|\(MIT OR CC0-1\.0\)|MIT OR Apache-2\.0)$/.test(v.lic)) }, null, 1));

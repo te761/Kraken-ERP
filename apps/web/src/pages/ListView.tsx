@@ -8,19 +8,33 @@ import {
   useReactTable,
   VisibilityState,
 } from '@tanstack/react-table';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, download, FieldMeta, ListResult, ModelMeta, Rec } from '../api';
 import { formatValue } from '../format';
+import { ViewSwitch } from '../components/ViewSwitch';
+import { KanbanView } from './KanbanView';
 import { useModel } from '../session';
 
 const PAGE = 80;
 
+const PlanningView = lazy(() => import('./PlanningView'));
+
 export function ListView() {
   const { model = '' } = useParams();
   const def = useModel(model);
+  const [params] = useSearchParams();
   if (!def) return <div className="page"><p className="muted">Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.</p></div>;
+  const view = params.get('view') ?? def.defaultView;
   // key: Spalten- und Auswahlzustand je Modell neu aufbauen
+  if (view === 'kanban' && def.kanban) return <KanbanView key={model} def={def} />;
+  if (view === 'planning' && def.defaultView === 'planning') {
+    return (
+      <Suspense fallback={<div className="page"><p className="muted">Plantafel wird geladen …</p></div>}>
+        <PlanningView key={model} def={def} />
+      </Suspense>
+    );
+  }
   return <List key={model} def={def} />;
 }
 
@@ -236,6 +250,7 @@ function List({ def }: { def: ModelMeta }) {
       <header className="page-head">
         <h1>{def.labelPlural}</h1>
         <div className="toolbar">
+          <ViewSwitch def={def} current="list" />
           <input
             type="search"
             className="search"

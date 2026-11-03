@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- generischer Zugriff auf beliebige Tabellen */
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, desc, eq, ilike, inArray, is, isNull, or, SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, ilike, inArray, is, isNull, lt, lte, or, SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db, Tx } from '../db/client';
 import { auditLog, users } from '../db/schema';
@@ -18,6 +18,8 @@ export interface ListParams {
   sort?: string;
   limit: number;
   offset: number;
+  /** many2many-Felder, die zusätzlich mitgeliefert werden sollen (z. B. Ausführende auf Kanban-Karten) */
+  include?: string[];
 }
 
 type Row = Record<string, any>;
@@ -48,7 +50,24 @@ export class RecordsService {
       if (searchCols.length) where.push(or(...searchCols)!);
     }
 
-    for (const [key, raw] of Object.entries(p.filters)) {
+    for (const [rawKey, raw] of Object.entries(p.filters)) {
+      // Bereichsfilter: f.start__lt=…, f.end__gte=… (für Datum, Zeit, Zahlen)
+      const m = /^(.+?)__(lt|lte|gt|gte)$/.exec(rawKey);
+      if (m) {
+        const [, key, op] = m;
+        const col = cols[key];
+        const f = def.fields[key];
+        if (!col || !f || !['date', 'datetime', 'int', 'money', 'decimal'].includes(f.type)) {
+          throw new UserError(`Bereichsfilter auf "${key}" nicht möglich`);
+        }
+        const value = f.type === 'datetime' ? new Date(raw) : ['int', 'money', 'decimal'].includes(f.type) ? Number(raw) : raw;
+        if (value instanceof Date ? isNaN(value.getTime()) : f.type === 'date' ? !/^\d{4}-\d{2}-\d{2}$/.test(raw) : Number.isNaN(value)) {
+          throw new UserError(`Ungültiger Wert für "${key}"`);
+        }
+        where.push({ lt, lte, gt, gte }[op as 'lt'](col, value));
+        continue;
+      }
+      const key = rawKey;
       const col = cols[key];
       const f = def.fields[key];
       if (!col || (!f && key !== 'id')) throw new UserError(`Filter auf unbekanntes Feld "${key}"`);
@@ -73,6 +92,24 @@ export class RecordsService {
       .offset(p.offset);
 
     await this.attachDisplay(def, rows);
+    for (const key of p.include ?? []) {
+      const f = def.fields[key];
+      if (f?.type !== 'many2many' || !rows.length) continue;
+      const t = columns({ table: f.through!.table } as ModelDef);
+      const links = await db
+        .select({ owner: t[f.through!.from], target: t[f.through!.to] })
+        .from(f.through!.table as any)
+        .where(inArray(t[f.through!.from], rows.map((r) => r.id)));
+      const names = new Map(
+        (await this.displayNames(db, getModel(f.relation!)!, [...new Set(links.map((l) => l.target as number))])).map((d) => [d.id, d.name]),
+      );
+      for (const r of rows as Row[]) {
+        const mine = links.filter((l) => l.owner === r.id).map((l) => l.target as number);
+        r[key] = mine;
+        r._display ??= {};
+        r._display[key] = mine.map((id) => ({ id, name: names.get(id) ?? `#${id}` }));
+      }
+    }
     return { items: rows, total: Number(total) };
   }
 
@@ -172,7 +209,11 @@ export class RecordsService {
       for (const [key, value] of Object.entries(data)) {
         const f = def.fields[key];
         if (f?.type === 'password') changes[key] = ['***', '***'];
-        else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
+        else if (f?.type === 'many2many') {
+          // Reihenfolge spielt bei Mehrfachverknüpfungen keine Rolle
+          const sorted = [...new Set((value as number[] | null) ?? [])].sort((a, b) => a - b);
+          if (!same(old[key], sorted)) changes[key] = [old[key] ?? [], sorted];
+        } else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
       }
       if (!Object.keys(changes).length) return;
       changed = true;

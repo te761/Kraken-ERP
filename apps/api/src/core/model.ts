@@ -17,6 +17,7 @@ export type FieldType =
   | 'url'
   | 'int'
   | 'money'
+  | 'decimal'
   | 'bool'
   | 'date'
   | 'datetime'
@@ -92,6 +93,10 @@ export interface ModelDef {
   groups?: { key: string; label: string }[];
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */
   hideInMenu?: boolean;
+  /** Ansicht beim Öffnen aus dem Menü. */
+  defaultView?: 'list' | 'kanban' | 'planning';
+  /** Kanban-Board: Spalten nach einer Verknüpfung (z. B. Phase), Karten zeigen die genannten Felder. */
+  kanban?: { groupBy: string; fields: string[] };
   /** Anschrift für das Anschriftfeld im PDF (DIN 5008), z. B. Name, Straße, PLZ Ort. */
   pdfAddress?: (record: Record<string, unknown>) => (string | null | undefined)[];
   hooks?: {

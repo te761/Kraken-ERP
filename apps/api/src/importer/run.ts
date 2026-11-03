@@ -5,7 +5,8 @@
  * Jeder Datensatz merkt sich seine Odoo-Herkunft (odoo_ref): ein erneuter Lauf aktualisiert statt zu verdoppeln,
  * unveränderte Datensätze erzeugen keinen Verlaufseintrag. So können Odoo und ERP eine Zeit lang parallel laufen.
  *
- * Reihenfolge: Einheiten → Kategorien → Kontakte → Bankkonten → Abteilungen → Mitarbeiter → Produkte.
+ * Reihenfolge: Einheiten → Kategorien → Kontakte → Bankkonten → Abteilungen → Mitarbeiter → Produkte
+ *   → Fahrzeuge → Aufgabenphasen → Projekte → Aufgaben → Einsatzplanung.
  * Verweise auf Datensätze desselben Typs (übergeordneter Kontakt, Vorgesetzte) werden sofort gesetzt, wenn das Ziel
  * schon importiert ist (in Odoo der Normalfall), sonst in einem zweiten Durchgang – so bleibt der Verlauf sauber.
  */
@@ -23,6 +24,11 @@ import {
   sequences,
   uoms,
   users,
+  vehicles,
+  taskStages,
+  projects,
+  tasks,
+  assignments,
 } from '../db/schema';
 import { ModelDef, UserContext } from '../core/model';
 import { RecordsService } from '../core/records.service';
@@ -56,6 +62,13 @@ const int = (v: unknown) => {
 const date = (v: unknown) => {
   const s = str(v);
   return s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
+};
+/** Odoo liefert Zeitpunkte in UTC als "2026-11-04 06:00:00". */
+const datetime = (v: unknown) => {
+  const s = str(v);
+  if (!s) return null;
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(' ', 'T')}Z`);
+  return isNaN(d.getTime()) ? null : d.toISOString();
 };
 const money = (v: unknown) => {
   const n = num(v);
@@ -172,7 +185,7 @@ export class OdooImport {
         'x_studio_personnel_number', 'registration_number', 'private_street', 'private_street_name',
         'private_street_number', 'private_zip', 'private_city', 'birthday', 'x_studio_entry_date',
         'x_studio_first_entry_date', 'first_contract_date', 'departure_date', 'employee_type', 'x_studio_weekly_hours',
-        'notes', 'company_id', 'active',
+        'notes', 'company_id', 'user_id', 'active',
       ]),
       await this.source.read('product.template', [
         'name', 'default_code', 'barcode', 'type', 'is_storable', 'categ_id', 'uom_id', 'list_price', 'standard_price',
@@ -321,8 +334,213 @@ export class OdooImport {
       });
     }
 
+    await this.importProjects(empRows);
+
     this.report.finishedAt = new Date().toISOString();
     return this.report;
+  }
+
+  /* ───────────── Projekte, Aufgaben, Fahrzeuge, Einsatzplanung ───────────── */
+
+  private async importProjects(empRows: OdooRecord[]) {
+    // Odoo ordnet Aufgaben Benutzern zu, die Plantafel Mitarbeitern: Benutzer → Mitarbeiter
+    const employeeByUser = new Map<string, number>();
+    for (const e of empRows) {
+      const u = ref(e.user_id);
+      const id = this.ids.get(e._key);
+      if (u && id) employeeByUser.set(u.ref, id);
+    }
+
+    const vehicleRows = await this.source.read('fleet.vehicle', ['name', 'license_plate', 'model_id', 'category_id', 'company_id', 'active']);
+    const vehicle = getModel('vehicle')!;
+    for (const r of vehicleRows) {
+      const plate = str(r.license_plate);
+      // Odoo-Anzeigename "Marke/Modell/Kennzeichen" → "Marke Modell"
+      const fromName = str(r.name)
+        ?.split('/')
+        .map((p) => p.trim())
+        .filter((p) => p && p !== plate)
+        .join(' ');
+      const category = `${ref(r.category_id)?.name ?? ''} ${ref(r.model_id)?.name ?? ''} ${str(r.name) ?? ''}`;
+      await this.upsert(vehicle, r, str(r.name) ?? r._key, {
+        name: (str(ref(r.model_id)?.name) ?? fromName ?? 'Fahrzeug').slice(0, 100),
+        licensePlate: plate?.toUpperCase() ?? null,
+        type: /bagger|excavator|radlader|baumaschine/i.test(category)
+          ? 'excavator'
+          : /anhänger|trailer/i.test(category)
+            ? 'trailer'
+            : /lkw|truck|kipper|tgl|tgm|actros|atego/i.test(category)
+              ? 'truck'
+              : /pkw|\bcar\b|golf|passat|octavia|caddy/i.test(category)
+                ? 'car'
+                : 'van',
+        companyId: this.company(r.company_id, null),
+        active: r.active === undefined ? true : bool(r.active),
+      });
+    }
+
+    const stageRows = await this.source.read('project.task.type', ['name', 'sequence', 'fold', 'active']);
+    const stage = getModel('task_stage')!;
+    for (const r of stageRows) {
+      const name = str(r.name) ?? 'Phase';
+      await this.upsert(stage, r, name, {
+        name,
+        sequence: int(r.sequence) ?? 10,
+        folded: bool(r.fold),
+        closed: /erledigt|abgeschlossen|abgerechnet|fakturiert|done|invoiced|storn|cancel|abgebrochen/i.test(name),
+        active: r.active === undefined ? true : bool(r.active),
+      });
+    }
+
+    // Kommen Phasen aus Odoo, die mitgelieferten Standardphasen ausblenden, solange keine Aufgabe sie nutzt
+    if (stageRows.length) {
+      await db.execute(
+        sql`update task_stages set active = false where odoo_ref is null and active and not exists (select 1 from tasks where tasks.stage_id = task_stages.id)`,
+      );
+    }
+
+    const projectRows = await this.source.read('project.project', [
+      'name', 'partner_id', 'date_start', 'date', 'stage_id', 'x_studio_digital_measurements', 'description', 'company_id', 'active',
+    ]);
+    const project = getModel('project')!;
+    for (const r of projectRows) {
+      const stageName = ref(r.stage_id)?.name ?? '';
+      await this.upsert(project, r, str(r.name) ?? r._key, {
+        name: str(r.name) ?? 'Ohne Namen',
+        partnerId: this.idOf(r.partner_id),
+        state: /storn|cancel/i.test(stageName)
+          ? 'cancelled'
+          : /abgeschlossen|erledigt|done/i.test(stageName)
+            ? 'done'
+            : /angebot|offer|entwurf|draft/i.test(stageName)
+              ? 'offer'
+              : /pause|wartet|hold/i.test(stageName)
+                ? 'paused'
+                : 'active',
+        startDate: this.shift(date(r.date_start)),
+        endDate: this.shift(date(r.date)),
+        digitalMeasurements: bool(r.x_studio_digital_measurements),
+        description: plain(r.description),
+        companyId: this.company(r.company_id, null),
+        active: r.active === undefined ? true : bool(r.active),
+      });
+    }
+
+    const taskRows = await this.source.read('project.task', [
+      'name', 'project_id', 'stage_id', 'parent_id', 'partner_id', 'user_ids', 'priority', 'date_deadline',
+      'planned_date_begin', 'date_end', 'allocated_hours', 'description', 'sequence', 'company_id', 'active',
+      'x_studio_grid_operator', 'x_studio_voucher_number', 'x_studio_object_ref', 'x_studio_region', 'x_studio_coordinates',
+      'x_studio_connection_commitment_until', 'x_studio_offer_sent_on', 'x_studio_offer_accepted_on',
+      'x_studio_nvp_requested_on', 'x_studio_nvp_approved', 'x_studio_nvp_rejected', 'x_studio_visit_minutes',
+      'x_studio_arrival_window_hours', 'x_studio_department',
+    ]);
+    const task = getModel('task')!;
+    for (const r of taskRows) {
+      const assignees = refs(r.user_ids)
+        .map((u) => employeeByUser.get(u.ref))
+        .filter((v): v is number => !!v);
+      await this.upsert(task, r, str(r.name) ?? r._key, {
+        name: (str(r.name) ?? 'Ohne Titel').slice(0, 250),
+        projectId: this.idOf(r.project_id),
+        stageId: this.idOf(r.stage_id) ?? undefined,
+        parentId: this.idOf(r.parent_id) ?? undefined,
+        // kein Kunde in Odoo → das ERP übernimmt ihn vom Projekt; bei erneutem Lauf nicht wieder leeren
+        partnerId: this.idOf(r.partner_id) ?? undefined,
+        assigneeIds: assignees,
+        priority: str(r.priority) === '1' ? '1' : '0',
+        deadline: this.shift(date(r.date_deadline)),
+        plannedStart: this.shiftTime(datetime(r.planned_date_begin)),
+        plannedEnd: this.shiftTime(datetime(r.date_end)),
+        allocatedHours: num(r.allocated_hours) ? num(r.allocated_hours)!.toFixed(2) : null,
+        description: plain(r.description),
+        gridOperator: str(r.x_studio_grid_operator),
+        voucherNumber: str(r.x_studio_voucher_number),
+        objectId: str(r.x_studio_object_ref),
+        region: str(r.x_studio_region),
+        coordinates: str(r.x_studio_coordinates),
+        connectionCommitmentUntil: this.shift(date(r.x_studio_connection_commitment_until)),
+        offerSentAt: this.shift(date(r.x_studio_offer_sent_on)),
+        offerAcceptedAt: this.shift(date(r.x_studio_offer_accepted_on)),
+        nvpRequestedAt: this.shift(date(r.x_studio_nvp_requested_on)),
+        nvpStatus: bool(r.x_studio_nvp_rejected)
+          ? 'rejected'
+          : bool(r.x_studio_nvp_approved)
+            ? 'approved'
+            : date(r.x_studio_nvp_requested_on)
+              ? 'requested'
+              : null,
+        visitMinutes: int(r.x_studio_visit_minutes),
+        arrivalWindowHours: int(r.x_studio_arrival_window_hours),
+        departmentId: this.idOf(r.x_studio_department),
+        companyId: this.company(r.company_id, this.mainCompanyId),
+        active: r.active === undefined ? true : bool(r.active),
+      });
+    }
+    for (const r of taskRows) await this.link(task, r, { parentId: this.idOf(r.parent_id) });
+
+    // Einsatzplanung (Studio-Objekt x_assignment)
+    const slotRows = await this.source.read('x_assignment', [
+      'x_name', 'x_studio_employee', 'x_studio_project', 'x_studio_vehicle', 'x_studio_date',
+      'x_studio_date_start', 'x_studio_date_stop', 'x_studio_slot_label', 'x_active',
+    ]);
+    const assignment = getModel('assignment')!;
+    for (const r of slotRows) {
+      const employeeId = this.idOf(r.x_studio_employee);
+      const name = str(r.x_studio_slot_label) ?? str(r.x_name) ?? r._key;
+      if (!employeeId) {
+        this.fail(assignment, r, name, 'Mitarbeiter fehlt oder wurde nicht importiert');
+        continue;
+      }
+      // Nur Datum gepflegt → ganzer Arbeitstag
+      let start = datetime(r.x_studio_date_start);
+      let end = datetime(r.x_studio_date_stop);
+      const day = date(r.x_studio_date);
+      if ((!start || !end) && day) {
+        start = new Date(`${day}T07:00:00`).toISOString();
+        end = new Date(`${day}T16:00:00`).toISOString();
+      }
+      if (!start || !end) {
+        this.fail(assignment, r, name, 'Beginn und Ende fehlen');
+        continue;
+      }
+      await this.upsert(assignment, r, name, {
+        employeeId,
+        projectId: this.idOf(r.x_studio_project),
+        vehicleId: this.idOf(r.x_studio_vehicle),
+        start: this.shiftTime(start),
+        end: this.shiftTime(end),
+        // kein Label in Odoo → das ERP nimmt die Projekt-Kurzbezeichnung; bei erneutem Lauf nicht wieder leeren
+        label: str(r.x_studio_slot_label) ?? undefined,
+        note: str(r.x_name),
+        active: r.x_active === undefined ? true : bool(r.x_active),
+      });
+    }
+  }
+
+  /** Demodaten: alle Termine um ganze Wochen verschieben, sodass die Demo-Woche die aktuelle Woche ist. */
+  private shiftDays = 0;
+
+  setDemoAnchor(anchorMonday: string) {
+    const [y, m, d] = anchorMonday.split('-').map(Number);
+    const anchor = Date.UTC(y, m - 1, d);
+    const now = new Date();
+    const monday = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+    this.shiftDays = Math.round((monday - anchor) / (7 * 24 * 3600 * 1000)) * 7;
+    return this;
+  }
+
+  private shift(day: string | null): string | null {
+    if (!day || !this.shiftDays) return day;
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + this.shiftDays)).toISOString().slice(0, 10);
+  }
+
+  private shiftTime(t: string | null): string | null {
+    if (!t || !this.shiftDays) return t;
+    // in Ortszeit verschieben, damit 7:00 auch über die Zeitumstellung hinweg 7:00 bleibt
+    const d = new Date(t);
+    d.setDate(d.getDate() + this.shiftDays);
+    return d.toISOString();
   }
 
   /* ───────────── Hilfsfunktionen ───────────── */
@@ -359,6 +577,11 @@ export class OdooImport {
       [departments, departments.id, departments.odooRef],
       [employees, employees.id, employees.odooRef],
       [products, products.id, products.odooRef],
+      [vehicles, vehicles.id, vehicles.odooRef],
+      [taskStages, taskStages.id, taskStages.odooRef],
+      [projects, projects.id, projects.odooRef],
+      [tasks, tasks.id, tasks.odooRef],
+      [assignments, assignments.id, assignments.odooRef],
     ];
     for (const [table, id, odooRef] of known) {
       const rows = await db.select({ id, ref: odooRef }).from(table).where(isNotNull(odooRef));
@@ -481,7 +704,9 @@ function describe(err: unknown): string {
     return `${resp.message ?? 'Fehler'}${fields}`;
   }
   if (err && typeof err === 'object' && 'issues' in err) {
-    return (err as { issues: { path: unknown[]; message: string }[] }).issues.map((i) => `${i.path.join('.')}: ${i.message}`).join(', ');
+    return (err as { issues: { path: unknown[]; message: string }[] }).issues
+      .map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message))
+      .join(', ');
   }
   const pg = (err as { cause?: { code?: string; detail?: string } }).cause;
   if (pg?.code === '23505') return `Wert bereits vergeben${pg.detail ? `: ${pg.detail}` : ''}`;

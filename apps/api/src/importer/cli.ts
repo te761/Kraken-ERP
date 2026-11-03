@@ -40,6 +40,11 @@ export function printReport(r: ImportReport) {
     department: 'Abteilungen',
     employee: 'Mitarbeiter',
     product: 'Produkte',
+    vehicle: 'Fahrzeuge',
+    task_stage: 'Aufgabenphasen',
+    project: 'Projekte',
+    task: 'Aufgaben',
+    assignment: 'Einsätze',
   };
   console.log(`\nOdoo-Import aus ${r.source}\n`);
   console.log('Bereich'.padEnd(20) + 'neu'.padStart(6) + 'geändert'.padStart(10) + 'gleich'.padStart(8) + 'Fehler'.padStart(8));
@@ -72,7 +77,10 @@ async function main() {
   registerAllModels();
   await runMigrations();
   await seed();
-  const report = await new OdooImport(source).run();
+  const job = new OdooImport(source);
+  // Demodaten: Termine in die aktuelle Woche legen, damit Plantafel und Board sofort etwas zeigen
+  if (arg('demo') !== undefined) job.setDemoAnchor('2026-11-02');
+  const report = await job.run();
   printReport(report);
   const file = arg('report');
   if (file) writeFileSync(file, JSON.stringify(report, null, 2));

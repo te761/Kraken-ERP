@@ -24,10 +24,11 @@ Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Ca
 
 ## Daten aus Odoo übernehmen
 
-Der Import übernimmt Kontakte (mit Ansprechpartnern und Bankkonten), Abteilungen, Mitarbeiter, Produktkategorien und Produkte. Jeder Datensatz durchläuft dieselbe Prüfung wie eine Eingabe in der Oberfläche; im Verlauf steht „Odoo-Import“. Ein erneuter Lauf aktualisiert nur, was sich in Odoo geändert hat – Odoo und ERP können also eine Weile parallel laufen.
+Der Import übernimmt Kontakte (mit Ansprechpartnern und Bankkonten), Abteilungen, Mitarbeiter, Produktkategorien, Produkte, Fahrzeuge, Aufgabenphasen, Projekte, Aufgaben und die Einsatzplanung (Studio-Objekt `x_assignment`). Jeder Datensatz durchläuft dieselbe Prüfung wie eine Eingabe in der Oberfläche; im Verlauf steht „Odoo-Import“. Ein erneuter Lauf aktualisiert nur, was sich in Odoo geändert hat – Odoo und ERP können also eine Weile parallel laufen.
 
 ```bash
-# Demodaten (fiktiver Netzbau-Betrieb, 24 Kontakte, 21 Mitarbeiter, 30 Produkte)
+# Demodaten (fiktiver Netzbau-Betrieb: 44 Kontakte, 21 Mitarbeiter, 30 Produkte, 6 Projekte, 30 Aufgaben,
+# 145 Einsätze über zwei Wochen – Termine werden in die aktuelle Woche verschoben)
 docker compose exec api node dist/importer/cli.js --demo
 
 # Live aus Odoo (API-Schlüssel: in Odoo unter Mein Profil › Kontosicherheit › Neuer API-Schlüssel)
@@ -52,6 +53,9 @@ Abbildung der Odoo-Felder (u. a.):
 | `private_street_name` + `private_street_number` (sonst aus `private_street` getrennt) | Straße, Hausnummer |
 | `employee_type`, `x_studio_weekly_hours` | Beschäftigungsart |
 | `type` + `is_storable` | Produktart |
+| `project.task.user_ids` (Benutzer) | Ausführende (Mitarbeiter mit diesem Benutzer) |
+| `x_studio_grid_operator`, `x_studio_voucher_number`, `x_studio_object_ref`, `x_studio_nvp_*` … | Hausanschluss-Felder der Aufgabe |
+| `x_assignment`: Mitarbeiter, Projekt, Fahrzeug, Start/Ende (sonst Datum → 7–16 Uhr), Label | Einsatz |
 | `taxes_id` | Umsatzsteuersatz |
 
 Nummernkreise laufen nach dem Import hinter den höchsten Odoo-Nummern weiter. Benutzerkonten werden bewusst nicht übernommen.
@@ -117,6 +121,15 @@ Feldtypen: `char`, `text`, `email`, `phone`, `url`, `int`, `money`, `bool`, `dat
 
 Welche Bibliotheken unter welchen Lizenzen verwendet werden: [BIBLIOTHEKEN.md](BIBLIOTHEKEN.md).
 
+### Projekte, Aufgaben, Einsatzplanung (Stufe 3)
+
+- **Projekte** mit Auftraggeber, Projektleitung, Status, Kostenstelle und optionaler Kurzbezeichnung für die Plantafel.
+- **Aufgaben** als Board nach Phasen (Karten ziehen oder Alt + ← / →) oder als Liste. Neue Aufgaben bekommen eine Nummer (A-00001), die erste Phase, den Kunden des Projekts und die Baustellenadresse des Kunden. Felder für Hausanschlüsse wie in Odoo: Netzbetreiber, Belegnummer, EQ_NA, NVP-Status, Anschlusszusage, Angebotsdaten, Besuchsdauer, Ankunftsfenster.
+- **Plantafel:** Mitarbeiter als Zeilen, Einsätze als Balken, Woche/Tag/2 bzw. 4 Wochen, Filter nach Abteilung. Ziehen verschiebt (auch zu einem anderen Mitarbeiter), am Rand ziehen ändert die Dauer, Doppelklick legt einen Einsatz 7–16 Uhr an. Überschneidungen werden rot markiert: dieselbe Person doppelt oder ein Fahrzeug gleichzeitig auf zwei verschiedenen Projekten (eine Kolonne im selben Fahrzeug ist kein Konflikt).
+- Wie die Odoo-Automatisierungen: Ein Einsatz übernimmt das Projekt seiner Aufgabe und die Kurzbezeichnung des Projekts als Label; wird das Projekt gewechselt, zieht ein automatisches Label mit, ein selbst eingetragenes bleibt.
+- **Fahrzeuge** als Grundlage; Wartung, Karten und Übergaben folgen in Stufe 7.
+- Rolle **Disposition**: plant Projekte, Aufgaben und Einsätze, sieht Stammdaten nur lesend.
+
 ## Fahrplan zur Odoo-Ablösung
 
 Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittweise abgeschaltet werden kann.
@@ -125,7 +138,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | --- | --- | --- |
 | 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
-| 3 | Projekte, Aufgaben, Einsatzplanung, Technikerplanung | Projekt, Planung, Field Service |
+| 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel), Fahrzeuge · offen: Abwesenheiten auf der Plantafel, Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
 | 4 | Formulare im Außendienst: Hausanschlusskontrolle, Netzbetreiber-Beleg, Bautagesbericht, PSA, Risikoanalyse – mobil, offline-fähig, mit Unterschrift | Studio-Worksheets |
 | 5 | Aufmaß → Prüfung → Auftrag → Rechnung, Angebote, Aufträge, PDF nach DIN 5008 | Verkauf, LHInvoice |
 | 6 | Einkauf mit Freigabegrenzen, Lager mit Barcode, Großhändler-Schnittstelle | Einkauf, Lager, Approvals |

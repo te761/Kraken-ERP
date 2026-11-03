@@ -32,12 +32,13 @@ node scripts/licenses.js apps/web
 | react-router-dom | Seiten und Adressen | MIT |
 | @tanstack/react-query | Laden und Zwischenspeichern von Daten | MIT |
 | @tanstack/react-table | Listen: Spalten wählen, Breite ziehen, Mehrfachauswahl | MIT |
+| vis-timeline (Standalone) | Plantafel der Einsatzplanung; bündelt moment, hammer.js, xss, uuid, vis-data (alle MIT bzw. Apache-2.0/MIT) | Apache-2.0 oder MIT |
 | @fontsource/barlow, barlow-semi-condensed | Schrift, selbst gehostet (kein Google-Abruf, DSGVO) | OFL-1.1 |
 
 ## Indirekte Abhängigkeiten (Stand der Prüfung)
 
 - **Backend:** 309 Pakete, davon 274 MIT, 17 ISC, 6 Apache-2.0, 3 BSD-3-Clause, Rest ebenfalls freizügig.
-- **Oberfläche:** 13 Pakete, alle MIT bzw. OFL-1.1.
+- **Oberfläche:** 14 Pakete, alle MIT, Apache-2.0/MIT bzw. OFL-1.1.
 
 Sonderfälle, bewusst geprüft:
 
@@ -55,6 +56,8 @@ Sonderfälle, bewusst geprüft:
 | --- | --- | --- |
 | react-admin, Refine | MIT | Unsere Oberfläche entsteht bereits aus den Modellbeschreibungen; ein zweites Gerüst würde das doppeln. |
 | @tanstack/react-table 9 | MIT | Neue, noch junge Schnittstelle. Version 8 ist stabil und gut dokumentiert. |
+| FullCalendar Resource Timeline | kommerziell | Nur der Kern ist MIT; die Ressourcen-Ansicht (Mitarbeiter × Tage) braucht eine Lizenz. vis-timeline kann das frei. |
+| Odoo Planung, Außendienst, Gantt, Arbeitsblatt | Odoo Enterprise (proprietär) | Nicht Open Source. Übernommen wurden nur Abläufe und Datenmodell aus der eigenen Odoo-Datenbank. |
 | pdf-lib | MIT | Zu niedrig angesiedelt für Tabellen und Seitenumbrüche (Rechnungen). Bleibt Option für PDF-Anhänge bei E-Rechnungen. |
 | Code aus Odoo, ERPNext, Dolibarr | LGPL/GPL/AGPL | Andere Programmiersprache (Python/PHP) und Lizenzpflichten. Übernommen werden nur Konzepte und Datenmodelle. |
 | Odoo-Enterprise-Code | proprietär | Darf nicht verwendet werden. |

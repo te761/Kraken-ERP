@@ -35,7 +35,7 @@ function runImport(args, env = {}) {
 
 /** Zeile der Berichtstabelle als Zahlen: [neu, geändert, gleich, Fehler] */
 function counts(out, label) {
-  const line = out.split('\n').find((l) => l.startsWith(label));
+  const line = out.split('\n').find((l) => new RegExp(`^${label}\\s{2,}\\d`).test(l));
   assert.ok(line, `Zeile "${label}" fehlt im Bericht:\n${out}`);
   return line.slice(label.length).trim().split(/\s+/).map(Number);
 }
@@ -54,10 +54,15 @@ describe('Import aus CSV (Demodaten)', () => {
   test('erster Lauf legt alles an, meldet nur die fehlerhafte IBAN', async () => {
     const r = await runImport(['--demo']);
     assert.equal(r.code, 0, r.out);
-    assert.deepEqual(counts(r.out, 'Kontakte'), [24, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Kontakte'), [44, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [21, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Produkte'), [30, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Bankkonten'), [4, 0, 0, 1]);
+    assert.deepEqual(counts(r.out, 'Fahrzeuge'), [9, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Aufgabenphasen'), [7, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Projekte'), [6, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Aufgaben'), [30, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Einsätze'), [145, 0, 0, 0]);
     assert.match(r.out, /Ungültige IBAN/);
   });
 
@@ -79,6 +84,42 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.equal(hist.name, 'Odoo-Import');
   });
 
+  test('Projekte, Aufgaben und Einsatzplanung sind richtig abgebildet', async () => {
+    // Odoo-Phasen ersetzen die mitgelieferten Standardphasen
+    const stages = await q('select name from task_stages where active order by sequence');
+    assert.deepEqual(stages.map((s) => s.name), ['Neu', 'Vorbereitung / NVP', 'Geplant', 'In Ausführung', 'Fertig gemeldet', 'Abgerechnet', 'Storniert']);
+    assert.deepEqual((await q(`select closed, folded from task_stages where name = 'Abgerechnet' and active`))[0], { closed: true, folded: true });
+
+    const [t] = await q(`select t.*, p.name as project, s.name as stage, o.name as owner from tasks t
+      join projects p on p.id = t.project_id join task_stages s on s.id = t.stage_id left join partners o on o.id = t.partner_id
+      where t.voucher_number = 'HA-2026-0313'`);
+    assert.equal(t.stage, 'In Ausführung');
+    assert.equal(t.owner, 'Familie Özdemir');
+    assert.equal(t.site_street, 'Ginsterweg 11', 'Baustelle = Adresse des Anschlussnehmers');
+    assert.equal(t.grid_operator, 'Rheinruhr Netz GmbH');
+    assert.equal(t.nvp_status, 'approved');
+    assert.equal(t.allocated_hours, '9.00');
+    const people = await q(`select e.full_name from task_assignees a join employees e on e.id = a.employee_id where a.task_id = $1 order by 1`, [t.id]);
+    assert.deepEqual(people.map((p) => p.full_name), ['Andreas Kowalski', 'Mehmet Yılmaz', 'Tim Neumann'], 'Odoo-Benutzer → Mitarbeiter');
+    assert.equal((await q(`select nvp_status from tasks where voucher_number = 'GVL-26-021'`))[0].nvp_status, 'rejected');
+
+    // Aufgabe ohne Kunden in Odoo → Auftraggeber des Projekts
+    const [noOwner] = await q(`select o.name from tasks t join partners o on o.id = t.partner_id where t.name = 'Rohrgraben DN 150 Abschnitt 2'`);
+    assert.equal(noOwner.name, 'Stadtwerke Emscherstadt AG');
+
+    // Fahrzeugname ohne Kennzeichen, Art erkannt
+    const v = Object.fromEntries((await q('select license_plate, name, type from vehicles')).map((x) => [x.license_plate ?? x.name, x]));
+    assert.equal(v['MU-NB 401'].name, 'Volkswagen Crafter Montage 1');
+    assert.equal(v['MU-NB 450'].type, 'truck');
+    assert.equal(v['Kubota KX057 Minibagger'].type, 'excavator');
+
+    // Einsätze liegen in der aktuellen Woche, 7–16 Uhr Ortszeit
+    const [a] = await q(`select to_char(start at time zone 'Europe/Berlin', 'HH24:MI') s, to_char("end" at time zone 'Europe/Berlin', 'HH24:MI') e,
+      date_trunc('week', start at time zone 'Europe/Berlin')::date = date_trunc('week', now() at time zone 'Europe/Berlin')::date as this_week, label
+      from assignments where note = 'Kolonne A' order by start limit 1`);
+    assert.deepEqual(a, { s: '07:00', e: '16:00', this_week: true, label: 'RRN Los 3' });
+  });
+
   test('Nummernkreise laufen hinter den Odoo-Nummern weiter', async () => {
     const seq = Object.fromEntries((await q('select code, next_number, padding from sequences')).map((s) => [s.code, s]));
     assert.equal(seq.debitor.next_number, 10010);
@@ -90,8 +131,10 @@ describe('Import aus CSV (Demodaten)', () => {
   test('zweiter Lauf ändert nichts und schreibt keinen Verlauf', async () => {
     const before = (await q('select count(*)::int n from audit_log'))[0].n;
     const r = await runImport(['--demo']);
-    assert.deepEqual(counts(r.out, 'Kontakte'), [0, 0, 24, 0]);
+    assert.deepEqual(counts(r.out, 'Kontakte'), [0, 0, 44, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [0, 0, 21, 0]);
+    assert.deepEqual(counts(r.out, 'Aufgaben'), [0, 0, 30, 0]);
+    assert.deepEqual(counts(r.out, 'Einsätze'), [0, 0, 145, 0]);
     assert.equal((await q('select count(*)::int n from audit_log'))[0].n, before);
   });
 
@@ -104,7 +147,7 @@ describe('Import aus CSV (Demodaten)', () => {
     const file = path.join(dir, 'res.partner.csv');
     writeFileSync(file, readFileSync(file, 'utf8').replace('+49 201 4410-0,', '+49 201 4410-999,'));
     const r = await runImport(['--csv', dir]);
-    assert.deepEqual(counts(r.out, 'Kontakte'), [0, 1, 23, 0]);
+    assert.deepEqual(counts(r.out, 'Kontakte'), [0, 1, 43, 0]);
 
     const [netz] = await q(`select id, phone from partners where name = 'Rheinruhr Netz GmbH'`);
     assert.equal(netz.phone, '+49 201 4410-999');

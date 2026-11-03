@@ -1240,3 +1240,413 @@ input[type='checkbox'] {
     transition: none !important;
   }
 }
+
+/* ───────────── Ansichten umschalten ───────────── */
+
+.viewswitch {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.viewswitch a {
+  padding: 0.3rem 0.8rem;
+  min-height: 2.15rem;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-2);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.viewswitch a + a {
+  border-left: 1px solid var(--line-strong);
+}
+
+.viewswitch a[aria-current='page'] {
+  background: var(--rail);
+  color: #fff;
+}
+
+.btn-group {
+  display: inline-flex;
+}
+
+.btn-group .btn {
+  border-radius: 0;
+}
+
+.btn-group .btn:first-child {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.btn-group .btn:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.btn-group .btn + .btn {
+  margin-left: -1px;
+}
+
+.check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.page-wide {
+  max-width: none;
+}
+
+.kb-hint {
+  margin: 0 0 0.75rem;
+  font-size: 0.85rem;
+  color: var(--ink-3);
+}
+
+/* ───────────── Kanban ───────────── */
+
+.kb {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  overflow-x: auto;
+  padding-bottom: 1rem;
+}
+
+.kb-col {
+  flex: 0 0 17.5rem;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 11rem);
+  background: rgb(23 50 53 / 0.045);
+  border: 2px solid transparent;
+  border-radius: 6px;
+}
+
+.kb-col.over {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.kb-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.7rem 0.4rem;
+}
+
+.kb-head h2 {
+  font-size: 1rem;
+  margin-right: auto;
+}
+
+.kb-head .link-btn {
+  font-size: 0.8rem;
+}
+
+.kb-add {
+  width: 1.7rem;
+  height: 1.7rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: 1.15rem;
+}
+
+.kb-add:hover {
+  background: var(--surface);
+  color: var(--action);
+}
+
+.kb-cards {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.2rem 0.5rem 0.6rem;
+  overflow-y: auto;
+  min-height: 3rem;
+}
+
+.kb-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.6rem 0.55rem;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.kb-card:hover {
+  border-color: var(--line-strong);
+}
+
+.kb-card.urgent {
+  border-left-color: var(--danger);
+}
+
+.kb-card.dragging {
+  opacity: 0.45;
+}
+
+.kb-card:focus-visible {
+  border-color: var(--action);
+}
+
+.kb-card h3 {
+  margin: 0.1rem 0 0.25rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.kb-card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.kb-num {
+  font-size: 0.78rem;
+  color: var(--ink-3);
+}
+
+.kb-urgent {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.kb-meta {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-card-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 0.45rem;
+}
+
+.kb-date {
+  font-size: 0.8rem;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-date.late {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.kb-people {
+  display: flex;
+  margin-left: auto;
+}
+
+.avatar {
+  width: 1.6rem;
+  height: 1.6rem;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--rail);
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 600;
+  border: 2px solid var(--surface);
+  margin-left: -0.35rem;
+}
+
+.avatar.more {
+  background: var(--line-strong);
+  color: var(--ink);
+}
+
+.kb-col.folded {
+  flex: 0 0 2.6rem;
+}
+
+.kb-fold {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.7rem 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--ink-2);
+  font-family: var(--font-cond);
+  font-weight: 600;
+}
+
+.kb-fold span:first-child {
+  writing-mode: vertical-rl;
+}
+
+/* ───────────── Plantafel ───────────── */
+
+.plan-range {
+  margin: 0.15rem 0 0;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-height: 12rem;
+  transition: opacity 0.15s;
+}
+
+.plan.busy {
+  opacity: 0.6;
+}
+
+.plan .vis-timeline {
+  border: 0;
+  font-family: var(--font);
+  color: var(--ink);
+}
+
+.plan .vis-panel.vis-left,
+.plan .vis-labelset .vis-label {
+  border-color: var(--line);
+}
+
+.plan .vis-labelset .vis-label {
+  color: var(--ink);
+}
+
+.plan .vis-labelset .vis-label .vis-inner {
+  padding: 0.35rem 0.75rem;
+}
+
+.plan-person {
+  display: grid;
+  min-width: 11rem;
+}
+
+.plan-person strong {
+  font-weight: 500;
+}
+
+.plan-person small {
+  color: var(--ink-3);
+  font-size: 0.78rem;
+}
+
+.plan .vis-time-axis .vis-text {
+  color: var(--ink-2);
+  font-family: var(--font-cond);
+}
+
+.plan .vis-time-axis .vis-text.vis-major {
+  font-weight: 600;
+}
+
+.plan .vis-time-axis .vis-grid.vis-minor {
+  border-color: var(--line);
+}
+
+.plan .vis-time-axis .vis-grid.vis-major,
+.plan .vis-time-axis .vis-grid.vis-saturday,
+.plan .vis-time-axis .vis-grid.vis-sunday {
+  border-color: var(--line-strong);
+}
+
+.plan .vis-foreground .vis-group {
+  border-color: var(--line);
+}
+
+.plan .vis-current-time {
+  background: var(--danger);
+  width: 2px;
+}
+
+.plan .vis-item {
+  border-radius: var(--radius);
+  border-width: 1px;
+  color: var(--ink);
+  font-size: 0.82rem;
+  line-height: 1.25;
+}
+
+.plan .vis-item .vis-item-content {
+  padding: 0.2rem 0.4rem;
+}
+
+.plan-item {
+  display: grid;
+}
+
+.plan-item span {
+  font-size: 0.75rem;
+  color: var(--ink-2);
+}
+
+.plan .vis-item.vis-selected {
+  box-shadow: 0 0 0 2px var(--action);
+  z-index: 2;
+}
+
+.plan .vis-item.conflict {
+  border-color: var(--danger);
+  border-width: 2px;
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgb(180 35 24 / 0.12) 8px 10px);
+}
+
+/* 8 Projektfarben: helle Töne, dunkle Schrift, Rand etwas kräftiger */
+.plan .vis-item.proj-0 { background-color: #d8f0f0; border-color: #6dc4c4; }
+.plan .vis-item.proj-1 { background-color: #fdebc8; border-color: #e2a93b; }
+.plan .vis-item.proj-2 { background-color: #e4e2f7; border-color: #8b84d1; }
+.plan .vis-item.proj-3 { background-color: #dcefd9; border-color: #6fae66; }
+.plan .vis-item.proj-4 { background-color: #f7dede; border-color: #d17b7b; }
+.plan .vis-item.proj-5 { background-color: #dde9f7; border-color: #6e9bd1; }
+.plan .vis-item.proj-6 { background-color: #f4e3f1; border-color: #c27ab5; }
+.plan .vis-item.proj-7 { background-color: #ecebe4; border-color: #9c9884; }
+.plan .vis-item.proj-none { background-color: #eef2f2; border-color: #b9c7c9; }
+
+.vis-tooltip {
+  font-family: var(--font) !important;
+  font-size: 0.85rem !important;
+  background: var(--rail) !important;
+  color: #fff !important;
+  border: 0 !important;
+  border-radius: var(--radius) !important;
+  padding: 0.45rem 0.6rem !important;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.2) !important;
+}
+
+@media (max-width: 860px) {
+  .kb-col {
+    flex-basis: 15rem;
+  }
+
+  /* Plantafel auf dem Handy: schmale Namensspalte, mehr Platz für die Zeitachse */
+  .plan-person {
+    min-width: 6.5rem;
+  }
+
+  .plan-person small {
+    display: none;
+  }
+
+  .plan .vis-labelset .vis-label .vis-inner {
+    padding: 0.3rem 0.5rem;
+  }
+}

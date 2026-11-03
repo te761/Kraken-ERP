@@ -31,6 +31,13 @@ function fieldSchema(f: FieldDef): z.ZodType {
         .refine((v) => /^-?\d{1,12}(\.\d{1,2})?$/.test(v), 'Betrag mit höchstens 2 Nachkommastellen erwartet')
         .transform((v) => Number(v).toFixed(2));
       break;
+    case 'decimal':
+      s = z
+        .union([z.number(), z.string()])
+        .transform((v) => String(v).replace(',', '.').trim())
+        .refine((v) => /^-?\d{1,10}(\.\d{1,2})?$/.test(v), 'Zahl mit höchstens 2 Nachkommastellen erwartet')
+        .transform((v) => Number(v).toFixed(2));
+      break;
     case 'bool':
       s = z.boolean();
       break;

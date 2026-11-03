@@ -28,6 +28,8 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
       return value ? 'Ja' : 'Nein';
     case 'money':
       return money.format(Number(value));
+    case 'decimal':
+      return Number(value).toLocaleString('de-DE', { maximumFractionDigits: 2 });
     case 'date':
       return formatDate(String(value));
     case 'datetime':
@@ -49,4 +51,20 @@ export function displayName(rec: Rec | undefined, displayField: string): string 
   if (!rec) return '';
   const v = rec[displayField];
   return v ? String(v) : `#${rec.id}`;
+}
+
+/** ISO-Zeitpunkt → Wert für <input type="datetime-local"> in Ortszeit. */
+export function toLocalInput(v: unknown): string {
+  if (!v) return '';
+  const d = new Date(String(v));
+  if (isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Wert aus <input type="datetime-local"> (Ortszeit) → ISO-Zeitpunkt. */
+export function fromLocalInput(v: string): string | null {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? null : d.toISOString();
 }

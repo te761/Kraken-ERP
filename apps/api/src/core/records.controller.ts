@@ -44,6 +44,8 @@ export class RecordsController {
         icon: m.icon,
         displayField: m.displayField,
         hideInMenu: !!m.hideInMenu,
+        defaultView: m.defaultView ?? 'list',
+        kanban: m.kanban,
         archivable: !!columns(m).active,
         groups: m.groups ?? [],
         access: Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a)])),
@@ -70,8 +72,9 @@ export class RecordsController {
   @Get('models/:model')
   list(@CurrentUser() user: UserContext, @Param('model') model: string, @Query() query: Record<string, string>) {
     const def = this.model(model, user, 'read');
-    const limit = Math.min(Math.max(Number(query.limit) || 80, 1), 500);
-    return this.records.list(def, user, { ...listParams(query), limit });
+    const limit = Math.min(Math.max(Number(query.limit) || 80, 1), 2000);
+    const include = query.include ? query.include.split(',') : undefined;
+    return this.records.list(def, user, { ...listParams(query), limit, include });
   }
 
   /** Excel- oder CSV-Export mit denselben Filtern wie die Liste; optional nur ausgewählte Zeilen und Spalten. */

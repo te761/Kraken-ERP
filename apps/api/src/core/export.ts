@@ -17,6 +17,7 @@ function cellValue(f: FieldDef, key: string, row: Row): unknown {
   if (v === null || v === undefined) return null;
   switch (f.type) {
     case 'money':
+    case 'decimal':
       return Number(v);
     case 'bool':
       return v ? 'Ja' : 'Nein';
@@ -49,6 +50,8 @@ export async function toXlsx(def: ModelDef, fields: [string, FieldDef][], rows: 
     style:
       f.type === 'money'
         ? { numFmt: '#,##0.00 "€"' }
+        : f.type === 'decimal'
+          ? { numFmt: '#,##0.00' }
         : f.type === 'date'
           ? { numFmt: 'dd.mm.yyyy' }
           : f.type === 'datetime'
@@ -74,7 +77,7 @@ export function toCsv(fields: [string, FieldDef][], rows: Row[]): Buffer {
   const fmt = (f: FieldDef, key: string, row: Row): string => {
     const v = cellValue(f, key, row);
     if (v === null || v === undefined) return '';
-    if (f.type === 'money') return (v as number).toFixed(2).replace('.', ',');
+    if (f.type === 'money' || f.type === 'decimal') return (v as number).toFixed(2).replace('.', ',');
     if (f.type === 'date') return (v as Date).toISOString().slice(0, 10).split('-').reverse().join('.');
     if (f.type === 'datetime') return (v as Date).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' });
     return String(v);
