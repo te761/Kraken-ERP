@@ -151,6 +151,10 @@ Ablauf wie in Odoo Verkauf + LHInvoice: **Auftrag → Aufmaß → Prüfung/Freig
 - **Buchen** vergibt die Rechnungsnummer **lückenlos je Jahr** (RE-2026-00001, Gutschriften GS-2026-00001) in derselben Transaktion – ein abgebrochenes Buchen verbraucht keine Nummer, Entwürfe haben keine. Gebuchte Rechnungen sind unveränderbar und nicht löschbar (GoBD), durchgesetzt per Datenbank-Trigger. PDF (DIN 5008) und **XRechnung 3.0 (CII)** werden beim Buchen archiviert; der Ausdruck liefert danach immer genau diese Fassung. Fehlende Pflichtangaben für die XRechnung stehen im Verlauf.
 - **Stornieren** bucht eine Gutschrift über den vollen Betrag; die Aufmaße werden wieder abrechenbar. Ein schon verrechneter Abschlag lässt sich erst nach Storno der Schlussrechnung stornieren.
 - **§ 13b UStG** (Bauleistungen an Bauleister) am Kunden einstellbar: Rechnungen ohne Umsatzsteuer mit Pflichthinweis, XRechnung mit Kategorie AE. Leitweg-ID für öffentliche Auftraggeber am Kunden.
+- **Angebote:** Auftrag beginnt als Angebot (mit Gültigkeit), „Angebot versendet“, dann „Beauftragen“. Drucken liefert Angebot bzw. Auftragsbestätigung als PDF.
+- **ZUGFeRD:** Gebuchte Rechnungen werden als PDF/A-3b mit eingebetteter XRechnung (Profil XRECHNUNG, `xrechnung.xml`) archiviert; Schrift Barlow eingebettet. Externe Validierung (z. B. Mustang/veraPDF) steht noch aus.
+- **Mahnwesen:** „Mahnen“ an überfälligen Rechnungen erzeugt Zahlungserinnerung, 1. Mahnung (5 €) und letzte Mahnung (10 €, Verzugszinsen-Hinweis) als PDF; Mahnstufe ist an der gebuchten Rechnung erlaubt, sonst bleibt sie gesperrt.
+- **DATEV-Export** (Rechnungen › DATEV-Export): Buchungsstapel EXTF 700 mit Debitor, Erlöskonto nach Steuersatz (SKR 03/04, § 13b auf 8337/4337), Belegdatum und Rechnungsnummer. Berater- und Mandantennummer unter Einstellungen › Unternehmen. Vor dem Echtbetrieb mit der Steuerkanzlei testen.
 - Rolle **Faktura**: Aufträge, Aufmaße, Rechnungen; Stammdaten lesend.
 
 ### Für alle Bereiche
