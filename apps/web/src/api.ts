@@ -1,3 +1,5 @@
+import { cacheGet, cachePut, canQueue, enqueue, isNetworkError } from './offline';
+
 const TOKEN_KEY = 'erp.token';
 
 export function getToken(): string | null {
@@ -30,7 +32,29 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Aufruf der API mit Offline-Hilfe: Antworten auf GET werden zwischengespeichert und ohne Netz von dort geliefert;
+ * Änderungen an Formularen/Berichten werden ohne Netz vorgemerkt (offline.ts).
+ */
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+  const method = opts.method ?? 'GET';
+  try {
+    const data = await apiDirect<T>(path, opts);
+    if (method === 'GET' || canQueue(method, path)) void cachePut(path, data);
+    return data;
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    if (method === 'GET') {
+      const cached = await cacheGet<T>(path);
+      if (cached !== undefined) return cached;
+    }
+    if (canQueue(method, path)) return (await enqueue(path, opts.body)) as T;
+    throw new ApiError('Keine Verbindung – das geht erst wieder mit Netz', 0);
+  }
+}
+
+/** Direkter Netzaufruf ohne Zwischenspeicher */
+export async function apiDirect<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
   if (memoryToken) headers.authorization = `Bearer ${memoryToken}`;
@@ -55,7 +79,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 
 export type FieldType =
   | 'char' | 'text' | 'email' | 'phone' | 'url' | 'int' | 'money' | 'decimal' | 'bool' | 'date' | 'datetime'
-  | 'selection' | 'multiselect' | 'many2one' | 'many2many' | 'one2many' | 'password' | 'signature';
+  | 'selection' | 'multiselect' | 'many2one' | 'many2many' | 'one2many' | 'password' | 'signature' | 'json';
 
 export interface FieldMeta {
   key: string;
@@ -73,6 +97,7 @@ export interface FieldMeta {
   group?: string;
   showIf?: Record<string, unknown>;
   hidden?: boolean;
+  widget?: string;
   default?: unknown;
 }
 

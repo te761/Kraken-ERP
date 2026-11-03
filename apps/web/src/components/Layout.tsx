@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import type { ModelMeta } from '../api';
 import { useMeta, useSession } from '../session';
 import { AppIcon } from './AppIcon';
+import { OfflineBar } from './OfflineBar';
 
 /** Modelle nach App gruppieren, Reihenfolge wie vom Server geliefert. */
 export function groupByApp(models: ModelMeta[]) {
@@ -74,6 +75,7 @@ export function Layout() {
         {open ? 'Menü schließen' : 'Menü'}
       </button>
       <main className="main">
+        <OfflineBar />
         {error ? <p className="banner error">Menü konnte nicht geladen werden: {String((error as Error).message)}</p> : <Outlet />}
       </main>
     </div>

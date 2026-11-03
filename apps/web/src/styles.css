@@ -2116,3 +2116,354 @@ input[type='checkbox'] {
     height: 9.5rem;
   }
 }
+
+/* ───────────── Außendienst-Formulare: Ausfüllen (mobil zuerst) ───────────── */
+
+.fd {
+  display: grid;
+  gap: 1rem;
+}
+
+.fd-progress {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.8rem;
+  border-radius: 12px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-line);
+  font-size: 0.9rem;
+  color: var(--ink-2);
+}
+
+.fd-bar {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.fd-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--action);
+  transition: width 0.2s ease;
+}
+
+.fd-section {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  gap: 0.9rem 1.5rem;
+  padding: 1rem 1.1rem 1.15rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+}
+
+.fd-section h3 {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--font-cond);
+  font-size: 1.1rem;
+}
+
+.fd-field {
+  display: grid;
+  gap: 0.3rem;
+  align-content: start;
+  min-width: 0;
+}
+
+.fd-field > label {
+  font-size: 0.9rem;
+  color: var(--ink-2);
+}
+
+.fd-field > label.req::after {
+  content: ' *';
+  color: var(--danger);
+}
+
+.fd-field input:not([type='checkbox']),
+.fd-field select,
+.fd-field textarea {
+  width: 100%;
+  min-height: 2.6rem;
+}
+
+.fd-field.issue > label {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.fd-field.invalid input,
+.fd-field.invalid select,
+.fd-field.invalid textarea,
+.fd-field.invalid .fd-seg {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
+}
+
+.fd-bool {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.6rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.fd-bool input {
+  width: 1.3rem;
+  height: 1.3rem;
+  accent-color: var(--action);
+}
+
+.fd-seg {
+  display: flex;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.fd-seg button {
+  flex: 1;
+  min-height: 2.6rem;
+  padding: 0.3rem 0.5rem;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.fd-seg button:first-child {
+  border-left: 0;
+}
+
+.fd-seg button.on {
+  background: var(--action);
+  color: #fff;
+  font-weight: 600;
+}
+
+.fd-seg button.on.good {
+  background: var(--ok);
+}
+
+.fd-seg button.on.bad {
+  background: var(--danger);
+}
+
+.fd-seg button:disabled {
+  cursor: default;
+}
+
+.fd-seg button:focus-visible {
+  outline: none;
+  box-shadow: inset var(--focus);
+}
+
+.fd-unit {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.fd-unit span {
+  color: var(--ink-2);
+}
+
+.fd-sig {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.fd-sig img {
+  max-width: 260px;
+  max-height: 110px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.fd-photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.fd-thumb {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+}
+
+.fd-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.fd-thumb button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  cursor: pointer;
+}
+
+/* ───────────── Formularvorlagen: Baukasten ───────────── */
+
+.fb {
+  display: grid;
+  gap: 1rem;
+}
+
+.fb-section {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+}
+
+.fb-section-head,
+.fb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fb-title {
+  flex: 1;
+  min-width: 12rem;
+  font-family: var(--font-cond);
+  font-weight: 600;
+  font-size: 1.05rem;
+}
+
+.fb-fields {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.fb-field {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.55rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.fb-row > input {
+  flex: 2 1 14rem;
+}
+
+.fb-row > select {
+  flex: 1 1 10rem;
+}
+
+.fb-req {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+}
+
+.fb-tools {
+  display: inline-flex;
+  gap: 0.3rem;
+}
+
+.fb-opts,
+.fb-more label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+
+.fb-more {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.fb-ro {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+/* Formulare im „Mein Tag“ */
+.day-forms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
+.day-forms .btn.done {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+/* Offline-Hinweis */
+.offline-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  padding: 0.55rem 1.25rem;
+  background: #fff4d6;
+  color: #5c4100;
+  border-bottom: 1px solid #f0d27a;
+  font-size: 0.92rem;
+}
+
+.offline-bar.failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.offline-failed {
+  display: block;
+  width: 100%;
+}

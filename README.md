@@ -157,6 +157,14 @@ Ablauf wie in Odoo Verkauf + LHInvoice: **Auftrag → Aufmaß → Prüfung/Freig
 - **DATEV-Export** (Rechnungen › DATEV-Export): Buchungsstapel EXTF 700 mit Debitor, Erlöskonto nach Steuersatz (SKR 03/04, § 13b auf 8337/4337), Belegdatum und Rechnungsnummer. Berater- und Mandantennummer unter Einstellungen › Unternehmen. Vor dem Echtbetrieb mit der Steuerkanzlei testen.
 - Rolle **Faktura**: Aufträge, Aufmaße, Rechnungen; Stammdaten lesend.
 
+### Außendienst-Formulare (Stufe 4, zweiter Teil)
+
+- **Formular-Baukasten** (Einstellungen › Formularvorlagen): Abschnitte und Felder zusammenklicken – Text, Zahl mit Einheit, Datum, Häkchen, Auswahl, Prüfpunkt i.O./n.i.O./entfällt, Foto, Unterschrift; Pflichtfelder und „gilt als Mangel“ je Antwort. Jede Änderung erzeugt eine neue Version (Trigger); ausgefüllte Formulare behalten ihre Version.
+- **Fünf Startvorlagen** aus den Odoo-Studio-Arbeitsblättern: Hausanschlusskontrolle, Gas-Netzanschluss-Beleg (mit Leistungspositionen), PSA-Prüfung, Last Minute Risk Analysis, Übergabeprotokoll Fahrzeug. Auswahlwerte und LMRA-Fragen standen nicht im Export und sind vorbelegt – bitte abgleichen.
+- **Ausfüllen** aus „Mein Tag“ je Aufgabe (oder am Fahrzeug): große Tipp-Flächen, Fortschritt der Pflichtangaben, Fotos direkt aus der Kamera, Unterschrift mit dem Finger; Adresse, Belegnummer und EQ-NA kommen aus der Aufgabe. Mängel werden gezählt und im PDF rot markiert.
+- **Abschließen** prüft alle Pflichtfelder und sperrt das Formular in der Datenbank (auch Fotos). Inhalte liegen als JSONB mit GIN-Index, z. B. Suche nach Fabriknummer: `data @> '{"reglerFabriknummer":"…"}'`.
+- **Offline:** Die App startet ohne Netz (Service Worker), zuletzt geladene Daten bleiben lesbar, Änderungen an Formularen und Bautagesberichten warten in einer Warteschlange und werden bei Netz automatisch übertragen. Abschließen und Unterschreiben brauchen Netz. Der Service Worker braucht HTTPS (oder localhost).
+
 ### Für alle Bereiche
 
 - **Fotos und Dateien** an jedem Datensatz; Fotos werden vor dem Hochladen auf 1600 px verkleinert. Kaputte Bilddateien verhindern keinen Ausdruck; HTML/SVG werden nie im Browser angezeigt, nur heruntergeladen.
@@ -172,7 +180,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel), Fahrzeuge · offen: Abwesenheiten auf der Plantafel, Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
-| 4 ◐ | ✔ Mein Tag, Bautagesbericht mit Fotos und Unterschrift · offen: Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, Risikoanalyse, offline | Studio-Worksheets |
+| 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline · offen: weitere Studio-Objekte (Unfallbericht, Begehungen …) | Studio-Worksheets |
 | 5 ◐ | ✔ Auftrag, Aufmaß mit Prüfung/Freigabe, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Storno, XRechnung · offen: Angebote, ZUGFeRD-PDF, Mahnwesen, Aufmaßblatt-Upload/OCR | Verkauf, LHInvoice |
 | 6 | Einkauf mit Freigabegrenzen, Lager mit Barcode, Großhändler-Schnittstelle | Einkauf, Lager, Approvals |
 | 7 | Fuhrpark, Übergabeprotokolle, Tank-/Servicekarten, Arbeitssicherheit, Unfälle | Fuhrpark, Studio-Objekte |

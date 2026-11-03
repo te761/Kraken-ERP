@@ -6,6 +6,7 @@ import { ActionMeta, api, ApiError, download, FieldMeta, ListResult, ModelMeta, 
 import { ActionDialog } from '../components/ActionDialog';
 import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
+import { FormDataInput, FormSchema, FormSchemaEditor } from '../components/FormBuilder';
 import { History, One2Many } from '../components/Related';
 import { displayName, matches } from '../format';
 import { useMeta, useModel } from '../session';
@@ -104,6 +105,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       setFieldErrors({});
       if (isNew) navigate(`/m/${def.name}/${rec.id}`, { replace: true });
       else if ('active' in body && Object.keys(body).length === 1) setMessage({ kind: 'ok', text: body.active ? 'Wiederhergestellt' : 'Archiviert' });
+      else if ((rec as Rec & { _offline?: boolean })._offline) setMessage({ kind: 'ok', text: 'Ohne Netz gespeichert – wird übertragen, sobald wieder Netz da ist' });
       else setMessage({ kind: 'ok', text: 'Gespeichert' });
     },
     onError: (err) => {
@@ -166,7 +168,12 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   function change(key: string, value: unknown, disp?: unknown) {
     setDraft((d) => ({ ...d, [key]: value }));
     if (disp !== undefined || display[key] !== undefined) setDraftDisplay((d) => ({ ...d, [key]: disp }));
-    setFieldErrors(({ [key]: _, ...rest }) => rest);
+    // Formularinhalt: Fehler der darin geänderten Felder („data.feld“) mit entfernen
+    setFieldErrors(({ [key]: _, ...rest }) =>
+      key === 'data' && value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(rest).filter(([k]) => !(k.startsWith('data.') && (value as Record<string, unknown>)[k.slice(5)] !== (values.data as Record<string, unknown> | undefined)?.[k.slice(5)])))
+        : rest,
+    );
     setMessage(null);
   }
 
@@ -255,11 +262,22 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       <div className="form-layout">
         <form id="record-form" className="sheet" onSubmit={submit} noValidate>
           {sections.map((s) => (
-            <section key={s.key} className={`sheet-section${s.fields.some((f) => f.type === 'one2many') ? ' full' : ''}`}>
+            <section key={s.key} className={`sheet-section${s.fields.some((f) => f.type === 'one2many' || f.type === 'json') ? ' full' : ''}`}>
               {s.label && <h2>{s.label}</h2>}
               {s.fields.map((f) =>
                 f.type === 'one2many' ? (
                   <One2Many key={f.key} field={f} parentId={id} readOnly={locked} />
+                ) : f.type === 'json' && f.widget === 'formdata' ? (
+                  <FormDataInput
+                    key={f.key}
+                    record={values}
+                    value={values[f.key] as Record<string, unknown> | undefined}
+                    readOnly={!canEdit}
+                    errors={fieldErrors}
+                    onChange={(v) => change(f.key, v)}
+                  />
+                ) : f.type === 'json' && f.widget === 'formschema' ? (
+                  <FormSchemaEditor key={f.key} value={values[f.key] as FormSchema | undefined} readOnly={!canEdit} error={fieldErrors[f.key]} onChange={(v) => change(f.key, v)} />
                 ) : (
                   <FieldRow
                     key={f.key}

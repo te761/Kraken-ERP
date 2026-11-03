@@ -67,6 +67,26 @@ export function MyDay() {
   });
 
   const person = employees.data?.items.find((e) => e.id === employeeId);
+  const formDef = useModel('form_entry');
+  const templates = useQuery({
+    queryKey: ['form-templates'],
+    queryFn: () => api<{ id: number; name: string; appliesTo: string }[]>('/forms/templates'),
+    enabled: !!formDef,
+    staleTime: 5 * 60_000,
+  });
+  const visibleTaskIds = (tasks.data ?? []).map((t) => t.id);
+  const forms = useQuery({
+    queryKey: ['list', 'form_entry', 'myday', visibleTaskIds.join(',')],
+    queryFn: () => api<ListResult>(`/models/form_entry?f.taskId=${visibleTaskIds.join(',')}&limit=500`),
+    enabled: !!formDef && visibleTaskIds.length > 0,
+  });
+
+  async function openForm(task: Rec, templateId: number) {
+    const existing = forms.data?.items.find((f) => f.taskId === task.id && f.templateId === templateId);
+    if (existing) return navigate(`/m/form_entry/${existing.id}`);
+    const created = await api<Rec>('/models/form_entry', { method: 'POST', body: { templateId, taskId: task.id, date: iso(day), data: {} } });
+    navigate(`/m/form_entry/${created.id}`);
+  }
 
   async function openReport(task: Rec, crew: number[]) {
     const existing = reports.data?.items.find((r) => r.taskId === task.id);
@@ -142,6 +162,26 @@ export function MyDay() {
                               </button>
                             )}
                           </div>
+                          {formDef && (templates.data ?? []).some((x) => x.appliesTo === 'task') && (
+                            <div className="day-forms" aria-label="Formulare">
+                              {(templates.data ?? [])
+                                .filter((x) => x.appliesTo === 'task')
+                                .map((tpl) => {
+                                  const entry = forms.data?.items.find((f) => f.taskId === t.id && f.templateId === tpl.id);
+                                  return (
+                                    <button
+                                      key={tpl.id}
+                                      type="button"
+                                      className={`btn small${entry?.state === 'done' ? ' done' : ''}`}
+                                      onClick={() => openForm(t, tpl.id).catch((e) => alert((e as Error).message))}
+                                    >
+                                      {tpl.name}
+                                      {entry ? (entry.state === 'done' ? ' ✓' : ' – in Arbeit') : ''}
+                                    </button>
+                                  );
+                                })}
+                            </div>
+                          )}
                         </li>
                       );
                     })}

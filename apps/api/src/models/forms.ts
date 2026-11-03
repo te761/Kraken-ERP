@@ -88,9 +88,10 @@ export const formEntryModel = defineModel({
   order: '-id',
   companyField: 'companyId',
   readonlyIf: { state: 'done' },
+  // Inhalt zuerst – auf dem Handy zählt das Ausfüllen, die Kopfdaten stehen darunter
   groups: [
-    { key: 'main', label: 'Formular' },
     { key: 'data', label: 'Inhalt' },
+    { key: 'main', label: 'Formular' },
   ],
   fields: {
     number: { label: 'Nummer', type: 'char', readonly: true, list: true, search: true, group: 'main' },

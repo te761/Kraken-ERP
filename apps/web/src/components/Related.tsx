@@ -126,6 +126,18 @@ export function History({ def, id }: { def: ModelMeta; id: number }) {
               <dl>
                 {Object.entries(e.changes as Record<string, [unknown, unknown]>).map(([k, [from, to]]) => {
                   const f = fieldOf(k);
+                  if (f?.type === 'json') {
+                    // Formularinhalt: nur zählen, wie viele Angaben sich geändert haben
+                    const a = (from ?? {}) as Record<string, unknown>;
+                    const b = (to ?? {}) as Record<string, unknown>;
+                    const n = new Set([...Object.keys(a), ...Object.keys(b)].filter((x) => JSON.stringify(a[x]) !== JSON.stringify(b[x]))).size;
+                    return (
+                      <div key={k}>
+                        <dt>{f.label}</dt>
+                        <dd>{n === 1 ? '1 Angabe geändert' : `${n} Angaben geändert`}</dd>
+                      </div>
+                    );
+                  }
                   return (
                     <div key={k}>
                       <dt>{f?.label ?? k}</dt>
