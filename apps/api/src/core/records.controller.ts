@@ -1,7 +1,29 @@
 import { is, SQL } from 'drizzle-orm';
-import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  NotFoundException,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db/client';
+import { companies } from '../db/schema';
+import { exportableFields, toCsv, toXlsx } from './export';
+import { renderLetter, recordSheet } from './pdf';
 import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
+import { ListParams } from './records.service';
 import { RecordsService } from './records.service';
 import { allModels, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
 
@@ -48,12 +70,106 @@ export class RecordsController {
   @Get('models/:model')
   list(@CurrentUser() user: UserContext, @Param('model') model: string, @Query() query: Record<string, string>) {
     const def = this.model(model, user, 'read');
-    const filters: Record<string, string> = {};
-    for (const [k, v] of Object.entries(query)) if (k.startsWith('f.')) filters[k.slice(2)] = String(v);
     const limit = Math.min(Math.max(Number(query.limit) || 80, 1), 500);
-    const offset = Math.max(Number(query.offset) || 0, 0);
-    const active = query.active === 'false' || query.active === 'all' ? query.active : 'true';
-    return this.records.list(def, user, { q: query.q, filters, active, sort: query.sort, limit, offset });
+    return this.records.list(def, user, { ...listParams(query), limit });
+  }
+
+  /** Excel- oder CSV-Export mit denselben Filtern wie die Liste; optional nur ausgewählte Zeilen und Spalten. */
+  @Get('models/:model/export')
+  async export(
+    @CurrentUser() user: UserContext,
+    @Param('model') model: string,
+    @Query() query: Record<string, string>,
+    @Res() res: Response,
+  ) {
+    const def = this.model(model, user, 'read');
+    const params = listParams(query);
+    if (query.ids) params.filters.id = query.ids;
+    const { items } = await this.records.list(def, user, { ...params, offset: 0, limit: EXPORT_LIMIT });
+    const fields = exportableFields(def, query.columns ? query.columns.split(',') : undefined);
+    const csv = query.format === 'csv';
+    const body = csv ? toCsv(fields, items) : await toXlsx(def, fields, items);
+    const name = `${def.labelPlural}_${new Date().toISOString().slice(0, 10)}.${csv ? 'csv' : 'xlsx'}`;
+    res
+      .status(200)
+      .set({
+        'content-type': csv ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition': contentDisposition(name),
+      })
+      .send(body);
+  }
+
+  /** Mehrere Datensätze auf einmal archivieren, wiederherstellen oder löschen. */
+  @Post('models/:model/bulk')
+  @HttpCode(200)
+  async bulk(@CurrentUser() user: UserContext, @Param('model') model: string, @Body() body: unknown) {
+    const { ids, action } = bulkSchema.parse(body);
+    const def = this.model(model, user, action === 'delete' ? 'delete' : 'write');
+    const errors: { id: number; message: string }[] = [];
+    let done = 0;
+    for (const id of ids) {
+      try {
+        if (action === 'delete') await this.records.remove(def, user, id);
+        else await this.records.update(def, user, id, { active: action === 'unarchive' });
+        done++;
+      } catch (err) {
+        const r = (err as { getResponse?: () => { message?: string } }).getResponse?.();
+        const pgCode = (err as { cause?: { code?: string } }).cause?.code;
+        errors.push({
+          id,
+          message: r?.message ?? (pgCode === '23503' ? 'Wird noch verwendet' : 'Fehler'),
+        });
+      }
+    }
+    return { done, errors };
+  }
+
+  /** Stammdatenblatt als PDF nach DIN 5008. */
+  @Get('models/:model/:id/pdf')
+  async pdf(
+    @CurrentUser() user: UserContext,
+    @Param('model') model: string,
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ) {
+    const def = this.model(model, user, 'read');
+    const row = await this.records.read(def, user, id);
+    const children = [];
+    for (const [key, f] of Object.entries(def.fields)) {
+      if (f.type !== 'one2many') continue;
+      const target = getModel(f.relation!)!;
+      if (!hasPermission(user.permissions, target.name, 'read')) continue;
+      const { items } = await this.records.list(target, user, {
+        filters: { [f.inverse!]: String(id) },
+        active: 'true',
+        limit: 100,
+        offset: 0,
+      });
+      children.push({ key, def: target, inverse: f.inverse!, rows: items });
+    }
+    const companyId = typeof row.companyId === 'number' && def.name !== 'company' ? row.companyId : user.companyId;
+    const [company] = await db.select().from(companies).where(eq(companies.id, def.name === 'company' ? id : companyId));
+    const display = String(row[def.displayField] ?? `#${id}`);
+    const numberKey = ['ref', 'personnelNumber', 'defaultCode', 'code'].find((k) => row[k]);
+    const info: [string, string][] = [
+      ['Datum', new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' }).format(new Date())],
+      ...(numberKey ? [[def.fields[numberKey].label, String(row[numberKey])] as [string, string]] : []),
+      ['Erstellt von', user.name],
+    ];
+    const pdf = await renderLetter({
+      company,
+      recipient: (def.pdfAddress?.(row) ?? []).filter((l): l is string => !!l && l.trim() !== ''),
+      info,
+      subject: `Stammdatenblatt ${def.label}: ${display}`,
+      body: recordSheet(def, row, children),
+    });
+    res
+      .status(200)
+      .set({
+        'content-type': 'application/pdf',
+        'content-disposition': contentDisposition(`${def.label}_${display}.pdf`, 'inline'),
+      })
+      .send(pdf);
   }
 
   @Get('models/:model/:id')
@@ -102,4 +218,25 @@ function staticDefault(m: ModelDef, key: string): unknown {
   const col = columns(m)[key];
   if (!col?.hasDefault || col.default === undefined || is(col.default, SQL)) return undefined;
   return col.default;
+}
+
+const EXPORT_LIMIT = 20_000;
+
+const bulkSchema = z.object({
+  ids: z.array(z.number().int().positive()).min(1).max(1000),
+  action: z.enum(['archive', 'unarchive', 'delete']),
+});
+
+/** Gemeinsame Auswertung der Listen-Parameter: q, f.<feld>, active, sort, offset. */
+function listParams(query: Record<string, string>): Omit<ListParams, 'limit'> {
+  const filters: Record<string, string> = {};
+  for (const [k, v] of Object.entries(query)) if (k.startsWith('f.')) filters[k.slice(2)] = String(v);
+  const active = query.active === 'false' || query.active === 'all' ? query.active : 'true';
+  return { q: query.q, filters, active, sort: query.sort, offset: Math.max(Number(query.offset) || 0, 0) };
+}
+
+/** Dateiname mit Umlauten korrekt übertragen (RFC 6266). */
+function contentDisposition(name: string, type: 'attachment' | 'inline' = 'attachment') {
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }

@@ -1,7 +1,16 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ColumnDef,
+  ColumnSizingState,
+  flexRender,
+  getCoreRowModel,
+  RowSelectionState,
+  useReactTable,
+  VisibilityState,
+} from '@tanstack/react-table';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, FieldMeta, ListResult } from '../api';
+import { api, download, FieldMeta, ListResult, ModelMeta, Rec } from '../api';
 import { formatValue } from '../format';
 import { useModel } from '../session';
 
@@ -10,22 +19,74 @@ const PAGE = 80;
 export function ListView() {
   const { model = '' } = useParams();
   const def = useModel(model);
+  if (!def) return <div className="page"><p className="muted">Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.</p></div>;
+  // key: Spalten- und Auswahlzustand je Modell neu aufbauen
+  return <List key={model} def={def} />;
+}
+
+/* ───────────── Spalten-Einstellungen je Liste im Browser merken ───────────── */
+
+interface Prefs {
+  visibility: VisibilityState;
+  sizing: ColumnSizingState;
+}
+
+function loadPrefs(model: string): Prefs | null {
+  try {
+    const raw = localStorage.getItem(`erp.list.${model}`);
+    return raw ? (JSON.parse(raw) as Prefs) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePrefs(model: string, prefs: Prefs) {
+  try {
+    localStorage.setItem(`erp.list.${model}`, JSON.stringify(prefs));
+  } catch {
+    /* ohne Speicher gelten die Einstellungen nur bis zum Neuladen */
+  }
+}
+
+const COLUMN_TYPES = (f: FieldMeta) => !['one2many', 'many2many', 'password'].includes(f.type);
+
+function List({ def }: { def: ModelMeta }) {
+  const model = def.name;
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
   const sort = params.get('sort') ?? '';
   const active = params.get('active') ?? 'true';
   const page = Number(params.get('page') ?? '0');
   const [search, setSearch] = useState(q);
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => setSearch(q), [q, model]);
+  const fields = useMemo(() => def.fields.filter(COLUMN_TYPES), [def]);
+  const initial = useMemo(() => {
+    const stored = loadPrefs(model);
+    const visibility: VisibilityState = {};
+    for (const f of fields) visibility[f.key] = stored?.visibility[f.key] ?? f.list;
+    return { visibility, sizing: stored?.sizing ?? {} };
+  }, [model, fields]);
+  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(initial.visibility);
+  const [columnSizing, setColumnSizing] = useState<ColumnSizingState>(initial.sizing);
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
 
-  // Suche mit kurzer Verzögerung in die URL schreiben – so funktionieren Zurück-Taste und Links.
+  // Aufklappmenüs schließen, wenn außerhalb geklickt wird
   useEffect(() => {
-    if (search === q) return;
-    const t = setTimeout(() => update({ q: search || null, page: null }), 250);
-    return () => clearTimeout(t);
-  }); // eslint-disable-line react-hooks/exhaustive-deps
+    const close = (e: MouseEvent) => {
+      document.querySelectorAll<HTMLDetailsElement>('details.menu[open]').forEach((d) => {
+        if (!d.contains(e.target as Node)) d.open = false;
+      });
+    };
+    document.addEventListener('click', close);
+    return () => document.removeEventListener('click', close);
+  }, []);
+
+  useEffect(() => savePrefs(model, { visibility: columnVisibility, sizing: columnSizing }), [model, columnVisibility, columnSizing]);
+  useEffect(() => setSearch(q), [q]);
 
   function update(changes: Record<string, string | null>) {
     const next = new URLSearchParams(params);
@@ -36,32 +97,138 @@ export function ListView() {
     setParams(next, { replace: true });
   }
 
-  const query = new URLSearchParams();
-  if (q) query.set('q', q);
-  if (sort) query.set('sort', sort);
-  query.set('active', active);
-  query.set('limit', String(PAGE));
-  query.set('offset', String(page * PAGE));
-  for (const [k, v] of params) if (k.startsWith('f.')) query.set(k, v);
+  // Suche mit kurzer Verzögerung in die URL schreiben – so funktionieren Zurück-Taste und Links.
+  useEffect(() => {
+    if (search === q) return;
+    const t = setTimeout(() => update({ q: search || null, page: null }), 250);
+    return () => clearTimeout(t);
+  });
+
+  // Filter der Liste – gilt auch für den Export
+  const filterQuery = new URLSearchParams();
+  if (q) filterQuery.set('q', q);
+  if (sort) filterQuery.set('sort', sort);
+  filterQuery.set('active', active);
+  for (const [k, v] of params) if (k.startsWith('f.')) filterQuery.set(k, v);
+
+  const pageQuery = new URLSearchParams(filterQuery);
+  pageQuery.set('limit', String(PAGE));
+  pageQuery.set('offset', String(page * PAGE));
 
   const { data, error, isFetching } = useQuery({
-    queryKey: ['list', model, query.toString()],
-    queryFn: () => api<ListResult>(`/models/${model}?${query}`),
-    enabled: !!def,
+    queryKey: ['list', model, pageQuery.toString()],
+    queryFn: () => api<ListResult>(`/models/${model}?${pageQuery}`),
     placeholderData: keepPreviousData,
   });
 
-  if (!def) return <div className="page"><p className="muted">Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.</p></div>;
+  // Auswahl gilt für die angezeigte Seite; beim Blättern oder Filtern zurücksetzen
+  useEffect(() => setRowSelection({}), [pageQuery.toString()]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const cols = def.fields.filter((f) => f.list && !['one2many', 'many2many', 'password'].includes(f.type));
+  const columns = useMemo<ColumnDef<Rec>[]>(
+    () => [
+      {
+        id: '_select',
+        size: 40,
+        enableResizing: false,
+        enableHiding: false,
+        header: ({ table }) => (
+          <input
+            type="checkbox"
+            aria-label="Alle auf dieser Seite auswählen"
+            checked={table.getIsAllRowsSelected()}
+            ref={(el) => {
+              if (el) el.indeterminate = table.getIsSomeRowsSelected();
+            }}
+            onChange={table.getToggleAllRowsSelectedHandler()}
+          />
+        ),
+        cell: ({ row }) => (
+          <input
+            type="checkbox"
+            aria-label="Auswählen"
+            checked={row.getIsSelected()}
+            onClick={(e) => e.stopPropagation()}
+            onChange={row.getToggleSelectedHandler()}
+          />
+        ),
+      },
+      ...fields.map<ColumnDef<Rec>>((f) => ({
+        id: f.key,
+        header: f.label,
+        size: f.type === 'bool' ? 90 : ['money', 'int', 'date'].includes(f.type) ? 120 : 170,
+        minSize: 60,
+        meta: { field: f },
+        cell: ({ row }) => {
+          const r = row.original;
+          return f.type === 'bool' ? (r[f.key] ? '✓' : '') : formatValue(f, r[f.key], r._display?.[f.key]);
+        },
+      })),
+    ],
+    [fields],
+  );
+
+  const table = useReactTable({
+    data: data?.items ?? [],
+    columns,
+    getRowId: (r) => String(r.id),
+    getCoreRowModel: getCoreRowModel(),
+    manualSorting: true,
+    manualPagination: true,
+    enableRowSelection: true,
+    columnResizeMode: 'onChange',
+    state: { columnVisibility, columnSizing, rowSelection },
+    onColumnVisibilityChange: setColumnVisibility,
+    onColumnSizingChange: setColumnSizing,
+    onRowSelectionChange: setRowSelection,
+  });
+
+  const selectedIds = Object.keys(rowSelection).filter((k) => rowSelection[k]).map(Number);
+  const selectedRows = (data?.items ?? []).filter((r) => rowSelection[String(r.id)]);
+  const visibleColumns = fields.filter((f) => columnVisibility[f.key] !== false).map((f) => f.key);
   const total = data?.total ?? 0;
   const from = total ? page * PAGE + 1 : 0;
   const to = Math.min((page + 1) * PAGE, total);
   const filtered = [...params.keys()].some((k) => k.startsWith('f.'));
 
-  function toggleSort(f: FieldMeta) {
-    const next = sort === f.key ? `-${f.key}` : sort === `-${f.key}` ? null : f.key;
+  function toggleSort(key: string) {
+    const next = sort === key ? `-${key}` : sort === `-${key}` ? null : key;
     update({ sort: next, page: null });
+  }
+
+  async function runExport(format: 'xlsx' | 'csv', onlySelected: boolean) {
+    const qs = new URLSearchParams(filterQuery);
+    qs.set('format', format);
+    qs.set('columns', visibleColumns.join(','));
+    if (onlySelected) qs.set('ids', selectedIds.join(','));
+    setBusy(true);
+    try {
+      await download(`/models/${model}/export?${qs}`);
+    } catch (err) {
+      setMessage({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runBulk(action: 'archive' | 'unarchive' | 'delete') {
+    if (action === 'delete' && !confirm(`${selectedIds.length} ${def.labelPlural} endgültig löschen?`)) return;
+    setBusy(true);
+    try {
+      const res = await api<{ done: number; errors: { id: number; message: string }[] }>(`/models/${model}/bulk`, {
+        method: 'POST',
+        body: { ids: selectedIds, action },
+      });
+      const verb = { archive: 'archiviert', unarchive: 'wiederhergestellt', delete: 'gelöscht' }[action];
+      const failed = res.errors.length ? ` ${res.errors.length} nicht möglich: ${[...new Set(res.errors.map((e) => e.message))].join('; ')}` : '';
+      setMessage({ kind: res.errors.length ? 'error' : 'ok', text: `${res.done} ${verb}.${failed}` });
+      setRowSelection({});
+      qc.invalidateQueries({ queryKey: ['list'] });
+      qc.invalidateQueries({ queryKey: ['count'] });
+    } catch (err) {
+      setMessage({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -84,6 +251,41 @@ export function ListView() {
               <option value="all">Alle</option>
             </select>
           )}
+          <details className="menu">
+            <summary className="btn">Spalten</summary>
+            <div className="menu-panel" role="group" aria-label="Sichtbare Spalten">
+              {table.getAllLeafColumns().filter((c) => c.getCanHide()).map((c) => (
+                <label key={c.id} className="menu-check">
+                  <input type="checkbox" checked={c.getIsVisible()} onChange={c.getToggleVisibilityHandler()} />
+                  {String(c.columnDef.header)}
+                </label>
+              ))}
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  const v: VisibilityState = {};
+                  for (const f of fields) v[f.key] = f.list;
+                  setColumnVisibility(v);
+                  setColumnSizing({});
+                }}
+              >
+                Standard wiederherstellen
+              </button>
+            </div>
+          </details>
+          <details className="menu">
+            <summary className="btn">Exportieren</summary>
+            <div className="menu-panel">
+              <button type="button" className="menu-item" disabled={busy || !total} onClick={() => runExport('xlsx', false)}>
+                Excel – alle {total} Einträge
+              </button>
+              <button type="button" className="menu-item" disabled={busy || !total} onClick={() => runExport('csv', false)}>
+                CSV – alle {total} Einträge
+              </button>
+              <p className="menu-note">Exportiert die sichtbaren Spalten mit aktueller Suche und Sortierung.</p>
+            </div>
+          </details>
           {def.access.create && (
             <Link className="btn primary" to={`/m/${model}/new${filtered ? `?${defaultsFromFilters(params)}` : ''}`}>
               Neu
@@ -91,6 +293,33 @@ export function ListView() {
           )}
         </div>
       </header>
+
+      {selectedIds.length > 0 && (
+        <div className="bulkbar" role="region" aria-label="Aktionen für Auswahl">
+          <strong>{selectedIds.length} ausgewählt</strong>
+          <button type="button" className="btn small" disabled={busy} onClick={() => runExport('xlsx', true)}>
+            Als Excel exportieren
+          </button>
+          {def.archivable && def.access.write && selectedRows.some((r) => r.active !== false) && (
+            <button type="button" className="btn small" disabled={busy} onClick={() => runBulk('archive')}>
+              Archivieren
+            </button>
+          )}
+          {def.archivable && def.access.write && selectedRows.some((r) => r.active === false) && (
+            <button type="button" className="btn small" disabled={busy} onClick={() => runBulk('unarchive')}>
+              Wiederherstellen
+            </button>
+          )}
+          {def.access.delete && (
+            <button type="button" className="btn small danger" disabled={busy} onClick={() => runBulk('delete')}>
+              Löschen
+            </button>
+          )}
+          <button type="button" className="link-btn" onClick={() => setRowSelection({})}>
+            Auswahl aufheben
+          </button>
+        </div>
+      )}
 
       {filtered && (
         <p className="banner">
@@ -100,36 +329,69 @@ export function ListView() {
           </button>
         </p>
       )}
+      {message && (
+        <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
+          {message.text}
+        </p>
+      )}
       {error && <p className="banner error">{(error as Error).message}</p>}
 
       <div className={`table-wrap${isFetching ? ' busy' : ''}`}>
-        <table className="grid">
+        <table className="grid resizable" style={{ width: table.getTotalSize() }}>
           <thead>
-            <tr>
-              {cols.map((f) => (
-                <th key={f.key} className={alignClass(f)} aria-sort={sort === f.key ? 'ascending' : sort === `-${f.key}` ? 'descending' : undefined}>
-                  <button type="button" onClick={() => toggleSort(f)}>
-                    {f.label}
-                    <span className="sort-mark">{sort === f.key ? '▲' : sort === `-${f.key}` ? '▼' : ''}</span>
-                  </button>
-                </th>
-              ))}
-            </tr>
+            {table.getHeaderGroups().map((hg) => (
+              <tr key={hg.id}>
+                {hg.headers.map((h) => {
+                  const f = (h.column.columnDef.meta as { field?: FieldMeta } | undefined)?.field;
+                  const dir = f && (sort === f.key ? 'ascending' : sort === `-${f.key}` ? 'descending' : undefined);
+                  return (
+                    <th key={h.id} style={{ width: h.getSize() }} className={f ? alignClass(f) : 'select'} aria-sort={dir}>
+                      {f ? (
+                        <button type="button" onClick={() => toggleSort(f.key)}>
+                          {f.label}
+                          <span className="sort-mark">{dir === 'ascending' ? '▲' : dir === 'descending' ? '▼' : ''}</span>
+                        </button>
+                      ) : (
+                        flexRender(h.column.columnDef.header, h.getContext())
+                      )}
+                      {h.column.getCanResize() && (
+                        <span
+                          className={`resizer${h.column.getIsResizing() ? ' active' : ''}`}
+                          onMouseDown={h.getResizeHandler()}
+                          onTouchStart={h.getResizeHandler()}
+                          onDoubleClick={() => h.column.resetSize()}
+                          aria-hidden
+                        />
+                      )}
+                    </th>
+                  );
+                })}
+              </tr>
+            ))}
           </thead>
           <tbody>
-            {data?.items.map((r) => (
+            {table.getRowModel().rows.map((row) => (
               <tr
-                key={r.id}
+                key={row.id}
                 tabIndex={0}
-                className={r.active === false ? 'archived' : undefined}
-                onClick={() => navigate(`/m/${model}/${r.id}`)}
-                onKeyDown={(e) => e.key === 'Enter' && navigate(`/m/${model}/${r.id}`)}
+                className={[row.original.active === false ? 'archived' : '', row.getIsSelected() ? 'selected' : ''].join(' ').trim() || undefined}
+                onClick={() => navigate(`/m/${model}/${row.original.id}`)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') navigate(`/m/${model}/${row.original.id}`);
+                  if (e.key === ' ' && e.target === e.currentTarget) {
+                    e.preventDefault();
+                    row.toggleSelected();
+                  }
+                }}
               >
-                {cols.map((f) => (
-                  <td key={f.key} className={alignClass(f)}>
-                    {f.type === 'bool' ? (r[f.key] ? '✓' : '') : formatValue(f, r[f.key], r._display?.[f.key])}
-                  </td>
-                ))}
+                {row.getVisibleCells().map((cell) => {
+                  const f = (cell.column.columnDef.meta as { field?: FieldMeta } | undefined)?.field;
+                  return (
+                    <td key={cell.id} className={f ? alignClass(f) : 'select'} onClick={f ? undefined : (e) => e.stopPropagation()}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>

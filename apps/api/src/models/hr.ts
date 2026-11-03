@@ -38,6 +38,11 @@ export const employeeModel = defineModel({
   displayField: 'fullName',
   order: 'lastName',
   companyField: 'companyId',
+  pdfAddress: (r) => [
+    r.fullName as string,
+    [r.privateStreet, r.privateHouseNumber].filter(Boolean).join(' '),
+    [r.privateZip, r.privateCity].filter(Boolean).join(' '),
+  ],
   groups: [
     { key: 'main', label: 'Allgemein' },
     { key: 'work', label: 'Arbeit' },

@@ -270,3 +270,74 @@ describe('Rechte und Unternehmen', () => {
     assert.equal((await reader.get('/models/partner')).status, 401);
   });
 });
+
+describe('Export, Massenaktionen, PDF', () => {
+  async function file(url) {
+    const r = await fetch(BASE + url, { headers: { authorization: `Bearer ${adminToken}` } });
+    return { status: r.status, type: r.headers.get('content-type'), disposition: r.headers.get('content-disposition'), buf: Buffer.from(await r.arrayBuffer()) };
+  }
+  let adminToken;
+  before(async () => {
+    adminToken = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    await admin.post('/models/partner', { name: 'Export Müller GmbH', isCustomer: true, city: 'Essen', paymentTermDays: 14 });
+    await admin.post('/models/partner', { name: '=HYPERLINK("http://x")', city: 'Bochum', phone: '+49 201 1' });
+  });
+
+  test('Excel-Export mit gewählten Spalten, Filtern und deutschem Dateinamen', async () => {
+    const r = await file('/models/partner/export?q=Export&columns=name,city,isCustomer,paymentTermDays');
+    assert.equal(r.status, 200);
+    assert.match(r.type, /spreadsheetml/);
+    assert.match(r.disposition, /filename\*=UTF-8''Kontakte_/);
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(r.buf);
+    const rows = [];
+    wb.worksheets[0].eachRow((row) => rows.push(row.values.slice(1)));
+    assert.deepEqual(rows[0], ['Name', 'Ort', 'Kunde', 'Zahlungsziel (Tage)']);
+    assert.deepEqual(rows.slice(1), [['Export Müller GmbH', 'Essen', 'Ja', 14]]);
+  });
+
+  test('CSV für deutsches Excel, Formeln entschärft, Telefonnummer bleibt', async () => {
+    const r = await file('/models/partner/export?format=csv&q=HYPERLINK&columns=name,phone');
+    const text = r.buf.toString('utf8');
+    assert.ok(text.startsWith('﻿'), 'BOM für Umlaute in Excel');
+    const [head, line] = text.slice(1).trim().split('\r\n');
+    assert.equal(head, 'Name;Telefon');
+    assert.equal(line, `"'=HYPERLINK(""http://x"")";+49 201 1`);
+  });
+
+  test('Export nur ausgewählter Datensätze', async () => {
+    const { data } = await admin.get('/models/partner?q=Export');
+    const r = await file(`/models/partner/export?format=csv&columns=name&ids=${data.items[0].id}`);
+    assert.equal(r.buf.toString('utf8').trim().split('\r\n').length, 2);
+  });
+
+  test('Massenaktionen: archivieren, wiederherstellen, löschen mit Teilfehlern', async () => {
+    const { data: a } = await admin.post('/models/partner', { name: 'Bulk A' });
+    const { data: b } = await admin.post('/models/partner', { name: 'Bulk B' });
+    await admin.post('/models/partner', { name: 'Bulk B Kontakt', parentId: b.id });
+    let r = await admin.post('/models/partner/bulk', { ids: [a.id, b.id], action: 'archive' });
+    assert.deepEqual(r.data, { done: 2, errors: [] });
+    assert.equal((await admin.get(`/models/partner/${a.id}`)).data.active, false);
+    r = await admin.post('/models/partner/bulk', { ids: [a.id, b.id], action: 'unarchive' });
+    assert.equal(r.data.done, 2);
+    r = await admin.post('/models/partner/bulk', { ids: [a.id, b.id], action: 'delete' });
+    assert.equal(r.data.done, 1);
+    assert.deepEqual(r.data.errors.map((e) => e.id), [b.id]);
+    assert.equal((await admin.get(`/models/partner/${a.id}`)).status, 404);
+    assert.equal((await admin.post('/models/partner/bulk', { ids: [], action: 'archive' })).status, 400);
+  });
+
+  test('PDF-Stammdatenblatt', async () => {
+    await admin.patch('/models/company/1', { street: 'Musterstraße 1', zip: '45127', city: 'Essen', iban: 'DE89 3704 0044 0532 0130 00' });
+    const { data } = await admin.get('/models/partner?q=Export');
+    const r = await file(`/models/partner/${data.items[0].id}/pdf`);
+    assert.equal(r.status, 200);
+    assert.equal(r.type, 'application/pdf');
+    assert.equal(r.buf.subarray(0, 5).toString(), '%PDF-');
+    assert.ok(r.buf.length > 2000);
+    assert.equal((await file('/models/partner/999999/pdf')).status, 404);
+    const bad = await admin.patch('/models/company/1', { iban: 'DE00 1234' });
+    assert.equal(bad.status, 400);
+  });
+});

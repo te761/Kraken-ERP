@@ -618,6 +618,165 @@ input[type='checkbox'] {
   text-align: right;
 }
 
+/* Spaltenbreite ziehen */
+.grid.resizable {
+  table-layout: fixed;
+  min-width: 100%;
+}
+
+.grid th {
+  position: sticky;
+}
+
+.grid.resizable th {
+  overflow: hidden;
+}
+
+.resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.resizer:hover,
+.resizer.active {
+  background: var(--brand);
+}
+
+.grid th.select,
+.grid td.select {
+  text-align: center;
+  padding-left: 0;
+  padding-right: 0;
+  cursor: default;
+}
+
+.grid th.select {
+  padding: 0.5rem 0;
+}
+
+.grid tbody tr.selected {
+  background: var(--brand-soft);
+}
+
+/* Aufklappmenüs (Spalten, Export) */
+.menu {
+  position: relative;
+}
+
+.menu > summary {
+  list-style: none;
+}
+
+.menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu > summary::after {
+  content: '';
+  margin-left: 0.45rem;
+  border: 4px solid transparent;
+  border-top-color: currentColor;
+  transform: translateY(2px);
+}
+
+.menu-panel {
+  position: absolute;
+  z-index: 25;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 15rem;
+  max-height: 70vh;
+  overflow-y: auto;
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgb(23 50 53 / 0.16);
+}
+
+.menu-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.35rem;
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.menu-check:hover,
+.menu-item:hover:not(:disabled) {
+  background: var(--brand-soft);
+}
+
+.menu-panel .link-btn {
+  justify-self: start;
+  margin: 0.35rem 0.35rem 0.1rem;
+  font-size: 0.88rem;
+}
+
+.menu-item {
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 0.4rem 0.5rem;
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.menu-item:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+
+.menu-note {
+  margin: 0.3rem 0.5rem 0.1rem;
+  font-size: 0.8rem;
+  color: var(--ink-3);
+  max-width: 15rem;
+}
+
+/* Leiste für Aktionen auf mehrere Datensätze */
+.bulkbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--rail);
+  color: #fff;
+  border-radius: var(--radius);
+}
+
+.bulkbar .btn {
+  background: transparent;
+  color: #fff;
+  border-color: rgb(255 255 255 / 0.35);
+}
+
+.bulkbar .btn:hover:not(:disabled) {
+  border-color: var(--brand);
+}
+
+.bulkbar .btn.danger {
+  color: #ffb4ab;
+}
+
+.bulkbar .link-btn {
+  color: var(--brand);
+  margin-left: auto;
+}
+
 /* ───────────── Formular ───────────── */
 
 .form-layout {

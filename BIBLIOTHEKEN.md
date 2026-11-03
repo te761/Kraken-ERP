@@ -1,0 +1,67 @@
+# Verwendete Bibliotheken und Lizenzen
+
+Grundsatz: Wir übernehmen bewährte Open-Source-Bausteine, aber nur mit **freizügigen Lizenzen** (MIT, Apache-2.0, BSD, ISC, OFL für Schriften). Diese erlauben Nutzung, Änderung und auch den Verkauf des ERP ohne Pflicht, eigenen Code offenzulegen. GPL/AGPL-Code übernehmen wir nicht, damit das System uns gehört und frei weitergegeben oder verkauft werden kann.
+
+Prüfen jederzeit mit:
+
+```bash
+node scripts/licenses.js apps/api
+node scripts/licenses.js apps/web
+```
+
+## Direkte Abhängigkeiten
+
+### Backend (`apps/api`)
+
+| Paket | Wofür | Lizenz |
+| --- | --- | --- |
+| @nestjs/common, core, platform-express | Server-Grundgerüst, Module, Rechteprüfung | MIT |
+| drizzle-orm | Datenbankzugriff und Migrationen | Apache-2.0 |
+| pg | PostgreSQL-Treiber | MIT |
+| zod | Prüfung aller Eingaben | MIT |
+| exceljs | Excel-Export (.xlsx) | MIT |
+| pdfmake | PDF-Belege nach DIN 5008 | MIT |
+| reflect-metadata, rxjs | von NestJS benötigt | Apache-2.0 |
+
+### Oberfläche (`apps/web`)
+
+| Paket | Wofür | Lizenz |
+| --- | --- | --- |
+| react, react-dom | Oberfläche | MIT |
+| react-router-dom | Seiten und Adressen | MIT |
+| @tanstack/react-query | Laden und Zwischenspeichern von Daten | MIT |
+| @tanstack/react-table | Listen: Spalten wählen, Breite ziehen, Mehrfachauswahl | MIT |
+| @fontsource/barlow, barlow-semi-condensed | Schrift, selbst gehostet (kein Google-Abruf, DSGVO) | OFL-1.1 |
+
+## Indirekte Abhängigkeiten (Stand der Prüfung)
+
+- **Backend:** 308 Pakete, davon 274 MIT, 17 ISC, 6 Apache-2.0, 3 BSD-3-Clause, Rest ebenfalls freizügig.
+- **Oberfläche:** 13 Pakete, alle MIT bzw. OFL-1.1.
+
+Sonderfälle, bewusst geprüft:
+
+| Paket | Kommt über | Befund |
+| --- | --- | --- |
+| jszip | exceljs | wahlweise MIT oder GPL-3 – wir nutzen es unter MIT |
+| pako | exceljs | MIT und Zlib, beide freizügig |
+| chainsaw | exceljs | MIT/X11, freizügig |
+| png-js | pdfmake | package.json ohne Angabe, beiliegende Lizenzdatei: MIT |
+| buffers | exceljs → unzipper → binary | **keine Lizenzangabe.** Wird nur zum *Einlesen* von Excel-Dateien gebraucht; unser Code schreibt nur. Risiko gering, aber vor einem Verkauf des ERP klären oder Excel-Import mit anderer Bibliothek bauen. |
+
+## Bewusst nicht übernommen
+
+| Kandidat | Lizenz | Warum nicht |
+| --- | --- | --- |
+| react-admin, Refine | MIT | Unsere Oberfläche entsteht bereits aus den Modellbeschreibungen; ein zweites Gerüst würde das doppeln. |
+| @tanstack/react-table 9 | MIT | Neue, noch junge Schnittstelle. Version 8 ist stabil und gut dokumentiert. |
+| pdf-lib | MIT | Zu niedrig angesiedelt für Tabellen und Seitenumbrüche (Rechnungen). Bleibt Option für PDF-Anhänge bei E-Rechnungen. |
+| Code aus Odoo, ERPNext, Dolibarr | LGPL/GPL/AGPL | Andere Programmiersprache (Python/PHP) und Lizenzpflichten. Übernommen werden nur Konzepte und Datenmodelle. |
+| Odoo-Enterprise-Code | proprietär | Darf nicht verwendet werden. |
+
+## Vorgemerkt für die nächsten Stufen
+
+| Paket | Wofür | Lizenz |
+| --- | --- | --- |
+| pg-boss | Hintergrundjobs und Zeitpläne in PostgreSQL (ersetzt Odoo-Cron und queue_job, kein Redis nötig) | MIT |
+| openid-client | Anmeldung mit Microsoft-Konto (ersetzt auth_oidc) | MIT |
+| nodemailer | E-Mail-Versand | MIT-0 |

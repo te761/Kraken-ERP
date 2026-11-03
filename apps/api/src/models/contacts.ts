@@ -3,6 +3,9 @@ import { UserError } from '../core/errors';
 import { defineModel, HookContext } from '../core/model';
 import { COUNTRIES } from './base';
 
+const COUNTRY_NAME = (code: string) => (COUNTRIES.find(([k]) => k === code)?.[1] ?? code).toUpperCase();
+import { normalizeIban } from './iban';
+
 /** DATEV-Personenkonten: Debitoren 10000–69999, Kreditoren 70000–99999 (SKR03/04-Standard). */
 async function assignDatevNumbers(data: Record<string, unknown>, old: Record<string, unknown>, ctx: HookContext) {
   const merged = { ...old, ...data };
@@ -19,6 +22,14 @@ export const partnerModel = defineModel({
   table: partners,
   displayField: 'name',
   companyField: 'companyId',
+  pdfAddress: (r) => [
+    r.parentId ? (r._display as Record<string, string>)?.parentId : null,
+    r.parentId ? `z. Hd. ${r.name}` : (r.name as string),
+    r.street as string,
+    r.street2 as string,
+    [r.zip, r.city].filter(Boolean).join(' '),
+    r.countryCode && r.countryCode !== 'DE' ? COUNTRY_NAME(r.countryCode as string) : null,
+  ],
   groups: [
     { key: 'main', label: 'Allgemein' },
     { key: 'address', label: 'Adresse' },
@@ -91,24 +102,6 @@ export const partnerModel = defineModel({
     },
   },
 });
-
-/** IBAN-Prüfziffer nach ISO 13616 (Modulo 97). */
-export function isValidIban(raw: string): boolean {
-  const iban = raw.replace(/\s+/g, '').toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return false;
-  const digits = (iban.slice(4) + iban.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
-  let rest = 0;
-  for (const d of digits) rest = (rest * 10 + Number(d)) % 97;
-  return rest === 1;
-}
-
-function normalizeIban(data: Record<string, unknown>) {
-  if (typeof data.iban !== 'string') return;
-  const iban = data.iban.replace(/\s+/g, '').toUpperCase();
-  if (!isValidIban(iban)) throw new UserError('Ungültige IBAN', 400, { iban: 'Prüfziffer stimmt nicht' });
-  data.iban = iban;
-  if (typeof data.bic === 'string') data.bic = data.bic.replace(/\s+/g, '').toUpperCase();
-}
 
 export const partnerBankModel = defineModel({
   name: 'partner_bank',

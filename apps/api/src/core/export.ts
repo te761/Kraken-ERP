@@ -1,0 +1,85 @@
+import ExcelJS from 'exceljs';
+import { FieldDef, ModelDef, resolveOptions } from './model';
+
+type Row = Record<string, unknown> & { _display?: Record<string, unknown> };
+
+/** Felder, die sich als Spalte exportieren lassen. */
+export function exportableFields(def: ModelDef, keys?: string[]): [string, FieldDef][] {
+  const all = Object.entries(def.fields).filter(([, f]) => !['one2many', 'many2many', 'password'].includes(f.type));
+  if (!keys?.length) return all.filter(([, f]) => f.list);
+  const byKey = new Map(all);
+  return keys.filter((k) => byKey.has(k)).map((k) => [k, byKey.get(k)!]);
+}
+
+/** Zellwert für Excel: Zahlen als Zahl, Datum als Datum, Auswahl als Klartext. */
+function cellValue(f: FieldDef, key: string, row: Row): unknown {
+  const v = row[key];
+  if (v === null || v === undefined) return null;
+  switch (f.type) {
+    case 'money':
+      return Number(v);
+    case 'bool':
+      return v ? 'Ja' : 'Nein';
+    case 'date': {
+      const [y, m, d] = String(v).split('-').map(Number);
+      return new Date(Date.UTC(y, m - 1, d));
+    }
+    case 'datetime':
+      return new Date(String(v));
+    case 'selection':
+      return resolveOptions(f).find(([k]) => k === v)?.[1] ?? v;
+    case 'multiselect':
+      return (v as string[]).map((x) => resolveOptions(f).find(([k]) => k === x)?.[1] ?? x).join(', ');
+    case 'many2one':
+      return row._display?.[key] ?? v;
+    default:
+      return v;
+  }
+}
+
+export async function toXlsx(def: ModelDef, fields: [string, FieldDef][], rows: Row[]): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'ERP';
+  wb.created = new Date();
+  const ws = wb.addWorksheet(def.labelPlural.slice(0, 31), { views: [{ state: 'frozen', ySplit: 1 }] });
+  ws.columns = fields.map(([key, f]) => ({
+    header: f.label,
+    key,
+    width: Math.min(Math.max(f.label.length + 2, f.type === 'text' ? 40 : 14), 60),
+    style:
+      f.type === 'money'
+        ? { numFmt: '#,##0.00 "€"' }
+        : f.type === 'date'
+          ? { numFmt: 'dd.mm.yyyy' }
+          : f.type === 'datetime'
+            ? { numFmt: 'dd.mm.yyyy hh:mm' }
+            : {},
+  }));
+  for (const row of rows) {
+    ws.addRow(Object.fromEntries(fields.map(([key, f]) => [key, cellValue(f, key, row)])));
+  }
+  ws.getRow(1).font = { bold: true };
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: Math.max(fields.length, 1) } };
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+/** CSV für deutsches Excel: Semikolon, Komma als Dezimalzeichen, UTF-8 mit BOM. */
+export function toCsv(fields: [string, FieldDef][], rows: Row[]): Buffer {
+  // Schutz vor Formel-Injektion: Texte, die Excel als Formel deuten würde, mit ' entschärfen (Telefonnummern bleiben).
+  const defuse = (s: string) => (/^[=@\t\r]/.test(s) || /^[+-][^\d\s(]/.test(s) ? `'${s}` : s);
+  const esc = (raw: string) => {
+    const s = defuse(raw);
+    return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const fmt = (f: FieldDef, key: string, row: Row): string => {
+    const v = cellValue(f, key, row);
+    if (v === null || v === undefined) return '';
+    if (f.type === 'money') return (v as number).toFixed(2).replace('.', ',');
+    if (f.type === 'date') return (v as Date).toISOString().slice(0, 10).split('-').reverse().join('.');
+    if (f.type === 'datetime') return (v as Date).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' });
+    return String(v);
+  };
+  const lines = [fields.map(([, f]) => esc(f.label)).join(';')];
+  for (const row of rows) lines.push(fields.map(([key, f]) => esc(fmt(f, key, row))).join(';'));
+  return Buffer.from('﻿' + lines.join('\r\n') + '\r\n', 'utf8');
+}

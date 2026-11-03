@@ -76,6 +76,12 @@ Feldtypen: `char`, `text`, `email`, `phone`, `url`, `int`, `money`, `bool`, `dat
 - **Nummernkreise** atomar vergeben: Kontaktnummer, Personalnummer, DATEV-Debitoren (ab 10000) und -Kreditoren (ab 70000)
 - **IBAN-Prüfung** (Prüfziffer), Straße und Hausnummer getrennt beim Mitarbeiter (für LODAS)
 - Anmeldung mit Schutz gegen Passwort-Raten, Passwörter mit scrypt gehasht
+- **Listen:** Spalten ein-/ausblenden (jedes Feld), Breite ziehen (Doppelklick setzt zurück), Einstellungen bleiben im Browser gespeichert
+- **Mehrfachauswahl:** markierte Datensätze exportieren, archivieren, wiederherstellen oder löschen
+- **Export** jeder Liste nach Excel oder CSV (für deutsches Excel: Semikolon, Komma, Umlaute) mit aktueller Suche und Spaltenauswahl
+- **Drucken:** Stammdatenblatt jedes Datensatzes als PDF nach DIN 5008 mit Firmenbriefkopf. Register, Geschäftsführung und Bank pflegt man unter Einstellungen › Unternehmen
+
+Welche Bibliotheken unter welchen Lizenzen verwendet werden: [BIBLIOTHEKEN.md](BIBLIOTHEKEN.md).
 
 ## Fahrplan zur Odoo-Ablösung
 
@@ -83,7 +89,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 
 | Stufe | Inhalt | Ersetzt in Odoo |
 | --- | --- | --- |
-| 1 ✔ | Fundament, Stammdaten | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
+| 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
 | 2 | Odoo-Import für Stammdaten (JSON-RPC), Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 | Projekte, Aufgaben, Einsatzplanung, Technikerplanung | Projekt, Planung, Field Service |
 | 4 | Formulare im Außendienst: Hausanschlusskontrolle, Netzbetreiber-Beleg, Bautagesbericht, PSA, Risikoanalyse – mobil, offline-fähig, mit Unterschrift | Studio-Worksheets |

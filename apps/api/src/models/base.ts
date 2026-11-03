@@ -2,6 +2,7 @@ import { companies, roles, sequences, userCompanies, userRoles, users } from '..
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { permissionOptions } from '../core/registry';
+import { normalizeIban } from './iban';
 
 export const COUNTRIES: Options = [
   ['DE', 'Deutschland'],
@@ -33,6 +34,7 @@ export const companyModel = defineModel({
     { key: 'main', label: 'Allgemein' },
     { key: 'address', label: 'Adresse' },
     { key: 'tax', label: 'Steuer & Kontakt' },
+    { key: 'legal', label: 'Briefbogen: Register & Bank' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true, group: 'main' },
@@ -46,8 +48,16 @@ export const companyModel = defineModel({
     phone: { label: 'Telefon', type: 'phone', group: 'tax' },
     website: { label: 'Website', type: 'url', group: 'tax' },
     currency: { label: 'Währung', type: 'selection', options: [['EUR', 'Euro']], required: true, group: 'main' },
+    registerCourt: { label: 'Registergericht', type: 'char', maxLength: 100, group: 'legal', help: 'z. B. Amtsgericht Essen' },
+    registerNumber: { label: 'Registernummer', type: 'char', maxLength: 30, group: 'legal', help: 'z. B. HRB 12345' },
+    managingDirectors: { label: 'Geschäftsführung', type: 'char', maxLength: 300, group: 'legal' },
+    iban: { label: 'IBAN', type: 'char', maxLength: 34, group: 'legal' },
+    bic: { label: 'BIC', type: 'char', maxLength: 11, group: 'legal' },
+    bankName: { label: 'Bank', type: 'char', group: 'legal' },
   },
   hooks: {
+    beforeCreate: normalizeIban,
+    beforeWrite: (data) => normalizeIban(data),
     // Wer ein Unternehmen anlegt, darf es auch sehen.
     async afterCreate(record, { tx, user }) {
       await tx.insert(userCompanies).values({ userId: user.id, companyId: record.id as number }).onConflictDoNothing();

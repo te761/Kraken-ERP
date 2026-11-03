@@ -92,6 +92,8 @@ export interface ModelDef {
   groups?: { key: string; label: string }[];
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */
   hideInMenu?: boolean;
+  /** Anschrift für das Anschriftfeld im PDF (DIN 5008), z. B. Name, Straße, PLZ Ort. */
+  pdfAddress?: (record: Record<string, unknown>) => (string | null | undefined)[];
   hooks?: {
     beforeCreate?: (data: Record<string, unknown>, ctx: HookContext) => Promise<void> | void;
     beforeWrite?: (

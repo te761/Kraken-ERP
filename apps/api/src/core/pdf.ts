@@ -1,0 +1,228 @@
+/**
+ * PDF-Belege nach DIN 5008, Form B (pdfmake, MIT-Lizenz).
+ *
+ * Maße in Millimetern laut Norm: Briefkopf 45 mm, Anschriftfeld 85 × 45 mm ab 20 mm vom linken Rand,
+ * Informationsblock ab 125 mm, Text ab 98,46 mm, Falzmarken bei 105 / 210 mm, Lochmarke bei 148,5 mm.
+ * Später bauen Angebote, Aufträge und Rechnungen auf demselben Briefbogen auf.
+ */
+import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
+import { FieldDef, ModelDef, resolveOptions } from './model';
+import pdfmake = require('pdfmake');
+
+pdfmake.setFonts({
+  Helvetica: { normal: 'Helvetica', bold: 'Helvetica-Bold', italics: 'Helvetica-Oblique', bolditalics: 'Helvetica-BoldOblique' },
+});
+// Keine externen Dateien oder URLs nachladen – Belege enthalten nur, was wir hineingeben.
+pdfmake.setUrlAccessPolicy(() => false);
+const STANDARD_FONTS = ['Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique', 'Helvetica-BoldOblique'];
+pdfmake.setLocalAccessPolicy((path) => STANDARD_FONTS.includes(path));
+
+const mm = (v: number) => (v * 72) / 25.4;
+const BRAND = '#1f7a7a';
+const GREY = '#5c6b6e';
+
+type Row = Record<string, unknown> & { _display?: Record<string, unknown> };
+
+export interface Company {
+  name: string;
+  street: string | null;
+  zip: string | null;
+  city: string | null;
+  countryCode: string;
+  email: string | null;
+  phone: string | null;
+  website: string | null;
+  vatId: string | null;
+  taxNumber: string | null;
+  registerCourt: string | null;
+  registerNumber: string | null;
+  managingDirectors: string | null;
+  iban: string | null;
+  bic: string | null;
+  bankName: string | null;
+}
+
+export interface Letter {
+  company: Company;
+  /** Zeilen im Anschriftfeld (leer = kein Empfänger). */
+  recipient: string[];
+  /** Informationsblock rechts: [Beschriftung, Wert]. */
+  info: [string, string][];
+  subject: string;
+  body: Content[];
+}
+
+const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
+const dateFmt = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' });
+const dateTimeFmt = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' });
+
+export function formatIban(iban: string) {
+  return iban.replace(/\s+/g, '').replace(/(.{4})/g, '$1 ').trim();
+}
+
+/** Wert als lesbarer Text in deutscher Schreibweise. */
+export function textValue(f: FieldDef, key: string, row: Row): string {
+  const v = row[key];
+  if (v === null || v === undefined || v === '') return '';
+  switch (f.type) {
+    case 'money':
+      return money.format(Number(v));
+    case 'bool':
+      return v ? 'Ja' : 'Nein';
+    case 'date': {
+      const [y, m, d] = String(v).split('-').map(Number);
+      return dateFmt.format(new Date(Date.UTC(y, m - 1, d, 12)));
+    }
+    case 'datetime':
+      return dateTimeFmt.format(new Date(String(v)));
+    case 'selection':
+      return resolveOptions(f).find(([k]) => k === v)?.[1] ?? String(v);
+    case 'multiselect':
+      return (v as string[]).map((x) => resolveOptions(f).find(([k]) => k === x)?.[1] ?? x).join(', ');
+    case 'many2one':
+      return String(row._display?.[key] ?? `#${v}`);
+    case 'many2many':
+      return ((row._display?.[key] as { name: string }[]) ?? []).map((d) => d.name).join(', ');
+    case 'password':
+      return '';
+    default:
+      return key.toLowerCase().includes('iban') ? formatIban(String(v)) : String(v);
+  }
+}
+
+const join = (parts: (string | null | undefined)[], sep = ' ') => parts.filter(Boolean).join(sep);
+
+function footer(c: Company): Content {
+  const col = (lines: (string | null | undefined)[]) => ({ stack: lines.filter(Boolean) as string[], width: '*' as const });
+  return {
+    margin: [mm(25), 0, mm(20), 0] as [number, number, number, number],
+    columns: [
+      col([c.name, c.street, join([c.zip, c.city])]),
+      col([c.phone && `Tel. ${c.phone}`, c.email, c.website]),
+      col([c.bankName, c.iban && `IBAN ${formatIban(c.iban)}`, c.bic && `BIC ${c.bic}`]),
+      col([
+        c.city && `Sitz ${c.city}`,
+        join([c.registerCourt, c.registerNumber], ', '),
+        c.managingDirectors && `Geschäftsführung: ${c.managingDirectors}`,
+        c.vatId ? `USt-IdNr. ${c.vatId}` : c.taxNumber && `St.-Nr. ${c.taxNumber}`,
+      ]),
+    ],
+    columnGap: mm(4),
+    fontSize: 6.5,
+    lineHeight: 1.2,
+    color: GREY,
+  };
+}
+
+export function renderLetter(l: Letter): Promise<Buffer> {
+  const c = l.company;
+  const senderLine = join([c.name, c.street, join([c.zip, c.city])], ', ');
+
+  const doc: TDocumentDefinitions = {
+    pageSize: 'A4',
+    // Folgeseiten: Text ab 27 mm; Seite 1 schiebt den Text per Abstand auf 98,46 mm.
+    pageMargins: [mm(25), mm(27), mm(20), mm(30)],
+    info: { title: l.subject, author: c.name, creator: 'ERP' },
+    defaultStyle: { font: 'Helvetica', fontSize: 10, lineHeight: 1.2, color: '#1b2a2c' },
+    background: (page) => {
+      const marks = [
+        // Falzmarken und Lochmarke
+        { type: 'line' as const, x1: mm(4), y1: mm(105), x2: mm(9), y2: mm(105), lineWidth: 0.4, lineColor: GREY },
+        { type: 'line' as const, x1: mm(4), y1: mm(148.5), x2: mm(11), y2: mm(148.5), lineWidth: 0.4, lineColor: GREY },
+        { type: 'line' as const, x1: mm(4), y1: mm(210), x2: mm(9), y2: mm(210), lineWidth: 0.4, lineColor: GREY },
+      ];
+      const items: Content[] = [{ canvas: marks, absolutePosition: { x: 0, y: 0 } }];
+      if (page === 1) {
+        items.push(
+          { canvas: [{ type: 'rect', x: 0, y: 0, w: mm(210), h: mm(3), color: '#6dc4c4' }], absolutePosition: { x: 0, y: 0 } },
+          { text: c.name, fontSize: 16, bold: true, color: BRAND, absolutePosition: { x: mm(125), y: mm(20) } },
+          {
+            text: join([c.street, join([c.zip, c.city])], '\n'),
+            fontSize: 8.5,
+            color: GREY,
+            absolutePosition: { x: mm(125), y: mm(28) },
+          },
+          // Rücksendeangabe in der Zusatz- und Vermerkzone
+          { text: senderLine, fontSize: 7, color: GREY, decoration: 'underline', absolutePosition: { x: mm(25), y: mm(57.5) } },
+          { text: l.recipient.join('\n'), fontSize: 10, absolutePosition: { x: mm(25), y: mm(62.7) } },
+          {
+            table: {
+              widths: [mm(27), mm(46)],
+              body: l.info.map(([k, v]) => [{ text: k, color: GREY }, { text: v }]),
+            },
+            layout: 'noBorders',
+            fontSize: 8.5,
+            absolutePosition: { x: mm(125), y: mm(50) },
+          },
+        );
+      }
+      return items;
+    },
+    footer: (page, pages): Content => ({
+      stack: [
+        { text: `Seite ${page} von ${pages}`, alignment: 'right', fontSize: 7, color: GREY, margin: [0, 0, mm(20), mm(2)] },
+        footer(c),
+      ],
+      margin: [0, mm(8), 0, 0],
+    }),
+    content: [{ text: '', margin: [0, mm(98.46 - 27), 0, 0] }, { text: l.subject, bold: true, fontSize: 11, margin: [0, 0, 0, mm(6)] }, ...l.body],
+    styles: {
+      section: { bold: true, fontSize: 10, color: BRAND, margin: [0, mm(4), 0, mm(1.5)] },
+    },
+  };
+  return pdfmake.createPdf(doc).getBuffer();
+}
+
+/** Stammdatenblatt: alle Felder eines Datensatzes nach Formularabschnitten, dazu untergeordnete Listen. */
+export function recordSheet(
+  def: ModelDef,
+  row: Row,
+  children: { key: string; def: ModelDef; inverse: string; rows: Row[] }[],
+): Content[] {
+  const out: Content[] = [];
+  const groups = def.groups?.length ? def.groups : [{ key: '', label: '' }];
+  const first = groups[0].key;
+  for (const g of groups) {
+    const fields = Object.entries(def.fields).filter(
+      ([, f]) => (f.group ?? first) === g.key && !['one2many', 'password'].includes(f.type) && !(f.showIf && !matches(f.showIf, row)),
+    );
+    const pairs = fields.map(([k, f]) => [f.label, textValue(f, k, row)] as const).filter(([, v]) => v !== '');
+    const sub = children.filter((c) => (def.fields[c.key]?.group ?? first) === g.key);
+    if (!pairs.length && !sub.length) continue;
+    const parts: Content[] = [];
+    if (g.label) parts.push({ text: g.label, style: 'section' });
+    if (pairs.length) {
+      parts.push({
+        table: { widths: [mm(55), '*'], body: pairs.map(([k, v]) => [{ text: k, color: GREY }, v]) },
+        layout: 'noBorders',
+      });
+    }
+    for (const c of sub) parts.push(childTable(c));
+    // Kurze Abschnitte zusammenhalten, damit keine Überschrift allein am Seitenende steht.
+    const lines = pairs.length + sub.reduce((n, c) => n + c.rows.length + 1, 0);
+    out.push({ stack: parts, unbreakable: lines <= 25 });
+  }
+  return out;
+}
+
+function childTable(c: { def: ModelDef; inverse: string; rows: Row[] }): Content {
+  const cols = Object.entries(c.def.fields)
+    .filter(([k, f]) => f.list && k !== c.inverse && !['one2many', 'many2many', 'password'].includes(f.type))
+    .slice(0, 4);
+  if (!c.rows.length) return { text: '—', color: GREY };
+  return {
+    table: {
+      headerRows: 1,
+      widths: cols.map(() => '*'),
+      body: [
+        cols.map(([, f]) => ({ text: f.label, bold: true, fontSize: 8.5, color: GREY })),
+        ...c.rows.map((r) => cols.map(([k, f]) => ({ text: textValue(f, k, r), fontSize: 9 }))),
+      ],
+    },
+    layout: 'lightHorizontalLines',
+  };
+}
+
+function matches(cond: Record<string, unknown>, row: Row) {
+  return Object.entries(cond).every(([k, v]) => (row[k] ?? false) === v);
+}

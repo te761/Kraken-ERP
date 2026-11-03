@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, ApiError, FieldMeta, ModelMeta, Rec } from '../api';
+import { api, ApiError, FieldMeta, ModelMeta, openPdf, Rec } from '../api';
 import { FieldRow } from '../components/Fields';
 import { History, One2Many } from '../components/Related';
 import { displayName } from '../format';
@@ -171,6 +171,17 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                 </button>
               )}
             </>
+          )}
+          {!isNew && (
+            <button
+              type="button"
+              className="btn"
+              disabled={dirty}
+              title={dirty ? 'Erst speichern' : 'Stammdatenblatt als PDF (DIN 5008)'}
+              onClick={() => openPdf(`/models/${def.name}/${id}/pdf`).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }))}
+            >
+              Drucken
+            </button>
           )}
           {!isNew && def.archivable && def.access.write && (
             <button type="button" className="btn" disabled={dirty} onClick={() => save.mutate({ active: record?.active === false })}>

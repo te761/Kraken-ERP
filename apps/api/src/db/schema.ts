@@ -46,6 +46,13 @@ export const companies = pgTable('companies', {
   phone: varchar('phone', { length: 50 }),
   website: varchar('website', { length: 200 }),
   currency: varchar('currency', { length: 3 }).notNull().default('EUR'),
+  // Pflichtangaben für Geschäftsbriefe (§ 35a GmbHG, § 80 AktG) und Bankverbindung im Briefbogen
+  registerCourt: varchar('register_court', { length: 100 }),
+  registerNumber: varchar('register_number', { length: 30 }),
+  managingDirectors: varchar('managing_directors', { length: 300 }),
+  iban: varchar('iban', { length: 34 }),
+  bic: varchar('bic', { length: 11 }),
+  bankName: varchar('bank_name', { length: 100 }),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });

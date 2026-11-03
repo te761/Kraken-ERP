@@ -113,3 +113,44 @@ export interface HistoryEntry {
   userName: string | null;
   names?: Record<string, Record<string, string>>;
 }
+
+/* ───────────── Dateien (Export, PDF) ───────────── */
+
+async function fetchFile(path: string): Promise<{ blob: Blob; name: string }> {
+  const res = await fetch(`/api${path}`, { headers: memoryToken ? { authorization: `Bearer ${memoryToken}` } : {} });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new ApiError(data.message ?? `Fehler ${res.status}`, res.status);
+  }
+  const cd = res.headers.get('content-disposition') ?? '';
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1];
+  const plain = /filename="([^"]+)"/i.exec(cd)?.[1];
+  return { blob: await res.blob(), name: star ? decodeURIComponent(star) : (plain ?? 'download') };
+}
+
+/** Datei herunterladen (mit Anmeldung, daher nicht über einen einfachen Link). */
+export async function download(path: string) {
+  const { blob, name } = await fetchFile(path);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** PDF in neuem Tab öffnen. Das Fenster wird sofort geöffnet, damit kein Popup-Blocker greift. */
+export async function openPdf(path: string) {
+  const win = window.open('', '_blank');
+  try {
+    const { blob } = await fetchFile(path);
+    const url = URL.createObjectURL(blob);
+    if (win) win.location.href = url;
+    else window.location.href = url;
+  } catch (err) {
+    win?.close();
+    throw err;
+  }
+}
