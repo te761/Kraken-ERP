@@ -336,6 +336,8 @@ export class RecordsService {
         } else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
       }
       if (!Object.keys(changes).length) return;
+      // gesperrte Datensätze (readonlyIf): nur noch archivieren; Aktionen schreiben am Sperrcheck vorbei
+      if (Object.keys(changes).some((k) => k !== 'active')) this.assertNotLocked(def, old);
       changed = true;
 
       const { values, m2m } = await this.split(def, data, 'update');

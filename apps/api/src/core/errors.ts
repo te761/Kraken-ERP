@@ -15,6 +15,7 @@ const PG_MESSAGES: Record<string, [number, string]> = {
   '23503': [409, 'Der Datensatz wird noch verwendet oder ein verknüpfter Datensatz existiert nicht. Archivieren statt Löschen?'],
   '23502': [400, 'Ein Pflichtfeld fehlt'],
   '22001': [400, 'Ein Text ist zu lang'],
+  '23514': [400, 'Ein Wert passt nicht zu den Regeln (z. B. Datum vor Beginn oder negativer Betrag)'],
 };
 
 /** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */
@@ -39,7 +40,9 @@ export class ErrorFilter implements ExceptionFilter {
     const code = pg && 'code' in pg ? pg.code : undefined;
     if (code === 'KR409' || code === 'KR400') {
       const msg = (pg as { message?: string }).message ?? (err as Error).message;
-      res.status(code === 'KR409' ? 409 : 400).json({ message: msg });
+      // HINT = betroffenes Feld, damit die Oberfläche es markiert
+      const hint = (pg as { hint?: string }).hint;
+      res.status(code === 'KR409' ? 409 : 400).json({ message: msg, ...(hint && /^[a-zA-Z.]+$/.test(hint) ? { fields: { [hint]: msg } } : {}) });
       return;
     }
     const known = code ? PG_MESSAGES[code] : undefined;

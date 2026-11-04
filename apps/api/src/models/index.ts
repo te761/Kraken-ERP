@@ -5,7 +5,8 @@ import { departmentModel, employeeModel } from './hr';
 import { productCategoryModel, productModel, uomModel } from './products';
 import { projectModel, taskModel, taskStageModel } from './projects';
 import { assignmentModel } from './planning';
-import { vehicleModel } from './fleet';
+import { maintenanceTagModel, vehicleAccidentModel, vehicleMaintenanceModel, vehicleModel } from './fleet';
+import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
@@ -34,10 +35,20 @@ export function registerAllModels() {
     productCategoryModel,
     uomModel,
     vehicleModel,
+    vehicleMaintenanceModel,
+    vehicleAccidentModel,
+    inspectionModel,
+    findingModel,
+    injuryModel,
+    healthCheckModel,
     companyModel,
     userModel,
     roleModel,
     sequenceModel,
     formTemplateModel,
+    findingStageModel,
+    injuryStageModel,
+    bodyPartModel,
+    maintenanceTagModel,
   ]);
 }

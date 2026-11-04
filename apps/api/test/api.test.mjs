@@ -1057,3 +1057,156 @@ describe('Leistungen aus Formularen ins Aufmaß', () => {
     assert.equal((await admin.get(`/models/measurement/${mid}`)).data.amountUntaxed, '237.50');
   });
 });
+
+describe('Fuhrpark: Wartungstermine und Unfallberichte', () => {
+  let vehicleId, tagId;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  before(async () => {
+    vehicleId = (await admin.post('/models/vehicle', { name: 'Crafter Wartung', type: 'van', licensePlate: 'do-kr 7' })).data.id;
+    tagId = (await admin.post('/models/maintenance_tag', { name: 'Vertragswerkstatt' })).data.id;
+  });
+
+  test('Erledigt legt den Folgetermin an (Trigger), Stichwörter wandern mit', async () => {
+    const r = await admin.post('/models/vehicle_maintenance', { name: 'HU/AU Crafter', vehicleId, maintenanceType: 'hu', plannedDate: '2026-10-20', tagIds: [tagId] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.intervalDays, 730);
+    assert.equal(r.data.state, 'planned');
+    assert.equal(r.data.companyId, 1);
+    // überfällig = geplant und Datum vorbei
+    const overdue = (await admin.get(`/models/vehicle_maintenance?f.state=planned&f.plannedDate__lt=2026-11-01`)).data;
+    assert.ok(overdue.items.some((x) => x.id === r.data.id));
+    assert.equal((await act('vehicle_maintenance', r.data.id, 'done', { doneDate: '2999-01-01' })).status, 400);
+    const d = await act('vehicle_maintenance', r.data.id, 'done', { doneDate: '2026-10-22' });
+    assert.equal(d.status, 200, JSON.stringify(d.data));
+    assert.match(d.data.message, /Folgetermin am 21\.10\.2028/);
+    const next = (await admin.get(`/models/vehicle_maintenance/${d.data.open.id}?include=tagIds`)).data;
+    assert.equal(next.plannedDate, '2028-10-21'); // 730 Tage, 2028 ist ein Schaltjahr
+    assert.equal(next.state, 'planned');
+    assert.equal(next.intervalDays, 730);
+    const old = (await admin.get(`/models/vehicle_maintenance/${r.data.id}`)).data;
+    assert.equal(old.nextId, next.id);
+    assert.equal(old.doneDate, '2026-10-22');
+    // erledigt = gesperrt
+    assert.equal((await admin.patch(`/models/vehicle_maintenance/${r.data.id}`, { name: 'x' })).status, 409);
+    const c = new pg.Client(DB);
+    await c.connect();
+    const { rows } = await c.query('SELECT tag_id FROM vehicle_maintenance_tags WHERE maintenance_id = $1', [next.id]);
+    assert.deepEqual(rows.map((x) => x.tag_id), [tagId]);
+    await assert.rejects(c.query(`UPDATE vehicle_maintenances SET interval_days = 0 WHERE id = $1`, [next.id]), /interval_ck/);
+    await c.end();
+  });
+
+  test('Ohne Intervall kein Folgetermin; Absagen', async () => {
+    const r = await admin.post('/models/vehicle_maintenance', { name: 'Reifen', vehicleId, maintenanceType: 'tires', plannedDate: '2026-11-10' });
+    assert.equal(r.data.intervalDays, null);
+    const d = await act('vehicle_maintenance', r.data.id, 'done', { doneDate: '2026-11-02' });
+    assert.equal(d.data.message, 'Erledigt');
+    const x = await admin.post('/models/vehicle_maintenance', { name: 'Ölwechsel', vehicleId, maintenanceType: 'oil', plannedDate: '2026-12-01', intervalDays: 180 });
+    assert.equal((await act('vehicle_maintenance', x.data.id, 'cancel')).data.record.state, 'cancelled');
+    assert.equal((await admin.get(`/models/vehicle_maintenance/${x.data.id}`)).data.nextId, null);
+  });
+
+  test('Unfallbericht: Nummer, Unternehmen vom Fahrzeug, kein negativer Schaden', async () => {
+    const r = await admin.post('/models/vehicle_accident', { name: 'Parkrempler Bauhof', vehicleId, date: '2026-11-03', accidentType: 'parking', ownFault: true, damageValue: '850', state: 'reported' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.match(r.data.number, /^UB-\d{5}$/);
+    assert.equal(r.data.companyId, 1);
+    const bad = await admin.patch(`/models/vehicle_accident/${r.data.id}`, { damageValue: '-5' });
+    assert.equal(bad.status, 400);
+    const v = (await admin.get(`/models/vehicle_accident?f.vehicleId=${vehicleId}`)).data;
+    assert.equal(v.total, 1);
+  });
+});
+
+describe('Arbeitssicherheit', () => {
+  let inspectionId, stages, employeeId;
+  before(async () => {
+    stages = (await admin.get('/models/finding_stage?limit=20')).data.items;
+    const dep = (await admin.post('/models/department', { name: 'Tiefbau Sicherheit' })).data.id;
+    employeeId = (await admin.post('/models/employee', { firstName: 'Sven', lastName: 'Sicher', departmentId: dep })).data.id;
+  });
+
+  test('Begehung mit Feststellungen: Zähler und Abschlussregeln aus der Datenbank', async () => {
+    const i = await admin.post('/models/inspection', { name: 'Baustelle Ginsterweg', date: '2026-11-03', area: 'site', participants: 'Bauleitung, SiFa' });
+    assert.equal(i.status, 201, JSON.stringify(i.data));
+    assert.match(i.data.number, /^BG-\d{5}$/);
+    inspectionId = i.data.id;
+    const f1 = (await admin.post('/models/finding', { inspectionId, name: 'Graben ohne Verbau', rating: 'danger', recommendedMeasures: 'Verbau einbringen', deadline: '2026-11-04' })).data;
+    assert.equal(f1.stageId, stages[0].id);
+    assert.equal(f1.priority, '1');
+    assert.equal(f1.companyId, 1);
+    const f2 = (await admin.post('/models/finding', { inspectionId, name: 'Absperrung vorbildlich', rating: 'ok' })).data;
+    let insp = (await admin.get(`/models/inspection/${inspectionId}`)).data;
+    assert.equal(insp.findingCount, 2);
+    assert.equal(insp.openFindings, 2);
+    const closed = stages.find((s) => s.closed);
+    // gefährlicher Mangel: erst Maßnahme, dann Wirksamkeitskontrolle
+    let r = await admin.patch(`/models/finding/${f1.id}`, { stageId: closed.id });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields.implementedMeasures);
+    r = await admin.patch(`/models/finding/${f1.id}`, { stageId: closed.id, implementedMeasures: 'Verbauplatten gesetzt' });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields.effectivenessCheckedAt);
+    r = await admin.patch(`/models/finding/${f1.id}`, { stageId: closed.id, implementedMeasures: 'Verbauplatten gesetzt', effectivenessCheckedAt: '2026-11-04' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.closedAt);
+    assert.equal((await admin.patch(`/models/finding/${f2.id}`, { stageId: closed.id })).status, 200);
+    insp = (await admin.get(`/models/inspection/${inspectionId}`)).data;
+    assert.equal(insp.openFindings, 0);
+    // zurück in eine offene Phase
+    await admin.patch(`/models/finding/${f2.id}`, { stageId: stages[1].id });
+    insp = (await admin.get(`/models/inspection/${inspectionId}`)).data;
+    assert.equal(insp.openFindings, 1);
+    assert.equal((await admin.get(`/models/finding/${f2.id}`)).data.closedAt, null);
+    const pdf = await fetch(`${BASE}/models/inspection/${inspectionId}/pdf`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token}` } });
+    assert.equal(pdf.status, 200);
+    assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+  });
+
+  test('Personenschaden: Nummer, Phase, Abteilung vom Mitarbeiter, Hinweis Unfallanzeige', async () => {
+    const parts = (await admin.get('/models/body_part?limit=50')).data.items;
+    const hand = parts.find((p) => p.name === 'Hand').id;
+    const r = await admin.post('/models/injury', {
+      name: 'Schnittverletzung beim Kabelschälen',
+      incidentType: 'work',
+      occurredAt: '2026-11-02T09:30:00Z',
+      employeeId,
+      bodyPartIds: [hand],
+      daysOff: 2,
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.match(r.data.number, /^PS-\d{5}$/);
+    assert.ok(r.data.stageId);
+    assert.ok(r.data.departmentId);
+    assert.equal(r.data.bgReportRequired, false);
+    const u = await admin.patch(`/models/injury/${r.data.id}`, { daysOff: 5 });
+    assert.equal(u.data.bgReportRequired, true);
+    const future = await admin.post('/models/injury', { name: 'x', incidentType: 'work', occurredAt: '2999-01-01T00:00:00Z' });
+    assert.equal(future.status, 400);
+    assert.ok(future.data.fields.occurredAt);
+  });
+
+  test('Vorsorge: Pflichtvorsorge gilt als angenommen, Fälligkeit nach Durchführung', async () => {
+    const r = await admin.post('/models/health_check', { employeeId, kind: 'mandatory', checkType: 'noise', doneOn: '2026-01-15', nextDue: '2029-01-15' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.accepted, true);
+    assert.equal(r.data.name, 'Lärm');
+    assert.equal(r.data.companyId, 1);
+    assert.equal((await admin.patch(`/models/health_check/${r.data.id}`, { nextDue: '2025-01-01' })).status, 400);
+    const emp = (await admin.get('/meta')).data.find((m) => m.name === 'employee');
+    assert.ok(emp.fields.some((f) => f.key === 'healthCheckIds'));
+  });
+
+  test('Rechte: Monteur meldet Fahrzeugschäden, sieht aber keine Personenschäden und keine Vorsorge', async () => {
+    const m = await login('max@example.com', 'monteur123');
+    assert.equal((await m.get('/models/vehicle_accident?limit=1')).status, 200);
+    assert.equal((await m.get('/models/injury?limit=1')).status, 403);
+    assert.equal((await m.get('/models/health_check?limit=1')).status, 403);
+    const { data: roles } = await admin.get('/models/role?q=Arbeitssicherheit');
+    assert.equal(roles.total, 1);
+    await admin.post('/models/user', { name: 'Sina Sicherheit', login: 'sina@example.com', password: 'sifa12345', companyId: 1, roleIds: [roles.items[0].id] });
+    const s = await login('sina@example.com', 'sifa12345');
+    assert.equal((await s.get('/models/injury?limit=1')).status, 200);
+    assert.equal((await s.get('/models/invoice?limit=1')).status, 403);
+  });
+});

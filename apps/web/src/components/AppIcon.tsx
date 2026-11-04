@@ -16,6 +16,7 @@ const APP_COLORS: Record<string, [string, string]> = {
   Mitarbeiter: ['#ff9a7a', '#e0452a'],
   Produkte: ['#ffe066', '#f0a400'],
   Fuhrpark: ['#9fd4ff', '#3d7fc4'],
+  Arbeitssicherheit: ['#ff7b7b', '#c81e2b'],
   Einstellungen: ['#79858c', '#2b3236'],
   Kraken: ['#ffffff', '#e6d9fb'],
 };

@@ -48,6 +48,7 @@ export const employeeModel = defineModel({
     { key: 'work', label: 'Arbeit' },
     { key: 'contract', label: 'Beschäftigung' },
     { key: 'private', label: 'Privat' },
+    { key: 'safety', label: 'Arbeitsmedizinische Vorsorge' },
     { key: 'notes', label: 'Notizen' },
   ],
   fields: {
@@ -92,6 +93,7 @@ export const employeeModel = defineModel({
     privateZip: { label: 'PLZ', type: 'char', maxLength: 20, group: 'private' },
     privateCity: { label: 'Ort', type: 'char', group: 'private' },
     birthday: { label: 'Geburtsdatum', type: 'date', group: 'private' },
+    healthCheckIds: { label: 'Vorsorge', type: 'one2many', relation: 'health_check', inverse: 'employeeId', group: 'safety' },
     notes: { label: 'Notizen', type: 'text', group: 'notes' },
   },
   hooks: {

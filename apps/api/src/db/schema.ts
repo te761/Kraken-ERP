@@ -784,3 +784,251 @@ export const formEntries = pgTable(
     index('form_entries_template_idx').on(t.templateId),
   ],
 );
+
+/* ───────────── Fuhrpark: Wartung und Unfälle (Studio: Wartungstermin, Unfallbericht) ───────────── */
+
+export const maintenanceTags = pgTable('maintenance_tags', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull().unique(),
+  color: integer('color').notNull().default(0),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const vehicleMaintenances = pgTable(
+  'vehicle_maintenances',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    vehicleId: integer('vehicle_id')
+      .notNull()
+      .references(() => vehicles.id),
+    maintenanceType: varchar('maintenance_type', { length: 20 }).notNull().default('inspection'),
+    plannedDate: date('planned_date').notNull(),
+    doneDate: date('done_date'),
+    /** Folgetermin nach so vielen Tagen; legt die Datenbank beim Erledigen an */
+    intervalDays: integer('interval_days'),
+    state: varchar('state', { length: 20 }).notNull().default('planned'),
+    partnerId: integer('partner_id').references(() => partners.id),
+    userId: integer('user_id').references(() => users.id),
+    notes: text('notes'),
+    nextId: integer('next_id').references((): AnyPgColumn => vehicleMaintenances.id),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('vehicle_maintenances_vehicle_idx').on(t.vehicleId), index('vehicle_maintenances_due_idx').on(t.state, t.plannedDate)],
+);
+
+export const vehicleMaintenanceTags = pgTable(
+  'vehicle_maintenance_tags',
+  {
+    maintenanceId: integer('maintenance_id')
+      .notNull()
+      .references(() => vehicleMaintenances.id, { onDelete: 'cascade' }),
+    tagId: integer('tag_id')
+      .notNull()
+      .references(() => maintenanceTags.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.maintenanceId, t.tagId] })],
+);
+
+export const vehicleAccidents = pgTable(
+  'vehicle_accidents',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    name: varchar('name', { length: 200 }).notNull(),
+    date: date('date').notNull().default(sql`current_date`),
+    location: varchar('location', { length: 200 }),
+    vehicleId: integer('vehicle_id')
+      .notNull()
+      .references(() => vehicles.id),
+    driverId: integer('driver_id').references(() => employees.id),
+    supervisorId: integer('supervisor_id').references(() => employees.id),
+    accidentType: varchar('accident_type', { length: 20 }),
+    ownFault: boolean('own_fault').notNull().default(false),
+    thirdPartyFault: boolean('third_party_fault').notNull().default(false),
+    totalLoss: boolean('total_loss').notNull().default(false),
+    damageValue: numeric('damage_value', { precision: 14, scale: 2 }),
+    /** Unfallgegner oder Versicherung */
+    partnerId: integer('partner_id').references(() => partners.id),
+    claimNumber: varchar('claim_number', { length: 50 }),
+    state: varchar('state', { length: 20 }).notNull().default('reported'),
+    userId: integer('user_id').references(() => users.id),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('vehicle_accidents_number_uq').on(t.number), index('vehicle_accidents_vehicle_idx').on(t.vehicleId)],
+);
+
+/* ───────────── Arbeitssicherheit (Studio: Begehungen, Feststellungen, Personenschäden, Arbeitssicherheit) ───────────── */
+
+export const inspections = pgTable('inspections', {
+  id: serial('id').primaryKey(),
+  number: varchar('number', { length: 20 }).unique(),
+  name: varchar('name', { length: 200 }).notNull(),
+  date: date('date').notNull().default(sql`current_date`),
+  area: varchar('area', { length: 20 }),
+  departmentId: integer('department_id').references(() => departments.id),
+  projectId: integer('project_id').references(() => projects.id),
+  userId: integer('user_id').references(() => users.id),
+  participants: text('participants'),
+  notes: text('notes'),
+  /** von der Datenbank gezählt */
+  findingCount: integer('finding_count').notNull().default(0),
+  openFindings: integer('open_findings').notNull().default(0),
+  companyId: integer('company_id').references(() => companies.id),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const findingStages = pgTable('finding_stages', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  folded: boolean('folded').notNull().default(false),
+  closed: boolean('closed').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const findings = pgTable(
+  'findings',
+  {
+    id: serial('id').primaryKey(),
+    inspectionId: integer('inspection_id')
+      .notNull()
+      .references(() => inspections.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 200 }).notNull(),
+    description: text('description'),
+    rating: varchar('rating', { length: 20 }),
+    actionNeed: varchar('action_need', { length: 20 }),
+    recommendedMeasures: text('recommended_measures'),
+    implementedMeasures: text('implemented_measures'),
+    deadline: date('deadline'),
+    priority: varchar('priority', { length: 1 }).notNull().default('0'),
+    stageId: integer('stage_id').references(() => findingStages.id),
+    userId: integer('user_id').references(() => users.id),
+    effectivenessCheckedAt: date('effectiveness_checked_at'),
+    /** gesetzt, sobald die Feststellung in einer abschließenden Phase liegt (Trigger) */
+    closedAt: date('closed_at'),
+    sequence: integer('sequence').notNull().default(10),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('findings_inspection_idx').on(t.inspectionId), index('findings_open_idx').on(t.deadline).where(sql`closed_at IS NULL`)],
+);
+
+export const bodyParts = pgTable('body_parts', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull().unique(),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const injuryStages = pgTable('injury_stages', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  folded: boolean('folded').notNull().default(false),
+  closed: boolean('closed').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const injuries = pgTable(
+  'injuries',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    name: varchar('name', { length: 200 }).notNull(),
+    employeeId: integer('employee_id').references(() => employees.id),
+    departmentId: integer('department_id').references(() => departments.id),
+    projectId: integer('project_id').references(() => projects.id),
+    incidentType: varchar('incident_type', { length: 20 }).notNull().default('work'),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    location: text('location'),
+    course: text('course'),
+    cause: varchar('cause', { length: 300 }),
+    injuryDescription: text('injury_description'),
+    firstAid: text('first_aid'),
+    firstAider: varchar('first_aider', { length: 200 }),
+    dressingMaterial: text('dressing_material'),
+    witnesses: varchar('witnesses', { length: 300 }),
+    ppeStatus: varchar('ppe_status', { length: 20 }),
+    ppeWorn: text('ppe_worn'),
+    firstNoticeBy: varchar('first_notice_by', { length: 200 }),
+    reportedOn: date('reported_on').notNull().default(sql`current_date`),
+    immediateMeasures: varchar('immediate_measures', { length: 500 }),
+    reasons: text('reasons'),
+    improvements: text('improvements'),
+    trafficAccident: boolean('traffic_accident').notNull().default(false),
+    violence: boolean('violence').notNull().default(false),
+    policeStation: varchar('police_station', { length: 200 }),
+    policeFileNumber: varchar('police_file_number', { length: 100 }),
+    travelStart: text('travel_start'),
+    travelDestination: text('travel_destination'),
+    transport: varchar('transport', { length: 20 }),
+    routeDeviation: boolean('route_deviation').notNull().default(false),
+    deviationReason: text('deviation_reason'),
+    /** Tage Arbeitsunfähigkeit; mehr als drei → Unfallanzeige an die Berufsgenossenschaft */
+    daysOff: integer('days_off'),
+    bgReportRequired: boolean('bg_report_required').generatedAlwaysAs(sql`coalesce(days_off, 0) > 3`),
+    bgReportedOn: date('bg_reported_on'),
+    priority: varchar('priority', { length: 1 }).notNull().default('0'),
+    stageId: integer('stage_id').references(() => injuryStages.id),
+    userId: integer('user_id').references(() => users.id),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('injuries_number_uq').on(t.number), index('injuries_employee_idx').on(t.employeeId)],
+);
+
+export const injuryBodyParts = pgTable(
+  'injury_body_parts',
+  {
+    injuryId: integer('injury_id')
+      .notNull()
+      .references(() => injuries.id, { onDelete: 'cascade' }),
+    bodyPartId: integer('body_part_id')
+      .notNull()
+      .references(() => bodyParts.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.injuryId, t.bodyPartId] })],
+);
+
+/** Arbeitsmedizinische Vorsorge je Mitarbeiter (Studio-Objekt „Arbeitssicherheit“) */
+export const healthChecks = pgTable(
+  'health_checks',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    kind: varchar('kind', { length: 20 }).notNull().default('offer'),
+    checkType: varchar('check_type', { length: 20 }).notNull(),
+    name: varchar('name', { length: 200 }),
+    offeredOn: date('offered_on'),
+    accepted: boolean('accepted').notNull().default(false),
+    acceptedOn: date('accepted_on'),
+    doneOn: date('done_on'),
+    nextDue: date('next_due'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('health_checks_employee_idx').on(t.employeeId), index('health_checks_due_idx').on(t.nextDue)],
+);

@@ -2,8 +2,16 @@ import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
 import { db } from './client';
-import { companies, formTemplates, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
+import { bodyParts, companies, findingStages, formTemplates, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
 import { START_TEMPLATES } from '../forms/templates';
+
+/** Rechte für Fuhrpark-Wartung und Arbeitssicherheit (auch in Migration 0014 für bestehende Rollen nachgetragen) */
+const DISPO_SAFETY = ['vehicle_maintenance', 'vehicle_accident', 'inspection', 'finding'];
+const DISPO_READ = ['maintenance_tag.read', 'maintenance_tag.create', 'finding_stage.read'];
+const MONTEUR_SAFETY = ['vehicle_accident'];
+const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part'];
+const SAFETY_READ = ['employee', 'department', 'project', 'vehicle', 'user', 'company', 'partner'];
+const READONLY_SAFETY = ['vehicle_maintenance', 'maintenance_tag', 'inspection', 'finding', 'finding_stage'];
 
 /**
  * Grunddaten anlegen. Idempotent: läuft bei jedem Start, legt aber nur an, was fehlt,
@@ -28,14 +36,14 @@ export async function seed() {
       {
         name: 'Disposition',
         description: 'Projekte, Aufgaben und Einsätze planen; Stammdaten lesen',
-        permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry']
+        permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry', ...DISPO_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read']),
+          .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ]),
       },
       {
         name: 'Monteur',
         description: 'Eigene Einsätze sehen, Bautagesberichte mit Fotos und Unterschrift erfassen',
-        permissions: ['work_report', 'work_report_line', 'form_entry']
+        permissions: ['work_report', 'work_report_line', 'form_entry', ...MONTEUR_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
       },
@@ -47,9 +55,14 @@ export async function seed() {
           .concat(['partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read']),
       },
       {
+        name: 'Arbeitssicherheit',
+        description: 'Begehungen, Feststellungen, Personenschäden und arbeitsmedizinische Vorsorge (Fachkraft für Arbeitssicherheit)',
+        permissions: SAFETY_FULL.flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(SAFETY_READ.map((m) => `${m}.read`)),
+      },
+      {
         name: 'Nur Lesen',
         description: 'Stammdaten ansehen',
-        permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle', 'form_entry', 'form_template'].map(
+        permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle', 'form_entry', 'form_template', ...READONLY_SAFETY].map(
           (m) => `${m}.read`,
         ),
       },
@@ -70,6 +83,9 @@ export async function seed() {
       // Vorlage für die Jahreskreise RE-2026-00001 usw. (legt die Datenbank beim Buchen an)
       { code: 'invoice', name: 'Rechnung', prefix: 'RE-', padding: 5, nextNumber: 1 },
       { code: 'credit_note', name: 'Gutschrift', prefix: 'GS-', padding: 5, nextNumber: 1 },
+      { code: 'vehicle_accident', name: 'Unfallbericht', prefix: 'UB-', padding: 5, nextNumber: 1 },
+      { code: 'inspection', name: 'Begehung', prefix: 'BG-', padding: 5, nextNumber: 1 },
+      { code: 'injury', name: 'Personenschaden', prefix: 'PS-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 
@@ -107,6 +123,32 @@ export async function seed() {
         { name: 'Abgeschlossen', sequence: 60, folded: true, closed: true },
         { name: 'Storniert', sequence: 70, folded: true, closed: true },
       ]);
+    }
+
+    // Phasen und Körperteile ebenfalls nur, solange noch keine da sind
+    const [{ fs }] = await tx.select({ fs: sql<number>`count(*)::int` }).from(findingStages);
+    if (fs === 0) {
+      await tx.insert(findingStages).values([
+        { name: 'Offen', sequence: 10 },
+        { name: 'Maßnahme festgelegt', sequence: 20 },
+        { name: 'In Umsetzung', sequence: 30 },
+        { name: 'Wirksamkeit prüfen', sequence: 40 },
+        { name: 'Erledigt', sequence: 50, folded: true, closed: true },
+      ]);
+    }
+    const [{ is }] = await tx.select({ is: sql<number>`count(*)::int` }).from(injuryStages);
+    if (is === 0) {
+      await tx.insert(injuryStages).values([
+        { name: 'Gemeldet', sequence: 10 },
+        { name: 'In Klärung', sequence: 20 },
+        { name: 'Maßnahmen', sequence: 30 },
+        { name: 'Abgeschlossen', sequence: 40, folded: true, closed: true },
+      ]);
+    }
+    const [{ bp }] = await tx.select({ bp: sql<number>`count(*)::int` }).from(bodyParts);
+    if (bp === 0) {
+      const parts = ['Kopf', 'Auge', 'Gesicht', 'Hals / Nacken', 'Schulter', 'Arm', 'Ellenbogen', 'Hand', 'Finger', 'Brust', 'Bauch', 'Rücken', 'Hüfte', 'Bein', 'Knie', 'Fuß', 'Zehen', 'Innere Organe'];
+      await tx.insert(bodyParts).values(parts.map((name, i) => ({ name, sequence: (i + 1) * 10 })));
     }
 
     const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(users);

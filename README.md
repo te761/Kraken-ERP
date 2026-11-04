@@ -166,6 +166,17 @@ Ablauf wie in Odoo Verkauf + LHInvoice: **Auftrag → Aufmaß → Prüfung/Freig
 - **Abschließen** prüft alle Pflichtfelder und sperrt das Formular in der Datenbank (auch Fotos). Inhalte liegen als JSONB mit GIN-Index, z. B. Suche nach Fabriknummer: `data @> '{"reglerFabriknummer":"…"}'`.
 - **Offline:** Die App startet ohne Netz (Service Worker), zuletzt geladene Daten bleiben lesbar, Änderungen an Formularen und Bautagesberichten warten in einer Warteschlange und werden bei Netz automatisch übertragen. Abschließen und Unterschreiben brauchen Netz. Der Service Worker braucht HTTPS (oder localhost).
 
+### Fuhrpark und Arbeitssicherheit (Stufe 7, erster Teil)
+
+Übernommen aus den Odoo-Studio-Objekten Wartungstermin, Unfallbericht, Begehungen, Feststellungen, Personenschäden und Arbeitssicherheit. Auswahlwerte standen nicht im Export; sie sind sinnvoll vorbelegt.
+
+- **Wartungstermine** je Fahrzeug (Inspektion, HU/AU, UVV, Reifen, Öl, Tachograf) mit Stichwörtern und Werkstatt. **Erledigt** legt per Trigger den Folgetermin nach dem Intervall an (ersetzt die Odoo-Automatisierung); überfällig = geplant und Datum vorbei (Hinweis auf der Startseite, kein Cron nötig). Erledigte Termine sind gesperrt.
+- **Unfallberichte** (UB-…) zu Fahrzeugen: Fahrer, Art, Eigen-/Fremdverschulden, Totalschaden, Schadenshöhe, Versicherung und Schadennummer, Stand.
+- **Begehungen** (BG-…) mit **Feststellungen** als Board in Phasen (Offen → Maßnahme festgelegt → In Umsetzung → Wirksamkeit prüfen → Erledigt). Die Datenbank zählt offene Feststellungen und lässt einen Mangel erst mit umgesetzter Maßnahme abschließen, einen gefährlichen Mangel erst nach Wirksamkeitskontrolle. **Begehungsprotokoll** als PDF.
+- **Personenschäden** (PS-…): Arbeits-, Wege-, Dienstreise-, Beinaheunfall, Verbandbuch-Eintrag; verletzte Körperteile, Erste Hilfe, PSA, Polizei, Wegabweichung. Ab mehr als drei Tagen Arbeitsunfähigkeit zeigt Kraken „Unfallanzeige nötig“ (berechnete Spalte).
+- **Arbeitsmedizinische Vorsorge** je Mitarbeiter (Pflicht-, Angebots-, Wunschvorsorge, Angebot/Annahme, nächste Fälligkeit) – nur Termine, keine Befunde.
+- Rolle **Arbeitssicherheit**; Personenschäden und Vorsorge sehen nur sie und Administratoren (Gesundheitsdaten). Monteure dürfen Fahrzeugschäden melden.
+
 ### Für alle Bereiche
 
 - **Fotos und Dateien** an jedem Datensatz; Fotos werden vor dem Hochladen auf 1600 px verkleinert. Kaputte Bilddateien verhindern keinen Ausdruck; HTML/SVG werden nie im Browser angezeigt, nur heruntergeladen.
@@ -181,10 +192,10 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel), Fahrzeuge · offen: Abwesenheiten auf der Plantafel, Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
-| 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline, Leistungen aus Formularen ins Aufmaß · offen: weitere Studio-Objekte (Unfallbericht, Begehungen …) | Studio-Worksheets |
+| 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline, Leistungen aus Formularen ins Aufmaß | Studio-Worksheets |
 | 5 ◐ | ✔ Auftrag, Aufmaß mit Prüfung/Freigabe, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Storno, XRechnung · offen: Angebote, ZUGFeRD-PDF, Mahnwesen, Aufmaßblatt-Upload/OCR | Verkauf, LHInvoice |
 | 6 | Einkauf mit Freigabegrenzen, Lager mit Barcode, Großhändler-Schnittstelle | Einkauf, Lager, Approvals |
-| 7 | Fuhrpark, Übergabeprotokolle, Tank-/Servicekarten, Arbeitssicherheit, Unfälle | Fuhrpark, Studio-Objekte |
+| 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Import der Studio-Daten | Fuhrpark, Studio-Objekte |
 | 8 | Zeiterfassung, Anwesenheit, Urlaub, Spesen/Verpflegungspauschalen | HR-Module |
 | 9 | Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen | Buchhaltung (Belegseite) |
 | 10 | Lohn: Export nach DATEV LODAS statt eigener Lohnabrechnung | Payroll |
