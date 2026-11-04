@@ -1,6 +1,6 @@
 import { useQueries } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { api, ListResult, ModelMeta } from '../api';
+import { api, getCompanySelection, ListResult, ModelMeta } from '../api';
 import { AppIcon } from '../components/AppIcon';
 import { groupByApp } from '../components/Layout';
 import { useMeta, useSession } from '../session';
@@ -38,7 +38,9 @@ export function Home() {
   });
   const todoOf = (name: string) => counts[todo.findIndex((m) => m.name === name)]?.data?.total ?? 0;
   const hasField = models.some((m) => m.name === 'assignment');
-  const company = me?.companies.find((c) => c.id === me.companyId);
+  const sel = getCompanySelection();
+  const company = sel === 'all' ? null : me?.companies.find((c) => c.id === sel);
+  const companyLabel = company?.name ?? ((me?.companies.length ?? 0) > 1 ? 'Alle Unternehmen' : me?.companies.find((c) => c.id === me.companyId)?.name);
   const dock = DOCK.map((n) => visible.find((m) => m.name === n)).filter((m): m is ModelMeta => !!m);
 
   const tile = (m: ModelMeta, size = 64) => {
@@ -65,7 +67,7 @@ export function Home() {
           <h1>
             {greeting()}, {me?.name.split(' ')[0]}
           </h1>
-          <p>{company?.name}</p>
+          <p>{companyLabel}</p>
         </header>
         <div className="launcher-groups">
           {groupByApp(models).map(([app, list]) => (

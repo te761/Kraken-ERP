@@ -70,6 +70,13 @@ export const companyModel = defineModel({
         ['04', 'SKR 04'],
       ],
     },
+    numberPrefix: {
+      label: 'Kürzel in Rechnungsnummern',
+      type: 'char',
+      maxLength: 10,
+      group: 'legal',
+      help: 'Nur bei weiteren Unternehmen nötig, z. B. „NB“ → RE-NB-2026-00001. Jedes Unternehmen hat eigene lückenlose Kreise.',
+    },
     purchaseApprovalThreshold: {
       label: 'Freigabe im Einkauf ab (netto)',
       type: 'money',

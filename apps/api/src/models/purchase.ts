@@ -59,12 +59,13 @@ export const DELIVERY_STATES: Options = [
 
 /* ───────────── Bestellung ───────────── */
 
-async function defaultLocation(tx: Tx) {
+/** Hauptlager des Unternehmens (oberster interner Lagerort) */
+async function defaultLocation(tx: Tx, companyId: number | null | undefined) {
   const [l] = await tx
     .select({ id: stockLocations.id })
     .from(stockLocations)
-    .where(and(eq(stockLocations.kind, 'internal'), eq(stockLocations.active, true)))
-    .orderBy(sql`${stockLocations.parentId} nulls first`, asc(stockLocations.id))
+    .where(and(eq(stockLocations.kind, 'internal'), eq(stockLocations.active, true), sql`(${stockLocations.companyId} = ${companyId ?? null} or ${stockLocations.companyId} is null or ${companyId ?? null}::int is null)`))
+    .orderBy(sql`(${stockLocations.companyId} is not distinct from ${companyId ?? null}::int) desc`, sql`${stockLocations.parentId} nulls first`, asc(stockLocations.id))
     .limit(1);
   return l?.id ?? null;
 }
@@ -276,7 +277,8 @@ export const purchaseOrderModel = defineModel({
   hooks: {
     async beforeCreate(data, ctx) {
       data.number = await ctx.nextSequence('purchase_order');
-      if (!data.locationId) data.locationId = await defaultLocation(ctx.tx);
+      if (!data.companyId) data.companyId = ctx.user.companyId;
+      if (!data.locationId) data.locationId = await defaultLocation(ctx.tx, data.companyId as number);
     },
   },
 });
@@ -290,7 +292,7 @@ async function approvalThreshold(tx: Tx, companyId: number | null) {
 async function receive(ctx: HookContext, order: Record<string, unknown>, onlyMarked: boolean, reference: string | null) {
   const [supplier] = await ctx.tx.select({ id: stockLocations.id }).from(stockLocations).where(and(eq(stockLocations.kind, 'supplier'), eq(stockLocations.active, true))).limit(1);
   if (!supplier) throw new UserError('Es fehlt ein Lagerort der Art „Lieferant“');
-  const target = (order.locationId as number) ?? (await defaultLocation(ctx.tx));
+  const target = (order.locationId as number) ?? (await defaultLocation(ctx.tx, order.companyId as number));
   if (!target) throw new UserError('Die Bestellung hat keinen Lieferort');
   const lines = await ctx.tx
     .select({ l: purchaseOrderLines, type: products.type })
@@ -533,7 +535,7 @@ export const materialRequestModel = defineModel({
  */
 async function procure(ctx: HookContext, requestId: number) {
   const [req] = await ctx.tx.select().from(materialRequests).where(eq(materialRequests.id, requestId));
-  const source = req.sourceLocationId ?? (await defaultLocation(ctx.tx));
+  const source = req.sourceLocationId ?? (await defaultLocation(ctx.tx, req.companyId));
   const lines = await ctx.tx
     .select({ l: materialRequestLines, p: products })
     .from(materialRequestLines)
@@ -592,7 +594,7 @@ async function procure(ctx: HookContext, requestId: number) {
       const [existing] = await ctx.tx
         .select({ id: purchaseOrders.id, number: purchaseOrders.number })
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.partnerId, p.supplierId), eq(purchaseOrders.state, 'draft'), eq(purchaseOrders.active, true), sql`${purchaseOrders.projectId} is not distinct from ${req.projectId}`))
+        .where(and(eq(purchaseOrders.partnerId, p.supplierId), eq(purchaseOrders.state, 'draft'), eq(purchaseOrders.active, true), sql`${purchaseOrders.projectId} is not distinct from ${req.projectId}`, sql`${purchaseOrders.companyId} is not distinct from ${req.companyId}`))
         .limit(1);
       if (existing) po = { id: existing.id, number: existing.number! };
       else {

@@ -22,6 +22,43 @@ export function setToken(token: string | null) {
 
 let memoryToken: string | null = getToken();
 
+/* ───────────── Unternehmen (bei mehreren Firmen) ───────────── */
+
+const COMPANY_KEY = 'erp.company';
+/** Zahl = nur dieses Unternehmen anzeigen und darin anlegen; 'all' = alle freigeschalteten Unternehmen */
+export type CompanySelection = number | 'all';
+
+export function getCompanySelection(): CompanySelection {
+  try {
+    const v = localStorage.getItem(COMPANY_KEY);
+    return v && v !== 'all' && Number.isInteger(Number(v)) ? Number(v) : 'all';
+  } catch {
+    return 'all';
+  }
+}
+
+let companySelection: CompanySelection = getCompanySelection();
+
+export function setCompanySelection(sel: CompanySelection) {
+  companySelection = sel;
+  try {
+    localStorage.setItem(COMPANY_KEY, String(sel));
+  } catch {
+    /* nur bis zum Neuladen */
+  }
+}
+
+/** Anmeldung und Unternehmensauswahl für jede Anfrage */
+export function authHeaders(): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (memoryToken) h.authorization = `Bearer ${memoryToken}`;
+  if (companySelection !== 'all') {
+    h['x-kraken-company'] = String(companySelection);
+    h['x-kraken-companies'] = String(companySelection);
+  }
+  return h;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -38,14 +75,16 @@ export class ApiError extends Error {
  */
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   const method = opts.method ?? 'GET';
+  // Zwischenspeicher je Unternehmensauswahl, damit nach dem Umschalten nichts Fremdes erscheint
+  const key = companySelection === 'all' ? path : `@${companySelection}${path}`;
   try {
     const data = await apiDirect<T>(path, opts);
-    if (method === 'GET' || canQueue(method, path)) void cachePut(path, data);
+    if (method === 'GET' || canQueue(method, path)) void cachePut(key, data);
     return data;
   } catch (err) {
     if (!isNetworkError(err)) throw err;
     if (method === 'GET') {
-      const cached = await cacheGet<T>(path);
+      const cached = await cacheGet<T>(key);
       if (cached !== undefined) return cached;
     }
     if (canQueue(method, path)) return (await enqueue(path, opts.body)) as T;
@@ -55,9 +94,8 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 
 /** Direkter Netzaufruf ohne Zwischenspeicher */
 export async function apiDirect<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = authHeaders();
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
-  if (memoryToken) headers.authorization = `Bearer ${memoryToken}`;
   const res = await fetch(`/api${path}`, {
     method: opts.method ?? 'GET',
     headers,
@@ -182,7 +220,7 @@ export interface HistoryEntry {
 /* ───────────── Dateien (Export, PDF) ───────────── */
 
 async function fetchFile(path: string): Promise<{ blob: Blob; name: string }> {
-  const res = await fetch(`/api${path}`, { headers: memoryToken ? { authorization: `Bearer ${memoryToken}` } : {} });
+  const res = await fetch(`/api${path}`, { headers: authHeaders() });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new ApiError(data.message ?? `Fehler ${res.status}`, res.status);
@@ -242,7 +280,7 @@ export async function fileToUpload(file: File): Promise<{ name: string; mimeType
 
 /** Geschützte Datei (mit Anmeldung) als Objekt-URL, z. B. für Vorschaubilder. */
 export async function fileUrl(path: string): Promise<string> {
-  const res = await fetch(`/api${path}`, { headers: memoryToken ? { authorization: `Bearer ${memoryToken}` } : {} });
+  const res = await fetch(`/api${path}`, { headers: authHeaders() });
   if (!res.ok) throw new ApiError(`Fehler ${res.status}`, res.status);
   return URL.createObjectURL(await res.blob());
 }

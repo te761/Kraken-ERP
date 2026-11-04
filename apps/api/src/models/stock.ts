@@ -49,10 +49,12 @@ export const stockQuantModel = defineModel({
   table: stockQuants,
   displayField: 'productId',
   order: 'productId',
+  companyField: 'companyId',
   fields: {
     productId: { label: 'Produkt', type: 'many2one', relation: 'product', readonly: true, list: true, search: true },
     locationId: { label: 'Lagerort', type: 'many2one', relation: 'stock_location', readonly: true, list: true },
     quantity: { label: 'Menge', type: 'decimal', readonly: true, list: true },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
     updatedAt: { label: 'Letzte Bewegung', type: 'datetime', readonly: true, list: true },
   },
   hooks: {

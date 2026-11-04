@@ -141,6 +141,20 @@
       "when": 1793800452900,
       "tag": "0019_stock_purchase_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1793801799696,
+      "tag": "0020_multi_company",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1793801800962,
+      "tag": "0021_multi_company_logic",
+      "breakpoints": true
     }
   ]
 }

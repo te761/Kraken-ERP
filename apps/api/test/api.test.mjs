@@ -1493,3 +1493,70 @@ describe('Einkauf und Lager (Stufe 6)', () => {
     assert.equal(p.piecesDeviation, '380.000');
   });
 });
+
+describe('Mehrere Unternehmen', () => {
+  let c2, token;
+  const callAs = async (method, url, body, headers = {}) => {
+    const res = await fetch(BASE + url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: res.status === 204 ? null : await res.json() };
+  };
+  const in2 = (method, url, body) => callAs(method, url, body, { 'x-kraken-company': String(c2), 'x-kraken-companies': String(c2) });
+  const in1 = (method, url, body) => callAs(method, url, body, { 'x-kraken-company': '1', 'x-kraken-companies': '1' });
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const r = await admin.post('/models/company', { name: 'Zweite Netz GmbH', numberPrefix: 'ZN', city: 'Dortmund', street: 'Hafenstr. 2', zip: '44147' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    c2 = r.data.id;
+  });
+
+  test('Eigene lückenlose Rechnungsnummern je Unternehmen', async () => {
+    const customer = (await in2('POST', '/models/partner', { name: 'Kunde der Zweiten', isCustomer: true, street: 'Weg 1', zip: '44137', city: 'Dortmund' })).data;
+    assert.equal(customer.companyId, c2);
+    const o = (await in2('POST', '/models/sale_order', { name: 'Kleinauftrag', partnerId: customer.id, billingMethod: 'ordered' })).data;
+    assert.equal(o.companyId, c2);
+    await in2('POST', '/models/sale_order_line', { orderId: o.id, description: 'Pauschale', quantity: '1', unitPrice: '100' });
+    assert.equal((await in2('POST', `/models/sale_order/${o.id}/actions/confirm`, {})).status, 200);
+    const inv = await in2('POST', `/models/sale_order/${o.id}/actions/invoice`, { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    const posted = await in2('POST', `/models/invoice/${inv.data.open.id}/actions/post`, {});
+    assert.equal(posted.status, 200, JSON.stringify(posted.data));
+    const year = new Date().getFullYear();
+    assert.equal(posted.data.record.number, `RE-ZN-${year}-00001`);
+    const seq = (await admin.get(`/models/sequence?q=Zweite`)).data.items;
+    assert.ok(seq.some((s) => s.code === `invoice_c${c2}_${year}`));
+  });
+
+  test('Umschalten: Listen zeigen nur das gewählte Unternehmen, neue Datensätze landen dort', async () => {
+    const only2 = (await in2('GET', '/models/sale_order?limit=100')).data.items;
+    assert.ok(only2.length >= 1 && only2.every((x) => x.companyId === c2));
+    const only1 = (await in1('GET', '/models/sale_order?limit=100')).data.items;
+    assert.ok(only1.every((x) => x.companyId === 1));
+    // fremde Unternehmen lassen sich nicht erzwingen
+    const forged = await callAs('GET', '/models/sale_order?limit=100', null, { 'x-kraken-companies': '999' });
+    assert.equal(forged.status, 200);
+    assert.ok(forged.data.items.some((x) => x.companyId === c2) && forged.data.items.some((x) => x.companyId === 1));
+  });
+
+  test('Bankkonten folgen dem Kontakt; Lager und Anforderungen bleiben im Unternehmen', async () => {
+    const p = (await in2('POST', '/models/partner', { name: 'Lieferant Zwei', isSupplier: true })).data;
+    const b = (await in2('POST', '/models/partner_bank', { partnerId: p.id, iban: 'DE89370400440532013000' })).data;
+    assert.equal(b.companyId, c2);
+    assert.ok(!(await in1('GET', '/models/partner_bank?limit=100')).data.items.some((x) => x.id === b.id));
+    const loc2 = (await in2('POST', '/models/stock_location', { name: 'Lager Zwei', kind: 'internal' })).data;
+    assert.equal(loc2.companyId, c2);
+    const main = (await admin.get('/models/stock_location?f.code=LAGER')).data.items[0].id;
+    const prod = (await admin.get('/models/product?q=PE-Rohr 32')).data.items[0].id;
+    const mv = await admin.post('/models/stock_move', { productId: prod, quantity: '1', fromLocationId: main, toLocationId: loc2.id });
+    assert.equal(mv.status, 400, JSON.stringify(mv.data));
+    assert.match(mv.data.message, /zwischen Unternehmen/);
+    const req = await in2('POST', '/models/material_request', { name: 'Gemischt', locationId: loc2.id, sourceLocationId: main });
+    assert.equal(req.status, 400);
+    const ok = (await in2('POST', '/models/material_request', { name: 'Zwei', locationId: loc2.id })).data;
+    assert.equal(ok.sourceLocationId, loc2.id);
+  });
+});

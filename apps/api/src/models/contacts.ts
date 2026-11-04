@@ -119,8 +119,10 @@ export const partnerBankModel = defineModel({
   table: partnerBanks,
   displayField: 'iban',
   hideInMenu: true,
+  companyField: 'companyId',
   fields: {
     partnerId: { label: 'Kontakt', type: 'many2one', relation: 'partner', required: true, list: true },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
     iban: { label: 'IBAN', type: 'char', required: true, maxLength: 34, list: true, search: true },
     bic: { label: 'BIC', type: 'char', maxLength: 11, list: true },
     bankName: { label: 'Bank', type: 'char', list: true, search: true },

@@ -50,6 +50,23 @@ export async function loadUserContext(userId: number): Promise<UserContext | nul
   };
 }
 
+/**
+ * Unternehmen umschalten (Oberfläche): „X-Kraken-Company“ = aktives Unternehmen (neue Datensätze, DATEV, Briefkopf),
+ * „X-Kraken-Companies“ = angezeigte Unternehmen. Beides nur innerhalb der freigeschalteten Unternehmen.
+ */
+function narrowCompanies(user: UserContext, active: unknown, visible: unknown) {
+  const ids = (v: unknown) =>
+    String(v ?? '')
+      .split(',')
+      .map((x) => Number(x.trim()))
+      .filter((n) => Number.isInteger(n) && user.companyIds.includes(n));
+  const shown = ids(visible);
+  if (shown.length) user.companyIds = shown;
+  const [act] = ids(active);
+  if (act && user.companyIds.includes(act)) user.companyId = act;
+  else if (!user.companyIds.includes(user.companyId)) user.companyId = user.companyIds[0];
+}
+
 /** Dienstzugänge (z. B. Node-RED): „Bearer kr_…“; gespeichert ist nur der SHA-256-Wert. */
 export const API_KEY_PREFIX = 'kr_';
 export const hashApiKey = (key: string) => createHash('sha256').update(key).digest('hex');
@@ -82,6 +99,7 @@ export class AuthGuard implements CanActivate {
     const userId = token.startsWith(API_KEY_PREFIX) ? await userOfApiKey(token) : token ? verifyToken(token) : null;
     const user = userId ? await loadUserContext(userId) : null;
     if (!user) throw new UnauthorizedException({ message: 'Bitte anmelden' });
+    narrowCompanies(user, req.headers['x-kraken-company'], req.headers['x-kraken-companies']);
     req.user = user;
     return true;
   }

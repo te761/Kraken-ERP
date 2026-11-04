@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { CompanySelection, getCompanySelection, setCompanySelection } from '../api';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import type { ModelMeta } from '../api';
 import { useMeta, useSession } from '../session';
@@ -23,7 +25,20 @@ export function Layout() {
   const location = useLocation();
   useEffect(() => setOpen(false), [location.pathname]);
 
-  const company = me?.companies.find((c) => c.id === me.companyId);
+  const qc = useQueryClient();
+  const [selection, setSelection] = useState<CompanySelection>(() => {
+    const s = getCompanySelection();
+    return s !== 'all' && !me?.companies.some((c) => c.id === s) ? 'all' : s;
+  });
+  const multi = (me?.companies.length ?? 0) > 1;
+  const company = me?.companies.find((c) => c.id === (selection === 'all' ? me.companyId : selection));
+  const switchCompany = (v: string) => {
+    const sel: CompanySelection = v === 'all' ? 'all' : Number(v);
+    setCompanySelection(sel);
+    setSelection(sel);
+    // alles neu laden, was unter der alten Auswahl geholt wurde (die Anmeldung bleibt)
+    void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+  };
 
   return (
     <div className={`shell${open ? ' nav-open' : ''}`}>
@@ -32,9 +47,20 @@ export function Layout() {
           <AppIcon icon="kraken" app="Kraken" size={38} />
           <span>
             <strong>Kraken</strong>
-            <small>{company?.name}</small>
+            {!multi && <small>{company?.name}</small>}
           </span>
         </Link>
+        {multi && (
+          <label className="rail-company">
+            <span className="sr-only">Unternehmen</span>
+            <select value={String(selection)} onChange={(e) => switchCompany(e.target.value)} title="Unternehmen wechseln">
+              {me!.companies.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+              <option value="all">Alle Unternehmen</option>
+            </select>
+          </label>
+        )}
         <nav className="rail-nav">
           {models?.some((m) => m.name === 'assignment') && (
             <div className="rail-app">

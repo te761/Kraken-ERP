@@ -2508,3 +2508,29 @@ button.fb-badge {
   display: block;
   width: 100%;
 }
+
+/* Unternehmen wechseln (nur bei mehreren Firmen) */
+.rail-company {
+  display: block;
+  margin: -0.25rem 0.75rem 0.75rem;
+}
+
+.rail-company select {
+  width: 100%;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

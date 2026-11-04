@@ -63,6 +63,8 @@ export const companies = pgTable('companies', {
   datevChart: varchar('datev_chart', { length: 2 }).notNull().default('03'),
   /** Materialanforderungen und Bestellungen ab diesem Betrag (netto) brauchen eine Freigabe */
   purchaseApprovalThreshold: numeric('purchase_approval_threshold', { precision: 14, scale: 2 }).notNull().default('500'),
+  /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
+  numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -164,6 +166,8 @@ export const partnerBanks = pgTable(
     bic: varchar('bic', { length: 11 }),
     bankName: varchar('bank_name', { length: 100 }),
     accountHolder: varchar('account_holder', { length: 200 }),
+    /** folgt dem Kontakt (Trigger) */
+    companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -1120,6 +1124,8 @@ export const stockQuants = pgTable(
       .notNull()
       .references(() => stockLocations.id),
     quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** vom Lagerort übernommen */
+    companyId: integer('company_id').references(() => companies.id),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex('stock_quants_product_location_uq').on(t.productId, t.locationId), index('stock_quants_location_idx').on(t.locationId)],
