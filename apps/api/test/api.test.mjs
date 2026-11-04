@@ -1316,3 +1316,180 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     assert.equal((await bot.get('/events')).status, 401);
   });
 });
+
+describe('Einkauf und Lager (Stufe 6)', () => {
+  let supplier, rohr, armatur, kabel, main, site, inventory, vehicleLoc, erik, bea, request, po, taskId;
+  const act = (who, model, id, key, body = {}) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+  const lineOf = async (who, reqId, productId) => (await who.get(`/models/material_request_line?f.requestId=${reqId}`)).data.items.find((l) => l.productId === productId);
+  const qty = async (product, location) => {
+    const r = (await admin.get(`/models/stock_quant?f.productId=${product}&f.locationId=${location}`)).data.items[0];
+    return r ? Number(r.quantity) : 0;
+  };
+
+  before(async () => {
+    await admin.patch('/models/company/1', { purchaseApprovalThreshold: '500' });
+    supplier = (await admin.post('/models/partner', { name: 'Rohrhandel Ruhr GmbH', isCompany: true, isSupplier: true })).data.id;
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    const m = uoms.find((u) => u.symbol === 'm').id;
+    const stk = uoms.find((u) => u.symbol === 'Stk').id;
+    rohr = (await admin.post('/models/product', { name: 'PE-Rohr 32 mm', type: 'storable', uomId: m, costPrice: '2.50', supplierId: supplier })).data.id;
+    armatur = (await admin.post('/models/product', { name: 'Hauseinführung Gas', type: 'storable', uomId: stk, costPrice: '180', supplierId: supplier })).data.id;
+    kabel = (await admin.post('/models/product', { name: 'NAYY 4x150', type: 'storable', uomId: m, costPrice: '4', trackPieces: true })).data.id;
+    const locs = (await admin.get('/models/stock_location?limit=100')).data.items;
+    main = locs.find((l) => l.code === 'LAGER').id;
+    site = locs.find((l) => l.kind === 'site').id;
+    inventory = locs.find((l) => l.kind === 'inventory').id;
+    const v = (await admin.post('/models/vehicle', { name: 'Lager-Bus', type: 'van', licensePlate: 'e-lg 1' })).data.id;
+    vehicleLoc = (await admin.get(`/models/stock_location?f.vehicleId=${v}`)).data.items[0];
+    assert.equal(vehicleLoc.name, 'Fahrzeug E-LG 1');
+    vehicleLoc = vehicleLoc.id;
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    await admin.post('/models/user', { name: 'Erik Einkauf', login: 'erik@example.com', password: 'einkauf123', companyId: 1, roleIds: [role('Einkauf'), role('Lager')], approvalLimit: '5000' });
+    await admin.post('/models/user', { name: 'Bea Bauleitung', login: 'bea@example.com', password: 'bauleitung1', companyId: 1, roleIds: [role('Disposition')], approvalLimit: '300' });
+    erik = await login('erik@example.com', 'einkauf123');
+    bea = await login('bea@example.com', 'bauleitung1');
+    const p = (await admin.post('/models/project', { name: 'Lager-Projekt', state: 'active' })).data.id;
+    taskId = (await admin.post('/models/task', { name: 'HA Lagerweg 1', projectId: p })).data.id;
+  });
+
+  test('Bestand nur über Bewegungen, nie negativ, gebuchte Bewegungen unveränderlich', async () => {
+    const mv = (await erik.post('/models/stock_move', { reference: 'Anfangsbestand', productId: rohr, quantity: '100', fromLocationId: inventory, toLocationId: main })).data;
+    assert.equal(mv.state, 'draft');
+    assert.equal((await act(erik, 'stock_move', mv.id, 'book')).status, 200);
+    assert.equal(await qty(rohr, main), 100);
+    assert.equal((await admin.get(`/models/product/${rohr}`)).data.qtyOnHand, '100.000');
+    const too = (await erik.post('/models/stock_move', { productId: rohr, quantity: '150', fromLocationId: main, toLocationId: site })).data;
+    const r = await act(erik, 'stock_move', too.id, 'book');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Nicht genug Bestand.*verfügbar 100/);
+    assert.equal((await erik.patch(`/models/stock_move/${mv.id}`, { quantity: '90' })).status, 409);
+    assert.equal((await admin.del(`/models/stock_move/${mv.id}`)).status, 409);
+    // nicht gebuchte Bewegung verwerfen (geplante Bewegungen gelten als reserviert)
+    assert.equal((await act(erik, 'stock_move', too.id, 'discard')).data.record.state, 'cancelled');
+    assert.equal((await erik.post('/models/stock_quant', { productId: rohr, locationId: main, quantity: '5' })).status, 403);
+    assert.equal((await admin.post('/models/stock_quant', { productId: rohr, locationId: main, quantity: '5' })).status, 400);
+    const c = new pg.Client(DB);
+    await c.connect();
+    await assert.rejects(c.query(`UPDATE stock_moves SET quantity = 1 WHERE id = $1`, [mv.id]), /unveränderlich/);
+    await c.end();
+  });
+
+  test('Materialanforderung ab 500 €: Freigabe mit Vier-Augen-Prinzip und Freigabegrenze', async () => {
+    request = (await bea.post('/models/material_request', { name: 'HA Lagerweg 1', taskId, locationId: vehicleLoc, neededBy: '2026-11-20' })).data;
+    assert.match(request.number, /^MA-\d{5}$/);
+    await bea.post('/models/material_request_line', { requestId: request.id, productId: rohr, quantity: '80' });
+    await bea.post('/models/material_request_line', { requestId: request.id, productId: armatur, quantity: '3' });
+    let r = (await bea.get(`/models/material_request/${request.id}`)).data;
+    assert.equal(r.amountEstimated, '740.00');
+    assert.equal(r.sourceLocationId, main);
+    assert.equal((await act(bea, 'material_request', request.id, 'submit')).data.record.state, 'to_approve');
+    // eigene Anforderung nicht selbst freigeben
+    let a = await act(bea, 'material_request', request.id, 'approve');
+    assert.equal(a.status, 400);
+    assert.match(a.data.message, /Vier-Augen/);
+    // Positionen nach dem Anfordern gesperrt
+    const l = await lineOf(bea, request.id, rohr);
+    assert.equal((await bea.patch(`/models/material_request_line/${l.id}`, { quantity: '1' })).status, 409);
+    a = await act(erik, 'material_request', request.id, 'approve');
+    assert.equal(a.status, 200, JSON.stringify(a.data));
+    r = (await admin.get(`/models/material_request/${request.id}`)).data;
+    assert.equal(r.state, 'approved');
+    assert.equal(r._display.approvedBy, 'Erik Einkauf');
+    // kleine Anforderung (unter 500 €) ist sofort freigegeben
+    const small = (await bea.post('/models/material_request', { name: 'Kleinkram', locationId: vehicleLoc })).data;
+    await bea.post('/models/material_request_line', { requestId: small.id, productId: rohr, quantity: '4' });
+    assert.equal((await act(bea, 'material_request', small.id, 'submit')).data.record.state, 'approved');
+  });
+
+  test('Beschaffen: aus dem Lager kommissionieren, Rest bestellen; Lieferstatus aus ausdrücklichen Verknüpfungen', async () => {
+    const r = await act(bea, 'material_request', request.id, 'procure');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /1 aus dem Lager kommissioniert; 1 in Bestellung BE-\d{5}/);
+    assert.equal((await lineOf(admin, request.id, rohr)).deliveryState, 'ready');
+    let arm = await lineOf(admin, request.id, armatur);
+    assert.equal(arm.deliveryState, 'requested');
+    po = (await admin.get(`/models/purchase_order?f.partnerId=${supplier}`)).data.items[0];
+    assert.equal(po.state, 'draft');
+    assert.equal(po.amountUntaxed, '540.00');
+    // zweimal beschaffen bestellt nichts doppelt
+    assert.match((await act(bea, 'material_request', request.id, 'procure')).data.message, /Nichts zu beschaffen/);
+    assert.equal((await admin.get(`/models/purchase_order_line?f.orderId=${po.id}`)).data.total, 1);
+  });
+
+  test('Bestellung: Freigabe ab 500 €, Grenze und Sperre; Bestellen, Teil- und Restlieferung', async () => {
+    assert.equal((await act(erik, 'purchase_order', po.id, 'submit')).data.record.state, 'to_approve');
+    assert.equal((await lineOf(admin, request.id, armatur)).deliveryState, 'awaiting_approval');
+    // Bea hat die Bestellung ausgelöst (Beschaffen) – darf sie nicht freigeben
+    let a = await act(bea, 'purchase_order', po.id, 'approve');
+    assert.equal(a.status, 403); // ohne Schreibrecht auf Bestellungen
+    a = await act(erik, 'purchase_order', po.id, 'approve');
+    assert.equal(a.status, 200, JSON.stringify(a.data));
+    const line = (await admin.get(`/models/purchase_order_line?f.orderId=${po.id}`)).data.items[0];
+    assert.equal((await erik.patch(`/models/purchase_order_line/${line.id}`, { quantity: '10' })).status, 409);
+    assert.equal((await act(erik, 'purchase_order', po.id, 'send', { expectedDate: '2026-11-15', supplierRef: 'AB-4711' })).status, 200);
+    let arm = await lineOf(admin, request.id, armatur);
+    assert.equal(arm.deliveryState, 'ordered');
+    assert.equal(arm.expectedDate, '2026-11-15');
+    const pdf = await fetch(`${BASE}/models/purchase_order/${po.id}/pdf`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'erik@example.com', password: 'einkauf123' })).data.token}` } });
+    assert.equal(pdf.status, 200);
+    // Teillieferung: 1 von 3
+    assert.equal((await erik.patch(`/models/purchase_order_line/${line.id}`, { receiveNow: '1' })).status, 200);
+    let rcv = await act(erik, 'purchase_order', po.id, 'receive', { mode: 'marked', reference: 'LS-1' });
+    assert.equal(rcv.status, 200, JSON.stringify(rcv.data));
+    let o = (await admin.get(`/models/purchase_order/${po.id}`)).data;
+    assert.equal(o.receiptState, 'partial');
+    assert.equal(o.state, 'sent');
+    assert.equal(await qty(armatur, main), 1);
+    assert.equal((await lineOf(admin, request.id, armatur)).deliveryState, 'partial');
+    rcv = await act(erik, 'purchase_order', po.id, 'receive', { mode: 'all' });
+    o = (await admin.get(`/models/purchase_order/${po.id}`)).data;
+    assert.equal(o.state, 'received');
+    assert.equal(o.receiptState, 'full');
+    assert.equal(await qty(armatur, main), 3);
+    assert.equal((await lineOf(admin, request.id, armatur)).deliveryState, 'in_stock');
+  });
+
+  test('Kommissionieren, abholbereit, Ausgeben ans Fahrzeug – Anforderung erledigt', async () => {
+    assert.match((await act(bea, 'material_request', request.id, 'procure')).data.message, /1 aus dem Lager kommissioniert/);
+    let r = (await admin.get(`/models/material_request/${request.id}`)).data;
+    assert.equal(r.readyForPickup, true);
+    assert.equal((await act(bea, 'material_request', request.id, 'issue')).status, 200);
+    r = (await admin.get(`/models/material_request/${request.id}`)).data;
+    assert.equal(r.state, 'done');
+    assert.equal((await lineOf(admin, request.id, rohr)).deliveryState, 'delivered');
+    assert.equal(await qty(rohr, vehicleLoc), 80);
+    assert.equal(await qty(armatur, vehicleLoc), 3);
+    assert.equal(await qty(rohr, main), 20);
+    const ev = (await admin.get('/events?after=0:0&models=purchase_order&limit=500')).data.events;
+    assert.ok(ev.some((e) => e.stateTo === 'received'));
+  });
+
+  test('Kabelstücke: Zuschnitt mit Protokoll und Lagerbuchung, Ausschuss, Abweichung zum Bestand', async () => {
+    const mv = (await erik.post('/models/stock_move', { reference: 'Trommel', productId: kabel, quantity: '500', fromLocationId: inventory, toLocationId: main })).data;
+    await act(erik, 'stock_move', mv.id, 'book');
+    const piece = (await erik.post('/models/cable_piece', { productId: kabel, locationId: main, originalLength: '500', lot: 'T-77' })).data;
+    assert.match(piece.number, /^KP-\d{5}$/);
+    assert.equal(piece.remainingLength, '500.00');
+    // ohne Häkchen am Produkt keine Kabelstücke
+    assert.equal((await erik.post('/models/cable_piece', { productId: rohr, originalLength: '10' })).status, 400);
+    let r = await act(erik, 'cable_piece', piece.id, 'cut', { length: '120', taskId, reference: 'HA Lagerweg 1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Rest 380 m/);
+    assert.equal((await act(erik, 'cable_piece', piece.id, 'cut', { length: '400' })).status, 400);
+    assert.equal(await qty(kabel, main), 380);
+    let p = (await admin.get(`/models/product/${kabel}`)).data;
+    assert.equal(p.piecesLength, '380.00');
+    assert.equal(p.piecesDeviation, '0.000');
+    const cuts = (await admin.get(`/models/cable_cut?f.pieceId=${piece.id}`)).data.items;
+    assert.equal(cuts.length, 1);
+    const c = new pg.Client(DB);
+    await c.connect();
+    await assert.rejects(c.query('UPDATE cable_cuts SET length = 1 WHERE id = $1', [cuts[0].id]), /unveränderlich/);
+    await c.end();
+    await act(erik, 'cable_piece', piece.id, 'scrap');
+    p = (await admin.get(`/models/product/${kabel}`)).data;
+    assert.equal(p.piecesLength, '0.00');
+    assert.equal(p.piecesDeviation, '380.000');
+  });
+});

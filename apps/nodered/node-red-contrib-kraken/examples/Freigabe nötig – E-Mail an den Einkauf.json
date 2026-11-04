@@ -1,0 +1,124 @@
+[
+ {
+  "id": "tab-freigabe",
+  "type": "tab",
+  "label": "Freigabe nötig",
+  "disabled": false,
+  "info": "Eine Materialanforderung oder Bestellung wartet auf Freigabe: E-Mail an die Freigebenden (Einkauf)."
+ },
+ {
+  "id": "fc1",
+  "type": "comment",
+  "z": "tab-freigabe",
+  "name": "Wartet auf Freigabe → E-Mail an den Einkauf",
+  "info": "Wer freigeben darf, regelt Kraken (Freigabegrenze, Vier-Augen-Prinzip). Hier nur: wer Bescheid bekommt.",
+  "x": 260,
+  "y": 60,
+  "wires": []
+ },
+ {
+  "id": "fe1",
+  "type": "kraken-event",
+  "z": "tab-freigabe",
+  "name": "wenn Anforderung zur Freigabe",
+  "server": "kraken-server",
+  "model": "material_request",
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "stateTo": "to_approve",
+  "field": "",
+  "withRecord": false,
+  "x": 200,
+  "y": 140,
+  "wires": [
+   [
+    "ft1"
+   ]
+  ]
+ },
+ {
+  "id": "fe2",
+  "type": "kraken-event",
+  "z": "tab-freigabe",
+  "name": "wenn Bestellung zur Freigabe",
+  "server": "kraken-server",
+  "model": "purchase_order",
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "stateTo": "to_approve",
+  "field": "",
+  "withRecord": false,
+  "x": 200,
+  "y": 200,
+  "wires": [
+   [
+    "ft1"
+   ]
+  ]
+ },
+ {
+  "id": "ft1",
+  "type": "template",
+  "z": "tab-freigabe",
+  "name": "E-Mail-Text",
+  "field": "payload",
+  "fieldType": "msg",
+  "format": "handlebars",
+  "syntax": "mustache",
+  "template": "Bitte freigeben: {{payload.data.number}}\nBetrag: {{payload.data.amountUntaxed}}{{payload.data.amountEstimated}} € netto\n\nIn Kraken öffnen: /m/{{payload.model}}/{{payload.recordId}}",
+  "output": "str",
+  "x": 450,
+  "y": 170,
+  "wires": [
+   [
+    "fc2"
+   ]
+  ]
+ },
+ {
+  "id": "fc2",
+  "type": "change",
+  "z": "tab-freigabe",
+  "name": "Betreff",
+  "rules": [
+   {
+    "t": "set",
+    "p": "topic",
+    "pt": "msg",
+    "to": "Freigabe erforderlich",
+    "tot": "str"
+   }
+  ],
+  "x": 640,
+  "y": 170,
+  "wires": [
+   [
+    "fm1"
+   ]
+  ]
+ },
+ {
+  "id": "fm1",
+  "type": "e-mail",
+  "z": "tab-freigabe",
+  "d": true,
+  "server": "smtp.firma.example",
+  "port": "587",
+  "secure": false,
+  "tls": true,
+  "name": "einkauf@firma.example",
+  "dname": "E-Mail an den Einkauf",
+  "authtype": "BASIC",
+  "x": 830,
+  "y": 170,
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

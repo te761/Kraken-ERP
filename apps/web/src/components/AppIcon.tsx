@@ -15,6 +15,8 @@ const APP_COLORS: Record<string, [string, string]> = {
   Faktura: ['#5ee0d0', '#12877a'],
   Mitarbeiter: ['#ff9a7a', '#e0452a'],
   Produkte: ['#ffe066', '#f0a400'],
+  Einkauf: ['#b9f27c', '#4c9a1f'],
+  Lager: ['#d9b48c', '#8a5a2b'],
   Fuhrpark: ['#9fd4ff', '#3d7fc4'],
   Arbeitssicherheit: ['#ff7b7b', '#c81e2b'],
   Einstellungen: ['#79858c', '#2b3236'],

@@ -61,6 +61,8 @@ export const companies = pgTable('companies', {
   datevConsultantNumber: varchar('datev_consultant_number', { length: 10 }),
   datevClientNumber: varchar('datev_client_number', { length: 10 }),
   datevChart: varchar('datev_chart', { length: 2 }).notNull().default('03'),
+  /** Materialanforderungen und Bestellungen ab diesem Betrag (netto) brauchen eine Freigabe */
+  purchaseApprovalThreshold: numeric('purchase_approval_threshold', { precision: 14, scale: 2 }).notNull().default('500'),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -73,6 +75,8 @@ export const users = pgTable('users', {
   companyId: integer('company_id').notNull().references(() => companies.id),
   active: boolean('active').notNull().default(true),
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+  /** Freigabegrenze für Einkauf (netto); leer = darf nicht freigeben */
+  approvalLimit: numeric('approval_limit', { precision: 14, scale: 2 }),
   ...tracking,
 });
 
@@ -255,6 +259,14 @@ export const products = pgTable(
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
     canBeSold: boolean('can_be_sold').notNull().default(true),
     canBePurchased: boolean('can_be_purchased').notNull().default(true),
+    supplierId: integer('supplier_id').references((): AnyPgColumn => partners.id),
+    /** Bestand an internen Lagerorten und Fahrzeugen, von der Datenbank gepflegt */
+    qtyOnHand: numeric('qty_on_hand', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** Kabel: jedes Stück einzeln verfolgen (Trommeln, Reste) */
+    trackPieces: boolean('track_pieces').notNull().default(false),
+    /** Summe der Restlängen verfügbarer Kabelstücke und Abweichung zum Bestand (nur Kontrolle) */
+    piecesLength: numeric('pieces_length', { precision: 14, scale: 2 }).notNull().default('0'),
+    piecesDeviation: numeric('pieces_deviation', { precision: 14, scale: 3 }).generatedAlwaysAs(sql`qty_on_hand - pieces_length`),
     description: text('description'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
@@ -1079,3 +1091,225 @@ export const apiKeys = pgTable('api_keys', {
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
+
+/* ───────────── Lager (Stufe 6) ───────────── */
+
+/** Lagerorte: intern (Lager, Regal), Fahrzeug (rollendes Lager), Baustelle (Verbrauch), Lieferant, Ausschuss, Inventur */
+export const stockLocations = pgTable('stock_locations', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  code: varchar('code', { length: 20 }).unique(),
+  kind: varchar('kind', { length: 20 }).notNull().default('internal'),
+  parentId: integer('parent_id').references((): AnyPgColumn => stockLocations.id),
+  vehicleId: integer('vehicle_id').references(() => vehicles.id),
+  companyId: integer('company_id').references(() => companies.id),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Bestand je Produkt und Lagerort – nur über Lagerbewegungen veränderbar (Trigger) */
+export const stockQuants = pgTable(
+  'stock_quants',
+  {
+    id: serial('id').primaryKey(),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id),
+    locationId: integer('location_id')
+      .notNull()
+      .references(() => stockLocations.id),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull().default('0'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('stock_quants_product_location_uq').on(t.productId, t.locationId), index('stock_quants_location_idx').on(t.locationId)],
+);
+
+export const stockMoves = pgTable(
+  'stock_moves',
+  {
+    id: serial('id').primaryKey(),
+    reference: varchar('reference', { length: 100 }),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+    fromLocationId: integer('from_location_id')
+      .notNull()
+      .references(() => stockLocations.id),
+    toLocationId: integer('to_location_id')
+      .notNull()
+      .references(() => stockLocations.id),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+    projectId: integer('project_id').references(() => projects.id),
+    taskId: integer('task_id').references(() => tasks.id),
+    purchaseLineId: integer('purchase_line_id').references((): AnyPgColumn => purchaseOrderLines.id),
+    requestLineId: integer('request_line_id').references((): AnyPgColumn => materialRequestLines.id),
+    cablePieceId: integer('cable_piece_id').references((): AnyPgColumn => cablePieces.id),
+    note: text('note'),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [
+    index('stock_moves_product_idx').on(t.productId),
+    index('stock_moves_purchase_line_idx').on(t.purchaseLineId),
+    index('stock_moves_request_line_idx').on(t.requestLineId),
+  ],
+);
+
+/* ───────────── Einkauf ───────────── */
+
+export const purchaseOrders = pgTable(
+  'purchase_orders',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }).unique(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    date: date('date').notNull().default(sql`current_date`),
+    expectedDate: date('expected_date'),
+    projectId: integer('project_id').references(() => projects.id),
+    locationId: integer('location_id').references(() => stockLocations.id),
+    supplierRef: varchar('supplier_ref', { length: 100 }),
+    requestedBy: integer('requested_by').references(() => users.id),
+    approvedBy: integer('approved_by').references(() => users.id),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    rejectReason: varchar('reject_reason', { length: 500 }),
+    amountUntaxed: numeric('amount_untaxed', { precision: 14, scale: 2 }).notNull().default('0'),
+    amountTotal: numeric('amount_total', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** none / partial / full – von der Datenbank aus den Wareneingängen gepflegt */
+    receiptState: varchar('receipt_state', { length: 10 }).notNull().default('none'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('purchase_orders_partner_idx').on(t.partnerId), index('purchase_orders_state_idx').on(t.state)],
+);
+
+export const purchaseOrderLines = pgTable(
+  'purchase_order_lines',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => purchaseOrders.id, { onDelete: 'cascade' }),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+    uomId: integer('uom_id').references(() => uoms.id),
+    unitPrice: numeric('unit_price', { precision: 14, scale: 4 }).notNull().default('0'),
+    taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    qtyReceived: numeric('qty_received', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** Menge, die beim nächsten Wareneingang gebucht wird */
+    receiveNow: numeric('receive_now', { precision: 14, scale: 3 }),
+    projectId: integer('project_id').references(() => projects.id),
+    requestLineId: integer('request_line_id').references((): AnyPgColumn => materialRequestLines.id),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('purchase_order_lines_order_idx').on(t.orderId), index('purchase_order_lines_request_idx').on(t.requestLineId)],
+);
+
+/* ───────────── Materialanforderung (Bedarf aus Projekt/Baustelle) ───────────── */
+
+export const materialRequests = pgTable(
+  'material_requests',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }).unique(),
+    name: varchar('name', { length: 200 }),
+    requestedBy: integer('requested_by').references(() => users.id),
+    projectId: integer('project_id').references(() => projects.id),
+    taskId: integer('task_id').references(() => tasks.id),
+    neededBy: date('needed_by'),
+    /** Ziel: Fahrzeug oder Baustelle */
+    locationId: integer('location_id').references(() => stockLocations.id),
+    /** Quelle für die Kommissionierung */
+    sourceLocationId: integer('source_location_id').references(() => stockLocations.id),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    amountEstimated: numeric('amount_estimated', { precision: 14, scale: 2 }).notNull().default('0'),
+    approvedBy: integer('approved_by').references(() => users.id),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    rejectReason: varchar('reject_reason', { length: 500 }),
+    readyForPickup: boolean('ready_for_pickup').notNull().default(false),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('material_requests_project_idx').on(t.projectId), index('material_requests_state_idx').on(t.state)],
+);
+
+export const materialRequestLines = pgTable(
+  'material_request_lines',
+  {
+    id: serial('id').primaryKey(),
+    requestId: integer('request_id')
+      .notNull()
+      .references(() => materialRequests.id, { onDelete: 'cascade' }),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+    note: varchar('note', { length: 300 }),
+    /** Lieferstatus, von der Datenbank aus Lager und Einkauf berechnet */
+    deliveryState: varchar('delivery_state', { length: 20 }).notNull().default('open'),
+    expectedDate: date('expected_date'),
+    qtyDelivered: numeric('qty_delivered', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyReserved: numeric('qty_reserved', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyOrdered: numeric('qty_ordered', { precision: 14, scale: 3 }).notNull().default('0'),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('material_request_lines_request_idx').on(t.requestId)],
+);
+
+/* ───────────── Kabelstücke (Eigenmodul cable_roll) ───────────── */
+
+export const cablePieces = pgTable(
+  'cable_pieces',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }).unique(),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id),
+    locationId: integer('location_id').references(() => stockLocations.id),
+    lot: varchar('lot', { length: 60 }),
+    originalLength: numeric('original_length', { precision: 12, scale: 2 }).notNull(),
+    remainingLength: numeric('remaining_length', { precision: 12, scale: 2 }).notNull(),
+    state: varchar('state', { length: 20 }).notNull().default('available'),
+    note: text('note'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('cable_pieces_product_idx').on(t.productId)],
+);
+
+/** Zuschnittprotokoll – unveränderlich */
+export const cableCuts = pgTable(
+  'cable_cuts',
+  {
+    id: serial('id').primaryKey(),
+    pieceId: integer('piece_id')
+      .notNull()
+      .references(() => cablePieces.id),
+    length: numeric('length', { precision: 12, scale: 2 }).notNull(),
+    taskId: integer('task_id').references(() => tasks.id),
+    projectId: integer('project_id').references(() => projects.id),
+    reference: varchar('reference', { length: 100 }),
+    moveId: integer('move_id').references(() => stockMoves.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdBy: integer('created_by'),
+  },
+  (t) => [index('cable_cuts_piece_idx').on(t.pieceId)],
+);

@@ -1,0 +1,106 @@
+[
+ {
+  "id": "tab-wareneingang",
+  "type": "tab",
+  "label": "Wareneingang",
+  "disabled": false,
+  "info": "Ware zu einer Bestellung ist eingegangen: Hinweis am Projekt (ersetzt „Nachricht an Projektleiter bei Wareneingang“)."
+ },
+ {
+  "id": "wc1",
+  "type": "comment",
+  "z": "tab-wareneingang",
+  "name": "Wareneingang → Hinweis am Projekt",
+  "info": "Ersetzt die Odoo-Automatisierung „Nachricht an Projektleiter bei Wareneingang“.",
+  "x": 250,
+  "y": 60,
+  "wires": []
+ },
+ {
+  "id": "we1",
+  "type": "kraken-event",
+  "z": "tab-wareneingang",
+  "name": "wenn Wareneingang",
+  "server": "kraken-server",
+  "model": "purchase_order",
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "stateTo": "",
+  "field": "receiptState",
+  "withRecord": false,
+  "x": 180,
+  "y": 140,
+  "wires": [
+   [
+    "ws1"
+   ]
+  ]
+ },
+ {
+  "id": "ws1",
+  "type": "switch",
+  "z": "tab-wareneingang",
+  "name": "mit Projekt?",
+  "property": "payload.data.projectId",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "nnull"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "x": 380,
+  "y": 140,
+  "wires": [
+   [
+    "wc2"
+   ]
+  ]
+ },
+ {
+  "id": "wn1",
+  "type": "kraken-note",
+  "z": "tab-wareneingang",
+  "name": "Hinweis am Projekt",
+  "server": "kraken-server",
+  "model": "project",
+  "recordId": "{{payload.data.projectId}}",
+  "text": "Wareneingang zu Bestellung {{payload.data.number}}: {{wie}} geliefert.",
+  "x": 800,
+  "y": 140,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "wc2",
+  "type": "change",
+  "z": "tab-wareneingang",
+  "name": "teilweise / vollständig",
+  "rules": [
+   {
+    "t": "set",
+    "p": "wie",
+    "pt": "msg",
+    "to": "payload.data.receiptState = 'full' ? 'vollständig' : 'teilweise'",
+    "tot": "jsonata"
+   }
+  ],
+  "x": 580,
+  "y": 140,
+  "wires": [
+   [
+    "wn1"
+   ]
+  ]
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

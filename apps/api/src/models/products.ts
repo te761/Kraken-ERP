@@ -50,6 +50,7 @@ export const productModel = defineModel({
   groups: [
     { key: 'main', label: 'Allgemein' },
     { key: 'price', label: 'Preise & Steuer' },
+    { key: 'stock', label: 'Lager und Einkauf' },
     { key: 'desc', label: 'Beschreibung' },
   ],
   fields: {
@@ -73,6 +74,11 @@ export const productModel = defineModel({
     canBeSold: { label: 'Kann verkauft werden', type: 'bool', group: 'main' },
     canBePurchased: { label: 'Kann eingekauft werden', type: 'bool', group: 'main' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main', help: 'Leer = in allen Unternehmen verfügbar' },
+    qtyOnHand: { label: 'Bestand', type: 'decimal', readonly: true, list: true, group: 'stock', help: 'Summe aller Lager und Fahrzeuge' },
+    supplierId: { label: 'Lieferant', type: 'many2one', relation: 'partner', group: 'stock', help: 'Wird beim Beschaffen für die Bestellung verwendet' },
+    trackPieces: { label: 'Kabelstücke einzeln verfolgen', type: 'bool', group: 'stock' },
+    piecesLength: { label: 'Summe Restlängen (Kabelstücke)', type: 'decimal', readonly: true, group: 'stock', showIf: { trackPieces: true } },
+    piecesDeviation: { label: 'Abweichung zum Bestand', type: 'decimal', readonly: true, group: 'stock', showIf: { trackPieces: true }, help: 'Bestand minus Restlängen – nur zur Kontrolle' },
     salePrice: { label: 'Verkaufspreis (netto)', type: 'money', list: true, group: 'price' },
     costPrice: { label: 'Einkaufspreis (netto)', type: 'money', list: true, group: 'price' },
     taxRate: {

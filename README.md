@@ -177,6 +177,19 @@ Ablauf wie in Odoo Verkauf + LHInvoice: **Auftrag → Aufmaß → Prüfung/Freig
 - **Arbeitsmedizinische Vorsorge** je Mitarbeiter (Pflicht-, Angebots-, Wunschvorsorge, Angebot/Annahme, nächste Fälligkeit) – nur Termine, keine Befunde.
 - Rolle **Arbeitssicherheit**; Personenschäden und Vorsorge sehen nur sie und Administratoren (Gesundheitsdaten). Monteure dürfen Fahrzeugschäden melden.
 
+### Einkauf und Lager (Stufe 6)
+
+Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst ab Betrag“, `Lieferstatus` und `cable_roll`.
+
+- **Materialanforderung** von der Baustelle (Projekt/Aufgabe, Ziel Fahrzeug oder Baustelle, benötigt bis). **Anfordern:** unter der Freigabegrenze des Unternehmens (Einstellungen › Unternehmen, Standard 500 €) sofort frei, darüber **Freigabe** nötig. **Beschaffen** kommissioniert zuerst aus dem Lager und bestellt den Rest beim Lieferanten des Produkts – je Lieferant ein Bestellentwurf, ausdrücklich mit der Position verknüpft. **Ausgeben** bucht das Kommissionierte ans Fahrzeug bzw. die Baustelle.
+- **Lieferstatus je Position** aus diesen Verknüpfungen (nicht geschätzt): nicht bestellt, Bestellung in Vorbereitung, wartet auf Freigabe, bestellt (mit Liefertermin), teilweise da, im Lager verfügbar, kommissioniert/abholbereit, ausgegeben. Die Anforderung zeigt „abholbereit“ und ist erledigt, wenn alles ausgegeben ist.
+- **Bestellung** (BE-…): Bestellen → Freigabe ab Betrag → „als bestellt markieren“ (PDF nach DIN 5008) → **Wareneingang** (alles oder Teilmengen über „jetzt erhalten“) → geliefert. Nach der Freigabe sind die Positionen gesperrt.
+- **Freigaberegeln in der Datenbank:** Freigabegrenze je Benutzer (Einstellungen › Benutzer), **Vier-Augen-Prinzip** (wer anfordert, gibt nicht selbst frei), Administratoren ohne Grenze. Gilt auch für Importe und Node-RED.
+- **Lager:** Lagerorte (Lager, Fahrzeuge – jedes Fahrzeug ist automatisch ein Lagerort –, Baustellen-Verbrauch, Lieferanten, Ausschuss, Inventur). Bestand ändert sich nur über gebuchte **Lagerbewegungen**; **kein negativer Bestand** (Datenbank), gebuchte Bewegungen sind unveränderlich (Korrektur per Gegenbuchung). Bestand je Produkt am Produkt.
+- **Kabelstücke** (KP-…): jedes Stück einzeln mit Ursprungs- und Restlänge; **Zuschnitt** mit Bezug zur Aufgabe bucht den Verbrauch, das Protokoll ist unveränderlich; Ausschuss; am Produkt Summe der Restlängen und **Abweichung zum Bestand**.
+- Rollen **Einkauf** und **Lager**; Disposition und Monteure dürfen Material anfordern. Startseite zeigt, was auf Freigabe wartet.
+- **Abläufe in Node-RED** (Beispiele): Freigabe nötig → E-Mail an den Einkauf; Wareneingang → Hinweis am Projekt; abholbereit → E-Mail an die anfordernde Person.
+
 ### Abläufe ohne Programmierung: Node-RED (Prozess-Editor)
 
 Unter `http://server:8080/prozesse/` läuft **Node-RED** mit eigenen Kraken-Bausteinen. Damit bauen Fachleute Abläufe selbst zusammen – das, was in Odoo Automatisierungsregeln und Serveraktionen waren.
@@ -207,7 +220,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel), Fahrzeuge · offen: Abwesenheiten auf der Plantafel, Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
 | 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline, Leistungen aus Formularen ins Aufmaß | Studio-Worksheets |
 | 5 ◐ | ✔ Auftrag, Aufmaß mit Prüfung/Freigabe, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Storno, XRechnung · offen: Angebote, ZUGFeRD-PDF, Mahnwesen, Aufmaßblatt-Upload/OCR | Verkauf, LHInvoice |
-| 6 | Einkauf mit Freigabegrenzen, Lager mit Barcode, Großhändler-Schnittstelle | Einkauf, Lager, Approvals |
+| 6 ◐ | ✔ Materialanforderung mit Freigabe ab Betrag und Lieferstatus, Bestellung mit Freigabe und Wareneingang, Lager mit Fahrzeuglagern, Kabelstücke · offen: Barcode-Scan, Großhändler-Schnittstelle, Inventur, Odoo-Import der Bestände, Lieferantenrechnungen | Einkauf, Lager, Approvals, cable_roll, Lieferstatus |
 | 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Dateianhänge (Nachweise, Unfalldokumente) | Fuhrpark, Studio-Objekte |
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen, Ereignisse aus der Datenbank, API-Schlüssel · offen: weitere Odoo-Automatisierungen als Beispiel-Abläufe | Automatisierungsregeln, Serveraktionen |
 | 8 | Zeiterfassung, Anwesenheit, Urlaub, Spesen/Verpflegungspauschalen | HR-Module |

@@ -1,0 +1,212 @@
+[
+ {
+  "id": "tab-abholbereit",
+  "type": "tab",
+  "label": "Abholbereit",
+  "disabled": false,
+  "info": "Material ist kommissioniert: die anfordernde Person bekommt eine E-Mail (ersetzt „Abholbereit“ und „E-Mail an Besteller“)."
+ },
+ {
+  "id": "ac1",
+  "type": "comment",
+  "z": "tab-abholbereit",
+  "name": "Abholbereit → E-Mail an die anfordernde Person",
+  "info": "Zeigt, wie Bausteine Daten nachladen: der Benutzer der Anforderung liefert die E-Mail-Adresse.",
+  "x": 250,
+  "y": 60,
+  "wires": []
+ },
+ {
+  "id": "ae1",
+  "type": "kraken-event",
+  "z": "tab-abholbereit",
+  "name": "wenn Anforderung geändert",
+  "server": "kraken-server",
+  "model": "material_request",
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "stateTo": "",
+  "field": "readyForPickup",
+  "withRecord": false,
+  "x": 190,
+  "y": 140,
+  "wires": [
+   [
+    "as1"
+   ]
+  ]
+ },
+ {
+  "id": "as1",
+  "type": "switch",
+  "z": "tab-abholbereit",
+  "name": "abholbereit?",
+  "property": "payload.data.readyForPickup",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "true"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "x": 390,
+  "y": 140,
+  "wires": [
+   [
+    "ac2"
+   ]
+  ]
+ },
+ {
+  "id": "ac2",
+  "type": "change",
+  "z": "tab-abholbereit",
+  "name": "Anforderung merken",
+  "rules": [
+   {
+    "t": "set",
+    "p": "request",
+    "pt": "msg",
+    "to": "payload.data",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "kraken",
+    "pt": "msg",
+    "to": "{\"model\":\"user\"}",
+    "tot": "json"
+   },
+   {
+    "t": "set",
+    "p": "kraken.id",
+    "pt": "msg",
+    "to": "payload.data.requestedBy",
+    "tot": "msg"
+   }
+  ],
+  "x": 560,
+  "y": 140,
+  "wires": [
+   [
+    "ag1"
+   ]
+  ]
+ },
+ {
+  "id": "ag1",
+  "type": "kraken-get",
+  "z": "tab-abholbereit",
+  "name": "anfordernde Person",
+  "server": "kraken-server",
+  "model": "user",
+  "mode": "one",
+  "recordId": "",
+  "filter": "",
+  "limit": 1,
+  "split": false,
+  "x": 760,
+  "y": 140,
+  "wires": [
+   [
+    "ac3"
+   ]
+  ]
+ },
+ {
+  "id": "ac3",
+  "type": "change",
+  "z": "tab-abholbereit",
+  "name": "Empfänger und Betreff",
+  "rules": [
+   {
+    "t": "set",
+    "p": "person",
+    "pt": "msg",
+    "to": "payload",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "to",
+    "pt": "msg",
+    "to": "payload.login",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "topic",
+    "pt": "msg",
+    "to": "Material abholbereit",
+    "tot": "str"
+   }
+  ],
+  "x": 950,
+  "y": 140,
+  "wires": [
+   [
+    "at1"
+   ]
+  ]
+ },
+ {
+  "id": "at1",
+  "type": "template",
+  "z": "tab-abholbereit",
+  "name": "E-Mail-Text",
+  "field": "payload",
+  "fieldType": "msg",
+  "format": "handlebars",
+  "syntax": "mustache",
+  "template": "Hallo {{person.name}},\n\ndas Material für {{request.number}} ({{request.name}}) ist kommissioniert und liegt zur Abholung bereit.\n\nKraken",
+  "output": "str",
+  "x": 1130,
+  "y": 140,
+  "wires": [
+   [
+    "am1",
+    "an1"
+   ]
+  ]
+ },
+ {
+  "id": "am1",
+  "type": "e-mail",
+  "z": "tab-abholbereit",
+  "d": true,
+  "server": "smtp.firma.example",
+  "port": "587",
+  "secure": false,
+  "tls": true,
+  "name": "",
+  "dname": "E-Mail an die anfordernde Person",
+  "authtype": "BASIC",
+  "x": 1320,
+  "y": 120,
+  "wires": []
+ },
+ {
+  "id": "an1",
+  "type": "kraken-note",
+  "z": "tab-abholbereit",
+  "name": "Hinweis an der Anforderung",
+  "server": "kraken-server",
+  "model": "material_request",
+  "recordId": "{{request.id}}",
+  "text": "Abholbereit – {{person.name}} wurde benachrichtigt.",
+  "x": 1320,
+  "y": 180,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

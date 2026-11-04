@@ -2,7 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
 import { db } from './client';
-import { bodyParts, companies, findingStages, formTemplates, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
+import { bodyParts, stockLocations, companies, findingStages, formTemplates, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
 import { START_TEMPLATES } from '../forms/templates';
 
 /** Rechte für Fuhrpark-Wartung und Arbeitssicherheit (auch in Migration 0014 für bestehende Rollen nachgetragen) */
@@ -11,6 +11,9 @@ const DISPO_READ = ['maintenance_tag.read', 'maintenance_tag.create', 'finding_s
 const MONTEUR_SAFETY = ['vehicle_accident'];
 const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part'];
 const SAFETY_READ = ['employee', 'department', 'project', 'vehicle', 'user', 'company', 'partner'];
+/** Stufe 6 */
+const PURCHASE = ['purchase_order', 'purchase_order_line', 'material_request', 'material_request_line'];
+const STOCK = ['stock_move', 'stock_location', 'cable_piece'];
 const READONLY_SAFETY = ['vehicle_maintenance', 'maintenance_tag', 'inspection', 'finding', 'finding_stage'];
 
 /**
@@ -36,15 +39,17 @@ export async function seed() {
       {
         name: 'Disposition',
         description: 'Projekte, Aufgaben und Einsätze planen; Stammdaten lesen',
-        permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry', ...DISPO_SAFETY]
+        permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...DISPO_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['purchase_order.read', 'purchase_order_line.read', 'stock_quant.read', 'stock_location.read', 'cable_piece.read', 'product.read', 'uom.read'])
           .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ]),
       },
       {
         name: 'Monteur',
         description: 'Eigene Einsätze sehen, Bautagesberichte mit Fotos und Unterschrift erfassen',
-        permissions: ['work_report', 'work_report_line', 'form_entry', ...MONTEUR_SAFETY]
+        permissions: ['work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...MONTEUR_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read'])
           .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
       },
       {
@@ -60,6 +65,20 @@ export async function seed() {
         permissions: SAFETY_FULL.flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(SAFETY_READ.map((m) => `${m}.read`)),
       },
       {
+        name: 'Einkauf',
+        description: 'Bestellungen anlegen, freigeben (bis zur eigenen Freigabegrenze) und Wareneingänge buchen; Lieferanten und Produkte pflegen',
+        permissions: [...PURCHASE, 'product', 'partner', 'partner_bank']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['purchase_order.delete', 'purchase_order_line.delete', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'project.read', 'task.read', 'uom.read', 'product_category.read', 'company.read', 'user.read']),
+      },
+      {
+        name: 'Lager',
+        description: 'Bestand, Lagerbewegungen, Kabelstücke, Kommissionieren und Ausgeben, Wareneingang',
+        permissions: [...STOCK, 'material_request', 'material_request_line']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['stock_quant.read', 'cable_cut.read', 'purchase_order.read', 'purchase_order.write', 'purchase_order_line.read', 'purchase_order_line.write', 'product.read', 'product.write', 'uom.read', 'vehicle.read', 'project.read', 'task.read', 'partner.read']),
+      },
+      {
         name: 'Prozessverantwortliche',
         description: 'Darf im Prozess-Editor (Node-RED, /prozesse/) Abläufe bearbeiten und übernehmen. Die Abläufe selbst arbeiten mit dem Dienstzugang.',
         permissions: ['prozesse.edit', 'prozesse.view'],
@@ -70,7 +89,8 @@ export async function seed() {
         permissions: [
           'partner', 'employee', 'department', 'product', 'project', 'task', 'task_stage', 'assignment', 'work_report', 'form_entry',
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
-          'finding', 'finding_stage', 'company', 'user',
+          'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
+          'stock_move', 'stock_quant', 'stock_location', 'cable_piece',
         ].map((m) => `${m}.read`),
       },
       {
@@ -100,6 +120,9 @@ export async function seed() {
       { code: 'vehicle_accident', name: 'Unfallbericht', prefix: 'UB-', padding: 5, nextNumber: 1 },
       { code: 'inspection', name: 'Begehung', prefix: 'BG-', padding: 5, nextNumber: 1 },
       { code: 'injury', name: 'Personenschaden', prefix: 'PS-', padding: 5, nextNumber: 1 },
+      { code: 'purchase_order', name: 'Bestellung', prefix: 'BE-', padding: 5, nextNumber: 1 },
+      { code: 'material_request', name: 'Materialanforderung', prefix: 'MA-', padding: 5, nextNumber: 1 },
+      { code: 'cable_piece', name: 'Kabelstück', prefix: 'KP-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 
@@ -136,6 +159,18 @@ export async function seed() {
         { name: 'Fertig gemeldet', sequence: 50 },
         { name: 'Abgeschlossen', sequence: 60, folded: true, closed: true },
         { name: 'Storniert', sequence: 70, folded: true, closed: true },
+      ]);
+    }
+
+    // Lagerorte beim ersten Start: Hauptlager und die technischen Orte für Lieferant, Verbrauch, Ausschuss, Inventur
+    const [{ sl }] = await tx.select({ sl: sql<number>`count(*)::int` }).from(stockLocations).where(sql`kind <> 'vehicle'`);
+    if (sl === 0) {
+      await tx.insert(stockLocations).values([
+        { name: 'Hauptlager', code: 'LAGER', kind: 'internal', companyId: company.id },
+        { name: 'Lieferanten', kind: 'supplier' },
+        { name: 'Baustellen (Verbrauch)', kind: 'site' },
+        { name: 'Ausschuss', kind: 'scrap' },
+        { name: 'Inventurdifferenz', kind: 'inventory' },
       ]);
     }
 

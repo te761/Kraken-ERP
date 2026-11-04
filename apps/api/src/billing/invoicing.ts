@@ -475,7 +475,7 @@ export function totalsBlock(lines: { taxRate: string; subtotal: string | null }[
   };
 }
 
-const addressOf = (p: { name: string; street: string | null; street2: string | null; zip: string | null; city: string | null }) =>
+export const addressOf = (p: { name: string; street: string | null; street2: string | null; zip: string | null; city: string | null }) =>
   [p.name, p.street, p.street2, [p.zip, p.city].filter(Boolean).join(' ')].filter((x): x is string => !!x);
 
 export function invoiceDocument(d: Loaded) {

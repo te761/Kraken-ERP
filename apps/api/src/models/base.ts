@@ -70,6 +70,12 @@ export const companyModel = defineModel({
         ['04', 'SKR 04'],
       ],
     },
+    purchaseApprovalThreshold: {
+      label: 'Freigabe im Einkauf ab (netto)',
+      type: 'money',
+      group: 'legal',
+      help: 'Materialanforderungen und Bestellungen ab diesem Betrag brauchen eine Freigabe (Vier-Augen-Prinzip)',
+    },
   },
   hooks: {
     beforeCreate: normalizeIban,
@@ -107,6 +113,7 @@ export const userModel = defineModel({
       group: 'main',
     },
     lastLoginAt: { label: 'Letzte Anmeldung', type: 'datetime', readonly: true, list: true, group: 'main' },
+    approvalLimit: { label: 'Freigabegrenze Einkauf (netto)', type: 'money', group: 'access', help: 'Bis zu diesem Betrag darf der Benutzer Bestellungen und Materialanforderungen freigeben; leer = keine Freigabe' },
     roleIds: {
       label: 'Rollen',
       type: 'many2many',

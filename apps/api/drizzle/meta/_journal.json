@@ -127,6 +127,20 @@
       "when": 1793787209638,
       "tag": "0017_events_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1793800451929,
+      "tag": "0018_stock_purchase",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1793800452900,
+      "tag": "0019_stock_purchase_logic",
+      "breakpoints": true
     }
   ]
 }
