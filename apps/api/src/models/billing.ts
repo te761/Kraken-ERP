@@ -7,7 +7,7 @@ import { and, eq } from 'drizzle-orm';
 import { invoiceLines, invoices, measurementLines, measurements, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
-import { archivedPdf, archiveInvoice, createInvoiceFromOrder, datevExport, dunningLetter, importReportLines, invoiceDocument, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
+import { archivedPdf, archiveInvoice, createInvoiceFromOrder, datevExport, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 const TAX: Options = [
   ['19', '19 %'],
@@ -159,12 +159,12 @@ export const saleOrderModel = defineModel({
             updatedBy: ctx.user.id,
           })
           .returning();
-        const res = await importReportLines(ctx.tx, m);
-        await ctx.note(`Aufmaß ${number} erstellt (${res.added} Positionen aus Bautagesberichten).`);
+        const res = await importServices(ctx.tx, m);
+        await ctx.note(`Aufmaß ${number} erstellt (${res.added} Positionen${res.added ? `: ${servicesSummary(res)}` : ''}).`);
         return {
           message: res.added
-            ? `Aufmaß ${number} mit ${res.added} Positionen aus Bautagesberichten erstellt${res.unmatched ? ` – ${res.unmatched} davon ohne passende Auftragsposition` : ''}`
-            : `Aufmaß ${number} erstellt – keine neuen unterschriebenen Berichte gefunden, Positionen bitte erfassen`,
+            ? `Aufmaß ${number} mit ${res.added} Positionen erstellt (${servicesSummary(res)})${res.unmatched ? ` – ${res.unmatched} davon ohne passende Auftragsposition` : ''}`
+            : `Aufmaß ${number} erstellt – keine neuen Berichte oder Formulare gefunden, Positionen bitte erfassen`,
           open: { model: 'measurement', id: m.id },
         };
       },
@@ -345,12 +345,12 @@ export const measurementModel = defineModel({
   actions: [
     {
       key: 'fetch',
-      label: 'Berichte übernehmen',
+      label: 'Leistungen übernehmen',
       visibleIf: { state: ['draft', 'rejected'] },
       async run(record, _input, ctx) {
-        const res = await importReportLines(ctx.tx, record);
-        if (!res.added) return 'Keine neuen unterschriebenen Bautagesberichte im Zeitraum';
-        return `${res.added} Positionen übernommen${res.unmatched ? ` – ${res.unmatched} ohne passende Auftragsposition (nicht berechnet)` : ''}`;
+        const res = await importServices(ctx.tx, record);
+        if (!res.added) return 'Keine neuen unterschriebenen Bautagesberichte oder abgeschlossenen Formulare im Zeitraum';
+        return `${res.added} Positionen übernommen (${servicesSummary(res)})${res.unmatched ? ` – ${res.unmatched} ohne passende Auftragsposition (nicht berechnet)` : ''}`;
       },
     },
     {
@@ -457,6 +457,8 @@ export const measurementLineModel = defineModel({
     description: { label: 'Beschreibung', type: 'char', maxLength: 500, list: true, search: true },
     taskId: { label: 'Aufgabe / Beleg', type: 'many2one', relation: 'task' },
     voucherNumber: { label: 'Belegnummer', type: 'char', maxLength: 50, list: true, search: true },
+    formEntryId: { label: 'Aus Formular', type: 'many2one', relation: 'form_entry', readonly: true },
+    formFieldKey: { label: 'Formularfeld', type: 'char', readonly: true, hidden: true },
     quantity: { label: 'Menge', type: 'decimal', required: true, list: true },
     uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true },
     unitPrice: { label: 'Einzelpreis', type: 'money', readonly: true, list: true, help: 'aus der Auftragsposition' },

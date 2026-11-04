@@ -628,6 +628,9 @@ export const measurementLines = pgTable(
     taskId: integer('task_id').references(() => tasks.id),
     voucherNumber: varchar('voucher_number', { length: 50 }),
     workReportLineId: integer('work_report_line_id').references(() => workReportLines.id),
+    /** Leistung aus einem abgeschlossenen Formular: Eintrag und Feld */
+    formEntryId: integer('form_entry_id').references(() => formEntries.id),
+    formFieldKey: varchar('form_field_key', { length: 60 }),
     include: boolean('include').notNull().default(true),
     locked: boolean('locked').notNull().default(false),
     active: boolean('active').notNull().default(true),
@@ -637,6 +640,8 @@ export const measurementLines = pgTable(
     index('measurement_lines_measurement_idx').on(t.measurementId),
     // jede Berichtszeile nur einmal ins Aufmaß
     uniqueIndex('measurement_lines_wrl_uq').on(t.workReportLineId),
+    // jede Formular-Leistung nur einmal ins Aufmaß
+    uniqueIndex('measurement_lines_form_uq').on(t.formEntryId, t.formFieldKey),
   ],
 );
 

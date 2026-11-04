@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from 'react';
 import { api, fileToUpload, fileUrl } from '../api';
 import { toLocalInput, fromLocalInput } from '../format';
 import { SignatureInput } from './Signature';
+import { Combobox } from './Fields';
 
 /* ───────────── Aufbau einer Vorlage (wie im Server: forms/schema.ts) ───────────── */
 
@@ -17,7 +18,13 @@ export interface FormField {
   issueOptions?: string[];
   unit?: string;
   help?: string;
+  /** Leistung fürs Aufmaß: Interne Referenz des Produkts */
+  productCode?: string;
+  /** liefert die Belegnummer fürs Aufmaß */
+  voucher?: boolean;
 }
+
+const SERVICE_TYPES: FormFieldType[] = ['bool', 'number', 'int'];
 
 export interface FormSchema {
   sections: { key: string; title: string; fields: FormField[] }[];
@@ -323,7 +330,13 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
             <ul className="fb-ro">
               {s.fields.map((f) => (
                 <li key={f.key}>
-                  {f.label} <span className="muted">– {TYPES.find(([t]) => t === f.type)?.[1]}{f.required ? ', Pflicht' : ''}</span>
+                  {f.label}{' '}
+                  <span className="muted">
+                    – {TYPES.find(([t]) => t === f.type)?.[1]}
+                    {f.required ? ', Pflicht' : ''}
+                    {f.voucher ? ', Belegnummer' : ''}
+                  </span>
+                  {f.productCode && <span className="fb-badge">Leistung {f.productCode}</span>}
                 </li>
               ))}
             </ul>
@@ -361,7 +374,16 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
                 <li key={f.key} className="fb-field">
                   <div className="fb-row">
                     <input aria-label="Beschriftung" value={f.label} onChange={(e) => setField({ label: e.target.value })} />
-                    <select aria-label="Art" value={f.type} onChange={(e) => setField({ type: e.target.value as FormFieldType, ...(e.target.value === 'select' && !f.options ? { options: ['Ja', 'Nein'] } : {}) })}>
+                    <select aria-label="Art" value={f.type} onChange={(e) => {
+                        const type = e.target.value as FormFieldType;
+                        setField({
+                          type,
+                          ...(type === 'select' && !f.options ? { options: ['Ja', 'Nein'] } : {}),
+                          ...(SERVICE_TYPES.includes(type) ? {} : { productCode: undefined }),
+                          ...(type === 'text' ? {} : { voucher: undefined }),
+                        });
+                      }}
+                    >
                       {TYPES.map(([t, l]) => (
                         <option key={t} value={t}>{l}</option>
                       ))}
@@ -369,6 +391,12 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
                     <label className="fb-req">
                       <input type="checkbox" checked={!!f.required} onChange={(e) => setField({ required: e.target.checked || undefined })} /> Pflicht
                     </label>
+                    {SERVICE_TYPES.includes(f.type) && f.productCode && (
+                      <button type="button" className="fb-badge" title="Wird als Leistung ins Aufmaß übernommen" onClick={() => setOpen(id)}>
+                        Leistung {f.productCode}
+                      </button>
+                    )}
+                    {f.type === 'text' && f.voucher && <span className="fb-badge">Belegnummer</span>}
                     <span className="fb-tools">
                       <button type="button" className="btn small" aria-label="Feld nach oben" onClick={() => setSections(schema.sections.map((x, i) => (i === si ? { ...x, fields: move(x.fields, fi, -1) } : x)))}>↑</button>
                       <button type="button" className="btn small" aria-label="Feld nach unten" onClick={() => setSections(schema.sections.map((x, i) => (i === si ? { ...x, fields: move(x.fields, fi, 1) } : x)))}>↓</button>
@@ -388,6 +416,24 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
                       {(f.type === 'number' || f.type === 'int') && <label>Einheit<input value={f.unit ?? ''} onChange={(e) => setField({ unit: e.target.value || undefined })} /></label>}
                       {f.type === 'select' && (
                         <label>Gilt als Mangel (je Zeile)<textarea rows={2} value={(f.issueOptions ?? []).join('\n')} onChange={(e) => setField({ issueOptions: e.target.value.split('\n').map((x) => x.trim()).filter(Boolean) })} /></label>
+                      )}
+                      {SERVICE_TYPES.includes(f.type) && <ServicePicker field={f} onChange={(productCode) => setField({ productCode })} />}
+                      {f.type === 'text' && (
+                        <label className="fb-check">
+                          <input
+                            type="checkbox"
+                            checked={!!f.voucher}
+                            onChange={(e) =>
+                              setSections(
+                                schema.sections.map((x, i) => ({
+                                  ...x,
+                                  fields: x.fields.map((y, j) => (i === si && j === fi ? { ...y, voucher: e.target.checked || undefined } : e.target.checked ? { ...y, voucher: undefined } : y)),
+                                })),
+                              )
+                            }
+                          />{' '}
+                          Liefert die Belegnummer fürs Aufmaß
+                        </label>
                       )}
                       <span className="muted">Kürzel: {f.key}</span>
                     </div>
@@ -416,6 +462,46 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
       >
         Abschnitt hinzufügen
       </button>
+    </div>
+  );
+}
+
+/** Leistung fürs Aufmaß wählen: gespeichert wird die Interne Referenz, damit die Kopplung einen Produktimport übersteht */
+function ServicePicker(props: { field: FormField; onChange: (code: string | undefined) => void }) {
+  const id = useId();
+  const code = props.field.productCode;
+  const { data } = useQuery({
+    queryKey: ['product-by-code', code],
+    queryFn: () => api<{ items: { id: number; name: string }[] }>(`/models/product?limit=1&f.defaultCode=${encodeURIComponent(code!)}`),
+    enabled: !!code,
+    staleTime: 60_000,
+  });
+  const product = data?.items[0];
+  const [error, setError] = useState('');
+  return (
+    <div className="fb-service">
+      <label htmlFor={id}>Als Leistung ins Aufmaß</label>
+      <Combobox
+        id={id}
+        relation="product"
+        displayField="name"
+        placeholder="Produkt suchen …"
+        text={code ? (product ? `${code} – ${product.name}` : code) : ''}
+        optionLabel={(r) => (r.defaultCode ? `${String(r.defaultCode)} – ${String(r.name)}` : `${String(r.name)} (ohne Interne Referenz)`)}
+        onPick={(_id, name, row) => {
+          if (!row.defaultCode) return setError(`„${name}“ hat keine Interne Referenz – bitte zuerst im Produkt eintragen`);
+          setError('');
+          props.onChange(String(row.defaultCode));
+        }}
+        onClear={code ? () => props.onChange(undefined) : undefined}
+      />
+      {error ? (
+        <p className="field-error" role="alert">{error}</p>
+      ) : code && data && !product ? (
+        <p className="field-help">Noch kein Produkt mit der Internen Referenz {code} – die Position kommt ohne Preis ins Aufmaß.</p>
+      ) : (
+        <p className="field-help">{props.field.type === 'bool' ? 'Angekreuzt = Menge 1.' : 'Die eingetragene Zahl ist die Menge.'} Abgeschlossene Formulare kommen mit „Leistungen übernehmen“ ins Aufmaß.</p>
+      )}
     </div>
   );
 }

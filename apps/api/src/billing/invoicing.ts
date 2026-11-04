@@ -86,12 +86,103 @@ export async function importReportLines(tx: Tx, m: Row) {
       include: !!ol,
     });
   }
-  const dates = found.map((f) => f.date).sort();
+  await widenPeriod(tx, m, found.map((f) => f.date));
+  return { added: found.length, unmatched };
+}
+
+/** Zeitraum des Aufmaßes auf die übernommenen Belege ausdehnen, wenn keiner vorgegeben war */
+async function widenPeriod(tx: Tx, m: Row, dates: string[]) {
+  if (!dates.length || (m.periodStart && m.periodEnd)) return;
+  const [cur] = await tx.select({ s: measurements.periodStart, e: measurements.periodEnd }).from(measurements).where(eq(measurements.id, m.id as number));
+  const all = [...dates, ...(cur?.s ? [cur.s] : []), ...(cur?.e ? [cur.e] : [])].sort();
   await tx
     .update(measurements)
-    .set({ periodStart: (m.periodStart as string) ?? dates[0], periodEnd: (m.periodEnd as string) ?? dates[dates.length - 1] })
+    .set({ periodStart: (m.periodStart as string) ?? all[0], periodEnd: (m.periodEnd as string) ?? all[all.length - 1] })
     .where(eq(measurements.id, m.id as number));
+}
+
+/* ───────────── Leistungen aus Formularen ───────────── */
+
+/**
+ * Abgeschlossene Formulare des Projekts: jedes angekreuzte oder gezählte Feld, das in der Vorlage an ein Produkt
+ * gekoppelt ist, wird eine Aufmaßposition. Welche Felder das sind, liefert die Datenbankfunktion form_entry_services();
+ * der eindeutige Index auf (Formular, Feld) verhindert doppelte Übernahme.
+ */
+export async function importFormServices(tx: Tx, m: Row, order: Row) {
+  const conds = [sql`fe.project_id = ${order.projectId}`, sql`fe.state = 'done'`, sql`fe.active`];
+  if (m.periodStart) conds.push(sql`fe.date >= ${m.periodStart}`);
+  if (m.periodEnd) conds.push(sql`fe.date <= ${m.periodEnd}`);
+  const res = await tx.execute(sql`
+    SELECT fe.id AS "entryId", fe.date::text AS date, fe.task_id AS "taskId", s.field_key AS "fieldKey", s.label, s.quantity::text AS quantity,
+           coalesce(s.voucher, tk.voucher_number, fe.number) AS "voucherNumber", p.id AS "productId", p.name AS "productName", p.uom_id AS "uomId"
+    FROM form_entries fe
+    CROSS JOIN LATERAL form_entry_services(fe.id) s
+    LEFT JOIN tasks tk ON tk.id = fe.task_id
+    LEFT JOIN LATERAL (
+      SELECT pr.id, pr.name, pr.uom_id FROM products pr
+      WHERE pr.default_code = s.product_code AND pr.active
+      ORDER BY (pr.company_id IS NOT DISTINCT FROM ${order.companyId}) DESC, pr.company_id IS NULL DESC, pr.id
+      LIMIT 1
+    ) p ON true
+    WHERE ${sql.join(conds, sql` AND `)}
+      AND NOT EXISTS (SELECT 1 FROM measurement_lines ml WHERE ml.form_entry_id = fe.id AND ml.form_field_key = s.field_key)
+    ORDER BY fe.date, fe.id, s.sort`);
+  const found = res.rows as {
+    entryId: number;
+    date: string;
+    taskId: number | null;
+    fieldKey: string;
+    label: string;
+    quantity: string;
+    voucherNumber: string | null;
+    productId: number | null;
+    productName: string | null;
+    uomId: number | null;
+  }[];
+  if (!found.length) return { added: 0, unmatched: 0 };
+
+  const orderLines = await tx
+    .select()
+    .from(saleOrderLines)
+    .where(and(eq(saleOrderLines.orderId, order.id as number), eq(saleOrderLines.active, true)))
+    .orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id));
+  let unmatched = 0;
+  for (const f of found) {
+    const ol = orderLines.find((l) => f.productId && l.productId === f.productId);
+    if (!ol) unmatched++;
+    await tx.insert(measurementLines).values({
+      measurementId: m.id as number,
+      orderLineId: ol?.id ?? null,
+      productId: f.productId,
+      description: (ol?.description ?? f.productName ?? f.label).slice(0, 500),
+      quantity: f.quantity,
+      uomId: ol?.uomId ?? f.uomId ?? null,
+      unitPrice: ol?.unitPrice ?? '0',
+      taskId: f.taskId,
+      voucherNumber: f.voucherNumber?.slice(0, 50) ?? null,
+      formEntryId: f.entryId,
+      formFieldKey: f.fieldKey,
+      include: !!ol,
+    });
+  }
+  await widenPeriod(tx, m, found.map((f) => f.date));
   return { added: found.length, unmatched };
+}
+
+/** „Leistungen übernehmen“: unterschriebene Bautagesberichte und abgeschlossene Formulare */
+export async function importServices(tx: Tx, m: Row) {
+  const reports = await importReportLines(tx, m);
+  const [order] = await tx.select().from(saleOrders).where(eq(saleOrders.id, m.orderId as number));
+  const forms = await importFormServices(tx, m, order as Row);
+  return { reports: reports.added, forms: forms.added, added: reports.added + forms.added, unmatched: reports.unmatched + forms.unmatched };
+}
+
+/** Text für die Rückmeldung, z. B. „3 aus Bautagesberichten, 2 aus Formularen“ */
+export function servicesSummary(r: { reports: number; forms: number }) {
+  const parts = [];
+  if (r.reports) parts.push(`${r.reports} aus Bautagesberichten`);
+  if (r.forms) parts.push(`${r.forms} aus Formularen`);
+  return parts.join(', ');
 }
 
 /* ───────────── Rechnung aus Auftrag ───────────── */

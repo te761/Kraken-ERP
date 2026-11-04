@@ -2428,6 +2428,47 @@ input[type='checkbox'] {
   padding-left: 1.1rem;
 }
 
+/* Feld wird als Leistung abgerechnet bzw. liefert die Belegnummer */
+.fb-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.55rem;
+  border: 1px solid color-mix(in srgb, var(--action) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--action) 12%, var(--surface));
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+button.fb-badge {
+  cursor: pointer;
+}
+
+.fb-ro .fb-badge {
+  margin-left: 0.4rem;
+}
+
+.fb-more .fb-service {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+
+.fb-service .field-help,
+.fb-service .field-error {
+  margin: 0;
+}
+
+.fb-more label.fb-check {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 /* Formulare im „Mein Tag“ */
 .day-forms {
   display: flex;

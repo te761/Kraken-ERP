@@ -32,7 +32,14 @@ export interface FormField {
   issueOptions?: string[];
   unit?: string;
   help?: string;
+  /** Leistung fürs Aufmaß: Interne Referenz des Produkts. Häkchen = Menge 1, Zahl = eingetragene Menge */
+  productCode?: string;
+  /** Dieses Textfeld liefert die Belegnummer fürs Aufmaß */
+  voucher?: boolean;
 }
+
+/** Feldarten, die als Leistung ins Aufmaß übernommen werden können */
+export const SERVICE_FIELD_TYPES: readonly FormFieldType[] = ['bool', 'number', 'int'];
 
 export interface FormSchema {
   sections: { key: string; title: string; fields: FormField[] }[];
@@ -50,9 +57,13 @@ const fieldDef = z
     issueOptions: z.array(z.string()).max(40).optional(),
     unit: z.string().trim().max(20).optional(),
     help: z.string().trim().max(300).optional(),
+    productCode: z.string().trim().min(1).max(50).optional(),
+    voucher: z.boolean().optional(),
   })
   .strict()
-  .refine((f) => f.type !== 'select' || (f.options?.length ?? 0) >= 2, 'Eine Auswahl braucht mindestens zwei Werte');
+  .refine((f) => f.type !== 'select' || (f.options?.length ?? 0) >= 2, 'Eine Auswahl braucht mindestens zwei Werte')
+  .refine((f) => !f.productCode || SERVICE_FIELD_TYPES.includes(f.type), 'Eine Leistung lässt sich nur an Häkchen oder Zahlen hängen')
+  .refine((f) => !f.voucher || f.type === 'text', 'Die Belegnummer muss ein einzeiliges Textfeld sein');
 
 export const formSchemaDef = z
   .object({
@@ -71,6 +82,9 @@ export const formSchemaDef = z
   .strict()
   .superRefine((s, ctx) => {
     const seen = new Set<string>();
+    if (s.sections.flatMap((sec) => sec.fields).filter((f) => f.voucher).length > 1) {
+      ctx.addIssue({ code: 'custom', message: 'Nur ein Feld kann die Belegnummer liefern' });
+    }
     for (const sec of s.sections) {
       for (const f of sec.fields) {
         if (seen.has(f.key)) ctx.addIssue({ code: 'custom', message: `Kürzel „${f.key}“ ist doppelt` });

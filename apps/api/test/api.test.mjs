@@ -930,3 +930,130 @@ describe('Außendienst-Formulare (Baukasten)', () => {
     assert.equal(r.status, 201, JSON.stringify(r.data));
   });
 });
+
+describe('Leistungen aus Formularen ins Aufmaß', () => {
+  let orderId, taskId, projectId, beleg, counted, entryA, entryB;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const linesOf = async (mid) => (await admin.get(`/models/measurement_line?f.measurementId=${mid}&limit=100`)).data.items;
+
+  before(async () => {
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    const stk = uoms.find((u) => u.symbol === 'Stk').id;
+    const customer = (await admin.post('/models/partner', { name: 'Gasnetz Kunde GmbH', isCustomer: true, street: 'Am Netz 2', zip: '45000', city: 'Musterstadt' })).data.id;
+    const pruefung = (await admin.post('/models/product', { name: 'Hausanschlussprüfung', defaultCode: '99000010', type: 'service', uomId: stk, salePrice: '95', taxRate: '19' })).data.id;
+    await admin.post('/models/product', { name: 'Fehlfahrt', defaultCode: '99000300', type: 'service', uomId: stk, salePrice: '40', taxRate: '19' });
+    projectId = (await admin.post('/models/project', { name: 'Prüfprogramm Gas', partnerId: customer, state: 'active' })).data.id;
+    taskId = (await admin.post('/models/task', { name: 'HAP Birkenweg 7', projectId, voucherNumber: 'T-77' })).data.id;
+    orderId = (await admin.post('/models/sale_order', { name: 'HA-Prüfungen 2026', partnerId: customer, projectId })).data.id;
+    await admin.post('/models/sale_order_line', { orderId, productId: pruefung, quantity: '500' });
+    assert.equal((await act('sale_order', orderId, 'confirm')).status, 200);
+    beleg = (await admin.get('/forms/templates')).data.find((x) => x.code === 'netzbetreiber-beleg');
+  });
+
+  test('Startvorlage: Positionen sind als Leistungen gekoppelt, Belegnummer markiert', async () => {
+    const s = (await admin.get(`/forms/schema/${beleg.id}`)).data.schema;
+    const fields = s.sections.flatMap((x) => x.fields);
+    assert.equal(fields.find((f) => f.key === 'p99000010').productCode, '99000010');
+    assert.equal(fields.find((f) => f.key === 'belegnummer').voucher, true);
+    assert.equal(fields.filter((f) => f.productCode).length, 14);
+  });
+
+  test('Leistung nur an Häkchen oder Zahl, höchstens eine Belegnummer', async () => {
+    const bad1 = await admin.post('/models/form_template', {
+      name: 'Falsch 1',
+      code: 'falsch-1',
+      appliesTo: 'task',
+      schema: { sections: [{ key: 'a', title: 'A', fields: [{ key: 'x', label: 'X', type: 'text', productCode: '1' }] }] },
+    });
+    assert.equal(bad1.status, 400);
+    const bad2 = await admin.post('/models/form_template', {
+      name: 'Falsch 2',
+      code: 'falsch-2',
+      appliesTo: 'task',
+      schema: { sections: [{ key: 'a', title: 'A', fields: [{ key: 'x', label: 'X', type: 'text', voucher: true }, { key: 'y', label: 'Y', type: 'text', voucher: true }] }] },
+    });
+    assert.equal(bad2.status, 400);
+  });
+
+  test('Abgeschlossener Beleg wird Aufmaßposition, Entwürfe nicht, nichts doppelt', async () => {
+    const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const base = { belegnummer: 'NB-555', datumAufnahme: '2026-11-03', monteur: 'Mehmet', p99000010: true, p99000300: true, p99000120: true, p99000020: false };
+    let r = await admin.post('/models/form_entry', { templateId: beleg.id, taskId, date: '2026-11-03', data: base });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    entryA = r.data.id;
+    r = await act('form_entry', entryA, 'complete');
+    if (r.status !== 200) {
+      // weitere Pflichtfelder der Vorlage füllen
+      const fill = {};
+      for (const k of Object.keys(r.data.fields ?? {}).filter((x) => x.startsWith('data.'))) fill[k.slice(5)] = null;
+      const s = (await admin.get(`/forms/schema/${beleg.id}`)).data.schema.sections.flatMap((x) => x.fields);
+      for (const k of Object.keys(fill)) {
+        const f = s.find((x) => x.key === k);
+        fill[k] = f.type === 'select' ? f.options[0] : f.type === 'check' ? 'io' : f.type === 'signature' ? SIG : f.type === 'date' ? '2026-11-03' : 'x';
+      }
+      assert.equal((await admin.patch(`/models/form_entry/${entryA}`, { data: { ...base, ...fill } })).status, 200);
+      r = await act('form_entry', entryA, 'complete');
+    }
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    // ein Entwurf mit Häkchen zählt nicht
+    await admin.post('/models/form_entry', { templateId: beleg.id, taskId, data: { p99000010: true } });
+
+    const m = await act('sale_order', orderId, 'measure', {});
+    assert.equal(m.status, 200, JSON.stringify(m.data));
+    assert.match(m.data.message, /3 Positionen.*3 aus Formularen.*2 davon ohne/);
+    const mid = m.data.open.id;
+    const lines = await linesOf(mid);
+    assert.equal(lines.length, 3);
+    const hap = lines.find((l) => l.formFieldKey === 'p99000010');
+    assert.equal(hap.include, true);
+    assert.equal(hap.quantity, '1.00');
+    assert.equal(hap.unitPrice, '95.00');
+    assert.equal(hap.voucherNumber, 'NB-555');
+    assert.equal(hap.formEntryId, entryA);
+    assert.equal(hap.taskId, taskId);
+    // Produkt vorhanden, aber nicht im Auftrag → nicht berechnet
+    const fehl = lines.find((l) => l.formFieldKey === 'p99000300');
+    assert.equal(fehl.include, false);
+    assert.equal(fehl.description, 'Fehlfahrt');
+    // kein Produkt mit der Nummer → Beschriftung des Felds
+    const plakette = lines.find((l) => l.formFieldKey === 'p99000120');
+    assert.equal(plakette.productId, null);
+    assert.match(plakette.description, /Plakette/);
+    const meas = (await admin.get(`/models/measurement/${mid}`)).data;
+    assert.equal(meas.amountUntaxed, '95.00');
+    assert.equal(meas.periodStart, '2026-11-03');
+    assert.match((await act('measurement', mid, 'fetch')).data.message, /Keine neuen/);
+    // Datenbank verhindert doppelte Übernahme auch direkt
+    const c = new pg.Client(DB);
+    await c.connect();
+    await assert.rejects(
+      c.query(`INSERT INTO measurement_lines (measurement_id, description, quantity, unit_price, form_entry_id, form_field_key) VALUES ($1, 'x', 1, 0, $2, 'p99000010')`, [mid, entryA]),
+      /measurement_lines_form_uq/,
+    );
+    const { rows } = await c.query(`SELECT field_key, quantity::text FROM form_entry_services($1)`, [entryA]);
+    assert.deepEqual(rows.map((x) => x.field_key), ['p99000010', 'p99000120', 'p99000300']);
+    await c.end();
+  });
+
+  test('Zahl als Menge; nachträglich gekoppelte Leistung gilt auch für schon abgeschlossene Formulare', async () => {
+    const schema = { sections: [{ key: 'a', title: 'Prüfungen', fields: [{ key: 'anzahl', label: 'Anzahl Hausanschlussprüfungen', type: 'number' }, { key: 'beleg', label: 'Beleg', type: 'text' }] }] };
+    counted = (await admin.post('/models/form_template', { name: 'Sammelprüfung', code: 'sammelpruefung', appliesTo: 'task', schema })).data;
+    assert.ok(counted.id);
+    entryB = (await admin.post('/models/form_entry', { templateId: counted.id, taskId, date: '2026-11-04', data: { anzahl: 2.5, beleg: 'SAM-1' } })).data.id;
+    assert.equal((await act('form_entry', entryB, 'complete')).status, 200);
+    const m = await act('sale_order', orderId, 'measure', {});
+    assert.match(m.data.message, /keine neuen/i);
+    const mid = m.data.open.id;
+    // jetzt erst die Leistung und die Belegnummer koppeln
+    schema.sections[0].fields[0].productCode = '99000010';
+    schema.sections[0].fields[1].voucher = true;
+    assert.equal((await admin.patch(`/models/form_template/${counted.id}`, { schema })).status, 200);
+    const r = await act('measurement', mid, 'fetch');
+    assert.match(r.data.message, /1 Positionen übernommen \(1 aus Formularen\)/);
+    const [line] = await linesOf(mid);
+    assert.equal(line.quantity, '2.50');
+    assert.equal(line.voucherNumber, 'SAM-1');
+    assert.equal(line.include, true);
+    assert.equal((await admin.get(`/models/measurement/${mid}`)).data.amountUntaxed, '237.50');
+  });
+});

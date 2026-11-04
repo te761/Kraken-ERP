@@ -137,16 +137,18 @@ function Many2One(props: {
   );
 }
 
-function Combobox(props: {
+export function Combobox(props: {
   id: string;
   relation: string;
   displayField: string;
   text: string;
   exclude?: number[];
-  onPick: (id: number, name: string) => void;
+  onPick: (id: number, name: string, row: Record<string, unknown>) => void;
   onClear?: () => void;
   openLink?: string;
   placeholder?: string;
+  /** eigene Beschriftung der Treffer, z. B. „Nummer – Name“ */
+  optionLabel?: (row: Record<string, unknown>) => string;
 }) {
   const [term, setTerm] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
@@ -164,7 +166,7 @@ function Combobox(props: {
   function pick(i: number) {
     const r = options[i];
     if (!r) return;
-    props.onPick(r.id, String(r[props.displayField] ?? `#${r.id}`));
+    props.onPick(r.id, String(r[props.displayField] ?? `#${r.id}`), r);
     setTerm(null);
   }
 
@@ -221,7 +223,7 @@ function Combobox(props: {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(i)}
             >
-              {String(r[props.displayField] ?? `#${r.id}`)}
+              {props.optionLabel ? props.optionLabel(r) : String(r[props.displayField] ?? `#${r.id}`)}
             </li>
           ))}
           {data && !options.length && <li className="muted">Keine Treffer</li>}
