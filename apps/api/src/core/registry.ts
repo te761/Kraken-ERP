@@ -43,8 +43,14 @@ export const PERMISSION_ACTIONS = [
 ] as const;
 
 /** Alle vergebbaren Rechte, z. B. "partner.read" → "Kontakt: Lesen". */
+/** Rechte, die an keinem Modell hängen (z. B. für den Prozess-Editor Node-RED) */
+export const EXTRA_PERMISSIONS: [string, string][] = [
+  ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen'],
+  ['prozesse.view', 'Prozess-Editor (Node-RED): Abläufe nur ansehen'],
+];
+
 export function permissionOptions(): [string, string][] {
-  const opts: [string, string][] = [['*', 'Vollzugriff (Administrator)']];
+  const opts: [string, string][] = [['*', 'Vollzugriff (Administrator)'], ...EXTRA_PERMISSIONS];
   for (const m of models.values()) {
     for (const [a, l] of PERMISSION_ACTIONS) opts.push([`${m.name}.${a}`, `${m.labelPlural}: ${l}`]);
   }

@@ -60,6 +60,11 @@ export async function seed() {
         permissions: SAFETY_FULL.flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(SAFETY_READ.map((m) => `${m}.read`)),
       },
       {
+        name: 'Prozessverantwortliche',
+        description: 'Darf im Prozess-Editor (Node-RED, /prozesse/) Abläufe bearbeiten und übernehmen. Die Abläufe selbst arbeiten mit dem Dienstzugang.',
+        permissions: ['prozesse.edit', 'prozesse.view'],
+      },
+      {
         name: 'Prozesse (Node-RED)',
         description: 'Für den Dienstzugang von Node-RED: liest Geschäftsdaten und Ereignisse, schreibt Notizen. Schreibrechte nur gezielt ergänzen. Keine Gesundheitsdaten.',
         permissions: [

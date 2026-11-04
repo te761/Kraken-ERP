@@ -41,8 +41,10 @@ services:
       - api
     environment:
       TZ: Europe/Berlin
-      NODERED_ADMIN_USER: ${NODERED_ADMIN_USER:-admin}
-      NODERED_ADMIN_PASSWORD: ${NODERED_ADMIN_PASSWORD:?NODERED_ADMIN_PASSWORD in .env setzen}
+      KRAKEN_URL: http://api:3000
+      # Anmeldung mit dem Kraken-Konto; optionaler Notzugang, falls Kraken nicht erreichbar ist
+      NODERED_ADMIN_USER: ${NODERED_ADMIN_USER:-}
+      NODERED_ADMIN_PASSWORD: ${NODERED_ADMIN_PASSWORD:-}
       NODERED_CREDENTIAL_SECRET: ${NODERED_CREDENTIAL_SECRET:?NODERED_CREDENTIAL_SECRET in .env setzen}
     volumes:
       - nodered:/data
