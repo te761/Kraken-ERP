@@ -1,6 +1,7 @@
 import { productCategories, products, uoms } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
+import { renderLabels } from '../core/pdf';
 
 export const uomModel = defineModel({
   name: 'uom',
@@ -79,6 +80,7 @@ export const productModel = defineModel({
     trackPieces: { label: 'Kabelstücke einzeln verfolgen', type: 'bool', group: 'stock' },
     piecesLength: { label: 'Summe Restlängen (Kabelstücke)', type: 'decimal', readonly: true, group: 'stock', showIf: { trackPieces: true } },
     piecesDeviation: { label: 'Abweichung zum Bestand', type: 'decimal', readonly: true, group: 'stock', showIf: { trackPieces: true }, help: 'Bestand minus Restlängen – nur zur Kontrolle' },
+    quantIds: { label: 'Bestand je Lagerplatz', type: 'one2many', relation: 'stock_quant', inverse: 'productId', group: 'stock', showIf: { type: 'storable' } },
     salePrice: { label: 'Verkaufspreis (netto)', type: 'money', list: true, group: 'price' },
     costPrice: { label: 'Einkaufspreis (netto)', type: 'money', list: true, group: 'price' },
     taxRate: {
@@ -94,4 +96,25 @@ export const productModel = defineModel({
     },
     description: { label: 'Beschreibung', type: 'text', group: 'desc' },
   },
+  actions: [
+    {
+      key: 'labels',
+      label: 'Etiketten drucken',
+      permission: 'write',
+      input: {
+        count: { label: 'Anzahl', type: 'int', required: true },
+        skip: { label: 'Leere Etiketten am Bogenanfang', type: 'int', help: 'für angebrochene Bögen (3 × 8 Etiketten, 70 × 37 mm)' },
+      },
+      defaults: () => ({ count: 1, skip: 0 }),
+      async run(record, input, ctx) {
+        const code = (record.barcode as string) || (record.defaultCode as string);
+        if (!code) throw new UserError('Für das Etikett bitte zuerst Barcode oder Interne Referenz eintragen', 400);
+        const count = Math.min(Math.max(Number(input.count) || 1, 1), 240);
+        const label = { code, title: String(record.name), subtitle: record.defaultCode && record.defaultCode !== code ? String(record.defaultCode) : null };
+        const pdf = await renderLabels(Array(count).fill(label), { skip: Number(input.skip) || 0 });
+        const id = await ctx.attach({ name: `Etiketten ${record.name}.pdf`, mimeType: 'application/pdf', data: pdf, purpose: 'labels' });
+        return { message: `${count} Etiketten erstellt`, download: id };
+      },
+    },
+  ],
 });

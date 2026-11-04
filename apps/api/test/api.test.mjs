@@ -1560,3 +1560,159 @@ describe('Mehrere Unternehmen', () => {
     assert.equal(ok.sourceLocationId, loc2.id);
   });
 });
+
+describe('Lagerplätze, Scannen und Inventur', () => {
+  let main, site, invLoc, regal, fach1, fach2, muffe, rohr, lager, monteur, vehicleLoc;
+  const act = (who, model, id, key, body = {}) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+  const qty = async (product, location) => {
+    const r = (await admin.get(`/models/stock_quant?f.productId=${product}&f.locationId=${location}`)).data.items[0];
+    return r ? Number(r.quantity) : 0;
+  };
+  const book = async (productId, quantity, from, to) => {
+    const m = (await admin.post('/models/stock_move', { reference: 'Test', productId, quantity, fromLocationId: from, toLocationId: to })).data;
+    const r = await act(admin, 'stock_move', m.id, 'book');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  };
+
+  before(async () => {
+    const locs = (await admin.get('/models/stock_location?limit=200')).data.items;
+    main = locs.find((l) => l.code === 'LAGER');
+    site = locs.find((l) => l.kind === 'site').id;
+    invLoc = locs.find((l) => l.kind === 'inventory').id;
+    const stk = (await admin.get('/models/uom?limit=50')).data.items.find((u) => u.symbol === 'Stk').id;
+    muffe = (await admin.post('/models/product', { name: 'E-Muffe da40', defaultCode: 'EM40', barcode: '4012345678901', type: 'storable', uomId: stk, costPrice: '3' })).data.id;
+    rohr = (await admin.post('/models/product', { name: 'Schutzrohr DN 50', defaultCode: 'SR50', type: 'storable', uomId: stk, costPrice: '1' })).data.id;
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    await admin.post('/models/user', { name: 'Lara Lager', login: 'lara@example.com', password: 'lager-1234', companyId: 1, roleIds: [role('Lager')] });
+    await admin.post('/models/user', { name: 'Tom Monteur', login: 'tom@example.com', password: 'monteur-123', companyId: 1, roleIds: [role('Monteur')] });
+    lager = await login('lara@example.com', 'lager-1234');
+    monteur = await login('tom@example.com', 'monteur-123');
+    const v = (await admin.post('/models/vehicle', { name: 'Scan-Bus', type: 'van', licensePlate: 'E-SC 77' })).data.id;
+    vehicleLoc = (await admin.get(`/models/stock_location?f.vehicleId=${v}`)).data.items[0].id;
+  });
+
+  test('Lager › Regal › Fach: Pfad, Etikett-Code, Art vom Lager, keine Kreise', async () => {
+    regal = (await lager.post('/models/stock_location', { name: 'Regal R', parentId: main.id })).data;
+    assert.equal(regal.kind, 'internal');
+    assert.equal(regal.completeName, `${main.name} / Regal R`);
+    assert.match(regal.barcode, /^LP-\d{5}$/);
+    fach1 = (await lager.post('/models/stock_location', { name: 'Fach R-01', parentId: regal.id })).data;
+    fach2 = (await lager.post('/models/stock_location', { name: 'Fach R-02', parentId: regal.id, barcode: 'R-02' })).data;
+    assert.equal(fach1.completeName, `${main.name} / Regal R / Fach R-01`);
+    assert.equal(fach2.barcode, 'R-02');
+    // Umbenennen zieht den Pfad aller Plätze darunter nach
+    await lager.patch(`/models/stock_location/${regal.id}`, { name: 'Regal Rohre' });
+    assert.equal((await lager.get(`/models/stock_location/${fach1.id}`)).data.completeName, `${main.name} / Regal Rohre / Fach R-01`);
+    const cycle = await lager.patch(`/models/stock_location/${main.id}`, { parentId: fach1.id });
+    assert.equal(cycle.status, 400);
+    assert.ok(cycle.data.fields.parentId);
+    const wrongKind = await lager.post('/models/stock_location', { name: 'Ausschuss-Fach', parentId: regal.id, kind: 'scrap' });
+    assert.equal(wrongKind.status, 400);
+    assert.ok(wrongKind.data.fields.kind);
+  });
+
+  test('Bestand im Fach zählt zum Lager; Etiketten als PDF', async () => {
+    await book(muffe, '40', invLoc, fach1.id);
+    await book(muffe, '10', invLoc, main.id);
+    const quants = (await lager.get(`/models/stock_quant?f.warehouseId=${main.id}&f.productId=${muffe}`)).data.items;
+    assert.equal(quants.reduce((s, q) => s + Number(q.quantity), 0), 50);
+    assert.ok(quants.every((q) => q.warehouseId === main.id));
+    const r = await act(lager, 'stock_location', regal.id, 'labels', { withChildren: true, skip: 2 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^3 Etiketten/);
+    const pdf = await fetch(`${BASE}/attachments/${r.data.download}`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'lara@example.com', password: 'lager-1234' })).data.token}` } });
+    assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+    assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+    const p = await act(admin, 'product', rohr, 'labels', { count: 5 });
+    assert.match(p.data.message, /^5 Etiketten/);
+  });
+
+  test('Scannen löst Etikett, Barcode, Artikelnummer und Kennzeichen auf', async () => {
+    let s = await monteur.get(`/scan?code=${fach1.barcode.toLowerCase()}`);
+    assert.equal(s.status, 200, JSON.stringify(s.data));
+    assert.equal(s.data.model, 'stock_location');
+    assert.equal(s.data.id, fach1.id);
+    assert.deepEqual(s.data.stock.map((x) => [x.productId, Number(x.quantity)]), [[muffe, 40]]);
+    s = await monteur.get('/scan?code=4012345678901');
+    assert.equal(s.data.model, 'product');
+    assert.equal(s.data.stock.length, 2);
+    assert.equal((await monteur.get('/scan?code=sr50')).data.id, rohr);
+    s = await monteur.get(`/scan?code=${encodeURIComponent('esc-77')}`);
+    assert.equal(s.data.id, vehicleLoc);
+    // Regal zeigt den Bestand aller Fächer
+    assert.equal((await monteur.get(`/scan?code=${regal.barcode}`)).data.stock.length, 1);
+    const none = await monteur.get('/scan?code=GIBTSNICHT');
+    assert.equal(none.status, 404);
+    assert.match(none.data.message, /nichts gefunden/);
+  });
+
+  test('Entnahme per Scan bucht in einem Schritt; Bestand und Rechte werden geprüft', async () => {
+    const ok = await monteur.post('/scan/move', { productId: muffe, quantity: '12,5', fromLocationId: fach1.id, toLocationId: vehicleLoc, reference: 'Umlagerung (Scan)' });
+    assert.equal(ok.status, 201, JSON.stringify(ok.data));
+    assert.equal(await qty(muffe, fach1.id), 27.5);
+    assert.equal(await qty(muffe, vehicleLoc), 12.5);
+    const mv = (await admin.get(`/models/stock_move/${ok.data.id}`)).data;
+    assert.equal(mv.state, 'done');
+    assert.equal(mv.reference, 'Umlagerung (Scan)');
+    const tooMuch = await monteur.post('/scan/move', { productId: muffe, quantity: '100', fromLocationId: vehicleLoc, toLocationId: site });
+    assert.equal(tooMuch.status, 400);
+    assert.match(tooMuch.data.message, /Nicht genug Bestand/);
+    assert.equal((await monteur.post('/scan/move', { productId: muffe, quantity: '1', fromLocationId: site, toLocationId: site })).status, 400);
+    assert.ok((await monteur.post('/scan/move', { productId: muffe, quantity: 'viel', fromLocationId: vehicleLoc, toLocationId: site })).data.fields.quantity);
+    // Zählen darf der Monteur nicht
+    assert.equal((await monteur.post('/scan/count', { inventoryId: 1, locationId: fach1.id, productId: muffe, countedQty: '1' })).status, 403);
+  });
+
+  test('Anforderung kommissioniert aus den Fächern des Quelllagers', async () => {
+    const r = (await admin.post('/models/material_request', { name: 'Aus dem Fach', locationId: vehicleLoc, sourceLocationId: main.id })).data;
+    await admin.post('/models/material_request_line', { requestId: r.id, productId: muffe, quantity: '30' });
+    let line = (await admin.get(`/models/material_request_line?f.requestId=${r.id}`)).data.items[0];
+    assert.equal((await act(admin, 'material_request', r.id, 'submit')).status, 200);
+    line = (await admin.get(`/models/material_request_line/${line.id}`)).data;
+    assert.equal(line.deliveryState, 'in_stock');
+    const p = await act(admin, 'material_request', r.id, 'procure');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    const moves = (await admin.get(`/models/stock_move?f.requestLineId=${line.id}`)).data.items;
+    // erst das volle Fach (27,5), den Rest aus dem Lager selbst
+    assert.deepEqual(moves.map((m) => [m.fromLocationId, Number(m.quantity)]).sort((a, b) => b[1] - a[1]), [[fach1.id, 27.5], [main.id, 2.5]]);
+    assert.equal((await admin.get(`/models/material_request_line/${line.id}`)).data.deliveryState, 'ready');
+    for (const m of moves) await act(admin, 'stock_move', m.id, 'discard');
+  });
+
+  test('Inventur: Zählliste aus dem Bereich, Zählen per Scan, Differenzen buchen, danach gesperrt', async () => {
+    await book(rohr, '8', invLoc, fach2.id);
+    const inv = (await lager.post('/models/stock_inventory', { name: 'Regal Rohre', locationId: regal.id })).data;
+    assert.match(inv.number, /^INV-\d{5}$/);
+    // vor dem Start wird nicht gezählt
+    assert.equal((await lager.post('/scan/count', { inventoryId: inv.id, locationId: fach1.id, productId: muffe, countedQty: '1' })).status, 409);
+    const s = await act(lager, 'stock_inventory', inv.id, 'start');
+    assert.match(s.data.message, /2 Positionen/);
+    let lines = (await lager.get(`/models/stock_inventory_line?f.inventoryId=${inv.id}`)).data.items;
+    assert.deepEqual(lines.map((l) => [l.locationId, l.productId, Number(l.expectedQty)]).sort((a, b) => a[0] - b[0]), [[fach1.id, muffe, 27.5], [fach2.id, rohr, 8]]);
+    // gezählt: im Fach 1 nur 25 Muffen, in Fach 2 ein Fund, der nicht in der Liste stand; Fach 2 Rohre nicht gezählt
+    const c1 = await lager.post('/scan/count', { inventoryId: inv.id, locationId: fach1.id, productId: muffe, countedQty: '24' });
+    assert.equal(c1.status, 200, JSON.stringify(c1.data));
+    await lager.post('/scan/count', { inventoryId: inv.id, locationId: fach1.id, productId: muffe, countedQty: '25' });
+    const found = await lager.post('/scan/count', { inventoryId: inv.id, locationId: fach2.id, productId: muffe, countedQty: '3' });
+    assert.equal(found.data.expectedQty, '0.000');
+    assert.equal(found.data.difference, '3.000');
+    // Plätze außerhalb des Bereichs werden abgelehnt
+    assert.equal((await lager.post('/scan/count', { inventoryId: inv.id, locationId: vehicleLoc, productId: muffe, countedQty: '1' })).status, 400);
+    lines = (await lager.get(`/models/stock_inventory_line?f.inventoryId=${inv.id}`)).data.items;
+    assert.equal(lines.length, 3);
+    assert.equal(lines.find((l) => l.locationId === fach1.id)._display.countedBy, 'Lara Lager');
+    const done = await act(lager, 'stock_inventory', inv.id, 'apply', { zeroUncounted: false });
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    assert.match(done.data.message, /2 Differenzen/);
+    assert.equal(await qty(muffe, fach1.id), 25);
+    assert.equal(await qty(muffe, fach2.id), 3);
+    assert.equal(await qty(rohr, fach2.id), 8);
+    const moves = (await admin.get(`/models/stock_move?q=${inv.number}`)).data.items;
+    assert.ok(moves.every((m) => m.state === 'done' && (m.fromLocationId === invLoc || m.toLocationId === invLoc)));
+    assert.equal((await lager.get(`/models/stock_inventory/${inv.id}`)).data.state, 'done');
+    assert.equal((await lager.post('/scan/count', { inventoryId: inv.id, locationId: fach1.id, productId: muffe, countedQty: '1' })).status, 409);
+    assert.equal((await lager.patch(`/models/stock_inventory/${inv.id}`, { name: 'anders' })).status, 409);
+    assert.equal((await admin.del(`/models/stock_inventory/${inv.id}`)).status, 409);
+  });
+});

@@ -81,6 +81,11 @@ export function Layout() {
             <div className="rail-app" key={app}>
               <div className="rail-app-name">{app}</div>
               <ul>
+                {app === 'Lager' && list.some((m) => m.name === 'stock_location') && (
+                  <li>
+                    <NavLink to="/scan"><AppIcon icon="scan" app="Lager" size={22} />Scannen</NavLink>
+                  </li>
+                )}
                 {list.map((m) => (
                   <li key={m.name}>
                     <NavLink to={`/m/${m.name}`}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>

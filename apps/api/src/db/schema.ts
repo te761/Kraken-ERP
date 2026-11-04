@@ -1103,6 +1103,10 @@ export const stockLocations = pgTable('stock_locations', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 100 }).notNull(),
   code: varchar('code', { length: 20 }).unique(),
+  /** voller Pfad, z. B. „Hauptlager / Regal A / Fach 3“ (Trigger) */
+  completeName: varchar('complete_name', { length: 400 }),
+  /** zum Scannen (Etikett); Vorgabe LP-<Nummer> */
+  barcode: varchar('barcode', { length: 60 }).unique(),
   kind: varchar('kind', { length: 20 }).notNull().default('internal'),
   parentId: integer('parent_id').references((): AnyPgColumn => stockLocations.id),
   vehicleId: integer('vehicle_id').references(() => vehicles.id),
@@ -1126,6 +1130,8 @@ export const stockQuants = pgTable(
     quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull().default('0'),
     /** vom Lagerort übernommen */
     companyId: integer('company_id').references(() => companies.id),
+    /** oberster Lagerort (Lager), damit sich der Bestand je Lager inkl. Regale und Fächer zeigen lässt */
+    warehouseId: integer('warehouse_id').references((): AnyPgColumn => stockLocations.id),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex('stock_quants_product_location_uq').on(t.productId, t.locationId), index('stock_quants_location_idx').on(t.locationId)],
@@ -1318,4 +1324,47 @@ export const cableCuts = pgTable(
     createdBy: integer('created_by'),
   },
   (t) => [index('cable_cuts_piece_idx').on(t.pieceId)],
+);
+
+/* ───────────── Inventur ───────────── */
+
+export const stockInventories = pgTable('stock_inventories', {
+  id: serial('id').primaryKey(),
+  number: varchar('number', { length: 20 }).unique(),
+  name: varchar('name', { length: 200 }),
+  /** Lager oder Lagerplatz; gezählt werden er und alle Unterplätze */
+  locationId: integer('location_id')
+    .notNull()
+    .references(() => stockLocations.id),
+  date: date('date').notNull().default(sql`current_date`),
+  state: varchar('state', { length: 20 }).notNull().default('draft'),
+  doneAt: timestamp('done_at', { withTimezone: true }),
+  notes: text('notes'),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const stockInventoryLines = pgTable(
+  'stock_inventory_lines',
+  {
+    id: serial('id').primaryKey(),
+    inventoryId: integer('inventory_id')
+      .notNull()
+      .references(() => stockInventories.id, { onDelete: 'cascade' }),
+    locationId: integer('location_id')
+      .notNull()
+      .references(() => stockLocations.id),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id),
+    /** Buchbestand beim Erstellen der Zählliste */
+    expectedQty: numeric('expected_qty', { precision: 14, scale: 3 }).notNull().default('0'),
+    countedQty: numeric('counted_qty', { precision: 14, scale: 3 }),
+    difference: numeric('difference', { precision: 14, scale: 3 }).generatedAlwaysAs(sql`counted_qty - expected_qty`),
+    countedAt: timestamp('counted_at', { withTimezone: true }),
+    countedBy: integer('counted_by').references(() => users.id),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('stock_inventory_lines_uq').on(t.inventoryId, t.locationId, t.productId)],
 );

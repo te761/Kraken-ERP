@@ -13,6 +13,7 @@ const TODO: Record<string, { filter: () => string; label: string }> = {
   work_report: { filter: () => 'f.state=draft', label: 'offen' },
   material_request: { filter: () => 'f.state=to_approve', label: 'zur Freigabe' },
   purchase_order: { filter: () => 'f.state=to_approve', label: 'zur Freigabe' },
+  stock_inventory: { filter: () => 'f.state=counting', label: 'Zählung läuft' },
   vehicle_maintenance: { filter: () => `f.state=planned&f.plannedDate__lt=${todayIso()}`, label: 'überfällig' },
   finding: { filter: () => `f.closedAt=null&f.deadline__lt=${todayIso()}`, label: 'Frist überschritten' },
 };
@@ -79,6 +80,14 @@ export function Home() {
                     <Link className="launcher-tile" to="/heute">
                       <AppIcon icon="sun" app="Außendienst" size={64} />
                       <span>Mein Tag</span>
+                    </Link>
+                  </li>
+                )}
+                {app === 'Lager' && list.some((m) => m.name === 'stock_location') && (
+                  <li>
+                    <Link className="launcher-tile" to="/scan">
+                      <AppIcon icon="scan" app="Lager" size={64} />
+                      <span>Scannen</span>
                     </Link>
                   </li>
                 )}

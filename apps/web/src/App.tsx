@@ -5,6 +5,7 @@ import { Home } from './pages/Home';
 import { ListView } from './pages/ListView';
 import { Login } from './pages/Login';
 import { MyDay } from './pages/MyDay';
+import { Scan } from './pages/Scan';
 import { useSession } from './session';
 
 export function App() {
@@ -16,6 +17,7 @@ export function App() {
       <Route element={<Layout />}>
         <Route index element={<Home />} />
         <Route path="heute" element={<MyDay />} />
+        <Route path="scan" element={<Scan />} />
         <Route path="m/:model" element={<ListView />} />
         <Route path="m/:model/:id" element={<FormView />} />
         <Route path="*" element={<Navigate to="/" replace />} />

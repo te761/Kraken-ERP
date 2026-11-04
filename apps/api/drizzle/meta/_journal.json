@@ -155,6 +155,20 @@
       "when": 1793801800962,
       "tag": "0021_multi_company_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1793802356728,
+      "tag": "0022_locations_inventory",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1793802357792,
+      "tag": "0023_locations_inventory_logic",
+      "breakpoints": true
     }
   ]
 }

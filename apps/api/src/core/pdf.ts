@@ -289,3 +289,57 @@ export function formatDate(v: unknown): string {
   const [y, m, d] = String(v).slice(0, 10).split('-').map(Number);
   return dateFmt.format(new Date(Date.UTC(y, m - 1, d, 12)));
 }
+
+/* ───────────── Etiketten mit QR-Code ───────────── */
+
+export interface Label {
+  /** Inhalt des QR-Codes, z. B. „LP-00012“ – der Scanner löst ihn wieder auf */
+  code: string;
+  title: string;
+  subtitle?: string | null;
+}
+
+/**
+ * Etikettenbogen A4 mit 3 × 8 Etiketten à 70 × 37 mm (gängiges Format, z. B. Zweckform 3474).
+ * Jedes Etikett: QR-Code links, Name, Pfad und Code rechts – lesbar auch ohne Scanner.
+ */
+export function renderLabels(labels: Label[], opts: { skip?: number } = {}): Promise<Buffer> {
+  const W = 70;
+  const H = 37;
+  const COLS = 3;
+  const ROWS = 8;
+  const TOP = (297 - ROWS * H) / 2;
+  const content: Content[] = [];
+  const all: (Label | null)[] = [...Array(Math.max(0, opts.skip ?? 0)).fill(null), ...labels];
+  all.forEach((l, i) => {
+    const slot = i % (COLS * ROWS);
+    if (slot === 0 && i > 0) content.push({ text: '', pageBreak: 'before' });
+    if (!l) return;
+    const x = (slot % COLS) * W;
+    const y = TOP + Math.floor(slot / COLS) * H;
+    content.push({ qr: l.code, fit: mm(27), margin: [0, 0, 0, 0], absolutePosition: { x: mm(x + 4), y: mm(y + 5) } } as Content);
+    content.push({
+      absolutePosition: { x: mm(x + 33), y: mm(y + 6) },
+      // feste Spaltenbreite, damit lange Namen umbrechen statt ins Nachbaretikett zu laufen
+      columns: [
+        {
+          width: mm(W - 36),
+          stack: [
+            { text: l.title, bold: true, fontSize: 11, lineHeight: 1.05 },
+            ...(l.subtitle ? [{ text: l.subtitle, fontSize: 7.5, color: GREY, margin: [0, mm(1), 0, 0] }] : []),
+            { text: l.code, fontSize: 9, margin: [0, mm(1.5), 0, 0], characterSpacing: 0.5 },
+          ],
+        },
+      ],
+    } as Content);
+  });
+  if (!content.length) content.push({ text: 'Keine Etiketten', margin: [mm(20), mm(20), 0, 0] });
+  const doc: TDocumentDefinitions = {
+    pageSize: 'A4',
+    pageMargins: [0, 0, 0, 0],
+    defaultStyle: { font: 'Barlow', fontSize: 9 },
+    info: { title: 'Etiketten', creator: 'Kraken ERP' },
+    content,
+  };
+  return pdfmake.createPdf(doc).getBuffer();
+}

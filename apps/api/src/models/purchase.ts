@@ -556,20 +556,22 @@ async function procure(ctx: HookContext, requestId: number) {
     let need = num(l.quantity) - num(l.qtyDelivered) - num(l.qtyReserved);
     if (need <= 0) continue;
     if (p.type === 'storable' && source) {
-      const [q] = await ctx.tx
-        .select({ qty: stockQuants.quantity })
-        .from(stockQuants)
-        .where(and(eq(stockQuants.productId, p.id), eq(stockQuants.locationId, source)));
-      // was andere schon kommissioniert haben, ist nicht mehr frei
-      const resv = await ctx.tx.execute(sql`select coalesce(sum(quantity), 0) as r from stock_moves where product_id = ${p.id} and from_location_id = ${source} and state = 'draft'`);
-      const free = Math.max(0, num(q?.qty) - num((resv.rows[0] as { r: string }).r));
-      const take = Math.min(free, need);
-      if (take > 0) {
+      // frei je Platz im Quelllager (inkl. Regale und Fächer) minus schon Kommissioniertes; erst die vollsten Plätze
+      const bins = await ctx.tx.execute(sql`
+        select q.location_id as loc, q.quantity - coalesce((select sum(m.quantity) from stock_moves m
+          where m.product_id = q.product_id and m.from_location_id = q.location_id and m.state = 'draft'), 0) as free
+        from stock_quants q
+        where q.product_id = ${p.id} and q.location_id in (select stock_location_tree(${source}))
+        order by 2 desc, q.location_id`);
+      let took = false;
+      for (const b of bins.rows as { loc: number; free: string }[]) {
+        const take = Math.min(num(b.free), need);
+        if (take <= 0) continue;
         await ctx.tx.insert(stockMoves).values({
           reference: req.number,
           productId: p.id,
           quantity: String(take),
-          fromLocationId: source,
+          fromLocationId: b.loc,
           toLocationId: req.locationId!,
           state: 'draft',
           projectId: req.projectId,
@@ -578,9 +580,13 @@ async function procure(ctx: HookContext, requestId: number) {
           createdBy: ctx.user.id,
           updatedBy: ctx.user.id,
         });
+        need -= take;
+        took = true;
+        if (need <= 0) break;
+      }
+      if (took) {
         await ctx.tx.execute(sql`select material_line_refresh(${l.id})`);
         picked++;
-        need -= take;
       }
     }
     need -= openPo;

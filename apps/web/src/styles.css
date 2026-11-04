@@ -2534,3 +2534,298 @@ button.fb-badge {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* ───────────── Scannen (mobil zuerst) ───────────── */
+
+.scan-page {
+  max-width: 1100px;
+}
+
+.scan-page .card {
+  background: var(--surface);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+  padding: 1rem;
+}
+
+.scan-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  grid-auto-flow: column;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 1rem;
+  background: var(--surface);
+  border-radius: 999px;
+  box-shadow: var(--card-shadow);
+}
+
+.scan-modes button {
+  border: 0;
+  border-radius: 999px;
+  padding: 0.65rem 0.4rem;
+  background: transparent;
+  color: var(--ink-2);
+  font: 600 1rem var(--font-cond);
+  cursor: pointer;
+}
+
+.scan-modes button.on {
+  background: var(--action);
+  color: #fff;
+}
+
+.scan-modes button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+.scan-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.scan-cam {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #10282c;
+  display: grid;
+  place-items: center;
+}
+
+.scan-cam video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.scan-cam.off video,
+.scan-cam.error video {
+  visibility: hidden;
+}
+
+.scan-cam-btn {
+  position: relative;
+  font-size: 1.05rem;
+  padding: 0.8rem 1.3rem;
+}
+
+/* Zielrahmen: Ecken wie auf dem Etikett */
+.scan-frame {
+  position: absolute;
+  inset: 18% 22%;
+  border-radius: 10px;
+  background:
+    linear-gradient(#fff, #fff) top left / 28px 4px no-repeat,
+    linear-gradient(#fff, #fff) top left / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) top right / 28px 4px no-repeat,
+    linear-gradient(#fff, #fff) top right / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) bottom left / 28px 4px no-repeat,
+    linear-gradient(#fff, #fff) bottom left / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) bottom right / 28px 4px no-repeat,
+    linear-gradient(#fff, #fff) bottom right / 4px 28px no-repeat;
+  box-shadow: 0 0 0 100vmax rgb(16 40 44 / 0.35);
+}
+
+.scan-cam-off {
+  margin-top: 0.5rem;
+  width: 100%;
+}
+
+.scan-manual {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.scan-manual input {
+  flex: 1;
+  min-width: 0;
+  font-size: 1.1rem;
+  letter-spacing: 0.02em;
+}
+
+.scan-work {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.scan-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.1rem 0.6rem;
+  padding: 0.7rem 0.85rem;
+  border: 2px dashed var(--line-strong);
+  border-radius: 12px;
+}
+
+.scan-slot.filled {
+  border-style: solid;
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.scan-slot-label {
+  grid-column: 1 / -1;
+  font: 600 0.85rem var(--font-cond);
+  color: var(--ink-3);
+}
+
+.scan-slot-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.scan-slot-value strong {
+  display: block;
+  font-size: 1.1rem;
+}
+
+.scan-slot-value small {
+  display: block;
+  color: var(--ink-2);
+}
+
+.scan-slot-hint {
+  grid-column: 1 / -1;
+  color: var(--ink-3);
+}
+
+.scan-field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.scan-field > span,
+.scan-field > label {
+  font: 600 0.85rem var(--font-cond);
+  color: var(--ink-3);
+}
+
+.scan-field input,
+.scan-field select {
+  font-size: 1.1rem;
+}
+
+.scan-field small {
+  color: var(--ink-2);
+}
+
+.scan-go {
+  padding: 0.85rem;
+  font-size: 1.1rem;
+}
+
+.scan-empty {
+  color: var(--ink-2);
+  margin: 0.5rem 0;
+}
+
+.scan-stock h3 {
+  font: 600 1rem var(--font-cond);
+  margin: 0.5rem 0 0.4rem;
+}
+
+.scan-stock ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.scan-stock li button {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  width: 100%;
+  padding: 0.6rem 0.25rem;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.scan-stock li button:disabled {
+  cursor: default;
+}
+
+.scan-stock li button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.scan-stock li.sel button {
+  background: var(--selected);
+}
+
+.scan-stock li.todo .num {
+  color: var(--ink-3);
+}
+
+.scan-stock small {
+  display: block;
+  color: var(--ink-3);
+  font-size: 0.8rem;
+}
+
+.scan-hit-kind {
+  margin: 0;
+  font: 600 0.85rem var(--font-cond);
+  color: var(--ink-3);
+}
+
+.scan-hit h2 {
+  margin: 0.1rem 0 0.6rem;
+  font: 700 1.5rem var(--font-cond);
+  overflow-wrap: anywhere;
+}
+
+.scan-hit dl {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0 0 0.9rem;
+}
+
+.scan-hit dl div {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.scan-hit dt {
+  flex: 0 0 7.5rem;
+  color: var(--ink-3);
+}
+
+.scan-hit dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 860px) {
+  .scan-grid {
+    grid-template-columns: 1fr;
+  }
+  .scan-page {
+    padding: 1rem 0.75rem 6rem;
+  }
+  .scan-cam {
+    aspect-ratio: 4 / 3;
+    max-height: 36vh;
+    width: 100%;
+  }
+  .scan-cam.off {
+    aspect-ratio: auto;
+    min-height: 5.5rem;
+  }
+}

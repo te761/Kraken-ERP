@@ -3,10 +3,12 @@
  * Bestand ändert sich nur über gebuchte Bewegungen; die Datenbank verhindert negativen Bestand,
  * gebuchte Bewegungen bleiben unverändert (Korrektur per Gegenbuchung). Jedes Fahrzeug ist ein Lagerort.
  */
-import { eq } from 'drizzle-orm';
-import { cableCuts, cablePieces, stockLocations, stockMoves, stockQuants, tasks } from '../db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { cableCuts, cablePieces, products, stockInventories, stockInventoryLines, stockLocations, stockMoves, stockQuants, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
+import { renderLabels } from '../core/pdf';
+import type { Tx } from '../db/client';
 
 const APP = 'Lager';
 
@@ -26,17 +28,70 @@ export const stockLocationModel = defineModel({
   app: APP,
   icon: 'building',
   table: stockLocations,
-  displayField: 'name',
-  order: 'name',
+  displayField: 'completeName',
+  order: 'completeName',
   companyField: 'companyId',
+  groups: [
+    { key: 'main', label: 'Lagerort' },
+    { key: 'bins', label: 'Regale und Fächer' },
+    { key: 'stock', label: 'Bestand an diesem Platz' },
+    { key: 'all', label: 'Bestand im ganzen Lager (alle Plätze)' },
+  ],
   fields: {
-    name: { label: 'Name', type: 'char', required: true, maxLength: 100, list: true, search: true },
-    code: { label: 'Kürzel', type: 'char', maxLength: 20, list: true, search: true, help: 'z. B. MSTD' },
-    kind: { label: 'Art', type: 'selection', required: true, options: LOCATION_KINDS, list: true },
-    parentId: { label: 'Gehört zu', type: 'many2one', relation: 'stock_location', list: true },
-    vehicleId: { label: 'Fahrzeug', type: 'many2one', relation: 'vehicle', readonly: true },
-    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company' },
-    quantIds: { label: 'Bestand', type: 'one2many', relation: 'stock_quant', inverse: 'locationId' },
+    name: { label: 'Name', type: 'char', required: true, maxLength: 100, search: true, group: 'main', help: 'z. B. Hauptlager, Regal A, Fach A-03' },
+    completeName: { label: 'Lagerplatz', type: 'char', readonly: true, list: true, search: true, group: 'main' },
+    code: { label: 'Kürzel', type: 'char', maxLength: 20, list: true, search: true, group: 'main', help: 'z. B. MSTD' },
+    kind: { label: 'Art', type: 'selection', options: LOCATION_KINDS, list: true, group: 'main', help: 'Plätze übernehmen die Art ihres Lagers' },
+    parentId: { label: 'Gehört zu', type: 'many2one', relation: 'stock_location', group: 'main', help: 'Regal im Lager, Fach im Regal' },
+    barcode: { label: 'Barcode', type: 'char', maxLength: 60, list: true, search: true, group: 'main', help: 'leer lassen: LP-Nummer wird vergeben und steht auf dem Etikett' },
+    vehicleId: { label: 'Fahrzeug', type: 'many2one', relation: 'vehicle', readonly: true, group: 'main' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
+    childIds: { label: 'Plätze', type: 'one2many', relation: 'stock_location', inverse: 'parentId', group: 'bins' },
+    quantIds: { label: 'Bestand an diesem Platz', type: 'one2many', relation: 'stock_quant', inverse: 'locationId', group: 'stock' },
+    warehouseQuantIds: {
+      label: 'Bestand im ganzen Lager (alle Plätze)',
+      type: 'one2many',
+      relation: 'stock_quant',
+      inverse: 'warehouseId',
+      group: 'all',
+      showIf: { parentId: false },
+    },
+  },
+  actions: [
+    {
+      key: 'labels',
+      label: 'Etiketten drucken',
+      permission: 'write',
+      input: {
+        withChildren: { label: 'Mit allen Plätzen darunter', type: 'bool' },
+        skip: { label: 'Leere Etiketten am Bogenanfang', type: 'int', help: 'für angebrochene Bögen (3 × 8 Etiketten, 70 × 37 mm)' },
+      },
+      defaults: () => ({ withChildren: true, skip: 0 }),
+      async run(record, input, ctx) {
+        const ids = input.withChildren
+          ? ((await ctx.tx.execute(sql`SELECT stock_location_tree(${record.id as number}) AS id`)).rows as { id: number }[]).map((r) => r.id)
+          : [record.id as number];
+        const rows = await ctx.tx
+          .select({ name: stockLocations.name, completeName: stockLocations.completeName, barcode: stockLocations.barcode })
+          .from(stockLocations)
+          .where(and(inArray(stockLocations.id, ids), eq(stockLocations.active, true)))
+          .orderBy(stockLocations.completeName);
+        const pdf = await renderLabels(
+          rows.map((r) => ({ code: r.barcode!, title: r.name, subtitle: r.completeName?.endsWith(` / ${r.name}`) ? r.completeName.slice(0, -(r.name.length + 3)) : null })),
+          { skip: Number(input.skip) || 0 },
+        );
+        const id = await ctx.attach({ name: `Etiketten ${record.name}.pdf`, mimeType: 'application/pdf', data: pdf, purpose: 'labels' });
+        return { message: `${rows.length} Etiketten erstellt`, download: id };
+      },
+    },
+  ],
+  hooks: {
+    async beforeCreate(data, ctx) {
+      if (!data.kind) {
+        const [p] = data.parentId ? await ctx.tx.select({ kind: stockLocations.kind }).from(stockLocations).where(eq(stockLocations.id, data.parentId as number)) : [];
+        data.kind = p?.kind ?? 'internal';
+      }
+    },
   },
 });
 
@@ -52,7 +107,8 @@ export const stockQuantModel = defineModel({
   companyField: 'companyId',
   fields: {
     productId: { label: 'Produkt', type: 'many2one', relation: 'product', readonly: true, list: true, search: true },
-    locationId: { label: 'Lagerort', type: 'many2one', relation: 'stock_location', readonly: true, list: true },
+    locationId: { label: 'Lagerplatz', type: 'many2one', relation: 'stock_location', readonly: true, list: true },
+    warehouseId: { label: 'Lager', type: 'many2one', relation: 'stock_location', readonly: true },
     quantity: { label: 'Menge', type: 'decimal', readonly: true, list: true },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
     updatedAt: { label: 'Letzte Bewegung', type: 'datetime', readonly: true, list: true },
@@ -254,3 +310,141 @@ export const cableCutModel = defineModel({
 });
 
 
+/* ───────────── Inventur ───────────── */
+
+const INVENTORY_STATES: Options = [
+  ['draft', 'Entwurf'],
+  ['counting', 'Zählung läuft'],
+  ['done', 'Abgeschlossen'],
+  ['cancelled', 'Abgebrochen'],
+];
+
+async function scalar(tx: Tx, q: ReturnType<typeof sql>) {
+  const res = await tx.execute(q);
+  return Number((res.rows[0] as { n: number }).n);
+}
+
+export const stockInventoryModel = defineModel({
+  name: 'stock_inventory',
+  label: 'Inventur',
+  labelPlural: 'Inventuren',
+  app: APP,
+  icon: 'list',
+  table: stockInventories,
+  displayField: 'number',
+  order: '-id',
+  companyField: 'companyId',
+  readonlyIf: { state: ['done', 'cancelled'] },
+  groups: [
+    { key: 'main', label: 'Inventur' },
+    { key: 'lines', label: 'Zählliste' },
+  ],
+  fields: {
+    number: { label: 'Nummer', type: 'char', readonly: true, list: true, search: true, group: 'main' },
+    name: { label: 'Bezeichnung', type: 'char', maxLength: 200, list: true, search: true, group: 'main', help: 'z. B. Jahresinventur 2026, Regal A' },
+    locationId: {
+      label: 'Bereich',
+      type: 'many2one',
+      relation: 'stock_location',
+      required: true,
+      list: true,
+      group: 'main',
+      help: 'Lager, Regal, Fach oder Fahrzeug – gezählt wird mit allen Plätzen darunter',
+    },
+    date: { label: 'Stichtag', type: 'date', list: true, group: 'main' },
+    state: { label: 'Status', type: 'selection', readonly: true, list: true, options: INVENTORY_STATES, group: 'main' },
+    doneAt: { label: 'Abgeschlossen am', type: 'datetime', readonly: true, group: 'main' },
+    notes: { label: 'Notizen', type: 'text', group: 'main' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
+    lineIds: { label: 'Zählliste', type: 'one2many', relation: 'stock_inventory_line', inverse: 'inventoryId', group: 'lines' },
+  },
+  actions: [
+    {
+      key: 'start',
+      label: 'Zählliste erstellen',
+      primary: true,
+      visibleIf: { state: 'draft' },
+      async run(record, _input, ctx) {
+        const n = await scalar(ctx.tx, sql`SELECT stock_inventory_start(${record.id as number}, ${ctx.user.id}) AS n`);
+        await ctx.note(`Zählung gestartet – ${n} Positionen mit Buchbestand.`);
+        return `Zählliste mit ${n} Positionen erstellt – jetzt zählen`;
+      },
+    },
+    {
+      key: 'apply',
+      label: 'Abschließen und Differenzen buchen',
+      primary: true,
+      visibleIf: { state: 'counting' },
+      input: {
+        zeroUncounted: {
+          label: 'Nicht gezählte Positionen mit 0 buchen',
+          type: 'bool',
+          help: 'Sonst bleibt deren Bestand unverändert',
+        },
+      },
+      async run(record, input, ctx) {
+        const id = record.id as number;
+        const [open] = await ctx.tx
+          .select({ n: sql<number>`count(*)::int` })
+          .from(stockInventoryLines)
+          .where(and(eq(stockInventoryLines.inventoryId, id), sql`${stockInventoryLines.countedQty} IS NULL`));
+        const n = await scalar(ctx.tx, sql`SELECT stock_inventory_apply(${id}, ${ctx.user.id}, ${!!input.zeroUncounted}) AS n`);
+        const rest = open.n && !input.zeroUncounted ? ` ${open.n} nicht gezählte Positionen blieben unverändert.` : '';
+        await ctx.note(`Inventur abgeschlossen – ${n} Differenzbuchungen gegen „Inventurdifferenz“.${rest}`);
+        return `Abgeschlossen – ${n} Differenzen gebucht`;
+      },
+    },
+    {
+      key: 'cancel',
+      label: 'Abbrechen',
+      visibleIf: { state: ['draft', 'counting'] },
+      confirm: 'Inventur abbrechen? Es wird nichts gebucht.',
+      async run(_record, _input, ctx) {
+        await ctx.set({ state: 'cancelled' });
+        return 'Abgebrochen';
+      },
+    },
+  ],
+  hooks: {
+    async beforeCreate(data, ctx) {
+      data.number = await ctx.nextSequence('stock_inventory');
+      data.state = 'draft';
+    },
+    beforeWrite(data, old) {
+      if (data.state !== undefined && data.state !== old.state) throw new UserError('Der Status ändert sich über die Knöpfe', 400);
+    },
+  },
+});
+
+export const stockInventoryLineModel = defineModel({
+  name: 'stock_inventory_line',
+  label: 'Zählposition',
+  labelPlural: 'Zählpositionen',
+  app: APP,
+  icon: 'list',
+  table: stockInventoryLines,
+  displayField: 'productId',
+  order: 'id',
+  hideInMenu: true,
+  fields: {
+    inventoryId: { label: 'Inventur', type: 'many2one', relation: 'stock_inventory', required: true, readonly: true },
+    locationId: { label: 'Lagerplatz', type: 'many2one', relation: 'stock_location', list: true, help: 'leer = Bereich der Inventur' },
+    productId: { label: 'Produkt', type: 'many2one', relation: 'product', required: true, list: true },
+    expectedQty: { label: 'Buchbestand', type: 'decimal', readonly: true, list: true },
+    countedQty: { label: 'Gezählt', type: 'decimal', list: true },
+    difference: { label: 'Differenz', type: 'decimal', readonly: true, list: true },
+    countedBy: { label: 'Gezählt von', type: 'many2one', relation: 'user', readonly: true },
+    countedAt: { label: 'Gezählt am', type: 'datetime', readonly: true },
+  },
+  hooks: {
+    async beforeCreate(data, ctx) {
+      if (!data.locationId && data.inventoryId) {
+        const [inv] = await ctx.tx.select({ l: stockInventories.locationId }).from(stockInventories).where(eq(stockInventories.id, data.inventoryId as number));
+        data.locationId = inv?.l;
+      }
+    },
+    beforeWrite(data, old) {
+      if ((data.productId !== undefined && data.productId !== old.productId) || (data.locationId !== undefined && data.locationId !== old.locationId)) throw new UserError('Produkt und Platz einer Zählposition sind fest – bitte eine neue Position anlegen', 400);
+    },
+  },
+});

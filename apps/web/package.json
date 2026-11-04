@@ -13,11 +13,13 @@
     "@fontsource/barlow-semi-condensed": "^5.3.0",
     "@tanstack/react-query": "^5.105.3",
     "@tanstack/react-table": "~8.21",
+    "barcode-detector": "^3.2.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.5",
     "signature_pad": "^5.1.4",
-    "vis-timeline": "^8.5.6"
+    "vis-timeline": "^8.5.6",
+    "zxing-wasm": "^3.1.6"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

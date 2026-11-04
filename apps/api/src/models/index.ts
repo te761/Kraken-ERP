@@ -6,7 +6,7 @@ import { productCategoryModel, productModel, uomModel } from './products';
 import { projectModel, taskModel, taskStageModel } from './projects';
 import { assignmentModel } from './planning';
 import { maintenanceTagModel, vehicleAccidentModel, vehicleMaintenanceModel, vehicleModel } from './fleet';
-import { cableCutModel, cablePieceModel, stockLocationModel, stockMoveModel, stockQuantModel } from './stock';
+import { cableCutModel, cablePieceModel, stockInventoryLineModel, stockInventoryModel, stockLocationModel, stockMoveModel, stockQuantModel } from './stock';
 import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel, purchaseOrderModel } from './purchase';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
@@ -44,6 +44,8 @@ export function registerAllModels() {
     stockMoveModel,
     cablePieceModel,
     cableCutModel,
+    stockInventoryModel,
+    stockInventoryLineModel,
     stockLocationModel,
     vehicleModel,
     vehicleMaintenanceModel,

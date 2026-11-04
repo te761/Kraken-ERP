@@ -77,7 +77,8 @@ export class RecordsService {
         const ids = raw.split(',').map(Number);
         if (ids.some((n) => !Number.isInteger(n))) throw new UserError(`Ungültiger Filterwert für "${key}"`);
         where.push(inArray(col, ids));
-      } else where.push(eq(col, raw));
+      } else if (f?.type === 'selection' && raw.includes(',')) where.push(inArray(col, raw.split(',')));
+      else where.push(eq(col, raw));
     }
 
     const cond = where.length ? and(...where) : undefined;

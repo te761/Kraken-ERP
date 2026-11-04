@@ -13,7 +13,7 @@ const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding
 const SAFETY_READ = ['employee', 'department', 'project', 'vehicle', 'user', 'company', 'partner'];
 /** Stufe 6 */
 const PURCHASE = ['purchase_order', 'purchase_order_line', 'material_request', 'material_request_line'];
-const STOCK = ['stock_move', 'stock_location', 'cable_piece'];
+const STOCK = ['stock_move', 'stock_location', 'cable_piece', 'stock_inventory', 'stock_inventory_line'];
 const READONLY_SAFETY = ['vehicle_maintenance', 'maintenance_tag', 'inspection', 'finding', 'finding_stage'];
 
 /**
@@ -49,7 +49,7 @@ export async function seed() {
         description: 'Eigene Einsätze sehen, Bautagesberichte mit Fotos und Unterschrift erfassen',
         permissions: ['work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...MONTEUR_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read'])
+          .concat(['cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
           .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
       },
       {
@@ -90,7 +90,7 @@ export async function seed() {
           'partner', 'employee', 'department', 'product', 'project', 'task', 'task_stage', 'assignment', 'work_report', 'form_entry',
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
-          'stock_move', 'stock_quant', 'stock_location', 'cable_piece',
+          'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory',
         ].map((m) => `${m}.read`),
       },
       {
@@ -123,6 +123,7 @@ export async function seed() {
       { code: 'purchase_order', name: 'Bestellung', prefix: 'BE-', padding: 5, nextNumber: 1 },
       { code: 'material_request', name: 'Materialanforderung', prefix: 'MA-', padding: 5, nextNumber: 1 },
       { code: 'cable_piece', name: 'Kabelstück', prefix: 'KP-', padding: 5, nextNumber: 1 },
+      { code: 'stock_inventory', name: 'Inventur', prefix: 'INV-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 
