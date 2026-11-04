@@ -79,6 +79,14 @@ export function Home() {
                   </li>
                 )}
                 {list.map((m) => tile(m))}
+                {app === 'Einstellungen' && me?.permissions.includes('*') && (
+                  <li>
+                    <a className="launcher-tile" href="/prozesse/" target="_blank" rel="noopener">
+                      <AppIcon icon="flow" app="Einstellungen" size={64} />
+                      <span>Prozesse (Node-RED)</span>
+                    </a>
+                  </li>
+                )}
               </ul>
             </section>
           ))}

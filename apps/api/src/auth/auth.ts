@@ -15,7 +15,8 @@ import { Reflector } from '@nestjs/core';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { companies, employees, roles, userCompanies, userRoles, users } from '../db/schema';
+import { apiKeys, companies, employees, roles, userCompanies, userRoles, users } from '../db/schema';
+import { createHash } from 'node:crypto';
 import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
 import { verifyPassword } from './password';
@@ -49,6 +50,25 @@ export async function loadUserContext(userId: number): Promise<UserContext | nul
   };
 }
 
+/** Dienstzugänge (z. B. Node-RED): „Bearer kr_…“; gespeichert ist nur der SHA-256-Wert. */
+export const API_KEY_PREFIX = 'kr_';
+export const hashApiKey = (key: string) => createHash('sha256').update(key).digest('hex');
+const lastUse = new Map<number, number>();
+
+async function userOfApiKey(key: string): Promise<number | null> {
+  const [k] = await db
+    .select({ id: apiKeys.id, userId: apiKeys.userId })
+    .from(apiKeys)
+    .where(and(eq(apiKeys.keyHash, hashApiKey(key)), eq(apiKeys.active, true)));
+  if (!k) return null;
+  // „Zuletzt benutzt“ höchstens alle fünf Minuten schreiben
+  if ((lastUse.get(k.id) ?? 0) < Date.now() - 5 * 60_000) {
+    lastUse.set(k.id, Date.now());
+    await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, k.id));
+  }
+  return k.userId;
+}
+
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
@@ -58,7 +78,8 @@ export class AuthGuard implements CanActivate {
     if (isPublic) return true;
     const req = ctx.switchToHttp().getRequest();
     const header: string = req.headers.authorization ?? '';
-    const userId = header.startsWith('Bearer ') ? verifyToken(header.slice(7)) : null;
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const userId = token.startsWith(API_KEY_PREFIX) ? await userOfApiKey(token) : token ? verifyToken(token) : null;
     const user = userId ? await loadUserContext(userId) : null;
     if (!user) throw new UnauthorizedException({ message: 'Bitte anmelden' });
     req.user = user;

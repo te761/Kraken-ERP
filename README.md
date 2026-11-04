@@ -177,6 +177,18 @@ Ablauf wie in Odoo Verkauf + LHInvoice: **Auftrag → Aufmaß → Prüfung/Freig
 - **Arbeitsmedizinische Vorsorge** je Mitarbeiter (Pflicht-, Angebots-, Wunschvorsorge, Angebot/Annahme, nächste Fälligkeit) – nur Termine, keine Befunde.
 - Rolle **Arbeitssicherheit**; Personenschäden und Vorsorge sehen nur sie und Administratoren (Gesundheitsdaten). Monteure dürfen Fahrzeugschäden melden.
 
+### Abläufe ohne Programmierung: Node-RED (Prozess-Editor)
+
+Unter `http://server:8080/prozesse/` läuft **Node-RED** mit eigenen Kraken-Bausteinen. Damit bauen Fachleute Abläufe selbst zusammen – das, was in Odoo Automatisierungsregeln und Serveraktionen waren.
+
+- **Bausteine:** *wenn in Kraken* (angelegt / geändert / gelöscht, „Status wird …“, „Feld geändert“), *Kraken lesen* (ein Datensatz oder Suche mit Filtern wie `f.state=planned&f.plannedDate__lt={{heute}}`), *Kraken schreiben*, *Kraken-Aktion* (jeder Knopf aus der Oberfläche) und *Kraken-Notiz*. Dazu alle Node-RED-Standardbausteine und E-Mail.
+- **Beispiele** (Menü › Importieren › Beispiele › node-red-contrib-kraken): Aufmaß freigegeben → Hinweis am Auftrag; werktags überfällige Wartungen per E-Mail; gefährlicher Mangel → sofort melden.
+- **Ereignisse aus der Datenbank:** Trigger schreiben jede Änderung an Geschäftsdatensätzen in eine Ereignistabelle, in derselben Transaktion; `pg_notify` weckt wartende Abnehmer. Ausgeliefert wird geordnet nach Transaktions-ID (`xid8`) und nur, was älter ist als die älteste laufende Transaktion – so geht auch bei parallelen Buchungen nichts verloren. Der Lesestand liegt im Node-RED-Kontext; nach einem Neustart setzt der Baustein dort fort. Große Inhalte (Fotos, Unterschriften) stehen nicht im Ereignis. Aufbewahrung: `EVENT_RETENTION_DAYS` (30 Tage).
+- **Zugang:** Node-RED meldet sich mit einem **API-Schlüssel** an (Einstellungen › Benutzer › „API-Schlüssel erzeugen“; gespeichert wird nur der SHA-256-Wert, „API-Schlüssel sperren“ wirkt sofort). Der Dienstbenutzer bekommt die Rolle **Prozesse (Node-RED)**: liest Geschäftsdaten und Ereignisse, schreibt Notizen, keine Gesundheitsdaten. Schreibrechte nur gezielt ergänzen.
+- **Grenze:** Was Geld oder Recht betrifft – Sperren, lückenlose Nummern, Pflichtangaben, Abschlussregeln – prüft Kraken selbst in der Datenbank. Ein falsch gebauter Ablauf kann das nicht umgehen. Node-RED steuert, wer wann Bescheid bekommt, Freigabewege und Anbindungen anderer Systeme.
+- **Betrieb:** eigener Container (`apps/nodered`), Editor mit eigener Anmeldung (`NODERED_ADMIN_USER/PASSWORD`), Zugangsdaten verschlüsselt (`NODERED_CREDENTIAL_SECRET`), Abläufe im Volume `nodered` (mit sichern). Nachinstallieren aus der Palette ist abgeschaltet: was läuft, steht im Image.
+- Ereignisse lassen sich auch ohne Node-RED abrufen: `GET /api/events?after=<cursor>&wait=25&models=measurement` (Long-Polling).
+
 ### Für alle Bereiche
 
 - **Fotos und Dateien** an jedem Datensatz; Fotos werden vor dem Hochladen auf 1600 px verkleinert. Kaputte Bilddateien verhindern keinen Ausdruck; HTML/SVG werden nie im Browser angezeigt, nur heruntergeladen.
@@ -196,6 +208,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 5 ◐ | ✔ Auftrag, Aufmaß mit Prüfung/Freigabe, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Storno, XRechnung · offen: Angebote, ZUGFeRD-PDF, Mahnwesen, Aufmaßblatt-Upload/OCR | Verkauf, LHInvoice |
 | 6 | Einkauf mit Freigabegrenzen, Lager mit Barcode, Großhändler-Schnittstelle | Einkauf, Lager, Approvals |
 | 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Dateianhänge (Nachweise, Unfalldokumente) | Fuhrpark, Studio-Objekte |
+| ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen, Ereignisse aus der Datenbank, API-Schlüssel · offen: weitere Odoo-Automatisierungen als Beispiel-Abläufe | Automatisierungsregeln, Serveraktionen |
 | 8 | Zeiterfassung, Anwesenheit, Urlaub, Spesen/Verpflegungspauschalen | HR-Module |
 | 9 | Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen | Buchhaltung (Belegseite) |
 | 10 | Lohn: Export nach DATEV LODAS statt eigener Lohnabrechnung | Payroll |

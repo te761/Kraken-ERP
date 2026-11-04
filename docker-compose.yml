@@ -31,6 +31,21 @@ services:
       COMPANY_NAME: ${COMPANY_NAME:-Mein Unternehmen GmbH}
       ADMIN_LOGIN: ${ADMIN_LOGIN:-admin@example.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD in .env setzen}
+      EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
+
+  # Prozess-Editor ohne Programmierung (Node-RED), erreichbar unter http://server:8080/prozesse/
+  nodered:
+    build: ./apps/nodered
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      TZ: Europe/Berlin
+      NODERED_ADMIN_USER: ${NODERED_ADMIN_USER:-admin}
+      NODERED_ADMIN_PASSWORD: ${NODERED_ADMIN_PASSWORD:?NODERED_ADMIN_PASSWORD in .env setzen}
+      NODERED_CREDENTIAL_SECRET: ${NODERED_CREDENTIAL_SECRET:?NODERED_CREDENTIAL_SECRET in .env setzen}
+    volumes:
+      - nodered:/data
 
   web:
     build: ./apps/web
@@ -42,3 +57,4 @@ services:
 
 volumes:
   pgdata:
+  nodered:

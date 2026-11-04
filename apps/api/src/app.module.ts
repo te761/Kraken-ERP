@@ -7,6 +7,7 @@ import { RecordsController } from './core/records.controller';
 import { RecordsService } from './core/records.service';
 import { db } from './db/client';
 import { FormsController } from './forms/forms.controller';
+import { EventsController, EventsService } from './events/events';
 
 @Controller('health')
 class HealthController {
@@ -19,9 +20,10 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController],
   providers: [
     RecordsService,
+    EventsService,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_FILTER, useClass: ErrorFilter },
   ],

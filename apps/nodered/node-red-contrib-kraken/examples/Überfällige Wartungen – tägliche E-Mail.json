@@ -1,0 +1,168 @@
+[
+ {
+  "id": "tab-wartung",
+  "type": "tab",
+  "label": "Überfällige Wartungen",
+  "disabled": false,
+  "info": "Jeden Werktag um 7 Uhr: überfällige Wartungstermine sammeln und an den Fuhrpark schicken."
+ },
+ {
+  "id": "c2",
+  "type": "comment",
+  "z": "tab-wartung",
+  "name": "Werktags 7 Uhr: überfällige Wartungen → E-Mail",
+  "info": "Ersetzt die Odoo-Aktion „Wartung überfällig markieren“. Den E-Mail-Baustein mit dem Firmen-Mailserver einrichten und aktivieren.",
+  "x": 260,
+  "y": 60,
+  "wires": []
+ },
+ {
+  "id": "i2",
+  "type": "inject",
+  "z": "tab-wartung",
+  "name": "werktags 7:00",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "00 07 * * 1,2,3,4,5",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "x": 150,
+  "y": 140,
+  "wires": [
+   [
+    "g2"
+   ]
+  ]
+ },
+ {
+  "id": "g2",
+  "type": "kraken-get",
+  "z": "tab-wartung",
+  "name": "überfällige Termine",
+  "server": "kraken-server",
+  "model": "vehicle_maintenance",
+  "mode": "search",
+  "recordId": "",
+  "filter": "f.state=planned&f.plannedDate__lt={{heute}}",
+  "limit": 200,
+  "split": false,
+  "x": 360,
+  "y": 140,
+  "wires": [
+   [
+    "s2"
+   ]
+  ]
+ },
+ {
+  "id": "s2",
+  "type": "switch",
+  "z": "tab-wartung",
+  "name": "gibt es welche?",
+  "property": "total",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "gt",
+    "v": "0",
+    "vt": "num"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "x": 560,
+  "y": 140,
+  "wires": [
+   [
+    "f2"
+   ]
+  ]
+ },
+ {
+  "id": "f2",
+  "type": "template",
+  "z": "tab-wartung",
+  "name": "E-Mail-Text",
+  "field": "payload",
+  "fieldType": "msg",
+  "format": "handlebars",
+  "syntax": "mustache",
+  "template": "Guten Morgen,\n\nfolgende Wartungstermine sind überfällig:\n\n{{#payload}}- {{plannedDate}}  {{name}} ({{_display.vehicleId}})\n{{/payload}}\nBitte neu planen oder als erledigt melden.\n\nKraken",
+  "output": "str",
+  "x": 750,
+  "y": 140,
+  "wires": [
+   [
+    "t2",
+    "d2"
+   ]
+  ]
+ },
+ {
+  "id": "t2",
+  "type": "change",
+  "z": "tab-wartung",
+  "name": "Betreff",
+  "rules": [
+   {
+    "t": "set",
+    "p": "topic",
+    "pt": "msg",
+    "to": "Überfällige Wartungstermine",
+    "tot": "str"
+   }
+  ],
+  "x": 960,
+  "y": 140,
+  "wires": [
+   [
+    "m2"
+   ]
+  ]
+ },
+ {
+  "id": "m2",
+  "type": "e-mail",
+  "z": "tab-wartung",
+  "d": true,
+  "server": "smtp.firma.example",
+  "port": "587",
+  "secure": false,
+  "tls": true,
+  "name": "fuhrpark@firma.example",
+  "dname": "E-Mail an Fuhrpark",
+  "authtype": "BASIC",
+  "x": 1170,
+  "y": 140,
+  "wires": []
+ },
+ {
+  "id": "d2",
+  "type": "debug",
+  "z": "tab-wartung",
+  "name": "Vorschau",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "targetType": "msg",
+  "x": 940,
+  "y": 200,
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

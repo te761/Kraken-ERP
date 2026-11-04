@@ -1,0 +1,33 @@
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-note', {
+    category: 'Kraken',
+    color: '#c9a8f5',
+    defaults: {
+      name: { value: '' },
+      server: { value: '', type: 'kraken-config', required: true },
+      model: { value: '' },
+      recordId: { value: '' },
+      text: { value: '' },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: 'kraken.svg',
+    paletteLabel: 'Kraken-Notiz',
+    label: function () { return this.name || 'Notiz in Kraken'; },
+    oneditprepare: function () { KrakenEditor.bind(this, { emptyModel: '– aus der Nachricht (msg.kraken.model) –' }); },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-note">
+  <div class="form-row"><label for="node-input-server"><i class="fa fa-server"></i> Kraken</label><input type="text" id="node-input-server"></div>
+  <div class="form-row"><label for="node-input-model"><i class="fa fa-cube"></i> Bereich</label><select id="node-input-model" style="width:70%"></select></div>
+  <div class="form-row"><label for="node-input-recordId"><i class="fa fa-hashtag"></i> Nummer</label><input type="text" id="node-input-recordId" placeholder="leer = msg.kraken.id"></div>
+  <div class="form-row"><label for="node-input-text"><i class="fa fa-comment"></i> Text</label><textarea id="node-input-text" rows="4" style="width:70%" placeholder="Aufmaß {{record.number}} ist freigegeben."></textarea></div>
+  <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-note">
+  <p>Schreibt eine Notiz in den Verlauf des Datensatzes – sichtbar für alle, die ihn öffnen.</p>
+  <p>Platzhalter: <code>{{record.number}}</code>, <code>{{payload.data.name}}</code>, <code>{{heute}}</code>. Ohne Text wird <code>msg.payload</code> (Text) verwendet.</p>
+  <p>Mit „Bereich“ und „Nummer“ lässt sich die Notiz auch an einen anderen Datensatz schreiben, z. B. <code>{{record.orderId}}</code> beim Auftrag eines Aufmaßes.</p>
+</script>

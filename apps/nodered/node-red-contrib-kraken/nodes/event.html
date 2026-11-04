@@ -1,0 +1,66 @@
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-event', {
+    category: 'Kraken',
+    color: '#c9a8f5',
+    defaults: {
+      name: { value: '' },
+      server: { value: '', type: 'kraken-config', required: true },
+      model: { value: '' },
+      op_created: { value: true },
+      op_updated: { value: true },
+      op_deleted: { value: false },
+      stateTo: { value: '' },
+      field: { value: '' },
+      withRecord: { value: true },
+    },
+    inputs: 0,
+    outputs: 1,
+    icon: 'kraken.svg',
+    paletteLabel: 'wenn in Kraken',
+    label: function () {
+      if (this.name) return this.name;
+      var what = this.model || 'alles';
+      return 'wenn ' + what + (this.stateTo ? ' → ' + this.stateTo : '');
+    },
+    oneditprepare: function () {
+      var node = this;
+      KrakenEditor.bind(node, {
+        emptyModel: '– alle, die der Schlüssel lesen darf –',
+        onModel: function (m) {
+          KrakenEditor.fill('#node-input-stateTo', m ? m.states : [], node.stateTo, '– egal –');
+          $('#kraken-state-row').toggle(!!(m && m.states.length));
+        },
+      });
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-event">
+  <div class="form-row"><label for="node-input-server"><i class="fa fa-server"></i> Kraken</label><input type="text" id="node-input-server"></div>
+  <div class="form-row"><label for="node-input-model"><i class="fa fa-cube"></i> Bereich</label><select id="node-input-model" style="width:70%"></select></div>
+  <div class="form-row"><label><i class="fa fa-bolt"></i> Bei</label>
+    <label style="width:auto"><input type="checkbox" id="node-input-op_created" style="width:auto"> angelegt</label>
+    <label style="width:auto;margin-left:12px"><input type="checkbox" id="node-input-op_updated" style="width:auto"> geändert</label>
+    <label style="width:auto;margin-left:12px"><input type="checkbox" id="node-input-op_deleted" style="width:auto"> gelöscht</label>
+  </div>
+  <div class="form-row" id="kraken-state-row"><label for="node-input-stateTo"><i class="fa fa-flag"></i> Status wird</label><select id="node-input-stateTo" style="width:70%"></select></div>
+  <div class="form-row"><label for="node-input-field"><i class="fa fa-pencil"></i> Feld geändert</label><input type="text" id="node-input-field" placeholder="z. B. stageId (leer = egal)"></div>
+  <div class="form-row"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-withRecord" style="width:auto"> ganzen Datensatz mitliefern (msg.record)</label></div>
+  <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-event">
+  <p>Startet einen Ablauf, sobald sich in Kraken etwas ändert – zum Beispiel „Aufmaß wird freigegeben“ oder „Personenschaden angelegt“.</p>
+  <h3>Ausgabe</h3>
+  <dl class="message-properties">
+    <dt>payload <span class="property-type">Objekt</span></dt>
+    <dd><code>model</code>, <code>recordId</code>, <code>op</code> (created/updated/deleted), <code>changed</code> (geänderte Felder),
+      <code>stateFrom</code>/<code>stateTo</code> bei Statuswechsel, <code>data</code> (Werte des Datensatzes ohne große Inhalte wie Fotos), <code>at</code>.</dd>
+    <dt>record <span class="property-type">Objekt</span></dt><dd>Der vollständige Datensatz, wenn „mitliefern“ gewählt ist.</dd>
+    <dt>kraken <span class="property-type">Objekt</span></dt><dd><code>{ model, id }</code> – die folgenden Kraken-Bausteine arbeiten damit automatisch am selben Datensatz.</dd>
+  </dl>
+  <h3>Hinweise</h3>
+  <p>Der Baustein startet „ab jetzt“ und merkt sich, bis wohin er gelesen hat. Nach einem Neustart setzt er dort fort – Ereignisse gehen nicht verloren und kommen nicht doppelt.
+  Er sieht nur Bereiche, die der API-Schlüssel lesen darf.</p>
+  <p>Regeln, die Geld oder Recht betreffen (Sperren, Rechnungsnummern, Pflichtangaben), prüft Kraken selbst. Abläufe hier steuern Benachrichtigungen, Freigabewege und Anbindungen.</p>
+</script>

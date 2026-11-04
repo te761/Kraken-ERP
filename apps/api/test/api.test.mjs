@@ -1210,3 +1210,109 @@ describe('Arbeitssicherheit', () => {
     assert.equal((await s.get('/models/invoice?limit=1')).status, 403);
   });
 });
+
+describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
+  let key, bot, cursor;
+  const act = (model, id, key_, body = {}) => admin.post(`/models/${model}/${id}/actions/${key_}`, body);
+  before(async () => {
+    const { data: roles } = await admin.get('/models/role?q=Node-RED');
+    assert.equal(roles.total, 1);
+    const u = (await admin.post('/models/user', { name: 'Node-RED', login: 'nodered@system.local', password: 'egal-lang-1234', companyId: 1, roleIds: [roles.items[0].id] })).data;
+    const r = await act('user', u.id, 'apiKey', { name: 'Node-RED' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    key = /(kr_[A-Za-z0-9_-]+)/.exec(r.data.message)[1];
+    bot = as(key);
+    const keys = (await admin.get(`/models/api_key?f.userId=${u.id}`)).data.items;
+    assert.equal(keys.length, 1);
+    assert.equal(keys[0].prefix, key.slice(0, 10));
+  });
+
+  test('Schlüssel meldet an; ohne „after“ gibt es nur den Stand ab jetzt', async () => {
+    const r = await bot.get('/events');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.events, []);
+    assert.match(r.data.cursor, /^\d+:\d+$/);
+    cursor = r.data.cursor;
+    assert.equal((await call('kr_falsch', 'GET', '/events')).status, 401);
+    const models = (await bot.get('/events/models')).data;
+    assert.ok(models.find((m) => m.name === 'vehicle_maintenance').states.length >= 3);
+    assert.ok(!models.some((m) => m.name === 'injury'));
+  });
+
+  test('Anlegen, Ändern, Statuswechsel erscheinen der Reihe nach, mit geänderten Feldern', async () => {
+    const p = (await admin.post('/models/partner', { name: 'Ereignis GmbH', isCompany: true })).data;
+    await admin.patch(`/models/partner/${p.id}`, { city: 'Dortmund' });
+    let r = await bot.get(`/events?after=${cursor}&models=partner`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const mine = r.data.events.filter((e) => e.recordId === p.id);
+    assert.deepEqual(mine.map((e) => e.op), ['created', 'updated']);
+    assert.equal(mine[0].data.name, 'Ereignis GmbH');
+    assert.ok(mine[1].changed.includes('city'));
+    assert.equal(mine[1].data.isCompany, true); // Spaltennamen wie in der API
+    cursor = r.data.cursor;
+    // Statuswechsel mit Folgetermin aus dem Trigger
+    const v = (await admin.post('/models/vehicle', { name: 'Ereignis-Bus', type: 'van' })).data.id;
+    const m = (await admin.post('/models/vehicle_maintenance', { name: 'UVV', vehicleId: v, maintenanceType: 'uvv', plannedDate: '2026-10-01' })).data;
+    await act('vehicle_maintenance', m.id, 'done', { doneDate: '2026-10-02' });
+    r = await bot.get(`/events?after=${cursor}&models=vehicle_maintenance`);
+    const st = r.data.events.find((e) => e.recordId === m.id && e.stateTo === 'done');
+    assert.equal(st.stateFrom, 'planned');
+    assert.ok(r.data.events.some((e) => e.op === 'created' && e.recordId !== m.id), 'Folgetermin als eigenes Ereignis');
+    cursor = r.data.cursor;
+  });
+
+  test('Long-Polling wartet und wird bei neuem Ereignis sofort geweckt', async () => {
+    const t0 = Date.now();
+    const waiting = bot.get(`/events?after=${cursor}&wait=10&models=partner`);
+    setTimeout(() => admin.post('/models/partner', { name: 'Geweckt AG', isCompany: true }), 400);
+    const r = await waiting;
+    assert.equal(r.data.events[0].data.name, 'Geweckt AG');
+    assert.ok(Date.now() - t0 < 4000, `zu langsam: ${Date.now() - t0} ms`);
+    cursor = r.data.cursor;
+  });
+
+  test('Laufende Transaktion: spätere Ereignisse warten, nichts geht verloren', async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    let r;
+    try {
+      await c.query('BEGIN');
+      await c.query(`INSERT INTO partners (name, is_company) VALUES ('Langsam KG', true)`);
+      await admin.post('/models/partner', { name: 'Schnell OHG', isCompany: true });
+      r = await bot.get(`/events?after=${cursor}&models=partner`);
+      assert.ok(!r.data.events.some((e) => e.data.name === 'Schnell OHG'), 'darf erst nach der älteren Transaktion kommen');
+      await c.query('COMMIT');
+    } finally {
+      await c.end();
+    }
+    r = await bot.get(`/events?after=${r.data.cursor}&models=partner`);
+    assert.deepEqual(r.data.events.map((e) => e.data.name).sort(), ['Langsam KG', 'Schnell OHG']);
+    cursor = r.data.cursor;
+  });
+
+  test('Rechte: keine Gesundheitsdaten, große Werte nicht im Ereignis, gesperrter Schlüssel', async () => {
+    assert.equal((await bot.get(`/events?after=${cursor}&models=injury`)).status, 403);
+    await admin.post('/models/injury', { name: 'Ereignistest', incidentType: 'near_miss', occurredAt: '2026-11-01T08:00:00Z' });
+    let r = await bot.get(`/events?after=${cursor}`);
+    assert.ok(!r.data.events.some((e) => e.model === 'injury'));
+    const adminEvents = (await admin.get(`/events?after=${cursor}&models=injury`)).data.events;
+    assert.equal(adminEvents.length, 1);
+    // Notiz schreiben darf der Dienst (Leserecht genügt)
+    const p = (await admin.get('/models/partner?q=Geweckt')).data.items[0];
+    assert.equal((await bot.post(`/models/partner/${p.id}/notes`, { text: 'Von Node-RED' })).status, 201);
+    assert.equal((await bot.patch(`/models/partner/${p.id}`, { city: 'x' })).status, 403);
+    // Formular mit Unterschrift: Inhalt (groß) bleibt draußen
+    const sig = 'data:image/png;base64,' + 'A'.repeat(3000);
+    const c = new pg.Client(DB);
+    await c.connect();
+    const before = (await c.query('select max(id) m from events')).rows[0].m;
+    await c.query(`UPDATE form_entries SET data = jsonb_build_object('unterschrift', $1::text) WHERE id = (SELECT min(id) FROM form_entries WHERE state = 'draft')`, [sig]);
+    const ev = (await c.query('select data from events where id > $1 and model = $2', [before, 'form_entry'])).rows;
+    await c.end();
+    assert.ok(ev.length >= 1);
+    assert.ok(!('data' in ev[0].data));
+    const u = (await admin.get('/models/user?q=nodered')).data.items[0];
+    await act('user', u.id, 'revokeKeys');
+    assert.equal((await bot.get('/events')).status, 401);
+  });
+});

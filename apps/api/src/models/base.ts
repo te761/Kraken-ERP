@@ -1,4 +1,7 @@
-import { companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
+import { and, eq } from 'drizzle-orm';
+import { randomBytes } from 'node:crypto';
+import { API_KEY_PREFIX, hashApiKey } from '../auth/auth';
+import { apiKeys, companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { permissionOptions } from '../core/registry';
@@ -91,6 +94,7 @@ export const userModel = defineModel({
   groups: [
     { key: 'main', label: 'Zugang' },
     { key: 'access', label: 'Rechte & Unternehmen' },
+    { key: 'keys', label: 'Dienstzugänge' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true, group: 'main' },
@@ -118,7 +122,45 @@ export const userModel = defineModel({
       through: { table: userCompanies, from: 'userId', to: 'companyId' },
       group: 'access',
     },
+    apiKeyIds: { label: 'API-Schlüssel (Dienstzugänge)', type: 'one2many', relation: 'api_key', inverse: 'userId', group: 'keys' },
   },
+  actions: [
+    {
+      key: 'apiKey',
+      label: 'API-Schlüssel erzeugen',
+      input: { name: { label: 'Wofür?', type: 'char', required: true, maxLength: 100, help: 'z. B. „Node-RED“' } },
+      defaults: () => ({ name: 'Node-RED' }),
+      async run(record, input, ctx) {
+        if (!ctx.user.permissions.has('*')) throw new UserError('Nur Administratoren erzeugen API-Schlüssel', 403);
+        const key = API_KEY_PREFIX + randomBytes(24).toString('base64url');
+        await ctx.tx.insert(apiKeys).values({
+          userId: record.id as number,
+          name: String(input.name),
+          prefix: key.slice(0, 10),
+          keyHash: hashApiKey(key),
+          createdBy: ctx.user.id,
+          updatedBy: ctx.user.id,
+        });
+        await ctx.note(`API-Schlüssel „${input.name}“ erzeugt (${key.slice(0, 10)}…).`);
+        return `Neuer API-Schlüssel – jetzt kopieren, er wird nicht wieder angezeigt: ${key}`;
+      },
+    },
+    {
+      key: 'revokeKeys',
+      label: 'API-Schlüssel sperren',
+      confirm: 'Alle API-Schlüssel dieses Benutzers sperren? Verbundene Dienste verlieren sofort den Zugang.',
+      async run(record, _input, ctx) {
+        if (!ctx.user.permissions.has('*')) throw new UserError('Nur Administratoren sperren API-Schlüssel', 403);
+        const r = await ctx.tx
+          .update(apiKeys)
+          .set({ active: false, updatedBy: ctx.user.id, updatedAt: new Date() })
+          .where(and(eq(apiKeys.userId, record.id as number), eq(apiKeys.active, true)))
+          .returning({ id: apiKeys.id });
+        await ctx.note(`${r.length} API-Schlüssel gesperrt.`);
+        return r.length ? `${r.length} API-Schlüssel gesperrt` : 'Keine aktiven API-Schlüssel';
+      },
+    },
+  ],
   hooks: {
     beforeWrite(data, old, { user }) {
       if (old.id === user.id && data.active === false) throw new UserError('Sie können sich nicht selbst archivieren');
@@ -162,5 +204,23 @@ export const sequenceModel = defineModel({
     padding: { label: 'Stellen', type: 'int', list: true },
     nextNumber: { label: 'Nächste Nummer', type: 'int', required: true, list: true },
     step: { label: 'Schrittweite', type: 'int' },
+  },
+});
+
+/** Nur Anzeige; Schlüssel entstehen über die Aktion am Benutzer */
+export const apiKeyModel = defineModel({
+  name: 'api_key',
+  label: 'API-Schlüssel',
+  labelPlural: 'API-Schlüssel',
+  app: 'Einstellungen',
+  icon: 'shield',
+  table: apiKeys,
+  displayField: 'name',
+  hideInMenu: true,
+  fields: {
+    userId: { label: 'Benutzer', type: 'many2one', relation: 'user', readonly: true },
+    name: { label: 'Wofür', type: 'char', readonly: true, list: true },
+    prefix: { label: 'Beginnt mit', type: 'char', readonly: true, list: true },
+    lastUsedAt: { label: 'Zuletzt benutzt', type: 'datetime', readonly: true, list: true },
   },
 });

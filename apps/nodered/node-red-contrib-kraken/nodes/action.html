@@ -1,0 +1,47 @@
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-action', {
+    category: 'Kraken',
+    color: '#c9a8f5',
+    defaults: {
+      name: { value: '' },
+      server: { value: '', type: 'kraken-config', required: true },
+      model: { value: '' },
+      action: { value: '' },
+      recordId: { value: '' },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: 'kraken.svg',
+    paletteLabel: 'Kraken-Aktion',
+    label: function () { return this.name || (this.action ? 'Aktion ' + this.action : 'Kraken-Aktion'); },
+    oneditprepare: function () {
+      var node = this;
+      KrakenEditor.bind(node, {
+        emptyModel: '– aus der Nachricht (msg.kraken.model) –',
+        onModel: function (m) {
+          KrakenEditor.fill('#node-input-action', m ? m.actions.map(function (a) { return [a.key, a.label]; }) : [], node.action, '– aus msg.action –');
+        },
+      });
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-action">
+  <div class="form-row"><label for="node-input-server"><i class="fa fa-server"></i> Kraken</label><input type="text" id="node-input-server"></div>
+  <div class="form-row"><label for="node-input-model"><i class="fa fa-cube"></i> Bereich</label><select id="node-input-model" style="width:70%"></select></div>
+  <div class="form-row"><label for="node-input-action"><i class="fa fa-play"></i> Aktion</label><select id="node-input-action" style="width:70%"></select></div>
+  <div class="form-row"><label for="node-input-recordId"><i class="fa fa-hashtag"></i> Nummer</label><input type="text" id="node-input-recordId" placeholder="leer = msg.kraken.id"></div>
+  <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-action">
+  <p>Führt eine Aktion aus, die es in Kraken als Knopf gibt – mit denselben Prüfungen und Rechten.</p>
+  <h3>Eingabe</h3>
+  <dl class="message-properties"><dt>payload <span class="property-type">Objekt</span></dt><dd>Eingaben des Aktionsdialogs, z. B. <code>{ "doneDate": "2026-11-04" }</code>.</dd></dl>
+  <h3>Ausgabe</h3>
+  <dl class="message-properties">
+    <dt>payload</dt><dd>Der Datensatz nach der Aktion.</dd>
+    <dt>message</dt><dd>Die Rückmeldung von Kraken, z. B. „Erledigt – Folgetermin am … angelegt“.</dd>
+    <dt>kraken</dt><dd>Öffnet die Aktion einen anderen Datensatz (z. B. den Folgetermin), zeigt <code>msg.kraken</code> darauf.</dd>
+  </dl>
+</script>

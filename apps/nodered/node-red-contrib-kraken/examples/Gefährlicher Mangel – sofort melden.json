@@ -1,0 +1,144 @@
+[
+ {
+  "id": "tab-mangel",
+  "type": "tab",
+  "label": "Gefährlicher Mangel",
+  "disabled": false,
+  "info": "Wird bei einer Begehung ein gefährlicher Mangel festgestellt: Hinweis an der Begehung und E-Mail an die Fachkraft für Arbeitssicherheit."
+ },
+ {
+  "id": "c3",
+  "type": "comment",
+  "z": "tab-mangel",
+  "name": "Gefährlicher Mangel → sofort melden",
+  "info": "Die Regeln selbst (Abschluss nur mit Maßnahme) prüft Kraken. Hier geht es nur darum, wer wann Bescheid bekommt.",
+  "x": 240,
+  "y": 60,
+  "wires": []
+ },
+ {
+  "id": "e3",
+  "type": "kraken-event",
+  "z": "tab-mangel",
+  "name": "wenn Feststellung angelegt",
+  "server": "kraken-server",
+  "model": "finding",
+  "op_created": true,
+  "op_updated": false,
+  "op_deleted": false,
+  "stateTo": "",
+  "field": "",
+  "withRecord": false,
+  "x": 190,
+  "y": 140,
+  "wires": [
+   [
+    "s3"
+   ]
+  ]
+ },
+ {
+  "id": "s3",
+  "type": "switch",
+  "z": "tab-mangel",
+  "name": "gefährlich?",
+  "property": "payload.data.rating",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "eq",
+    "v": "danger",
+    "vt": "str"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "x": 400,
+  "y": 140,
+  "wires": [
+   [
+    "n3",
+    "t3"
+   ]
+  ]
+ },
+ {
+  "id": "n3",
+  "type": "kraken-note",
+  "z": "tab-mangel",
+  "name": "Hinweis an der Begehung",
+  "server": "kraken-server",
+  "model": "inspection",
+  "recordId": "{{payload.data.inspectionId}}",
+  "text": "Gefährlicher Mangel gemeldet: {{payload.data.name}}. Arbeiten im betroffenen Bereich sofort einstellen, bis die Maßnahme umgesetzt ist.",
+  "x": 630,
+  "y": 120,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "t3",
+  "type": "template",
+  "z": "tab-mangel",
+  "name": "E-Mail-Text",
+  "field": "payload",
+  "fieldType": "msg",
+  "format": "handlebars",
+  "syntax": "mustache",
+  "template": "Gefährlicher Mangel: {{payload.data.name}}\nFrist: {{payload.data.deadline}}\nEmpfohlene Maßnahme: {{payload.data.recommendedMeasures}}",
+  "output": "str",
+  "x": 600,
+  "y": 180,
+  "wires": [
+   [
+    "b3"
+   ]
+  ]
+ },
+ {
+  "id": "m3",
+  "type": "e-mail",
+  "z": "tab-mangel",
+  "d": true,
+  "server": "smtp.firma.example",
+  "port": "587",
+  "secure": false,
+  "tls": true,
+  "name": "sifa@firma.example",
+  "dname": "E-Mail an die SiFa",
+  "authtype": "BASIC",
+  "x": 990,
+  "y": 180,
+  "wires": []
+ },
+ {
+  "id": "b3",
+  "type": "change",
+  "z": "tab-mangel",
+  "name": "Betreff",
+  "rules": [
+   {
+    "t": "set",
+    "p": "topic",
+    "pt": "msg",
+    "to": "Gefährlicher Mangel bei einer Begehung",
+    "tot": "str"
+   }
+  ],
+  "x": 790,
+  "y": 180,
+  "wires": [
+   [
+    "m3"
+   ]
+  ]
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

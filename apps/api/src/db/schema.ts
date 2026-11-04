@@ -9,6 +9,7 @@
 import { sql } from 'drizzle-orm';
 import {
   AnyPgColumn,
+  bigserial,
   boolean,
   customType,
   date,
@@ -1036,3 +1037,45 @@ export const healthChecks = pgTable(
   },
   (t) => [index('health_checks_employee_idx').on(t.employeeId), index('health_checks_due_idx').on(t.nextDue)],
 );
+
+/* ───────────── Ereignisse und Dienstzugänge (Node-RED und andere Anbindungen) ───────────── */
+
+const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => 'xid8' });
+
+/**
+ * Ereignis-Ausgang (Outbox): Trigger schreiben jede Änderung an Geschäftsdatensätzen hierher, in derselben
+ * Transaktion wie die Änderung. Abnehmer lesen geordnet nach Transaktions-ID – so geht auch bei parallelen
+ * Transaktionen nichts verloren. Große Werte (Fotos, Unterschriften) stehen nicht im Ereignis.
+ */
+export const events = pgTable(
+  'events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    xactId: xid8('xact_id').notNull().default(sql`pg_current_xact_id()`),
+    model: varchar('model', { length: 50 }).notNull(),
+    recordId: integer('record_id').notNull(),
+    op: varchar('op', { length: 10 }).notNull(),
+    changed: text('changed').array(),
+    stateFrom: varchar('state_from', { length: 30 }),
+    stateTo: varchar('state_to', { length: 30 }),
+    data: jsonb('data'),
+    companyId: integer('company_id'),
+    userId: integer('user_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('events_cursor_idx').on(t.xactId, t.id), index('events_created_idx').on(t.createdAt)],
+);
+
+/** Zugangsschlüssel für Dienste (z. B. Node-RED); gespeichert wird nur der SHA-256-Wert. */
+export const apiKeys = pgTable('api_keys', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 100 }).notNull(),
+  prefix: varchar('prefix', { length: 12 }).notNull(),
+  keyHash: varchar('key_hash', { length: 64 }).notNull().unique(),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});

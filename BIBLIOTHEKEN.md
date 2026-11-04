@@ -7,6 +7,7 @@ Prüfen jederzeit mit:
 ```bash
 node scripts/licenses.js apps/api
 node scripts/licenses.js apps/web
+node scripts/licenses.js apps/nodered
 ```
 
 ## Direkte Abhängigkeiten
@@ -23,6 +24,16 @@ node scripts/licenses.js apps/web
 | pdfmake | PDF-Belege nach DIN 5008 | MIT |
 | csv-parse | CSV-Exporte aus Odoo einlesen | MIT |
 | reflect-metadata, rxjs | von NestJS benötigt | Apache-2.0 |
+
+### Prozess-Editor (`apps/nodered`)
+
+| Paket | Wofür | Lizenz |
+| --- | --- | --- |
+| node-red 5.0.9 | Abläufe ohne Programmierung zusammenstecken (OpenJS Foundation, breit im Einsatz) | Apache-2.0 |
+| node-red-node-email | E-Mails aus Abläufen senden | Apache-2.0 |
+| node-red-contrib-kraken | eigene Bausteine für Kraken (in diesem Repository) | Apache-2.0 |
+
+Unter den indirekten Abhängigkeiten von Node-RED stehen außerdem `npm` (Artistic-2.0, frei weitergebbar), `spdx-exceptions` (CC-BY-3.0, nur Daten), `@zone-eu/mailsplit` (wahlweise MIT) sowie `pause` und `cli-table` ohne Lizenzfeld (laut Quelle MIT). Keine davon verpflichtet, eigenen Code offenzulegen.
 
 ### Oberfläche (`apps/web`)
 

@@ -1,0 +1,55 @@
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-get', {
+    category: 'Kraken',
+    color: '#c9a8f5',
+    defaults: {
+      name: { value: '' },
+      server: { value: '', type: 'kraken-config', required: true },
+      model: { value: '' },
+      mode: { value: 'one' },
+      recordId: { value: '' },
+      filter: { value: '' },
+      limit: { value: 100 },
+      split: { value: false },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: 'kraken.svg',
+    paletteLabel: 'Kraken lesen',
+    label: function () { return this.name || (this.mode === 'search' ? 'suche ' : 'lies ') + (this.model || 'Datensatz'); },
+    oneditprepare: function () {
+      KrakenEditor.bind(this, { emptyModel: '– aus der Nachricht (msg.kraken.model) –' });
+      $('#node-input-mode').on('change', function () {
+        var s = $(this).val() === 'search';
+        $('.kraken-one').toggle(!s);
+        $('.kraken-search').toggle(s);
+      }).trigger('change');
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-get">
+  <div class="form-row"><label for="node-input-server"><i class="fa fa-server"></i> Kraken</label><input type="text" id="node-input-server"></div>
+  <div class="form-row"><label for="node-input-model"><i class="fa fa-cube"></i> Bereich</label><select id="node-input-model" style="width:70%"></select></div>
+  <div class="form-row"><label for="node-input-mode"><i class="fa fa-search"></i> Art</label>
+    <select id="node-input-mode" style="width:70%"><option value="one">einen Datensatz lesen</option><option value="search">suchen (Liste)</option></select></div>
+  <div class="form-row kraken-one"><label for="node-input-recordId"><i class="fa fa-hashtag"></i> Nummer</label><input type="text" id="node-input-recordId" placeholder="leer = msg.kraken.id"></div>
+  <div class="form-row kraken-search"><label for="node-input-filter"><i class="fa fa-filter"></i> Filter</label><input type="text" id="node-input-filter" placeholder="f.state=planned&f.plannedDate__lt={{heute}}"></div>
+  <div class="form-row kraken-search"><label for="node-input-limit"><i class="fa fa-list-ol"></i> Höchstens</label><input type="number" id="node-input-limit" style="width:90px"></div>
+  <div class="form-row kraken-search"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-split" style="width:auto"> je Treffer eine Nachricht</label></div>
+  <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-get">
+  <p>Liest einen Datensatz aus Kraken oder sucht mehrere.</p>
+  <h3>Filter beim Suchen</h3>
+  <p>Wie in der Kraken-Liste: <code>f.feld=wert</code>, Bereiche mit <code>__lt</code>, <code>__lte</code>, <code>__gt</code>, <code>__gte</code>, leere Felder mit <code>=null</code>, Volltext mit <code>q=…</code>.
+  Platzhalter: <code>{{heute}}</code>, <code>{{heute+7}}</code>, <code>{{payload.feld}}</code>.</p>
+  <p>Beispiel überfällige Wartungen: <code>f.state=planned&amp;f.plannedDate__lt={{heute}}</code></p>
+  <h3>Ausgabe</h3>
+  <dl class="message-properties">
+    <dt>payload</dt><dd>Der Datensatz bzw. die Liste der Treffer (oder je Treffer eine Nachricht).</dd>
+    <dt>kraken</dt><dd><code>{ model, id }</code> für die folgenden Bausteine.</dd>
+    <dt>total</dt><dd>Anzahl aller Treffer beim Suchen.</dd>
+  </dl>
+</script>

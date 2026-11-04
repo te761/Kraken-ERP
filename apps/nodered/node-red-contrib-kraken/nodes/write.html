@@ -1,0 +1,40 @@
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-write', {
+    category: 'Kraken',
+    color: '#c9a8f5',
+    defaults: {
+      name: { value: '' },
+      server: { value: '', type: 'kraken-config', required: true },
+      model: { value: '' },
+      mode: { value: 'update' },
+      recordId: { value: '' },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: 'kraken.svg',
+    paletteLabel: 'Kraken schreiben',
+    label: function () { return this.name || (this.mode === 'create' ? 'lege an: ' : 'ändere ') + (this.model || 'Datensatz'); },
+    oneditprepare: function () {
+      KrakenEditor.bind(this, { emptyModel: '– aus der Nachricht (msg.kraken.model) –' });
+      $('#node-input-mode').on('change', function () { $('.kraken-one').toggle($(this).val() !== 'create'); }).trigger('change');
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-write">
+  <div class="form-row"><label for="node-input-server"><i class="fa fa-server"></i> Kraken</label><input type="text" id="node-input-server"></div>
+  <div class="form-row"><label for="node-input-model"><i class="fa fa-cube"></i> Bereich</label><select id="node-input-model" style="width:70%"></select></div>
+  <div class="form-row"><label for="node-input-mode"><i class="fa fa-pencil"></i> Art</label>
+    <select id="node-input-mode" style="width:70%"><option value="update">Datensatz ändern</option><option value="create">Datensatz anlegen</option></select></div>
+  <div class="form-row kraken-one"><label for="node-input-recordId"><i class="fa fa-hashtag"></i> Nummer</label><input type="text" id="node-input-recordId" placeholder="leer = msg.kraken.id"></div>
+  <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-write">
+  <p>Ändert einen Datensatz oder legt einen neuen an. Es gelten dieselben Prüfungen, Rechte und Sperren wie in der Oberfläche; der Verlauf nennt den Dienstbenutzer.</p>
+  <h3>Eingabe</h3>
+  <dl class="message-properties">
+    <dt>payload <span class="property-type">Objekt</span></dt><dd>Felder mit Kraken-Namen, z. B. <code>{ "priority": "1", "deadline": "2026-11-30" }</code>. Tipp: vorher einen Change-Baustein verwenden.</dd>
+  </dl>
+  <p>Der Dienstbenutzer braucht dafür Schreibrechte am Bereich – die Rolle „Prozesse (Node-RED)“ hat sie bewusst nicht; bitte gezielt ergänzen.</p>
+</script>

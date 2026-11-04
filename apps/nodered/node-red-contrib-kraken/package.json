@@ -1,0 +1,19 @@
+{
+  "name": "node-red-contrib-kraken",
+  "version": "0.1.0",
+  "description": "Bausteine für Kraken ERP: auf Ereignisse reagieren, Datensätze lesen und ändern, Aktionen ausführen, Notizen schreiben",
+  "license": "Apache-2.0",
+  "keywords": ["node-red", "kraken", "erp"],
+  "engines": { "node": ">=20" },
+  "node-red": {
+    "version": ">=4.0.0",
+    "nodes": {
+      "kraken-config": "nodes/config.js",
+      "kraken-event": "nodes/event.js",
+      "kraken-get": "nodes/get.js",
+      "kraken-write": "nodes/write.js",
+      "kraken-action": "nodes/action.js",
+      "kraken-note": "nodes/note.js"
+    }
+  }
+}

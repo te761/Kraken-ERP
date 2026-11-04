@@ -1,0 +1,65 @@
+<script type="text/javascript">
+  // Gemeinsame Editor-Hilfe: Auswahllisten für Modell, Status und Aktion aus dem gewählten Kraken-Server
+  window.KrakenEditor = window.KrakenEditor || {
+    cache: {},
+    load: function (serverId) {
+      if (!serverId || serverId === '_ADD_') return Promise.resolve([]);
+      if (this.cache[serverId]) return this.cache[serverId];
+      var p = $.getJSON('kraken/' + serverId + '/models').then(
+        function (d) { return d; },
+        function () { delete window.KrakenEditor.cache[serverId]; return []; }
+      );
+      this.cache[serverId] = p;
+      return p;
+    },
+    fill: function (select, items, current, empty) {
+      var $s = $(select).empty();
+      if (empty) $s.append($('<option>').val('').text(empty));
+      items.forEach(function (i) { $s.append($('<option>').val(i[0]).text(i[1])); });
+      if (current && !items.some(function (i) { return i[0] === current; })) $s.append($('<option>').val(current).text(current));
+      $s.val(current || '');
+    },
+    /** Modell-Auswahl; onModel(model) liefert Status- und Aktionslisten nach */
+    bind: function (node, opts) {
+      var self = this;
+      function refresh() {
+        var server = $('#node-input-server').val();
+        self.load(server).then(function (models) {
+          self.fill('#node-input-model', models.map(function (m) { return [m.name, m.app + ' › ' + m.label]; }), node.model, opts.emptyModel);
+          function onModel() {
+            var m = models.find(function (x) { return x.name === $('#node-input-model').val(); });
+            if (opts.onModel) opts.onModel(m);
+          }
+          $('#node-input-model').off('change.kraken').on('change.kraken', onModel);
+          onModel();
+        });
+      }
+      $('#node-input-server').on('change', refresh);
+      refresh();
+    },
+  };
+</script>
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-config', {
+    category: 'config',
+    defaults: { name: { value: 'Kraken' }, url: { value: 'http://api:3000', required: true } },
+    credentials: { apiKey: { type: 'password' } },
+    label: function () { return this.name || this.url; },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-config">
+  <div class="form-row"><label for="node-config-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-config-input-name"></div>
+  <div class="form-row"><label for="node-config-input-url"><i class="fa fa-globe"></i> Adresse</label><input type="text" id="node-config-input-url" placeholder="http://api:3000"></div>
+  <div class="form-row"><label for="node-config-input-apiKey"><i class="fa fa-key"></i> API-Schlüssel</label><input type="password" id="node-config-input-apiKey" placeholder="kr_…"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-config">
+  <p>Verbindung zu Kraken.</p>
+  <h3>Einstellungen</h3>
+  <dl class="message-properties">
+    <dt>Adresse</dt><dd>Im Docker-Verbund <code>http://api:3000</code>, sonst die Adresse der Kraken-API.</dd>
+    <dt>API-Schlüssel</dt><dd>In Kraken unter Einstellungen › Benutzer › (Dienstbenutzer) › „API-Schlüssel erzeugen“.
+      Der Baustein darf genau das, was die Rollen dieses Benutzers erlauben – die Rolle „Prozesse (Node-RED)“ liest Geschäftsdaten und schreibt Notizen.</dd>
+  </dl>
+</script>

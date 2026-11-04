@@ -1,0 +1,77 @@
+[
+ {
+  "id": "tab-aufmass",
+  "type": "tab",
+  "label": "Aufmaß freigegeben",
+  "disabled": false,
+  "info": "Wird ein Aufmaß freigegeben, steht beim Auftrag eine Notiz: bereit zur Rechnung."
+ },
+ {
+  "id": "c1",
+  "type": "comment",
+  "z": "tab-aufmass",
+  "name": "Aufmaß freigegeben → Hinweis am Auftrag",
+  "info": "Ersetzt eine typische Odoo-Automatisierung. Statt der Notiz kann auch eine E-Mail an die Faktura gehen (Baustein „email“).",
+  "x": 250,
+  "y": 60,
+  "wires": []
+ },
+ {
+  "id": "e1",
+  "type": "kraken-event",
+  "z": "tab-aufmass",
+  "name": "wenn Aufmaß freigegeben",
+  "server": "kraken-server",
+  "model": "measurement",
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "stateTo": "approved",
+  "field": "",
+  "withRecord": true,
+  "x": 200,
+  "y": 140,
+  "wires": [
+   [
+    "n1",
+    "d1"
+   ]
+  ]
+ },
+ {
+  "id": "n1",
+  "type": "kraken-note",
+  "z": "tab-aufmass",
+  "name": "Notiz am Auftrag",
+  "server": "kraken-server",
+  "model": "sale_order",
+  "recordId": "{{record.orderId}}",
+  "text": "Aufmaß {{record.number}} ist freigegeben ({{record.amountUntaxed}} € netto) – bereit zur Rechnung.",
+  "x": 470,
+  "y": 140,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "d1",
+  "type": "debug",
+  "z": "tab-aufmass",
+  "name": "Protokoll",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "targetType": "msg",
+  "x": 450,
+  "y": 200,
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

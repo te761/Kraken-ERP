@@ -60,6 +60,15 @@ export async function seed() {
         permissions: SAFETY_FULL.flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(SAFETY_READ.map((m) => `${m}.read`)),
       },
       {
+        name: 'Prozesse (Node-RED)',
+        description: 'Für den Dienstzugang von Node-RED: liest Geschäftsdaten und Ereignisse, schreibt Notizen. Schreibrechte nur gezielt ergänzen. Keine Gesundheitsdaten.',
+        permissions: [
+          'partner', 'employee', 'department', 'product', 'project', 'task', 'task_stage', 'assignment', 'work_report', 'form_entry',
+          'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
+          'finding', 'finding_stage', 'company', 'user',
+        ].map((m) => `${m}.read`),
+      },
+      {
         name: 'Nur Lesen',
         description: 'Stammdaten ansehen',
         permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle', 'form_entry', 'form_template', ...READONLY_SAFETY].map(

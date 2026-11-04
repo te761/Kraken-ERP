@@ -113,6 +113,20 @@
       "when": 1793784584219,
       "tag": "0015_odoo_ref_safety",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1793787208837,
+      "tag": "0016_events_api_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1793787209638,
+      "tag": "0017_events_logic",
+      "breakpoints": true
     }
   ]
 }
