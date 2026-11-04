@@ -29,6 +29,16 @@ import {
   projects,
   tasks,
   assignments,
+  bodyParts,
+  findings,
+  findingStages,
+  healthChecks,
+  injuries,
+  injuryStages,
+  inspections,
+  maintenanceTags,
+  vehicleAccidents,
+  vehicleMaintenances,
 } from '../db/schema';
 import { ModelDef, UserContext } from '../core/model';
 import { RecordsService } from '../core/records.service';
@@ -41,6 +51,8 @@ export interface ImportReport {
   finishedAt?: string;
   models: Record<string, { created: number; updated: number; unchanged: number; failed: number }>;
   errors: { model: string; ref: string; name: string; message: string }[];
+  /** übernommen, aber mit Anpassung (z. B. unbekannter Auswahlwert) */
+  warnings: string[];
 }
 
 type Values = Record<string, unknown>;
@@ -75,7 +87,7 @@ const money = (v: unknown) => {
   return n === null ? null : n.toFixed(2);
 };
 const ref = (v: unknown) => (v && typeof v === 'object' && 'ref' in v ? (v as Ref) : null);
-const refs = (v: unknown) => (Array.isArray(v) ? (v as Ref[]) : []);
+const refs = (v: unknown) => (Array.isArray(v) ? (v as Ref[]) : ref(v) ? [ref(v)!] : []);
 /** HTML-Notizen aus Odoo in Klartext umwandeln. */
 const plain = (v: unknown) => {
   const s = str(v);
@@ -161,7 +173,7 @@ export class OdooImport {
   readonly report: ImportReport;
 
   constructor(private readonly source: Source) {
-    this.report = { source: source.label, startedAt: new Date().toISOString(), models: {}, errors: [] };
+    this.report = { source: source.label, startedAt: new Date().toISOString(), models: {}, errors: [], warnings: [] };
   }
 
   async run(): Promise<ImportReport> {
@@ -335,6 +347,7 @@ export class OdooImport {
     }
 
     await this.importProjects(empRows);
+    await this.importSafety();
 
     this.report.finishedAt = new Date().toISOString();
     return this.report;
@@ -517,6 +530,379 @@ export class OdooImport {
     }
   }
 
+  /* ───────────── Fuhrpark-Wartung, Unfälle, Arbeitssicherheit (Studio-Objekte) ───────────── */
+
+  /**
+   * Auswahlwerte der Studio-Felder stehen nicht im Datenmodell-Export; sie werden über Text erkannt
+   * (Schlüssel oder Beschriftung). Unbekannte Werte landen auf dem Ausweichwert und erscheinen als Hinweis.
+   */
+  private pick(label: string, v: unknown, choices: [RegExp, string][], fallback: string | null): string | null {
+    const raw = str(v);
+    if (!raw) return fallback;
+    const hit = choices.find(([re]) => re.test(raw));
+    if (hit) return hit[1];
+    const msg = `${label}: Wert „${raw}“ nicht zugeordnet – übernommen als ${fallback ?? 'leer'}`;
+    if (!this.report.warnings.includes(msg)) this.report.warnings.push(msg);
+    return fallback;
+  }
+
+  /** Datum in deutscher Zeit aus einem Odoo-Zeitpunkt oder Datum */
+  private day(v: unknown): string | null {
+    const t = datetime(v);
+    if (!t) return this.shift(date(v));
+    return this.shift(new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }));
+  }
+
+  /** Vorhandenen Datensatz gleichen Namens übernehmen statt doppelt anzulegen (z. B. mitgelieferte Körperteile). */
+  private async adoptByName(table: typeof bodyParts | typeof maintenanceTags, r: OdooRecord, name: string | null) {
+    if (!name || this.ids.has(r._key)) return;
+    const [hit] = await db.select({ id: table.id, ref: table.odooRef }).from(table).where(eq(table.name, name));
+    if (hit && !hit.ref) {
+      await db.update(table).set({ odooRef: r._key }).where(eq(table.id, hit.id));
+      this.ids.set(r._key, hit.id);
+    }
+  }
+
+  /** Phasen aus Odoo; mitgelieferte Standardphasen danach ausblenden, solange nichts sie nutzt. */
+  private async importStages(odooModel: string, modelName: string, table: 'finding_stages' | 'injury_stages', users: 'findings' | 'injuries') {
+    const rows = await this.source.read(odooModel, ['x_name', 'x_studio_sequence', 'x_studio_fold', 'x_fold', 'x_active']);
+    const def = getModel(modelName)!;
+    for (const r of rows) {
+      const name = str(r.x_name) ?? 'Phase';
+      await this.upsert(def, r, name, {
+        name,
+        sequence: int(r.x_studio_sequence) ?? 10,
+        folded: bool(r.x_studio_fold ?? r.x_fold),
+        closed: /erledigt|abgeschlossen|geschlossen|done|closed|beendet/i.test(name),
+        active: r.x_active === undefined ? true : bool(r.x_active),
+      });
+    }
+    if (rows.length) {
+      await db.execute(
+        sql`update ${sql.identifier(table)} set active = false where odoo_ref is null and active and not exists (select 1 from ${sql.identifier(users)} u where u.stage_id = ${sql.identifier(table)}.id)`,
+      );
+    }
+    return rows.length;
+  }
+
+  private async importSafety() {
+    /* Wartung */
+    const tagRows = await this.source.read('x_maintenance_tag', ['x_name', 'x_color']);
+    const tag = getModel('maintenance_tag')!;
+    for (const r of tagRows) {
+      const name = str(r.x_name)?.slice(0, 100) ?? null;
+      await this.adoptByName(maintenanceTags, r, name);
+      await this.upsert(tag, r, name ?? r._key, { name: name ?? 'Ohne Namen', color: Math.min(11, Math.max(0, int(r.x_color) ?? 0)) });
+    }
+
+    const mRows = await this.source.read('x_maintenance', [
+      'x_name', 'x_studio_vehicle', 'x_studio_type', 'x_studio_planned_date', 'x_studio_date_start', 'x_studio_done_on',
+      'x_studio_interval_days', 'x_studio_state', 'x_studio_partner_id', 'x_studio_tag_ids', 'x_active',
+    ]);
+    const maint = getModel('vehicle_maintenance')!;
+    for (const r of mRows) {
+      const name = str(r.x_name) ?? 'Wartung';
+      const vehicleId = this.idOf(r.x_studio_vehicle);
+      const planned = this.day(r.x_studio_planned_date) ?? this.day(r.x_studio_date_start);
+      if (!vehicleId || !planned) {
+        this.fail(maint, r, name, !vehicleId ? 'Fahrzeug fehlt oder wurde nicht importiert' : 'Geplantes Datum fehlt');
+        continue;
+      }
+      const done = this.day(r.x_studio_done_on);
+      const state = this.pick('Wartungstermin Status', r.x_studio_state, [
+        [/erledigt|done|abgeschlossen|durchgef/i, 'done'],
+        [/abgesagt|storn|cancel|entf/i, 'cancelled'],
+        [/geplant|offen|neu|new|draft|planned|fällig|faellig|überfällig|ueberfaellig|overdue/i, 'planned'],
+      ], done ? 'done' : 'planned');
+      const interval = int(r.x_studio_interval_days);
+      await this.upsert(
+        maint,
+        r,
+        name,
+        {
+          name: name.slice(0, 200),
+          vehicleId,
+          maintenanceType: this.pick('Wartungstyp', r.x_studio_type, [
+            [/\bhu\b|haupt|tüv|tuev|\bau\b|abgas/i, 'hu'],
+            [/uvv|unfallverh/i, 'uvv'],
+            [/reifen|tire|tyre/i, 'tires'],
+            [/öl|oel|\boil/i, 'oil'],
+            [/tacho/i, 'tacho'],
+            [/inspekt|service|wartung|kundendienst/i, 'inspection'],
+          ], 'other'),
+          plannedDate: planned,
+          intervalDays: interval && interval > 0 && interval <= 3650 ? interval : null,
+          partnerId: this.idOf(r.x_studio_partner_id),
+          tagIds: refs(r.x_studio_tag_ids).map((t) => this.ids.get(t.ref)).filter((v): v is number => !!v),
+          active: r.x_active === undefined ? true : bool(r.x_active),
+        },
+        { state: state === 'done' && !done ? 'done' : state, doneDate: state === 'done' ? (done ?? planned) : null },
+      );
+    }
+
+    /* Unfallberichte */
+    const aRows = await this.source.read('x_accident', [
+      'x_name', 'x_studio_date', 'x_studio_location', 'x_studio_vehicle', 'x_studio_type', 'x_studio_own_fault',
+      'x_studio_third_party_fault', 'x_studio_total_loss', 'x_studio_value', 'x_studio_partner_id', 'x_studio_supervisor',
+      'x_studio_state', 'x_studio_notes', 'x_studio_notes_text', 'x_active',
+    ]);
+    const acc = getModel('vehicle_accident')!;
+    for (const r of aRows) {
+      const name = str(r.x_name) ?? 'Unfall';
+      const vehicleId = this.idOf(r.x_studio_vehicle);
+      if (!vehicleId) {
+        this.fail(acc, r, name, 'Fahrzeug fehlt oder wurde nicht importiert');
+        continue;
+      }
+      const value = num(r.x_studio_value);
+      await this.upsert(acc, r, name, {
+        name: name.slice(0, 200),
+        date: this.day(r.x_studio_date) ?? undefined,
+        location: str(r.x_studio_location)?.slice(0, 200) ?? null,
+        vehicleId,
+        supervisorId: this.idOf(r.x_studio_supervisor),
+        accidentType: this.pick('Art des Unfalls', r.x_studio_type, [
+          [/auffahr|heck/i, 'rear_end'],
+          [/park|rangier/i, 'parking'],
+          [/seit|kreuz|vorfahrt/i, 'side'],
+          [/wild|tier/i, 'wildlife'],
+          [/glas|scheibe|stein/i, 'glass'],
+          [/diebstahl|vandal|einbruch/i, 'theft'],
+          [/anprall|gegenstand|poller|mauer|baum/i, 'object'],
+          [/sonst|other|andere/i, 'other'],
+        ], str(r.x_studio_type) ? 'other' : null),
+        ownFault: bool(r.x_studio_own_fault),
+        thirdPartyFault: bool(r.x_studio_third_party_fault),
+        totalLoss: bool(r.x_studio_total_loss),
+        damageValue: value !== null && value >= 0 ? value.toFixed(2) : null,
+        partnerId: this.idOf(r.x_studio_partner_id),
+        state: this.pick('Unfallbericht Status', r.x_studio_state, [
+          [/abgeschlossen|erledigt|done|closed|reguliert/i, 'closed'],
+          [/reparatur|werkstatt|repair/i, 'repair'],
+          [/versicherung|gutacht|insurance|meldung an/i, 'insurance'],
+          [/gemeldet|neu|new|offen|draft|aufgenommen/i, 'reported'],
+        ], 'reported'),
+        notes: [plain(r.x_studio_notes), str(r.x_studio_notes_text)].filter(Boolean).join('\n\n') || null,
+        active: r.x_active === undefined ? true : bool(r.x_active),
+      });
+    }
+
+    /* Begehungen und Feststellungen */
+    const iRows = await this.source.read('x_inspection', [
+      'x_name', 'x_studio_number', 'x_studio_date', 'x_studio_date_start', 'x_studio_area', 'x_studio_department',
+      'x_studio_project', 'x_studio_company_id', 'x_active',
+    ]);
+    const insp = getModel('inspection')!;
+    const AREA: [RegExp, string][] = [
+      [/baustell|site/i, 'site'],
+      [/lager|bauhof|depot/i, 'depot'],
+      [/werkstatt|workshop/i, 'workshop'],
+      [/büro|buero|office|verwaltung/i, 'office'],
+      [/fahrzeug|fuhrpark|kfz|vehicle/i, 'vehicle'],
+      [/sonst|other/i, 'other'],
+    ];
+    for (const r of iRows) {
+      const name = str(r.x_name) ?? 'Begehung';
+      const number = str(r.x_studio_number)?.slice(0, 20);
+      await this.upsert(
+        insp,
+        r,
+        name,
+        {
+          name: name.slice(0, 200),
+          date: this.day(r.x_studio_date) ?? this.day(r.x_studio_date_start) ?? undefined,
+          area: this.pick('Bereich der Begehung', r.x_studio_area, AREA, str(r.x_studio_area) ? 'other' : null),
+          departmentId: this.idOf(r.x_studio_department),
+          projectId: this.idOf(r.x_studio_project),
+          companyId: this.company(r.x_studio_company_id, this.mainCompanyId),
+          active: r.x_active === undefined ? true : bool(r.x_active),
+        },
+        number ? { number } : {},
+      );
+    }
+
+    await this.importStages('x_finding_stage', 'finding_stage', 'finding_stages', 'findings');
+    const stageRows = await db.select().from(findingStages).where(eq(findingStages.active, true));
+    stageRows.sort((a, b) => a.sequence - b.sequence || a.id - b.id);
+    const lastOpen = [...stageRows].reverse().find((x) => !x.closed);
+
+    const fRows = await this.source.read('x_finding', [
+      'x_name', 'x_studio_inspection', 'x_studio_inspection_alt', 'x_studio_description', 'x_studio_rating', 'x_studio_action_need',
+      'x_studio_recommended_measures', 'x_studio_implemented_measures', 'x_studio_deadline', 'x_studio_priority', 'x_studio_stage_id',
+      'x_studio_checked_on', 'x_studio_sequence', 'x_active',
+    ]);
+    const finding = getModel('finding')!;
+    for (const r of fRows) {
+      const name = str(r.x_name) ?? str(r.x_studio_description)?.slice(0, 80) ?? 'Feststellung';
+      const inspectionId = this.idOf(r.x_studio_inspection) ?? this.idOf(r.x_studio_inspection_alt);
+      if (!inspectionId) {
+        this.fail(finding, r, name, 'Begehung fehlt oder wurde nicht importiert');
+        continue;
+      }
+      const rating = this.pick('Bewertung der Feststellung', r.x_studio_rating, [
+        [/gefähr|gefaehr|kritisch|hoch|danger|critical/i, 'danger'],
+        [/mangel|defect|mittel/i, 'defect'],
+        [/hinweis|note|gering|niedrig|low/i, 'note'],
+        [/ordnung|\bok\b|positiv|gut|keine/i, 'ok'],
+      ], null);
+      const implemented = str(r.x_studio_implemented_measures);
+      const checked = this.day(r.x_studio_checked_on);
+      let stageId = this.idOf(r.x_studio_stage_id);
+      // In Odoo abgeschlossen, aber ohne die Angaben, die Kraken zum Abschluss verlangt → in die letzte offene Phase
+      const target = stageRows.find((x) => x.id === stageId);
+      if (target?.closed && lastOpen && ((rating === 'defect' || rating === 'danger') && !implemented || (rating === 'danger' && !checked))) {
+        stageId = lastOpen.id;
+        this.report.warnings.push(`Feststellung „${name}“: in Odoo abgeschlossen, aber ohne ${!implemented ? 'umgesetzte Maßnahme' : 'Wirksamkeitskontrolle'} – steht jetzt in „${lastOpen.name}“`);
+      }
+      const closedHere = stageRows.find((x) => x.id === stageId)?.closed;
+      await this.upsert(finding, r, name, {
+        inspectionId,
+        name: name.slice(0, 200),
+        description: str(r.x_studio_description),
+        rating,
+        actionNeed: this.pick('Handlungsbedarf', r.x_studio_action_need, [
+          [/sofort|umgehend|now|immediate/i, 'now'],
+          [/kein|nein|none|no\b/i, 'none'],
+          [/frist|kurz|mittel|later|ja|yes|bald/i, 'later'],
+        ], null),
+        recommendedMeasures: str(r.x_studio_recommended_measures),
+        implementedMeasures: implemented,
+        deadline: this.day(r.x_studio_deadline),
+        priority: bool(r.x_studio_priority) ? '1' : '0',
+        stageId: stageId ?? undefined,
+        effectivenessCheckedAt: checked,
+        sequence: int(r.x_studio_sequence) ?? 10,
+        active: r.x_active === undefined ? true : bool(r.x_active),
+      }, closedHere && checked ? { closedAt: checked } : {});
+    }
+
+    /* Personenschäden */
+    const bpRows = await this.source.read('x_body_part', ['x_name', 'x_studio_sequence', 'x_active']);
+    const bp = getModel('body_part')!;
+    for (const r of bpRows) {
+      const name = str(r.x_name)?.slice(0, 100) ?? null;
+      await this.adoptByName(bodyParts, r, name);
+      await this.upsert(bp, r, name ?? r._key, { name: name ?? 'Ohne Namen', sequence: int(r.x_studio_sequence) ?? 10, active: r.x_active === undefined ? true : bool(r.x_active) });
+    }
+    await this.importStages('x_injury_stage', 'injury_stage', 'injury_stages', 'injuries');
+
+    const pRows = await this.source.read('x_injury', [
+      'x_name', 'x_studio_employee', 'x_studio_department', 'x_studio_project', 'x_studio_company_id', 'x_studio_incident_type',
+      'x_studio_occurred_at', 'x_studio_reported_on', 'x_studio_location', 'x_studio_course', 'x_studio_cause',
+      'x_studio_injury_description', 'x_studio_body_parts', 'x_studio_first_aid', 'x_studio_first_aider',
+      'x_studio_dressing_material', 'x_studio_witnesses', 'x_studio_ppe_status', 'x_studio_ppe_worn',
+      'x_studio_first_notice_by', 'x_studio_immediate_measures', 'x_studio_reasons', 'x_studio_improvements',
+      'x_studio_traffic_accident', 'x_studio_violence',
+      'x_studio_police_station', 'x_studio_police_file_number', 'x_studio_travel_start',
+      'x_studio_travel_destination', 'x_studio_transport', 'x_studio_route_deviation',
+      'x_studio_deviation_reason', 'x_studio_priority', 'x_studio_priority_text', 'x_studio_stage_id', 'x_active',
+    ]);
+    const inj = getModel('injury')!;
+    for (const r of pRows) {
+      const name = str(r.x_name) ?? str(r.x_studio_cause) ?? 'Personenschaden';
+      const occurredAt = this.shiftTime(datetime(r.x_studio_occurred_at)) ?? (date(r.x_studio_reported_on) ? new Date(`${this.shift(date(r.x_studio_reported_on))}T12:00:00`).toISOString() : null);
+      if (!occurredAt) {
+        this.fail(inj, r, name, 'Unfallzeitpunkt fehlt');
+        continue;
+      }
+      await this.upsert(inj, r, name, {
+        name: name.slice(0, 200),
+        employeeId: this.idOf(r.x_studio_employee),
+        departmentId: this.idOf(r.x_studio_department) ?? undefined,
+        projectId: this.idOf(r.x_studio_project),
+        companyId: this.company(r.x_studio_company_id, this.mainCompanyId),
+        incidentType: this.pick('Vorfallart', r.x_studio_incident_type, [
+          [/beinah|near/i, 'near_miss'],
+          [/wege/i, 'commute'],
+          [/dienst|reise|business/i, 'business_trip'],
+          [/erste.?hilfe|verbandbuch|bagatell/i, 'first_aid'],
+          [/arbeit|work|unfall/i, 'work'],
+        ], 'work'),
+        occurredAt,
+        reportedOn: this.day(r.x_studio_reported_on) ?? undefined,
+        location: str(r.x_studio_location),
+        course: str(r.x_studio_course),
+        cause: str(r.x_studio_cause)?.slice(0, 300) ?? null,
+        injuryDescription: str(r.x_studio_injury_description),
+        bodyPartIds: refs(r.x_studio_body_parts).map((t) => this.ids.get(t.ref)).filter((v): v is number => !!v),
+        firstAid: str(r.x_studio_first_aid),
+        firstAider: str(r.x_studio_first_aider)?.slice(0, 200) ?? null,
+        dressingMaterial: str(r.x_studio_dressing_material),
+        witnesses: str(r.x_studio_witnesses)?.slice(0, 300) ?? null,
+        ppeStatus: this.pick('PSA-Status', r.x_studio_ppe_status, [
+          [/teil|partial|unvollst/i, 'partial'],
+          [/keine|nicht|none|no\b|nein/i, 'none'],
+          [/vollst|komplett|complete|ja|yes|getragen/i, 'complete'],
+        ], null),
+        ppeWorn: str(r.x_studio_ppe_worn),
+        firstNoticeBy: str(r.x_studio_first_notice_by)?.slice(0, 200) ?? null,
+        immediateMeasures: str(r.x_studio_immediate_measures)?.slice(0, 500) ?? null,
+        reasons: str(r.x_studio_reasons),
+        improvements: str(r.x_studio_improvements),
+        trafficAccident: bool(r.x_studio_traffic_accident),
+        violence: bool(r.x_studio_violence),
+        policeStation: str(r.x_studio_police_station)?.slice(0, 200) ?? null,
+        policeFileNumber: str(r.x_studio_police_file_number)?.slice(0, 100) ?? null,
+        travelStart: str(r.x_studio_travel_start),
+        travelDestination: str(r.x_studio_travel_destination),
+        transport: this.pick('Verkehrsmittel', r.x_studio_transport, [
+          [/firm|dienst|company/i, 'company_car'],
+          [/pkw|auto|car|privat/i, 'car'],
+          [/bus|bahn|öpnv|oepnv|zug|public|tram/i, 'public'],
+          [/rad|bike|fahrrad/i, 'bike'],
+          [/fuß|fuss|foot|zu fu/i, 'foot'],
+        ], str(r.x_studio_transport) ? 'other' : null),
+        routeDeviation: /^(ja|yes|true|1)$/i.test(str(r.x_studio_route_deviation) ?? ''),
+        deviationReason: str(r.x_studio_deviation_reason),
+        priority: bool(r.x_studio_priority) || /hoch|high|dringend|urgent|^[23]$/i.test(str(r.x_studio_priority_text) ?? '') ? '1' : '0',
+        stageId: this.idOf(r.x_studio_stage_id) ?? undefined,
+        active: r.x_active === undefined ? true : bool(r.x_active),
+      });
+    }
+
+    /* Arbeitsmedizinische Vorsorge (Studio-Objekt „Arbeitssicherheit“) */
+    const hRows = await this.source.read('x_health_check', [
+      'x_name', 'x_studio_employee', 'x_studio_kind', 'x_studio_check_type', 'x_studio_offered_on',
+      'x_studio_accepted', 'x_studio_accepted_on', 'x_studio_proof_file', 'x_active',
+    ]);
+    const hc = getModel('health_check')!;
+    let proofs = 0;
+    for (const r of hRows) {
+      const name = str(r.x_name);
+      const employeeId = this.idOf(r.x_studio_employee);
+      if (!employeeId) {
+        this.fail(hc, r, name ?? r._key, 'Mitarbeiter fehlt oder wurde nicht importiert');
+        continue;
+      }
+      if (str(r.x_studio_proof_file)) proofs++;
+      const accepted = bool(r.x_studio_accepted) || !!date(r.x_studio_accepted_on);
+      const kind = this.pick('Vorsorge', r.x_studio_kind, [
+        [/pflicht|mandatory/i, 'mandatory'],
+        [/wunsch|request/i, 'request'],
+        [/angebot|offer/i, 'offer'],
+      ], 'offer');
+      await this.upsert(hc, r, name ?? r._key, {
+        employeeId,
+        kind,
+        checkType: this.pick('Vorsorgeart', r.x_studio_check_type ?? r.x_name, [
+          [/g\s*25|fahr|steuer|überwach|ueberwach/i, 'driving'],
+          [/g\s*26|atemschutz/i, 'respiratory'],
+          [/g\s*20|lärm|laerm|noise/i, 'noise'],
+          [/g\s*37|bildschirm/i, 'screen'],
+          [/g\s*41|absturz|höhe|hoehe/i, 'heights'],
+          [/g\s*24|haut|feucht/i, 'skin'],
+          [/g\s*46|vibration/i, 'vibration'],
+        ], 'other'),
+        name: name?.slice(0, 200) ?? undefined,
+        offeredOn: this.day(r.x_studio_offered_on),
+        accepted: kind === 'mandatory' || accepted,
+        acceptedOn: accepted ? this.day(r.x_studio_accepted_on) : null,
+        active: r.x_active === undefined ? true : bool(r.x_active),
+      });
+    }
+    if (proofs) this.report.warnings.push(`Vorsorge: ${proofs} Nachweisdatei(en) liegen in Odoo – Dateianhänge werden noch nicht übernommen`);
+  }
+
   /** Demodaten: alle Termine um ganze Wochen verschieben, sodass die Demo-Woche die aktuelle Woche ist. */
   private shiftDays = 0;
 
@@ -582,6 +968,16 @@ export class OdooImport {
       [projects, projects.id, projects.odooRef],
       [tasks, tasks.id, tasks.odooRef],
       [assignments, assignments.id, assignments.odooRef],
+      [maintenanceTags, maintenanceTags.id, maintenanceTags.odooRef],
+      [vehicleMaintenances, vehicleMaintenances.id, vehicleMaintenances.odooRef],
+      [vehicleAccidents, vehicleAccidents.id, vehicleAccidents.odooRef],
+      [inspections, inspections.id, inspections.odooRef],
+      [findingStages, findingStages.id, findingStages.odooRef],
+      [findings, findings.id, findings.odooRef],
+      [bodyParts, bodyParts.id, bodyParts.odooRef],
+      [injuryStages, injuryStages.id, injuryStages.odooRef],
+      [injuries, injuries.id, injuries.odooRef],
+      [healthChecks, healthChecks.id, healthChecks.odooRef],
     ];
     for (const [table, id, odooRef] of known) {
       const rows = await db.select({ id, ref: odooRef }).from(table).where(isNotNull(odooRef));
@@ -663,7 +1059,7 @@ export class OdooImport {
   }
 
   /** Anlegen oder aktualisieren über den normalen Weg (Prüfung, Geschäftslogik, Verlauf). */
-  private async upsert(def: ModelDef, r: OdooRecord, name: string, values: Values) {
+  private async upsert(def: ModelDef, r: OdooRecord, name: string, values: Values, system: Values = {}) {
     const stats = this.stats(def.name);
     // Felder, die die Quelle gar nicht liefert, nicht überschreiben
     for (const [k, v] of Object.entries(values)) if (v === undefined) delete values[k];
@@ -673,10 +1069,11 @@ export class OdooImport {
         // Im ERP vergebene Nummern behalten, wenn Odoo dafür keinen Wert hat
         for (const k of AUTO_NUMBERS) if (values[k] === null) delete values[k];
         await this.records.update(def, this.user, existing, values, {
+          system,
           onResult: (changed) => (changed ? stats.updated++ : stats.unchanged++),
         });
       } else {
-        const rec = await this.records.create(def, this.user, values, { system: { odooRef: r._key } });
+        const rec = await this.records.create(def, this.user, values, { system: { ...system, odooRef: r._key } });
         this.ids.set(r._key, rec.id as number);
         stats.created++;
       }

@@ -1,0 +1,5 @@
+id,x_name,x_studio_sequence,x_studio_fold,x_active
+__export__.x_finding_stage_1_b1c1e44,Neu,10,False,True
+__export__.x_finding_stage_2_b1c2e44,In Bearbeitung,20,False,True
+__export__.x_finding_stage_3_b1c3e44,Kontrolle,30,False,True
+__export__.x_finding_stage_4_b1c4e44,Erledigt,40,True,True

@@ -335,12 +335,21 @@ export class RecordsService {
           if (!same(old[key], sorted)) changes[key] = [old[key] ?? [], sorted];
         } else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
       }
+      // Systemwerte (z. B. Status beim Import) nur übernehmen, wenn sie sich unterscheiden
+      const system: Row = {};
+      for (const [key, value] of Object.entries(opts.system ?? {})) {
+        if (!same(old[key], value)) {
+          system[key] = value;
+          changes[key] = [old[key] ?? null, value];
+        }
+      }
       if (!Object.keys(changes).length) return;
       // gesperrte Datensätze (readonlyIf): nur noch archivieren; Aktionen schreiben am Sperrcheck vorbei
       if (Object.keys(changes).some((k) => k !== 'active')) this.assertNotLocked(def, old);
       changed = true;
 
       const { values, m2m } = await this.split(def, data, 'update');
+      Object.assign(values, system);
       const cols = columns(def);
       if (Object.keys(values).length) {
         await tx

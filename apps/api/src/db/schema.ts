@@ -791,6 +791,7 @@ export const maintenanceTags = pgTable('maintenance_tags', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 100 }).notNull().unique(),
   color: integer('color').notNull().default(0),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -894,6 +895,7 @@ export const findingStages = pgTable('finding_stages', {
   sequence: integer('sequence').notNull().default(10),
   folded: boolean('folded').notNull().default(false),
   closed: boolean('closed').notNull().default(false),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -931,6 +933,7 @@ export const bodyParts = pgTable('body_parts', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 100 }).notNull().unique(),
   sequence: integer('sequence').notNull().default(10),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -941,6 +944,7 @@ export const injuryStages = pgTable('injury_stages', {
   sequence: integer('sequence').notNull().default(10),
   folded: boolean('folded').notNull().default(false),
   closed: boolean('closed').notNull().default(false),
+  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });

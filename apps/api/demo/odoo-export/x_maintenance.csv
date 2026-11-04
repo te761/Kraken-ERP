@@ -1,0 +1,8 @@
+id,x_name,x_studio_vehicle/id,x_studio_type,x_studio_planned_date,x_studio_done_on,x_studio_interval_days,x_studio_state,x_studio_tag_ids/id,x_active
+__export__.x_maintenance_1_9e3a1bb1,Inspektion Crafter 1,__export__.fleet_vehicle_1_a64899e1,Inspektion,2026-10-27 06:00:00,2026-10-28 09:30:00,365,Erledigt,__export__.x_maintenance_tag_2_5d1c20a2,True
+__export__.x_maintenance_2_9e3a2bb1,Inspektion Crafter 1,__export__.fleet_vehicle_1_a64899e1,Inspektion,2027-10-28 06:00:00,,365,Geplant,__export__.x_maintenance_tag_2_5d1c20a2,True
+__export__.x_maintenance_3_9e3a3bb1,HU/AU Crafter 2,__export__.fleet_vehicle_2_00f365d4,HU / AU,2026-11-18 06:00:00,,730,Geplant,__export__.x_maintenance_tag_1_5d1c10a2,True
+__export__.x_maintenance_4_9e3a4bb1,UVV-Prüfung Kipper,__export__.fleet_vehicle_6_f52bd643,UVV,2026-10-30 06:00:00,,365,Überfällig,__export__.x_maintenance_tag_1_5d1c10a2,True
+__export__.x_maintenance_5_9e3a5bb1,UVV-Prüfung Minibagger,__export__.fleet_vehicle_7_56b7dcc4,UVV,2026-11-25 06:00:00,,365,Geplant,__export__.x_maintenance_tag_1_5d1c10a2,True
+__export__.x_maintenance_6_9e3a6bb1,Winterreifen Sprinter LWL 1,__export__.fleet_vehicle_4_a9eb0d2e,Reifenwechsel,2026-11-09 06:00:00,,,Geplant,,True
+__export__.x_maintenance_7_9e3a7bb1,Klimaanlage desinfizieren,__export__.fleet_vehicle_8_32754b3c,Klimaservice,2026-12-03 06:00:00,,,Geplant,,True

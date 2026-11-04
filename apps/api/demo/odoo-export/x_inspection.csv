@@ -1,0 +1,3 @@
+id,x_name,x_studio_number,x_studio_date,x_studio_area,x_studio_department/id,x_studio_project/id,x_active
+__export__.x_inspection_1_4a8e1c07,Baustellenbegehung Ginsterweg,BEG-2026-014,2026-10-29,Baustelle,__export__.hr_department_5_52f84533,__export__.project_project_1_4ba9e565,True
+__export__.x_inspection_2_4a8e2c07,Lager- und Werkstattbegehung,BEG-2026-012,2026-10-15,Lager,__export__.hr_department_7_b22f1470,,True

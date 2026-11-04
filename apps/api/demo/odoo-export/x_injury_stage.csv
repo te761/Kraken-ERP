@@ -1,0 +1,4 @@
+id,x_name,x_studio_sequence,x_active
+__export__.x_injury_stage_1_d401aa2,Neu,10,True
+__export__.x_injury_stage_2_d402aa2,In Prüfung,20,True
+__export__.x_injury_stage_3_d403aa2,Abgeschlossen,30,True

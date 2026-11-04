@@ -63,6 +63,12 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.deepEqual(counts(r.out, 'Projekte'), [6, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Aufgaben'), [30, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Einsätze'), [145, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Wartungstermine'), [7, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Unfallberichte'), [2, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Begehungen'), [2, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Feststellungen'), [5, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Personenschäden'), [3, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Vorsorge'), [4, 0, 0, 0]);
     assert.match(r.out, /Ungültige IBAN/);
   });
 
@@ -118,6 +124,56 @@ describe('Import aus CSV (Demodaten)', () => {
       date_trunc('week', start at time zone 'Europe/Berlin')::date = date_trunc('week', now() at time zone 'Europe/Berlin')::date as this_week, label
       from assignments where note = 'Kolonne A' order by start limit 1`);
     assert.deepEqual(a, { s: '07:00', e: '16:00', this_week: true, label: 'RRN Los 3' });
+  });
+
+  test('Studio-Objekte: Wartung, Unfälle, Begehungen, Personenschäden, Vorsorge', async () => {
+    const m = await q(`select v.name, m.state, m.done_date::text, m.next_id, m.maintenance_type from vehicle_maintenances m join vehicles v on v.id = m.vehicle_id order by m.id`);
+    assert.equal(m.length, 7);
+    // erledigter Termin aus Odoo: Datum übernommen, kein zusätzlicher Folgetermin (den hat Odoo schon)
+    assert.equal(m[0].state, 'done');
+    assert.equal(m[0].next_id, null);
+    assert.equal(m[2].maintenance_type, 'hu');
+    assert.equal(m[3].state, 'planned'); // „Überfällig“ ist in Kraken ein Filter, kein Status
+    const tags = await q(`select count(*)::int n from vehicle_maintenance_tags`);
+    assert.equal(tags[0].n, 5);
+    const [acc] = await q(`select * from vehicle_accidents where name = 'Rangierschaden am Bauhof'`);
+    assert.equal(acc.accident_type, 'parking');
+    assert.equal(acc.state, 'repair');
+    assert.match(acc.number, /^UB-/);
+    const insp = await q(`select number, finding_count, open_findings from inspections order by date desc`);
+    assert.deepEqual(insp[0], { number: 'BEG-2026-014', finding_count: 4, open_findings: 3 });
+    const f = await q(`select f.name, s.name stage, f.closed_at::text, f.rating from findings f join finding_stages s on s.id = f.stage_id order by f.id`);
+    assert.equal(f[0].rating, 'danger');
+    assert.equal(f[0].closed_at, '2026-10-30');
+    // in Odoo erledigt, aber ohne Maßnahme → letzte offene Phase, mit Hinweis
+    assert.equal(f[2].stage, 'Kontrolle');
+    assert.equal(f[2].closed_at, null);
+    // mitgelieferte Phasen sind ausgeblendet, Odoo-Phasen aktiv
+    const st = await q(`select name from finding_stages where active order by sequence`);
+    assert.deepEqual(st.map((x) => x.name), ['Neu', 'In Bearbeitung', 'Kontrolle', 'Erledigt']);
+    // Körperteile gleichen Namens werden übernommen statt verdoppelt
+    assert.equal((await q(`select count(*)::int n from body_parts where name = 'Hand'`))[0].n, 1);
+    const inj = await q(`select i.incident_type, i.traffic_accident, i.ppe_status, (select count(*)::int from injury_body_parts b where b.injury_id = i.id) parts from injuries i order by i.occurred_at desc`);
+    assert.deepEqual(inj[0], { incident_type: 'work', traffic_accident: false, ppe_status: 'partial', parts: 2 });
+    assert.equal(inj[2].incident_type, 'commute');
+    assert.equal(inj[2].traffic_accident, true);
+    const hc = await q(`select kind, check_type, accepted from health_checks order by id`);
+    assert.deepEqual(hc.map((x) => [x.kind, x.check_type, x.accepted]), [
+      ['mandatory', 'noise', true],
+      ['offer', 'driving', true],
+      ['mandatory', 'respiratory', true],
+      ['offer', 'heights', false],
+    ]);
+  });
+
+  test('Hinweise nennen Anpassungen und nicht übernommene Dateien', async () => {
+    const r = await runImport(['--demo']);
+    assert.match(r.out, /Hinweise/);
+    assert.match(r.out, /Feuerlöscher im Baucontainer abgelaufen.*Kontrolle/);
+    assert.match(r.out, /Nachweisdatei/);
+    assert.deepEqual(counts(r.out, 'Wartungstermine'), [0, 0, 7, 0]);
+    assert.deepEqual(counts(r.out, 'Feststellungen'), [0, 0, 5, 0]);
+    assert.deepEqual(counts(r.out, 'Personenschäden'), [0, 0, 3, 0]);
   });
 
   test('Nummernkreise laufen hinter den Odoo-Nummern weiter', async () => {

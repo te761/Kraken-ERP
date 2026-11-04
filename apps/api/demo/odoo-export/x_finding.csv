@@ -1,0 +1,6 @@
+id,x_name,x_studio_inspection/id,x_studio_description,x_studio_rating,x_studio_action_need,x_studio_recommended_measures,x_studio_implemented_measures,x_studio_deadline,x_studio_priority,x_studio_stage_id/id,x_studio_checked_on,x_active
+__export__.x_finding_1_c55d1f19,"Rohrgraben ohne Verbau tiefer als 1,25 m",__export__.x_inspection_1_4a8e1c07,Graben am Kopfloch Ginsterweg 7,Gefährlicher Mangel,Sofort,Verbau einbringen,Verbauplatten gesetzt,2026-10-29,True,__export__.x_finding_stage_4_b1c4e44,2026-10-30,True
+__export__.x_finding_2_c55d2f19,Absperrung zum Gehweg lückenhaft,__export__.x_inspection_1_4a8e1c07,,Mangel,Bis Frist,Bauzaun schließen,,2026-11-03,False,__export__.x_finding_stage_2_b1c2e44,,True
+__export__.x_finding_3_c55d3f19,Feuerlöscher im Baucontainer abgelaufen,__export__.x_inspection_1_4a8e1c07,,Mangel,Bis Frist,Prüfung veranlassen,,2026-11-07,False,__export__.x_finding_stage_4_b1c4e44,,True
+__export__.x_finding_4_c55d4f19,Verbandkasten unvollständig,__export__.x_inspection_1_4a8e1c07,,Hinweis,,Nachfüllen,,2026-11-14,False,__export__.x_finding_stage_1_b1c1e44,,True
+__export__.x_finding_5_c55d5f19,Regalanker fehlt in Reihe 4,__export__.x_inspection_2_4a8e2c07,,Mangel,Bis Frist,Regal verankern,,2026-10-31,False,__export__.x_finding_stage_1_b1c1e44,,True

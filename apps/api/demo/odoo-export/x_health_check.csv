@@ -1,0 +1,5 @@
+id,x_name,x_studio_employee/id,x_studio_kind,x_studio_check_type,x_studio_offered_on,x_studio_accepted,x_studio_accepted_on,x_studio_proof_file,x_active
+__export__.x_health_check_1_a9d13f2,Lärm,__export__.hr_employee_7_ac95b5ac,Pflichtvorsorge,G20 Lärm,,False,,vorsorge_yilmaz.pdf,True
+__export__.x_health_check_2_a9d23f2,Fahrtätigkeit,__export__.hr_employee_9_21315281,Angebotsvorsorge,G25,2026-09-01,True,2026-09-03,,True
+__export__.x_health_check_3_a9d33f2,Atemschutz,__export__.hr_employee_10_a8ffdb14,Pflichtvorsorge,G26.2 Atemschutz,,,,,True
+__export__.x_health_check_4_a9d43f2,Absturzgefahr,__export__.hr_employee_11_9c364b6f,Angebotsvorsorge,G41,2026-10-28,False,,,True

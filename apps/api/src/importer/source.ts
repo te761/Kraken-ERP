@@ -56,7 +56,8 @@ export class CsvSource implements Source {
             const ids = row[`${f}/id`] ? row[`${f}/id`].split(',').map((s) => s.trim()) : [];
             const names = row[f] ? row[f].split(',').map((s) => s.trim()) : [];
             const refs: Ref[] = ids.map((ref, i) => ({ ref, name: names[i], code: countryCode(ref) }));
-            rec[f] = isMany(f) ? refs : (refs[0] ?? null);
+            // mehrere Kennungen = Mehrfachverknüpfung, auch wenn das Studio-Feld nicht auf _ids endet
+            rec[f] = isMany(f) || refs.length > 1 ? refs : (refs[0] ?? null);
           } else if (f in row) {
             rec[f] = row[f] === '' ? null : row[f];
           }

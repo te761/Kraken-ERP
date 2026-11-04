@@ -45,6 +45,16 @@ export function printReport(r: ImportReport) {
     project: 'Projekte',
     task: 'Aufgaben',
     assignment: 'Einsätze',
+    maintenance_tag: 'Wartungs-Stichw.',
+    vehicle_maintenance: 'Wartungstermine',
+    vehicle_accident: 'Unfallberichte',
+    inspection: 'Begehungen',
+    finding_stage: 'Phasen Feststell.',
+    finding: 'Feststellungen',
+    body_part: 'Körperteile',
+    injury_stage: 'Phasen Personensch.',
+    injury: 'Personenschäden',
+    health_check: 'Vorsorge',
   };
   console.log(`\nOdoo-Import aus ${r.source}\n`);
   console.log('Bereich'.padEnd(20) + 'neu'.padStart(6) + 'geändert'.padStart(10) + 'gleich'.padStart(8) + 'Fehler'.padStart(8));
@@ -56,6 +66,10 @@ export function printReport(r: ImportReport) {
         String(s.unchanged).padStart(8) +
         String(s.failed).padStart(8),
     );
+  }
+  if (r.warnings.length) {
+    console.log(`\nHinweise (${r.warnings.length}):`);
+    for (const w of r.warnings) console.log(`  ${w}`);
   }
   if (r.errors.length) {
     console.log(`\nNicht übernommen (${r.errors.length}):`);
