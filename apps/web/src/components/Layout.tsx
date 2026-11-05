@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { CompanySelection, getCompanySelection, setCompanySelection } from '../api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, CompanySelection, getCompanySelection, setCompanySelection } from '../api';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import type { ModelMeta } from '../api';
 import { useMeta, useSession } from '../session';
@@ -32,6 +32,14 @@ export function Layout() {
     const s = getCompanySelection();
     return s !== 'all' && !me?.companies.some((c) => c.id === s) ? 'all' : s;
   });
+  // ungelesene Benachrichtigungen (Glocke) – jede Minute und beim Zurückkehren ins Fenster
+  const unread = useQuery({
+    queryKey: ['notifications', 'count'],
+    queryFn: () => api<{ unread: number }>('/notifications/count'),
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+    enabled: !!me,
+  }).data?.unread ?? 0;
   const multi = (me?.companies.length ?? 0) > 1;
   const company = me?.companies.find((c) => c.id === (selection === 'all' ? me.companyId : selection));
   const switchCompany = (v: string) => {
@@ -63,6 +71,11 @@ export function Layout() {
             </select>
           </label>
         )}
+        <NavLink to="/benachrichtigungen" className="rail-bell">
+          <Bell />
+          <span>Benachrichtigungen</span>
+          {unread > 0 && <span className="bell-count" aria-label={`${unread} ungelesen`}>{unread > 99 ? '99+' : unread}</span>}
+        </NavLink>
         <nav className="rail-nav">
           {models?.some((m) => m.name === 'assignment') && (
             <div className="rail-app">
@@ -117,10 +130,23 @@ export function Layout() {
       <button type="button" className="nav-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
         {open ? 'Menü schließen' : 'Menü'}
       </button>
+      <Link to="/benachrichtigungen" className="bell-mobile" aria-label={unread ? `Benachrichtigungen, ${unread} ungelesen` : 'Benachrichtigungen'}>
+        <Bell />
+        {unread > 0 && <span className="bell-count">{unread > 99 ? '99+' : unread}</span>}
+      </Link>
       <main className="main">
         <OfflineBar />
         {error ? <p className="banner error">Menü konnte nicht geladen werden: {String((error as Error).message)}</p> : <Outlet />}
       </main>
     </div>
+  );
+}
+
+function Bell() {
+  return (
+    <svg className="bell-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
   );
 }

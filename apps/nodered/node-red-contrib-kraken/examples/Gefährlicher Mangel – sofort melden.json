@@ -11,7 +11,7 @@
   "type": "comment",
   "z": "tab-mangel",
   "name": "Gefährlicher Mangel → sofort melden",
-  "info": "Die Regeln selbst (Abschluss nur mit Maßnahme) prüft Kraken. Hier geht es nur darum, wer wann Bescheid bekommt.",
+  "info": "Die Regeln selbst (Abschluss nur mit Maßnahme) prüft Kraken. Hier geht es nur darum, wer wann Bescheid bekommt. Benachrichtigt wird die Rolle Arbeitssicherheit – jede Person so, wie sie es in Kraken eingestellt hat (App oder E-Mail).",
   "x": 240,
   "y": 60,
   "wires": []
@@ -82,7 +82,7 @@
   "id": "t3",
   "type": "template",
   "z": "tab-mangel",
-  "name": "E-Mail-Text",
+  "name": "Text",
   "field": "payload",
   "fieldType": "msg",
   "format": "handlebars",
@@ -93,46 +93,25 @@
   "y": 180,
   "wires": [
    [
-    "b3"
+    "m3"
    ]
   ]
  },
  {
   "id": "m3",
-  "type": "e-mail",
+  "type": "kraken-notify",
   "z": "tab-mangel",
-  "d": true,
-  "server": "smtp.firma.example",
-  "port": "587",
-  "secure": false,
-  "tls": true,
-  "name": "sifa@firma.example",
-  "dname": "E-Mail an die SiFa",
-  "authtype": "BASIC",
+  "name": "an die Arbeitssicherheit",
+  "server": "kraken-server",
+  "roles": "Arbeitssicherheit",
+  "logins": "",
+  "title": "Gefährlicher Mangel bei einer Begehung",
+  "text": "",
+  "url": "",
   "x": 990,
   "y": 180,
-  "wires": []
- },
- {
-  "id": "b3",
-  "type": "change",
-  "z": "tab-mangel",
-  "name": "Betreff",
-  "rules": [
-   {
-    "t": "set",
-    "p": "topic",
-    "pt": "msg",
-    "to": "Gefährlicher Mangel bei einer Begehung",
-    "tot": "str"
-   }
-  ],
-  "x": 790,
-  "y": 180,
   "wires": [
-   [
-    "m3"
-   ]
+   []
   ]
  },
  {

@@ -39,6 +39,10 @@ Kraken nimmt nur Mails an die eingetragenen Adressen an und nur von erlaubten Re
 
 **Terminals mit eigenem Speicher** (z. B. an der Baustelle) buchen über `POST /api/attendance/badge` mit `{"badge":"…","at":"2026-11-05T06:58:00+01:00","device":"Tor 2"}` und demselben API-Schlüssel – höchstens 7 Tage zurück und in zeitlicher Reihenfolge. Der Kiosk macht das ohne Netz genauso: Buchungen werden im Gerät mit Uhrzeit gemerkt und übertragen, sobald das Netz wieder da ist.
 
+## Benachrichtigungen per E-Mail einrichten
+
+In `.env` den Mailserver der Firma eintragen (`MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`, Anmeldung, `MAIL_FROM`) und `APP_URL` auf die Adresse von Kraken setzen; `docker compose up -d`. Danach wählt jeder Benutzer unter **Benachrichtigungen** (Glocke), ob er in der App, per E-Mail oder auf beiden Wegen Bescheid bekommt – optional an eine andere Adresse als sein Login. Administratoren können das auch am Benutzer einstellen. Ohne Mailserver landet alles in der App.
+
 ## Daten aus Odoo übernehmen
 
 Der Import übernimmt Kontakte (mit Ansprechpartnern und Bankkonten), Abteilungen, Mitarbeiter, Produktkategorien, Produkte, Fahrzeuge, Aufgabenphasen, Projekte, Aufgaben und die Einsatzplanung (Studio-Objekt `x_assignment`) sowie die Studio-Objekte für Fuhrpark und Arbeitssicherheit: Wartungstermine mit Stichwörtern, Unfallberichte, Begehungen mit Feststellungen und Phasen, Personenschäden mit Körperteilen und Phasen, Vorsorge – und das Lager: Lagerorte, Bestände und Kabelstücke (Eigenmodul `cable_roll`). Auswahlwerte aus Studio werden über ihren Text zugeordnet; was nicht passt, steht unter „Hinweise“ im Bericht. Erledigte Wartungstermine aus Odoo erzeugen keinen zweiten Folgetermin. Jeder Datensatz durchläuft dieselbe Prüfung wie eine Eingabe in der Oberfläche; im Verlauf steht „Odoo-Import“. Ein erneuter Lauf aktualisiert nur, was sich in Odoo geändert hat – Odoo und ERP können also eine Weile parallel laufen.
@@ -226,7 +230,7 @@ Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst a
   - **An Kunden weiterberechnen:** an der Rechnungsposition „An Kunden weiterberechnen“ mit Projekt; Zuschlag aus Einstellungen › Unternehmen (Standard 10 %), je Position änderbar. Nach der Freigabe erscheinen die Kosten bei „Rechnung erstellen“ am Auftrag des Projekts als Positionen („… (Fremdleistung/Material, Beleg vom …)“). Die Datenbank merkt sich die Rechnung, verhindert doppeltes Weiterberechnen und gibt die Kosten bei Storno oder gelöschtem Entwurf wieder frei.
 - **Kabelstücke** (KP-…): jedes Stück einzeln mit Ursprungs- und Restlänge; **Zuschnitt** mit Bezug zur Aufgabe bucht den Verbrauch, das Protokoll ist unveränderlich; Ausschuss; am Produkt Summe der Restlängen und **Abweichung zum Bestand**.
 - Rollen **Einkauf** und **Lager**; Disposition und Monteure dürfen Material anfordern, Monteure buchen Entnahmen aus dem Fahrzeug per Scan selbst. Startseite zeigt, was auf Freigabe wartet.
-- **Abläufe in Node-RED** (Beispiele): Freigabe nötig → E-Mail an den Einkauf; Wareneingang → Hinweis am Projekt; abholbereit → E-Mail an die anfordernde Person.
+- **Abläufe in Node-RED** (Beispiele): Freigabe nötig → Benachrichtigung an den Einkauf; Wareneingang → Hinweis am Projekt; abholbereit → Benachrichtigung an die anfordernde Person.
 
 ### Zeiterfassung (Stufe 8, erster Teil)
 
@@ -249,6 +253,15 @@ Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst a
 - **Tagesübersicht:** Urlaub, Krankheit, Berufsschule gelten als gearbeitet (Soll erfüllt); unbezahlt = kein Soll; Überstundenabbau = Soll bleibt. „Keine Anwesenheit“ entfällt an solchen Tagen (bei halben Tagen nicht).
 - **Plantafel und Kalender:** Abwesenheiten schraffiert in der Zeile des Mitarbeiters und unter dem Namen; Einsätze während genehmigter Abwesenheit werden rot. Kalender „Abwesenheiten“ für Team-Übersicht.
 - Hinweis Datenschutz: Die Disposition sieht, dass jemand krank ist (für die Planung), aber keine Diagnose. Node-RED bekommt standardmäßig keinen Zugriff auf Abwesenheiten.
+
+### Benachrichtigungen
+
+- **Glocke** oben in der Navigation (auf dem Handy oben rechts) mit Zahl der ungelesenen Nachrichten; Klick öffnet den Datensatz bzw. „Mein Urlaub“.
+- **Jeder stellt selbst ein**, wie er benachrichtigt wird: *In der App*, *Per E-Mail* (in der App nur als Verlauf, ohne Zähler) oder *Beides*; dazu optional eine eigene E-Mail-Adresse.
+- **Von Haus aus:** neuer Urlaubs-/Abwesenheitsantrag → wer genehmigt; Krankmeldung → Vorgesetzte bzw. Personal; genehmigt/abgelehnt/storniert → der Mitarbeiter; zurückgezogen → wer genehmigt. Wer selbst handelt, bekommt keine Nachricht über sich.
+- **Weitere Anlässe ohne Programmierung** mit dem Node-RED-Baustein *Kraken-Benachrichtigung* (an Rollen oder Personen, Text mit Platzhaltern). Die Beispiele „Freigabe nötig“, „Abholbereit“, „Gefährlicher Mangel“ und „Überfällige Wartungen“ nutzen ihn – kein eigener Mailserver in Node-RED nötig.
+- **Zuverlässig:** Benachrichtigungen entstehen in derselben Transaktion wie die Änderung; der Mail-Ausgang verschickt sie danach und wiederholt Fehlversuche (bis etwa 5 Stunden). Klappt die E-Mail nicht, bleibt die Nachricht in der App ungelesen stehen.
+- Schnittstelle: `GET /api/notifications`, `GET /api/notifications/count`, `POST /api/notifications/:id/read`, `GET|PUT /api/notifications/settings`, senden mit `POST /api/notifications` (Recht „Benachrichtigungen senden“).
 
 ### Abläufe ohne Programmierung: Node-RED (Prozess-Editor)
 

@@ -1,0 +1,45 @@
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-notify', {
+    category: 'Kraken',
+    color: '#c9a8f5',
+    defaults: {
+      name: { value: '' },
+      server: { value: '', type: 'kraken-config', required: true },
+      roles: { value: '' },
+      logins: { value: '' },
+      title: { value: '' },
+      text: { value: '' },
+      url: { value: '' },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: 'kraken.svg',
+    paletteLabel: 'Kraken-Benachrichtigung',
+    label: function () { return this.name || this.title || 'Benachrichtigen'; },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-notify">
+  <div class="form-row"><label for="node-input-server"><i class="fa fa-server"></i> Kraken</label><input type="text" id="node-input-server"></div>
+  <div class="form-row"><label for="node-input-roles"><i class="fa fa-users"></i> An Rollen</label><input type="text" id="node-input-roles" placeholder="z. B. Einkauf, Personal"></div>
+  <div class="form-row"><label for="node-input-logins"><i class="fa fa-user"></i> An Personen</label><input type="text" id="node-input-logins" placeholder="Logins, z. B. laura@firma.de oder {{record.requestedByLogin}}"></div>
+  <div class="form-row"><label for="node-input-title"><i class="fa fa-header"></i> Betreff</label><input type="text" id="node-input-title" placeholder="Bestellung {{record.number}} ist freigegeben"></div>
+  <div class="form-row"><label for="node-input-text"><i class="fa fa-comment"></i> Text</label><textarea id="node-input-text" rows="4" style="width:70%" placeholder="leer = msg.payload (Text)"></textarea></div>
+  <div class="form-row"><label for="node-input-url"><i class="fa fa-link"></i> Öffnet</label><input type="text" id="node-input-url" placeholder="leer = Datensatz aus dem Ereignis, z. B. /m/purchase_order/{{kraken.id}}"></div>
+  <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-notify">
+  <p>Benachrichtigt Kraken-Benutzer. Jede Person bekommt die Nachricht so, wie sie es unter <b>Benachrichtigungen</b> eingestellt hat:
+     in der App (Glocke), per E-Mail oder beides. Kein eigener Mailserver im Ablauf nötig.</p>
+  <h3>Empfänger</h3>
+  <p><b>An Rollen</b> (Namen wie in Kraken) und/oder <b>An Personen</b> (Logins), jeweils kommagetrennt, Platzhalter erlaubt.
+     Zusätzlich <code>msg.notify = { roles: [...], logins: [...], users: [ids] }</code>. Es werden nur Benutzer erreicht, die das Unternehmen sehen.</p>
+  <h3>Inhalt</h3>
+  <p>Platzhalter wie in den anderen Bausteinen: <code>{{record.number}}</code>, <code>{{payload.data.name}}</code>, <code>{{heute}}</code>.
+     Ohne Text wird <code>msg.payload</code> (Text) verwendet, ohne Betreff <code>msg.topic</code>.</p>
+  <p><b>Öffnet</b>: Weg in Kraken, z. B. <code>/m/invoice/12</code> oder <code>/urlaub</code>. Leer: der Datensatz aus <code>msg.kraken</code>.</p>
+  <h3>Ausgang</h3>
+  <p><code>msg.notified</code> = Anzahl der Empfänger.</p>
+  <p>Der Dienstzugang braucht das Recht „Benachrichtigungen an andere Benutzer senden“ (Rolle „Prozesse (Node-RED)“ hat es).</p>
+</script>

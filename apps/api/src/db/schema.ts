@@ -93,6 +93,10 @@ export const users = pgTable('users', {
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
   /** Freigabegrenze für Einkauf (netto); leer = darf nicht freigeben */
   approvalLimit: numeric('approval_limit', { precision: 14, scale: 2 }),
+  /** Benachrichtigungen: app / email / both */
+  notifyChannel: varchar('notify_channel', { length: 5 }).notNull().default('app'),
+  /** abweichende Adresse für Benachrichtigungen (leer = Login) */
+  notifyEmail: varchar('notify_email', { length: 200 }),
   ...tracking,
 });
 
@@ -1645,3 +1649,34 @@ export const leaveAdjustments = pgTable('leave_adjustments', {
   companyId: integer('company_id').references(() => companies.id),
   ...tracking,
 });
+
+
+/* ───────────── Benachrichtigungen ───────────── */
+
+/** Benachrichtigung an einen Benutzer – in der App (Glocke) und/oder per E-Mail, je nach Einstellung des Benutzers */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: varchar('title', { length: 200 }).notNull(),
+    body: text('body'),
+    /** Ziel in der App, z. B. /urlaub oder /m/leave/12 */
+    url: varchar('url', { length: 300 }),
+    /** Anlass, z. B. leave.requested – für Filter und spätere Einstellungen je Anlass */
+    topic: varchar('topic', { length: 60 }),
+    model: varchar('model', { length: 60 }),
+    recordId: integer('record_id'),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    /** none / pending / sent / failed / skipped */
+    emailState: varchar('email_state', { length: 10 }).notNull().default('none'),
+    emailAttempts: integer('email_attempts').notNull().default(0),
+    emailNextAt: timestamp('email_next_at', { withTimezone: true }),
+    emailError: varchar('email_error', { length: 500 }),
+    emailedAt: timestamp('emailed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('notifications_user_idx').on(t.userId, t.createdAt), index('notifications_mail_idx').on(t.emailState, t.emailNextAt)],
+);

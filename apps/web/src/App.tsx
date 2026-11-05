@@ -7,6 +7,7 @@ import { ListView } from './pages/ListView';
 import { Login } from './pages/Login';
 import { MyDay } from './pages/MyDay';
 import { MyLeave } from './pages/MyLeave';
+import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
 import { useSession } from './session';
 
@@ -22,6 +23,7 @@ export function App() {
         <Route index element={<Home />} />
         <Route path="heute" element={<MyDay />} />
         <Route path="urlaub" element={<MyLeave />} />
+        <Route path="benachrichtigungen" element={<Notifications />} />
         <Route path="scan" element={<Scan />} />
         <Route path="m/:model" element={<ListView />} />
         <Route path="m/:model/:id" element={<FormView />} />

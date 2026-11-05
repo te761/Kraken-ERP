@@ -37,6 +37,14 @@ services:
       INBOX_SMTP_ALLOW: ${INBOX_SMTP_ALLOW:-}
       INBOX_SMTP_USER: ${INBOX_SMTP_USER:-}
       INBOX_SMTP_PASSWORD: ${INBOX_SMTP_PASSWORD:-}
+      # Benachrichtigungen per E-Mail (Ausgang über den Mailserver der Firma)
+      MAIL_SMTP_HOST: ${MAIL_SMTP_HOST:-}
+      MAIL_SMTP_PORT: ${MAIL_SMTP_PORT:-587}
+      MAIL_SMTP_SECURE: ${MAIL_SMTP_SECURE:-}
+      MAIL_SMTP_USER: ${MAIL_SMTP_USER:-}
+      MAIL_SMTP_PASSWORD: ${MAIL_SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      APP_URL: ${APP_URL:-}
     ports:
       # nur im Firmennetz erreichbar machen, z. B. INBOX_SMTP_BIND=10.0.0.5 (Adresse des Servers im internen Netz)
       - "${INBOX_SMTP_BIND:-127.0.0.1}:${INBOX_SMTP_PUBLISH:-2525}:2525"

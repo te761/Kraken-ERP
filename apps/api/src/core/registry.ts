@@ -51,6 +51,7 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['attendance.kiosk', 'Zeiterfassung: Stempel-Terminal/Kiosk (RFID-Ausweise aller Mitarbeiter)'],
   ['leave.self', 'Abwesenheiten: selbst Urlaub beantragen und krank melden (App)'],
   ['leave.approve', 'Abwesenheiten: alle Anträge genehmigen (sonst nur die eigenen Mitarbeiter)'],
+  ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
 ];
 
 export function permissionOptions(): [string, string][] {

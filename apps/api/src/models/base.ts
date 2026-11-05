@@ -147,6 +147,18 @@ export const userModel = defineModel({
       group: 'main',
     },
     lastLoginAt: { label: 'Letzte Anmeldung', type: 'datetime', readonly: true, list: true, group: 'main' },
+    notifyChannel: {
+      label: 'Benachrichtigen',
+      type: 'selection',
+      options: [
+        ['app', 'In der App'],
+        ['email', 'Per E-Mail'],
+        ['both', 'In der App und per E-Mail'],
+      ],
+      group: 'main',
+      help: 'Kann jeder selbst unter Benachrichtigungen ändern',
+    },
+    notifyEmail: { label: 'E-Mail für Benachrichtigungen', type: 'email', group: 'main', help: 'Leer = Login' },
     approvalLimit: { label: 'Freigabegrenze Einkauf (netto)', type: 'money', group: 'access', help: 'Bis zu diesem Betrag darf der Benutzer Bestellungen und Materialanforderungen freigeben; leer = keine Freigabe' },
     roleIds: {
       label: 'Rollen',

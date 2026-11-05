@@ -104,7 +104,7 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
-        ].map((m) => `${m}.read`),
+        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send']),
       },
       {
         name: 'Nur Lesen',

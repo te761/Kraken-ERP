@@ -25,6 +25,7 @@ node scripts/licenses.js apps/nodered
 | csv-parse | CSV-Exporte aus Odoo einlesen | MIT |
 | reflect-metadata, rxjs | von NestJS benötigt | Apache-2.0 |
 | smtp-server 3.20 | SMTP-Empfang für den Rechnungseingang (Nodemailer-Projekt) | MIT-0 |
+| nodemailer 10.1.7 | E-Mail-Versand der Benachrichtigungen (ohne weitere Abhängigkeiten) | MIT-0 |
 | mailparser 3.10 | E-Mails und Anhänge zerlegen (Nodemailer-Projekt) | MIT |
 | @hyzyla/pdfium 2.1 | PDF-Text lesen und Seiten für die Texterkennung rendern; PDFium (Chrome) als WebAssembly | MIT (PDFium: BSD-3-Clause/Apache-2.0) |
 | tesseract.js 7 | Texterkennung für gescannte Rechnungen; Tesseract als WebAssembly | Apache-2.0 |

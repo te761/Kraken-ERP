@@ -232,6 +232,20 @@
       "when": 1793911023931,
       "tag": "0032_leave_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1793912546933,
+      "tag": "0033_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1793912548033,
+      "tag": "0034_notifications_logic",
+      "breakpoints": true
     }
   ]
 }

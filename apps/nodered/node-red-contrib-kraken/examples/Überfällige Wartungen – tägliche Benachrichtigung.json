@@ -4,14 +4,14 @@
   "type": "tab",
   "label": "Überfällige Wartungen",
   "disabled": false,
-  "info": "Jeden Werktag um 7 Uhr: überfällige Wartungstermine sammeln und an den Fuhrpark schicken."
+  "info": "Jeden Werktag um 7 Uhr: überfällige Wartungstermine sammeln und die Disposition benachrichtigen (App oder E-Mail, wie jede Person es eingestellt hat)."
  },
  {
   "id": "c2",
   "type": "comment",
   "z": "tab-wartung",
-  "name": "Werktags 7 Uhr: überfällige Wartungen → E-Mail",
-  "info": "Ersetzt die Odoo-Aktion „Wartung überfällig markieren“. Den E-Mail-Baustein mit dem Firmen-Mailserver einrichten und aktivieren.",
+  "name": "Werktags 7 Uhr: überfällige Wartungen → Benachrichtigung",
+  "info": "Ersetzt die Odoo-Aktion „Wartung überfällig markieren“. Jede Person der Rolle bekommt die Nachricht so, wie sie es in Kraken eingestellt hat (App oder E-Mail). Rolle im Baustein „an die Disposition“ anpassen.",
   "x": 260,
   "y": 60,
   "wires": []
@@ -90,12 +90,12 @@
   "id": "f2",
   "type": "template",
   "z": "tab-wartung",
-  "name": "E-Mail-Text",
+  "name": "Text",
   "field": "payload",
   "fieldType": "msg",
   "format": "handlebars",
   "syntax": "mustache",
-  "template": "Guten Morgen,\n\nfolgende Wartungstermine sind überfällig:\n\n{{#payload}}- {{plannedDate}}  {{name}} ({{_display.vehicleId}})\n{{/payload}}\nBitte neu planen oder als erledigt melden.\n\nKraken",
+  "template": "Folgende Wartungstermine sind überfällig:\n\n{{#payload}}- {{plannedDate}}  {{name}} ({{_display.vehicleId}})\n{{/payload}}\nBitte neu planen oder als erledigt melden.",
   "output": "str",
   "x": 750,
   "y": 140,
@@ -130,19 +130,20 @@
  },
  {
   "id": "m2",
-  "type": "e-mail",
+  "type": "kraken-notify",
   "z": "tab-wartung",
-  "d": true,
-  "server": "smtp.firma.example",
-  "port": "587",
-  "secure": false,
-  "tls": true,
-  "name": "fuhrpark@firma.example",
-  "dname": "E-Mail an Fuhrpark",
-  "authtype": "BASIC",
+  "name": "an die Disposition",
+  "server": "kraken-server",
+  "roles": "Disposition",
+  "logins": "",
+  "title": "",
+  "text": "",
+  "url": "/m/vehicle_maintenance?view=calendar",
   "x": 1170,
   "y": 140,
-  "wires": []
+  "wires": [
+   []
+  ]
  },
  {
   "id": "d2",

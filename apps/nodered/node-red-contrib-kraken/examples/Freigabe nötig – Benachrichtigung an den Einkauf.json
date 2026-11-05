@@ -4,13 +4,13 @@
   "type": "tab",
   "label": "Freigabe nötig",
   "disabled": false,
-  "info": "Eine Materialanforderung oder Bestellung wartet auf Freigabe: E-Mail an die Freigebenden (Einkauf)."
+  "info": "Eine Materialanforderung oder Bestellung wartet auf Freigabe: der Einkauf wird benachrichtigt (App oder E-Mail, wie jede Person es eingestellt hat)."
  },
  {
   "id": "fc1",
   "type": "comment",
   "z": "tab-freigabe",
-  "name": "Wartet auf Freigabe → E-Mail an den Einkauf",
+  "name": "Wartet auf Freigabe → Benachrichtigung an den Einkauf",
   "info": "Wer freigeben darf, regelt Kraken (Freigabegrenze, Vier-Augen-Prinzip). Hier nur: wer Bescheid bekommt.",
   "x": 260,
   "y": 60,
@@ -62,36 +62,14 @@
   "id": "ft1",
   "type": "template",
   "z": "tab-freigabe",
-  "name": "E-Mail-Text",
+  "name": "Text",
   "field": "payload",
   "fieldType": "msg",
   "format": "handlebars",
   "syntax": "mustache",
-  "template": "Bitte freigeben: {{payload.data.number}}\nBetrag: {{payload.data.amountUntaxed}}{{payload.data.amountEstimated}} € netto\n\nIn Kraken öffnen: /m/{{payload.model}}/{{payload.recordId}}",
+  "template": "Bitte freigeben: {{payload.data.number}}\nBetrag: {{payload.data.amountUntaxed}}{{payload.data.amountEstimated}} € netto",
   "output": "str",
   "x": 450,
-  "y": 170,
-  "wires": [
-   [
-    "fc2"
-   ]
-  ]
- },
- {
-  "id": "fc2",
-  "type": "change",
-  "z": "tab-freigabe",
-  "name": "Betreff",
-  "rules": [
-   {
-    "t": "set",
-    "p": "topic",
-    "pt": "msg",
-    "to": "Freigabe erforderlich",
-    "tot": "str"
-   }
-  ],
-  "x": 640,
   "y": 170,
   "wires": [
    [
@@ -101,19 +79,20 @@
  },
  {
   "id": "fm1",
-  "type": "e-mail",
+  "type": "kraken-notify",
   "z": "tab-freigabe",
-  "d": true,
-  "server": "smtp.firma.example",
-  "port": "587",
-  "secure": false,
-  "tls": true,
-  "name": "einkauf@firma.example",
-  "dname": "E-Mail an den Einkauf",
-  "authtype": "BASIC",
+  "name": "an den Einkauf",
+  "server": "kraken-server",
+  "roles": "Einkauf",
+  "logins": "",
+  "title": "Freigabe erforderlich: {{payload.data.number}}",
+  "text": "",
+  "url": "/m/{{payload.model}}/{{payload.recordId}}",
   "x": 830,
   "y": 170,
-  "wires": []
+  "wires": [
+   []
+  ]
  },
  {
   "id": "kraken-server",

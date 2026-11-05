@@ -16,6 +16,10 @@ const DB = process.env.TEST_DATABASE_URL ?? 'postgres://erp:erp@localhost:5432/e
 const PORT = 3999;
 const BASE = `http://localhost:${PORT}/api`;
 const SMTP_PORT = 2599;
+// Mail-Ausgang: ein lokaler SMTP-Server fängt die Benachrichtigungen auf
+const OUT_SMTP_PORT = 2598;
+const outbox = [];
+let outSmtp;
 let server;
 let admin;
 
@@ -32,6 +36,7 @@ const as = (token) => ({
   get: (u) => call(token, 'GET', u),
   post: (u, b) => call(token, 'POST', u, b),
   patch: (u, b) => call(token, 'PATCH', u, b),
+  put: (u, b) => call(token, 'PUT', u, b),
   del: (u) => call(token, 'DELETE', u),
 });
 
@@ -46,8 +51,23 @@ before(async () => {
   await c.connect();
   await c.query('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS drizzle CASCADE;');
   await c.end();
+  const { SMTPServer } = createRequire(import.meta.url)('smtp-server');
+  const { simpleParser } = createRequire(import.meta.url)('mailparser');
+  outSmtp = new SMTPServer({
+    authOptional: true,
+    disabledCommands: ['STARTTLS'],
+    logger: false,
+    onData(stream, session, cb) {
+      simpleParser(stream).then((m) => {
+        outbox.push({ to: session.envelope.rcptTo.map((r) => r.address), subject: m.subject, text: m.text, html: m.html });
+        cb();
+      }, cb);
+    },
+  });
+  await new Promise((r) => outSmtp.listen(OUT_SMTP_PORT, '127.0.0.1', r));
   server = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'dist', 'main.js')], {
-    env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT), DISABLE_JOBS: '1' },
+    env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT), DISABLE_JOBS: '1',
+      MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(OUT_SMTP_PORT), MAIL_FROM: 'Kraken Test <kraken@test.example>', APP_URL: 'https://kraken.test' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -65,7 +85,10 @@ before(async () => {
   admin = await login('admin@example.com', 'test-admin-1');
 });
 
-after(() => server?.kill());
+after(() => {
+  server?.kill();
+  outSmtp?.close();
+});
 
 describe('Anmeldung', () => {
   test('falsches Passwort wird abgelehnt', async () => {
@@ -2425,5 +2448,109 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     assert.equal((await act(personal, 'leave', sick.id, 'cancel', { reason: 'Test' })).status, 200);
     const { rows: [d26] } = await pgc.query(`SELECT balance_minutes, flags FROM attendance_days WHERE employee_id = $1 AND day = '2026-10-26'`, [e]);
     assert.deepEqual([d26.balance_minutes, d26.flags], [-480, ['missing']]);
+  });
+});
+
+
+describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es einstellt', () => {
+  let roles, boss, staff, bossUser, staffUser, staffEmp, types, nodered;
+  const waitFor = async (fn, ms = 6000) => {
+    for (let t = 0; t < ms; t += 100) {
+      const v = await fn();
+      if (v) return v;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return fn();
+  };
+  const nextWeekday = (days) => {
+    const d = new Date(Date.now() + days * 86_400_000);
+    while ([0, 6].includes(d.getDay())) d.setDate(d.getDate() + 1);
+    return d.toLocaleDateString('sv-SE');
+  };
+
+  before(async () => {
+    roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    bossUser = (await admin.post('/models/user', { name: 'Bodo Boss', login: 'bodo@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Disposition')] })).data;
+    staffUser = (await admin.post('/models/user', { name: 'Stefan Staff', login: 'stefan@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Monteur')] })).data;
+    const bossEmp = (await admin.post('/models/employee', { firstName: 'Bodo', lastName: 'Boss', weeklyHours: '40', userId: bossUser.id, entryDate: '2020-01-01' })).data;
+    staffEmp = (await admin.post('/models/employee', { firstName: 'Stefan', lastName: 'Staff', weeklyHours: '40', userId: staffUser.id, managerId: bossEmp.id, entryDate: '2020-01-01' })).data;
+    boss = await login('bodo@example.com', 'geheim-1234');
+    staff = await login('stefan@example.com', 'geheim-1234');
+    types = Object.fromEntries((await admin.get('/models/leave_type?limit=50')).data.items.map((t) => [t.kind, t.id]));
+  });
+
+  test('Einstellung: Standard „In der App“, jeder ändert seine eigene, ungültige Adresse wird abgelehnt', async () => {
+    const s = await staff.get('/notifications/settings');
+    assert.deepEqual([s.data.channel, s.data.email, s.data.mailConfigured], ['app', '', true]);
+    assert.equal((await staff.put('/notifications/settings', { channel: 'email', email: 'kein-mail' })).status, 400);
+    assert.equal((await boss.put('/notifications/settings', { channel: 'email', email: 'bodo.privat@example.org' })).data.channel, 'email');
+  });
+
+  test('Antrag → Vorgesetzter per E-Mail (gelesen abgelegt); Entscheidung → Mitarbeiter in der App (Glocke)', async () => {
+    const day = nextWeekday(21);
+    const r = await staff.post('/leave/self', { typeId: types.vacation, dateFrom: day, dateTo: day, note: 'Arzttermin' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const mail = await waitFor(() => outbox.find((m) => m.to.includes('bodo.privat@example.org')));
+    assert.ok(mail, 'E-Mail an den Vorgesetzten');
+    assert.equal(mail.subject, 'Urlaub-Antrag von Stefan Staff');
+    assert.match(mail.text, /1 Arbeitstag/);
+    assert.match(mail.text, /Bemerkung: Arzttermin/);
+    assert.match(mail.text, /https:\/\/kraken\.test\/urlaub/);
+    assert.match(mail.html, /In Kraken öffnen/);
+    // nur E-Mail gewünscht → in der App ohne roten Punkt, aber im Verlauf
+    const bl = await waitFor(async () => {
+      const x = (await boss.get('/notifications')).data;
+      return x.items[0]?.emailState === 'sent' ? x : null;
+    });
+    assert.equal(bl.unread, 0);
+    assert.equal(bl.items[0].title, 'Urlaub-Antrag von Stefan Staff');
+
+    // Entscheidung → Mitarbeiter (nur App): Glocke zählt, keine E-Mail
+    assert.equal((await boss.post(`/leave/approvals/${r.data.id}`, { decision: 'approve' })).status, 200);
+    const c = await staff.get('/notifications/count');
+    assert.equal(c.data.unread, 1);
+    const sl = (await staff.get('/notifications')).data.items;
+    assert.equal(sl[0].title, 'Urlaub genehmigt');
+    assert.match(sl[0].body, /Entschieden von Bodo Boss/);
+    assert.equal(sl[0].emailState, 'none');
+    assert.ok(!outbox.some((m) => m.to.includes('stefan@example.com')));
+    assert.equal((await staff.post(`/notifications/${sl[0].id}/read`, {})).data.unread, 0);
+    // fremde Benachrichtigungen kann man nicht als gelesen markieren
+    await staff.post(`/notifications/${bl.items[0].id}/read`, {});
+    assert.equal((await boss.get('/notifications')).data.items[0].readAt !== null, true);
+  });
+
+  test('Beides: Krankmeldung landet beim Vorgesetzten in der App und per E-Mail; Zurückziehen meldet sich auch', async () => {
+    await boss.put('/notifications/settings', { channel: 'both', email: '' });
+    const before = outbox.length;
+    const today = new Date().toLocaleDateString('sv-SE');
+    const r = await staff.post('/leave/self', { typeId: types.sick, dateFrom: today, dateTo: today });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const mail = await waitFor(() => outbox.slice(before).find((m) => m.to.includes('bodo@example.com')));
+    assert.ok(mail, 'E-Mail an das Login, weil keine eigene Adresse');
+    assert.equal(mail.subject, 'Krankmeldung: Stefan Staff');
+    const n = await waitFor(async () => (await boss.get('/notifications/count')).data.unread >= 1);
+    assert.ok(n);
+    // eigener Urlaubsantrag zurückgezogen → Vorgesetzter erfährt es
+    const day = nextWeekday(28);
+    const req = await staff.post('/leave/self', { typeId: types.vacation, dateFrom: day, dateTo: day });
+    await staff.post(`/leave/self/${req.data.id}/cancel`, {});
+    const titles = (await boss.get('/notifications')).data.items.map((x) => x.title);
+    assert.ok(titles.includes('Stefan Staff hat zurückgezogen: Urlaub'), titles.join(' | '));
+    assert.equal((await boss.post('/notifications/read-all', {})).data.unread, 0);
+  });
+
+  test('Senden über die API (Node-RED): nur mit Recht, an Rollen oder Logins, nur interne Links', async () => {
+    assert.equal((await staff.post('/notifications', { title: 'x', logins: ['bodo@example.com'] })).status, 403);
+    const u = (await admin.post('/models/user', { name: 'Node-RED Test', login: 'nr@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Prozesse (Node-RED)').id] })).data;
+    nodered = await login('nr@example.com', 'geheim-1234');
+    assert.ok(u.id);
+    assert.equal((await nodered.post('/notifications', { title: 'Test', logins: ['stefan@example.com'], url: 'https://boese.example' })).status, 400);
+    assert.equal((await nodered.post('/notifications', { title: 'Ohne Empfänger' })).status, 400);
+    const r = await nodered.post('/notifications', { title: 'Wartung überfällig', body: 'Sprinter: TÜV seit 3 Tagen fällig', url: '/m/vehicle_maintenance', roles: ['Monteur'] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.ok(r.data.recipients >= 1);
+    assert.equal((await staff.get('/notifications')).data.items[0].title, 'Wartung überfällig');
   });
 });

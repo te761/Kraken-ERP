@@ -10,6 +10,7 @@ import { registerAllModels } from './models';
 import { startSmtp } from './inbox/smtp';
 import { stopOcr } from './inbox/reader';
 import { startAttendanceJobs } from './attendance/jobs';
+import { startMailer } from './notify/mailer';
 
 async function bootstrap() {
   const log = new Logger('Kraken');
@@ -28,6 +29,8 @@ async function bootstrap() {
   await app.listen(config.port);
   log.log(`API läuft auf Port ${config.port}`);
   if (process.env.DISABLE_JOBS !== '1') startAttendanceJobs();
+  // Benachrichtigungen per E-Mail (Ausgang)
+  if (process.env.DISABLE_MAILER !== '1') startMailer();
   // Rechnungseingang per E-Mail (SMTP-Relay vom Mailserver der Firma)
   const smtpPort = Number(process.env.INBOX_SMTP_PORT ?? 0);
   if (smtpPort) {
