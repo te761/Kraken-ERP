@@ -1,0 +1,19 @@
+id,product_id/id,product_id,location_id/id,location_id,quantity,lot_id/id,lot_id
+__export__.stock_quant_1_q1,__export__.product_product_1_aa01,[PE32G] PE 100-RC Rohr da32 SDR11 gelb (Gas),__export__.stock_location_22_1b2c3d4e,MSTD/Lager/Regal A/A-01,300,,
+__export__.stock_quant_2_q2,__export__.product_product_1_aa01,[PE32G] PE 100-RC Rohr da32 SDR11 gelb (Gas),stock.stock_location_stock,MSTD/Lager,120,,
+__export__.stock_quant_3_q3,__export__.product_product_2_aa02,[PE40G] PE 100-RC Rohr da40 SDR11 gelb (Gas),__export__.stock_location_23_2c3d4e5f,MSTD/Lager/Regal A/A-02,180,,
+__export__.stock_quant_4_q4,__export__.product_product_4_aa04,[PE32W] PE 100 Rohr da32 SDR11 blau (Wasser),__export__.stock_location_23_2c3d4e5f,MSTD/Lager/Regal A/A-02,250,,
+__export__.stock_quant_5_q5,__export__.product_product_6_aa06,[ESM32] Elektroschweiß-Muffe da32,__export__.stock_location_25_4e5f6071,MSTD/Lager/Regal B/B-01,100,,
+__export__.stock_quant_6_q6,__export__.product_product_7_aa07,[EST6332] Elektroschweiß-T-Stück da63/32,__export__.stock_location_25_4e5f6071,MSTD/Lager/Regal B/B-01,35,,
+__export__.stock_quant_7_q7,__export__.product_product_9_aa09,[GS10] Gas-Strömungswächter GS 10,__export__.stock_location_25_4e5f6071,MSTD/Lager/Regal B/B-01,21,,
+__export__.stock_quant_8_q8,__export__.product_product_12_aa12,[HAE25] Hauptabsperreinrichtung Gas DN 25,stock.stock_location_stock,MSTD/Lager,15,,
+__export__.stock_quant_9_q9,__export__.product_product_14_aa14,"[SP7] Mikrorohr 7x1,5 mm",stock.stock_location_stock,MSTD/Lager,2400,,
+__export__.stock_quant_10_q10,__export__.product_product_17_aa17,[WBG] Trassenwarnband Gas gelb,__export__.stock_location_28_718293a4,MSTD/Eingang,500,,
+__export__.stock_quant_11_q11,__export__.product_product_30_aa30,"[NAYY4150] NAYY-J 4x150 SE 0,6/1 kV",__export__.stock_location_26_5f607182,MSTD/Lager/Kabellager,853,stock.lot_t2026118,Trommel 2026-118
+__export__.stock_quant_12_q12,__export__.product_product_30_aa30,"[NAYY4150] NAYY-J 4x150 SE 0,6/1 kV",__export__.stock_location_26_5f607182,MSTD/Lager/Kabellager,250,stock.lot_r17,Rest R-17
+__export__.stock_quant_13_q13,__export__.product_product_9_aa09,[GS10] Gas-Strömungswächter GS 10,__export__.stock_location_31_93a4b5c6,MSTD/Fahrzeuge/Crafter MU-NB 401,4,,
+__export__.stock_quant_14_q14,__export__.product_product_12_aa12,[HAE25] Hauptabsperreinrichtung Gas DN 25,__export__.stock_location_31_93a4b5c6,MSTD/Fahrzeuge/Crafter MU-NB 401,3,,
+__export__.stock_quant_15_q15,__export__.product_product_7_aa07,[EST6332] Elektroschweiß-T-Stück da63/32,__export__.stock_location_32_a4b5c6d7,MSTD/Fahrzeuge/Crafter MU-NB 402,-2,,
+__export__.stock_quant_16_q16,__export__.product_product_1_aa01,[PE32G] PE 100-RC Rohr da32 SDR11 gelb (Gas),stock.stock_location_suppliers,Partner/Lieferanten,-720,,
+__export__.stock_quant_17_q17,__export__.product_product_21_aa21,[STD-FA] Montagestunde Facharbeiter,stock.stock_location_stock,MSTD/Lager,8,,
+__export__.stock_quant_18_q18,__export__.product_product_99_zz,[KUPFER] Kupferkabel Restposten,stock.stock_location_stock,MSTD/Lager,40,,

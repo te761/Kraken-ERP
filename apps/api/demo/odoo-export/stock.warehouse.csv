@@ -1,0 +1,2 @@
+id,name,code,lot_stock_id/id,lot_stock_id,company_id/id,company_id,active
+stock.warehouse0,Musterstadt,MSTD,stock.stock_location_stock,MSTD/Lager,base.main_company,Muster Netzbau GmbH,True

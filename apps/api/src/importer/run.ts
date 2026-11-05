@@ -6,11 +6,12 @@
  * unveränderte Datensätze erzeugen keinen Verlaufseintrag. So können Odoo und ERP eine Zeit lang parallel laufen.
  *
  * Reihenfolge: Einheiten → Kategorien → Kontakte → Bankkonten → Abteilungen → Mitarbeiter → Produkte
- *   → Fahrzeuge → Aufgabenphasen → Projekte → Aufgaben → Einsatzplanung.
+ *   → Fahrzeuge → Aufgabenphasen → Projekte → Aufgaben → Einsatzplanung → Studio-Objekte
+ *   → Lagerorte → Bestand → Kabelstücke.
  * Verweise auf Datensätze desselben Typs (übergeordneter Kontakt, Vorgesetzte) werden sofort gesetzt, wenn das Ziel
  * schon importiert ist (in Odoo der Normalfall), sonst in einem zweiten Durchgang – so bleibt der Verlauf sauber.
  */
-import { eq, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../db/client';
 import {
@@ -39,6 +40,10 @@ import {
   maintenanceTags,
   vehicleAccidents,
   vehicleMaintenances,
+  cablePieces,
+  stockLocations,
+  stockMoves,
+  stockQuants,
 } from '../db/schema';
 import { ModelDef, UserContext } from '../core/model';
 import { RecordsService } from '../core/records.service';
@@ -201,7 +206,7 @@ export class OdooImport {
       ]),
       await this.source.read('product.template', [
         'name', 'default_code', 'barcode', 'type', 'is_storable', 'categ_id', 'uom_id', 'list_price', 'standard_price',
-        'taxes_id', 'sale_ok', 'purchase_ok', 'description_sale', 'company_id', 'active',
+        'taxes_id', 'sale_ok', 'purchase_ok', 'description_sale', 'company_id', 'active', 'is_cable_roll_tracked',
       ]),
     ];
 
@@ -341,6 +346,8 @@ export class OdooImport {
         canBeSold: r.sale_ok === undefined ? true : bool(r.sale_ok),
         canBePurchased: r.purchase_ok === undefined ? true : bool(r.purchase_ok),
         description: plain(r.description_sale),
+        // Eigenmodul cable_roll: Kabelstücke einzeln verfolgen
+        trackPieces: r.is_cable_roll_tracked === undefined ? undefined : bool(r.is_cable_roll_tracked),
         companyId: this.company(r.company_id, null),
         active: r.active === undefined ? true : bool(r.active),
       });
@@ -348,6 +355,7 @@ export class OdooImport {
 
     await this.importProjects(empRows);
     await this.importSafety();
+    await this.importStock();
 
     this.report.finishedAt = new Date().toISOString();
     return this.report;
@@ -903,6 +911,257 @@ export class OdooImport {
     if (proofs) this.report.warnings.push(`Vorsorge: ${proofs} Nachweisdatei(en) liegen in Odoo – Dateianhänge werden noch nicht übernommen`);
   }
 
+  /* ───────────── Lager: Lagerorte, Bestand, Kabelstücke ───────────── */
+
+  /**
+   * Lagerorte aus Odoo: interne Orte werden Lager › Regal › Fach. Odoos Sichtorte („MSTD“, „Physische Orte“) entfallen,
+   * ihre internen Kinder werden zu Lagern; der Bestandsort eines Odoo-Lagers trägt dessen Namen und Kürzel und übernimmt
+   * beim ersten Lauf das mitgelieferte Hauptlager. Orte, deren Name ein Kennzeichen enthält, werden das Fahrzeuglager.
+   * Lieferanten-, Kunden-, Inventur- und Ausschussorte zeigen auf die vorhandenen technischen Orte.
+   *
+   * Bestand: Odoo-Mengen je Produkt und Platz werden als gebuchte Bewegung gegen „Inventurdifferenz“ übernommen –
+   * ein erneuter Lauf bucht nur die Differenz. Bis zur Umstellung gilt damit Odoo für die übernommenen Orte.
+   */
+  private async importStock() {
+    const locRows = await this.source.read('stock.location', ['name', 'complete_name', 'location_id', 'usage', 'barcode', 'company_id', 'active', 'scrap_location']);
+    if (!locRows.length) return;
+    const whRows = await this.source.read('stock.warehouse', ['name', 'code', 'lot_stock_id', 'company_id', 'active']);
+    const def = getModel('stock_location')!;
+    const stats = this.stats('stock_location');
+    const byKey = new Map(locRows.map((r) => [r._key, r]));
+    const whByStock = new Map(whRows.filter((w) => ref(w.lot_stock_id)).map((w) => [ref(w.lot_stock_id)!.ref, w]));
+    const norm = (v: string | null | undefined) => (v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+    const technical = await db
+      .select({ id: stockLocations.id, kind: stockLocations.kind })
+      .from(stockLocations)
+      .where(and(isNull(stockLocations.parentId), isNull(stockLocations.vehicleId), inArray(stockLocations.kind, ['supplier', 'site', 'scrap', 'inventory'])))
+      .orderBy(stockLocations.id);
+    const technicalOf = (kind: string) => technical.find((t) => t.kind === kind)?.id ?? null;
+    const vehicleLocs = await db
+      .select({ id: stockLocations.id, plate: vehicles.licensePlate, ref: stockLocations.odooRef })
+      .from(stockLocations)
+      .innerJoin(vehicles, eq(vehicles.id, stockLocations.vehicleId));
+
+    /** interne Orte (Lager, Regale, Fächer, Fahrzeuge), deren Bestand aus Odoo kommt */
+    const managed = new Set<number>();
+    const depth = (r: OdooRecord) => (str(r.complete_name) ?? str(r.name) ?? '').split('/').length;
+    for (const r of [...locRows].sort((a, b) => depth(a) - depth(b))) {
+      const usage = str(r.usage);
+      const name = str(r.name) ?? 'Lagerort';
+      if (usage === 'supplier' || usage === 'customer' || usage === 'inventory') {
+        const kind = usage === 'supplier' ? 'supplier' : usage === 'customer' ? 'site' : bool(r.scrap_location) || /scrap|ausschuss|verschrott/i.test(name) ? 'scrap' : 'inventory';
+        const id = technicalOf(kind);
+        if (id) this.ids.set(r._key, id);
+        continue;
+      }
+      if (usage !== 'internal') continue; // Sichtorte, Transit, Fertigung
+
+      const parentRec = byKey.get(ref(r.location_id)?.ref ?? '');
+      const parentId = parentRec && str(parentRec.usage) === 'internal' ? this.idOf(r.location_id) : null;
+
+      // Fahrzeuglager: gibt es in Kraken schon (eins je Fahrzeug)
+      const plate = vehicleLocs.find((v) => v.plate && norm(v.plate).length >= 4 && norm(name).includes(norm(v.plate)));
+      if (plate) {
+        if (!plate.ref) {
+          await db.update(stockLocations).set({ odooRef: r._key }).where(eq(stockLocations.id, plate.id));
+          plate.ref = r._key;
+          stats.updated++;
+        } else stats.unchanged++;
+        this.ids.set(r._key, plate.id);
+        managed.add(plate.id);
+        continue;
+      }
+
+      const wh = whByStock.get(r._key);
+      const companyId = this.company(r.company_id ?? wh?.company_id, null);
+      // erster Lauf: mitgeliefertes, noch leeres Hauptlager übernehmen statt ein zweites anzulegen
+      if (wh && !this.ids.has(r._key) && (companyId ?? this.mainCompanyId) === this.mainCompanyId) {
+        const [seed] = await db
+          .select({ id: stockLocations.id })
+          .from(stockLocations)
+          .where(and(eq(stockLocations.code, 'LAGER'), isNull(stockLocations.odooRef)));
+        if (seed) {
+          await db.update(stockLocations).set({ odooRef: r._key }).where(eq(stockLocations.id, seed.id));
+          this.ids.set(r._key, seed.id);
+        }
+      }
+      // Lager ohne Odoo-Lager darüber (z. B. „MSTD/Eingang“): Pfad als Name, damit es unterscheidbar bleibt
+      const topName = (str(r.complete_name) ?? name).split('/').map((x) => x.trim()).filter(Boolean).join(' – ');
+      await this.upsert(def, r, str(r.complete_name) ?? name, {
+        name: (wh ? (str(wh.name) ?? name) : parentId ? name : topName).slice(0, 100),
+        code: wh ? (str(wh.code)?.slice(0, 20) ?? undefined) : undefined,
+        kind: parentId ? undefined : 'internal',
+        parentId,
+        barcode: str(r.barcode)?.slice(0, 60) ?? undefined,
+        companyId,
+        active: r.active === undefined ? true : bool(r.active),
+      });
+      const id = this.ids.get(r._key);
+      if (id) managed.add(id);
+    }
+
+    await this.importQuants(managed, technicalOf('inventory'));
+    await this.importCablePieces();
+  }
+
+  /** Odoo-Varianten (product.product) auf unsere Produkte abbilden: über die Vorlage, sonst „[Referenz] Name“. */
+  private async productResolver() {
+    const variants = await this.source.read('product.product', ['product_tmpl_id', 'default_code']);
+    const tmplOf = new Map(variants.map((v) => [v._key, ref(v.product_tmpl_id)?.ref]));
+    const ours = await db.select({ id: products.id, code: products.defaultCode, name: products.name, type: products.type }).from(products);
+    const byCode = new Map(ours.filter((p) => p.code).map((p) => [p.code!.toUpperCase(), p]));
+    const byName = new Map(ours.map((p) => [p.name.toLowerCase(), p]));
+    const byId = new Map(ours.map((p) => [p.id, p]));
+    return (v: unknown) => {
+      const r = ref(v);
+      if (!r) return null;
+      const viaTmpl = tmplOf.get(r.ref) ?? undefined;
+      const id = (viaTmpl && this.ids.get(viaTmpl)) || this.ids.get(r.ref);
+      if (id) return byId.get(id) ?? null;
+      const m = /^\[([^\]]+)\]\s*(.*)$/.exec(r.name ?? '');
+      return (m && byCode.get(m[1].toUpperCase())) || byName.get((m ? m[2] : (r.name ?? '')).toLowerCase()) || null;
+    };
+  }
+
+  private async importQuants(managed: Set<number>, inventoryLoc: number | null) {
+    const rows = await this.source.read('stock.quant', ['product_id', 'location_id', 'quantity', 'lot_id']);
+    if (!rows.length || !managed.size) return;
+    const stats = this.stats('stock_quant');
+    if (!inventoryLoc) {
+      this.report.warnings.push('Bestand nicht übernommen: es fehlt ein Lagerort der Art „Inventurdifferenz“');
+      return;
+    }
+    const productOf = await this.productResolver();
+    const target = new Map<string, number>();
+    const warned = new Set<string>();
+    const warn = (msg: string) => {
+      if (!warned.has(msg)) {
+        warned.add(msg);
+        this.report.warnings.push(msg);
+      }
+    };
+    for (const r of rows) {
+      const loc = this.idOf(r.location_id);
+      if (!loc || !managed.has(loc)) continue; // Lieferanten-, Kunden-, Sichtorte: kein Bestand
+      const p = productOf(r.product_id);
+      if (!p) {
+        warn(`Bestand: Produkt „${ref(r.product_id)?.name ?? '?'}“ nicht gefunden – Menge nicht übernommen`);
+        continue;
+      }
+      if (p.type !== 'storable') {
+        warn(`Bestand: „${p.name}“ ist in Kraken kein Lagerprodukt – Menge nicht übernommen`);
+        continue;
+      }
+      const key = `${p.id}:${loc}`;
+      target.set(key, (target.get(key) ?? 0) + (num(r.quantity) ?? 0)); // mehrere Lose je Platz zusammenfassen
+    }
+    // Was Kraken an den übernommenen Orten hat, Odoo aber nicht mehr, geht auf 0
+    const current = await db
+      .select({ productId: stockQuants.productId, locationId: stockQuants.locationId, quantity: stockQuants.quantity })
+      .from(stockQuants)
+      .where(inArray(stockQuants.locationId, [...managed]));
+    const have = new Map(current.map((q) => [`${q.productId}:${q.locationId}`, Number(q.quantity)]));
+    for (const key of have.keys()) if (!target.has(key)) target.set(key, 0);
+
+    const today = new Date().toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' });
+    for (const [key, raw] of target) {
+      const [productId, locationId] = key.split(':').map(Number);
+      let want = Math.round(raw * 1000) / 1000;
+      if (want < 0) {
+        const [p] = await db.select({ name: products.name }).from(products).where(eq(products.id, productId));
+        warn(`Bestand: „${p?.name}“ ist in Odoo negativ (${want.toLocaleString('de-DE')}) – in Kraken mit 0 übernommen`);
+        want = 0;
+      }
+      const now = have.get(key) ?? 0;
+      const diff = Math.round((want - now) * 1000) / 1000;
+      if (diff === 0) {
+        stats.unchanged++;
+        continue;
+      }
+      try {
+        await db.insert(stockMoves).values({
+          reference: `Übernahme aus Odoo ${today}`,
+          productId,
+          quantity: String(Math.abs(diff)),
+          fromLocationId: diff > 0 ? inventoryLoc : locationId,
+          toLocationId: diff > 0 ? locationId : inventoryLoc,
+          state: 'done',
+          createdBy: this.user.id,
+          updatedBy: this.user.id,
+        });
+        if (now === 0) stats.created++;
+        else stats.updated++;
+      } catch (err) {
+        stats.failed++;
+        const pg = (err as { cause?: { message?: string } }).cause;
+        this.report.errors.push({ model: 'Bestand', ref: key, name: `Produkt ${productId} an Ort ${locationId}`, message: pg?.message ?? describe(err) });
+      }
+    }
+  }
+
+  /** Kabelstücke aus dem Eigenmodul cable_roll – mit Restlänge; das Zuschnittprotokoll kommt als Text in die Notiz. */
+  private async importCablePieces() {
+    const rows = await this.source.read('cable.roll', [
+      'name', 'product_id', 'lot_id', 'initial_length', 'remaining_length', 'location_id', 'state', 'note', 'company_id', 'active',
+    ]);
+    if (!rows.length) return;
+    const cutRows = await this.source.read('cable.roll.cut.log', ['roll_id', 'date', 'length', 'reference']);
+    const cutsOf = new Map<string, OdooRecord[]>();
+    for (const c of cutRows) {
+      const k = ref(c.roll_id)?.ref;
+      if (k) cutsOf.set(k, [...(cutsOf.get(k) ?? []), c]);
+    }
+    const productOf = await this.productResolver();
+    const def = getModel('cable_piece')!;
+    const fmt = (n: number) => n.toLocaleString('de-DE', { maximumFractionDigits: 2 });
+    for (const r of rows) {
+      const name = str(r.name) ?? r._key;
+      const p = productOf(r.product_id);
+      if (!p) {
+        this.fail(def, r, name, 'Kabel (Produkt) wurde nicht importiert');
+        continue;
+      }
+      const original = num(r.initial_length) ?? 0;
+      const rest = Math.min(Math.max(num(r.remaining_length) ?? 0, 0), original);
+      const cuts = (cutsOf.get(r._key) ?? [])
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+        .map((c) => {
+          const d = this.day(c.date);
+          return `- ${d ? d.split('-').reverse().join('.') : '?'}: ${fmt(num(c.length) ?? 0)} m${str(c.reference) ? ` (${str(c.reference)})` : ''}`;
+        });
+      const note = [plain(r.note), cuts.length ? `Zuschnitte in Odoo:\n${cuts.join('\n')}` : null].filter(Boolean).join('\n\n') || null;
+      const locationId = this.idOf(r.location_id);
+      const [loc] = locationId ? await db.select({ c: stockLocations.companyId }).from(stockLocations).where(eq(stockLocations.id, locationId)) : [];
+      const state = str(r.state);
+      await this.upsert(
+        def,
+        r,
+        name,
+        {
+          productId: p.id,
+          locationId,
+          lot: str(ref(r.lot_id) ? ref(r.lot_id)!.name : r.lot_id)?.slice(0, 60) ?? null,
+          originalLength: original.toFixed(2),
+          note,
+        },
+        {
+          number: name.slice(0, 20),
+          remainingLength: rest.toFixed(2),
+          state: state === 'scrap' ? 'scrap' : state === 'empty' || rest === 0 ? 'used' : 'available',
+          companyId: loc?.c ?? this.company(r.company_id, this.mainCompanyId),
+        },
+      );
+    }
+    // eigene Nummern direkt hinter der höchsten vorhandenen Nummer weiterführen (erst danach, das Anlegen zieht selbst Nummern)
+    const highest = Math.max(0, ...rows.map((r) => int(/(\d+)\s*$/.exec(str(r.name) ?? '')?.[1]) ?? 0));
+    const [{ used }] = await db.select({ used: sql<number>`coalesce(max(substring(number from '(\\d+)$')::int), 0)` }).from(cablePieces);
+    await db
+      .update(sequences)
+      .set({ nextNumber: Math.max(highest, Number(used)) + 1 })
+      .where(eq(sequences.code, 'cable_piece'));
+  }
+
   /** Demodaten: alle Termine um ganze Wochen verschieben, sodass die Demo-Woche die aktuelle Woche ist. */
   private shiftDays = 0;
 
@@ -978,6 +1237,8 @@ export class OdooImport {
       [injuryStages, injuryStages.id, injuryStages.odooRef],
       [injuries, injuries.id, injuries.odooRef],
       [healthChecks, healthChecks.id, healthChecks.odooRef],
+      [stockLocations, stockLocations.id, stockLocations.odooRef],
+      [cablePieces, cablePieces.id, cablePieces.odooRef],
     ];
     for (const [table, id, odooRef] of known) {
       const rows = await db.select({ id, ref: odooRef }).from(table).where(isNotNull(odooRef));

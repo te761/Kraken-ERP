@@ -56,7 +56,7 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.equal(r.code, 0, r.out);
     assert.deepEqual(counts(r.out, 'Kontakte'), [44, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [21, 0, 0, 0]);
-    assert.deepEqual(counts(r.out, 'Produkte'), [30, 0, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Produkte'), [31, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Bankkonten'), [4, 0, 0, 1]);
     assert.deepEqual(counts(r.out, 'Fahrzeuge'), [9, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Aufgabenphasen'), [7, 0, 0, 0]);
@@ -69,7 +69,49 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.deepEqual(counts(r.out, 'Feststellungen'), [5, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Personenschäden'), [3, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Vorsorge'), [4, 0, 0, 0]);
+    // Hauptlager und zwei Fahrzeuglager übernommen, acht Orte neu; 13 Bestände gebucht, einer (negativ) bleibt 0
+    assert.deepEqual(counts(r.out, 'Lagerorte'), [8, 3, 0, 0]);
+    assert.deepEqual(counts(r.out, 'Bestand'), [13, 0, 1, 0]);
+    assert.deepEqual(counts(r.out, 'Kabelstücke'), [3, 0, 0, 0]);
     assert.match(r.out, /Ungültige IBAN/);
+  });
+
+  test('Lager: Odoo-Lager wird Lager › Regal › Fach, Fahrzeugorte werden Fahrzeuglager', async () => {
+    const locs = Object.fromEntries((await q('select id, complete_name, code, barcode, kind, active, vehicle_id from stock_locations')).map((l) => [l.complete_name, l]));
+    // mitgeliefertes Hauptlager übernommen statt ein zweites angelegt
+    assert.equal((await q(`select count(*)::int n from stock_locations where kind = 'internal' and parent_id is null and code = 'LAGER'`))[0].n, 0);
+    assert.equal(locs['Musterstadt'].code, 'MSTD');
+    assert.equal(locs['Musterstadt'].barcode, 'MSTD-LAGER');
+    assert.equal(locs['Musterstadt / Regal A / A-01'].barcode, 'MSTD-A01');
+    assert.match(locs['Musterstadt / Regal B'].barcode, /^LP-\d{5}$/);
+    assert.equal(locs['Musterstadt / Container alt'].active, false);
+    assert.equal(locs['MSTD – Eingang'].kind, 'internal');
+    assert.ok(!Object.keys(locs).some((n) => /Physische|Virtuelle|Transit|Kunden|Inventurkorrektur/.test(n)), 'Sicht- und virtuelle Orte werden nicht angelegt');
+    assert.ok(locs['Fahrzeug MU-NB 401'].vehicle_id);
+    assert.equal((await q(`select count(*)::int n from stock_locations where vehicle_id is not null`))[0].n, 9);
+  });
+
+  test('Lager: Bestand als Buchung gegen Inventurdifferenz, Lose zusammengefasst, Kabelstücke mit Protokoll', async () => {
+    const stock = async (code, loc) =>
+      Number((await q(`select q.quantity from stock_quants q join products p on p.id = q.product_id join stock_locations l on l.id = q.location_id where p.default_code = $1 and l.complete_name = $2`, [code, loc]))[0]?.quantity ?? 0);
+    assert.equal(await stock('PE32G', 'Musterstadt / Regal A / A-01'), 300);
+    assert.equal(await stock('PE32G', 'Musterstadt'), 120);
+    assert.equal(await stock('ESM32', 'Musterstadt / Regal B / B-01'), 100, 'Variante ohne Zuordnung über [Referenz] gefunden');
+    assert.equal(await stock('NAYY4150', 'Musterstadt / Kabellager'), 1103);
+    assert.equal(await stock('GS10', 'Fahrzeug MU-NB 401'), 4);
+    assert.equal(await stock('EST6332', 'Fahrzeug MU-NB 402'), 0);
+    const [p] = await q(`select qty_on_hand, track_pieces, pieces_length, pieces_deviation from products where default_code = 'PE32G'`);
+    assert.equal(p.qty_on_hand, '420.000');
+    const [moves] = await q(`select count(*)::int n, bool_and(state = 'done') ok, bool_and(reference like 'Übernahme aus Odoo%') ref from stock_moves`);
+    assert.deepEqual(moves, { n: 13, ok: true, ref: true });
+    const [cable] = await q(`select track_pieces, pieces_length, pieces_deviation from products where default_code = 'NAYY4150'`);
+    assert.deepEqual(cable, { track_pieces: true, pieces_length: '1103.00', pieces_deviation: '0.000' });
+    const pieces = await q(`select number, remaining_length, state, lot, note from cable_pieces order by number`);
+    assert.deepEqual(pieces.map((x) => [x.number, x.remaining_length, x.state]), [['KP-00038', '0.00', 'used'], ['KP-00041', '853.00', 'available'], ['KP-00042', '250.00', 'available']]);
+    assert.equal(pieces[1].lot, 'Trommel 2026-118');
+    assert.match(pieces[1].note, /Zuschnitte in Odoo:\n- 28\.10\.2026: 85 m \(HA Ginsterweg 3\)/);
+    assert.equal((await q(`select count(*)::int n from cable_cuts`))[0].n, 0, 'Odoo-Zuschnitte buchen keinen Verbrauch nach');
+    assert.equal((await q(`select next_number from sequences where code = 'cable_piece'`))[0].next_number, 43);
   });
 
   test('Daten sind richtig abgebildet', async () => {
@@ -191,6 +233,10 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [0, 0, 21, 0]);
     assert.deepEqual(counts(r.out, 'Aufgaben'), [0, 0, 30, 0]);
     assert.deepEqual(counts(r.out, 'Einsätze'), [0, 0, 145, 0]);
+    assert.deepEqual(counts(r.out, 'Lagerorte'), [0, 0, 11, 0]);
+    assert.deepEqual(counts(r.out, 'Bestand'), [0, 0, 14, 0]);
+    assert.deepEqual(counts(r.out, 'Kabelstücke'), [0, 0, 3, 0]);
+    assert.equal((await q('select count(*)::int n from stock_moves'))[0].n, 13);
     assert.equal((await q('select count(*)::int n from audit_log'))[0].n, before);
   });
 
@@ -210,6 +256,25 @@ describe('Import aus CSV (Demodaten)', () => {
     const [h] = await q(`select changes from audit_log where model = 'partner' and record_id = $1 and action = 'write'`, [netz.id]);
     assert.deepEqual(h.changes.phone, ['+49 201 4410-0', '+49 201 4410-999']);
     assert.equal((await q(`select ref from partners where name = 'Sabine Lorenz'`))[0].ref, person.ref);
+  });
+
+  test('Bestand: geänderte Odoo-Mengen werden als Differenz gebucht, weggefallene auf 0', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'odoo-'));
+    cpSync(DEMO, dir, { recursive: true });
+    const file = path.join(dir, 'stock.quant.csv');
+    const lines = readFileSync(file, 'utf8').split('\n');
+    writeFileSync(
+      file,
+      lines
+        .filter((l) => !l.startsWith('__export__.stock_quant_10_'))
+        .map((l) => (l.startsWith('__export__.stock_quant_1_') ? l.replace(',MSTD/Lager/Regal A/A-01,300,', ',MSTD/Lager/Regal A/A-01,280,') : l))
+        .join('\n'),
+    );
+    const r = await runImport(['--csv', dir]);
+    assert.deepEqual(counts(r.out, 'Bestand'), [0, 2, 12, 0]);
+    const moves = await q(`select p.default_code, m.quantity, f.kind from_kind, t.kind to_kind from stock_moves m join products p on p.id = m.product_id
+      join stock_locations f on f.id = m.from_location_id join stock_locations t on t.id = m.to_location_id order by m.id desc limit 2`);
+    assert.deepEqual(moves.map((m) => [m.default_code, m.quantity, m.to_kind]).sort(), [['PE32G', '20.000', 'inventory'], ['WBG', '500.000', 'inventory']]);
   });
 
   test('fehlender Ordner bricht mit verständlicher Meldung ab', async () => {

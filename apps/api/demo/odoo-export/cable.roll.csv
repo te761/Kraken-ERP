@@ -1,0 +1,4 @@
+id,name,product_id/id,product_id,lot_id/id,lot_id,initial_length,remaining_length,location_id/id,location_id,state,note,company_id/id,company_id,active
+__export__.cable_roll_1_c1,KP-00041,__export__.product_product_30_aa30,"[NAYY4150] NAYY-J 4x150 SE 0,6/1 kV",stock.lot_t2026118,Trommel 2026-118,1000,853,__export__.stock_location_26_5f607182,MSTD/Lager/Kabellager,available,,base.main_company,Muster Netzbau GmbH,True
+__export__.cable_roll_2_c2,KP-00042,__export__.product_product_30_aa30,"[NAYY4150] NAYY-J 4x150 SE 0,6/1 kV",stock.lot_r17,Rest R-17,250,250,__export__.stock_location_26_5f607182,MSTD/Lager/Kabellager,available,Außen leicht beschädigt – vor Einbau prüfen,base.main_company,Muster Netzbau GmbH,True
+__export__.cable_roll_3_c3,KP-00038,__export__.product_product_30_aa30,"[NAYY4150] NAYY-J 4x150 SE 0,6/1 kV",,,120,0,,,empty,,base.main_company,Muster Netzbau GmbH,True

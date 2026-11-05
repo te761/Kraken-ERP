@@ -169,6 +169,13 @@
       "when": 1793802357792,
       "tag": "0023_locations_inventory_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1793877453723,
+      "tag": "0024_cable_odoo_ref",
+      "breakpoints": true
     }
   ]
 }

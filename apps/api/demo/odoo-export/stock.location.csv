@@ -1,0 +1,22 @@
+id,name,complete_name,location_id/id,location_id,usage,barcode,company_id/id,company_id,active
+stock.stock_location_locations,Physische Lagerorte,Physische Lagerorte,,,view,,,,True
+stock.stock_location_locations_partner,Partner,Partner,,,view,,,,True
+stock.stock_location_locations_virtual,Virtuelle Lagerorte,Virtuelle Lagerorte,,,view,,,,True
+stock.warehouse0_view,MSTD,MSTD,stock.stock_location_locations,Physische Lagerorte,view,,base.main_company,Muster Netzbau GmbH,True
+stock.stock_location_stock,Lager,MSTD/Lager,stock.warehouse0_view,MSTD,internal,MSTD-LAGER,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_21_0a1b2c3d,Regal A,MSTD/Lager/Regal A,stock.stock_location_stock,MSTD/Lager,internal,,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_22_1b2c3d4e,A-01,MSTD/Lager/Regal A/A-01,__export__.stock_location_21_0a1b2c3d,MSTD/Lager/Regal A,internal,MSTD-A01,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_23_2c3d4e5f,A-02,MSTD/Lager/Regal A/A-02,__export__.stock_location_21_0a1b2c3d,MSTD/Lager/Regal A,internal,MSTD-A02,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_24_3d4e5f60,Regal B,MSTD/Lager/Regal B,stock.stock_location_stock,MSTD/Lager,internal,,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_25_4e5f6071,B-01,MSTD/Lager/Regal B/B-01,__export__.stock_location_24_3d4e5f60,MSTD/Lager/Regal B,internal,MSTD-B01,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_26_5f607182,Kabellager,MSTD/Lager/Kabellager,stock.stock_location_stock,MSTD/Lager,internal,,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_27_60718293,Container alt,MSTD/Lager/Container alt,stock.stock_location_stock,MSTD/Lager,internal,,base.main_company,Muster Netzbau GmbH,False
+__export__.stock_location_28_718293a4,Eingang,MSTD/Eingang,stock.warehouse0_view,MSTD,internal,,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_30_8293a4b5,Fahrzeuge,MSTD/Fahrzeuge,stock.warehouse0_view,MSTD,view,,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_31_93a4b5c6,Crafter MU-NB 401,MSTD/Fahrzeuge/Crafter MU-NB 401,__export__.stock_location_30_8293a4b5,MSTD/Fahrzeuge,internal,,base.main_company,Muster Netzbau GmbH,True
+__export__.stock_location_32_a4b5c6d7,Crafter MU-NB 402,MSTD/Fahrzeuge/Crafter MU-NB 402,__export__.stock_location_30_8293a4b5,MSTD/Fahrzeuge,internal,,base.main_company,Muster Netzbau GmbH,True
+stock.stock_location_suppliers,Lieferanten,Partner/Lieferanten,stock.stock_location_locations_partner,Partner,supplier,,,,True
+stock.stock_location_customers,Kunden,Partner/Kunden,stock.stock_location_locations_partner,Partner,customer,,,,True
+stock.stock_location_inventory,Inventurkorrektur,Virtuelle Lagerorte/Inventurkorrektur,stock.stock_location_locations_virtual,Virtuelle Lagerorte,inventory,,,,True
+stock.stock_location_scrapped,Ausschuss,Virtuelle Lagerorte/Ausschuss,stock.stock_location_locations_virtual,Virtuelle Lagerorte,inventory,,,,True
+stock.stock_location_inter_company,Transit zwischen Unternehmen,Virtuelle Lagerorte/Transit zwischen Unternehmen,stock.stock_location_locations_virtual,Virtuelle Lagerorte,transit,,,,True

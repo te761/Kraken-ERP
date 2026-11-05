@@ -55,6 +55,9 @@ export function printReport(r: ImportReport) {
     injury_stage: 'Phasen Personensch.',
     injury: 'Personenschäden',
     health_check: 'Vorsorge',
+    stock_location: 'Lagerorte',
+    stock_quant: 'Bestand',
+    cable_piece: 'Kabelstücke',
   };
   console.log(`\nOdoo-Import aus ${r.source}\n`);
   console.log('Bereich'.padEnd(20) + 'neu'.padStart(6) + 'geändert'.padStart(10) + 'gleich'.padStart(8) + 'Fehler'.padStart(8));

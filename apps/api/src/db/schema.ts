@@ -1301,6 +1301,8 @@ export const cablePieces = pgTable(
     state: varchar('state', { length: 20 }).notNull().default('available'),
     note: text('note'),
     companyId: integer('company_id').references(() => companies.id),
+    /** Herkunft aus Odoo (cable.roll) für erneute Importläufe */
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
