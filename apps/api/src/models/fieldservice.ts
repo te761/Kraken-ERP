@@ -40,6 +40,7 @@ export const workReportModel = defineModel({
   icon: 'clipboard',
   table: workReports,
   displayField: 'number',
+  calendar: { start: 'date', title: ['taskId'], color: 'projectId', filter: 'projectId', holidays: true },
   order: '-date',
   companyField: 'companyId',
   readonlyIf: { state: 'signed' },

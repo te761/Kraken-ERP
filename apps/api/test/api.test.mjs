@@ -2237,6 +2237,18 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     const day = meta.find((m) => m.name === 'attendance_day');
     assert.equal(day.calendar.start, 'day');
     assert.equal(day.calendar.filter, 'employeeId');
+    // Kalender auch in den anderen Bereichen; jede Beschreibung verweist auf echte Felder
+    const withCal = meta.filter((m) => m.calendar);
+    for (const n of ['vehicle_maintenance', 'finding', 'task', 'project', 'invoice', 'vendor_bill', 'purchase_order', 'assignment']) {
+      assert.ok(withCal.some((m) => m.name === n), n);
+    }
+    for (const m of withCal) {
+      const keys = new Set(['id', ...m.fields.map((f) => f.key)]);
+      for (const k of [m.calendar.start, m.calendar.end, m.calendar.color, m.calendar.filter, m.calendar.warn?.field, m.calendar.warn?.unless, m.calendar.muted?.field, ...m.calendar.title].filter(Boolean)) {
+        assert.ok(keys.has(k), `${m.name}: Feld ${k} fehlt`);
+      }
+      assert.ok(['date', 'datetime'].includes(m.fields.find((f) => f.key === m.calendar.start).type), m.name);
+    }
     const h = await monteur.get('/attendance/holidays?from=2026-12-20&to=2027-01-02');
     assert.equal(h.status, 200);
     assert.deepEqual(h.data.items.map((x) => x.day), ['2026-12-25', '2026-12-26', '2027-01-01']);

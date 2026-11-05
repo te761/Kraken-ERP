@@ -57,21 +57,39 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
     if (anchor) api.gotoDate(anchor);
   }, [fcView, anchor]);
 
-  const query = useMemo(() => {
+  /**
+   * Abfragen für den sichtbaren Zeitraum: Beginn im Zeitraum; bei Einträgen mit Ende zusätzlich alle, die vorher
+   * begonnen haben und noch hineinreichen (z. B. Projekte über Monate). Offene Enden fängt die erste Abfrage.
+   */
+  const queries = useMemo(() => {
     if (!range) return null;
-    const q = new URLSearchParams({ limit: '2000', sort: cal.start });
-    for (const [k, v] of params) if (k.startsWith('f.') || k === 'q') q.set(k, v);
-    // Einträge mit Ende dürfen vor dem sichtbaren Zeitraum beginnen (z. B. Nachtschicht) – einen Tag Vorlauf
-    const from = new Date(range.from.getTime() - (endField ? 24 * 3600 * 1000 : 0));
-    q.set(`f.${cal.start}__gte`, isDate ? iso(from) : from.toISOString());
-    q.set(`f.${cal.start}__lt`, isDate ? iso(range.to) : range.to.toISOString());
-    return q.toString();
-  }, [range, params, cal.start, isDate, endField]);
+    const base = new URLSearchParams({ limit: '2000', sort: cal.start });
+    for (const [k, v] of params) if (k.startsWith('f.') || k === 'q') base.set(k, v);
+    const at = (d: Date) => (isDate ? iso(d) : d.toISOString());
+    const inRange = new URLSearchParams(base);
+    inRange.set(`f.${cal.start}__gte`, at(range.from));
+    inRange.set(`f.${cal.start}__lt`, at(range.to));
+    const out = [inRange.toString()];
+    if (cal.end) {
+      const spanning = new URLSearchParams(base);
+      spanning.set(`f.${cal.start}__lt`, at(range.from));
+      spanning.set(`f.${cal.end}__gte`, isDate ? iso(range.from) : range.from.toISOString());
+      out.push(spanning.toString());
+    }
+    return out;
+  }, [range, params, cal.start, cal.end, isDate]);
 
+  // Auswahl nur anbieten, wenn man die verknüpften Datensätze lesen darf
+  const relationDef = useModel(filterField?.relation ?? '');
   const records = useQuery({
-    queryKey: ['list', def.name, 'calendar', query],
-    queryFn: () => api<ListResult>(`/models/${def.name}?${query}`),
-    enabled: !!query,
+    queryKey: ['list', def.name, 'calendar', queries],
+    queryFn: async () => {
+      const parts = await Promise.all(queries!.map((q) => api<ListResult>(`/models/${def.name}?${q}`)));
+      const seen = new Set<number>();
+      const items = parts.flatMap((p) => p.items).filter((r) => !seen.has(r.id) && !!seen.add(r.id));
+      return { items, total: parts.reduce((n, p) => n + p.total, 0) } as ListResult;
+    },
+    enabled: !!queries,
     placeholderData: (prev) => prev,
   });
   const holidays = useQuery({
@@ -83,7 +101,7 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
   const choices = useQuery({
     queryKey: ['list', filterField?.relation, 'calendar-filter'],
     queryFn: () => api<ListResult>(`/models/${filterField!.relation}?limit=500`),
-    enabled: !!filterField?.relation,
+    enabled: !!filterField?.relation && !!relationDef,
     staleTime: 60_000,
   });
 
@@ -105,35 +123,43 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
         .filter(Boolean)
         .join(' · ');
       const open = !!cal.end && !end && !isDate;
+      const warn = warned(r);
+      const base = title || String(r._display?.[cal.start] ?? '') || def.label;
       out.push({
         id: String(r.id),
-        title: title || String(r._display?.[cal.start] ?? '') || def.label,
+        // in der Liste fehlt die farbige Kante als Hinweis – dort ausschreiben
+        title: warn && mode === 'list' ? `${base} – ${cal.warn?.label ?? 'prüfen'}` : base,
         start,
-        end: open ? (new Date(start) < now ? now : undefined) : (end ?? undefined),
+        // Ende bei Datumsfeldern ist „bis einschließlich“, der Kalender rechnet „bis ausschließlich“
+        end: open ? (new Date(start) < now ? now : undefined) : end ? (isDate ? nextDay(end) : end) : undefined,
         allDay: isDate,
-        classNames: [colorClass(cal.color ? r[cal.color] : null), warned(r) ? 'cal-warn' : '', open ? 'cal-open' : ''].filter(Boolean),
+        classNames: [colorClass(cal.color ? r[cal.color] : null), warn ? 'cal-warn' : '', open ? 'cal-open' : '', isMuted(r) ? 'cal-muted' : ''].filter(Boolean),
         extendedProps: { rec: r },
       });
     }
     for (const h of holidays.data?.items ?? []) {
-      out.push({ id: `h-${h.day}`, start: h.day, allDay: true, display: 'background', title: h.name, classNames: ['cal-holiday'] });
+      // Name steht an der Tageszahl bzw. im Spaltenkopf, hier nur die Farbe
+      out.push({ id: `h-${h.day}`, start: h.day, allDay: true, display: 'background', classNames: ['cal-holiday'] });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [records.data, holidays.data, filterValue]);
+  }, [records.data, holidays.data, filterValue, mode]);
 
   function warned(r: Rec) {
     const w = cal.warn;
     if (!w) return false;
     if (w.unless && r[w.unless]) return false;
-    const v = r[w.field];
-    if (Array.isArray(v)) return w.values ? v.some((x) => w.values!.includes(x)) : v.length > 0;
-    return w.values ? w.values.includes(String(v)) : !!v;
+    if (w.overdue && !isPast(r[cal.start] as string)) return false;
+    return matches(r[w.field], w.values, w.empty);
+  }
+  function isMuted(r: Rec) {
+    return !!cal.muted && matches(r[cal.muted.field], cal.muted.values);
   }
 
   const canCreate = def.access.create && !startField.readonly;
+  const holidayOf = (d: Date) => holidays.data?.items.find((h) => h.day === iso(d))?.name ?? null;
   const filterLabel = filterField?.label ?? '';
-  const relation = useModel(filterField?.relation ?? '');
+  const relation = relationDef;
   const chosen = choices.data?.items.find((c) => String(c.id) === filterValue);
 
   return (
@@ -145,7 +171,7 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
         sub={chosen ? String(chosen.fullName ?? chosen.name ?? '') : undefined}
       >
         <ViewSwitch def={def} current="calendar" />
-        {filterField && (
+        {filterField && relation && (
           <select aria-label={filterLabel} value={filterValue} onChange={(e) => update({ [`f.${cal.filter}`]: e.target.value || null })}>
             <option value="">Alle {relation?.labelPlural ?? filterLabel}</option>
             {choices.data?.items.map((c) => (
@@ -198,7 +224,8 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
           weekNumbers
           weekText="KW"
           nowIndicator
-          dayMaxEvents={mode === 'month' ? 5 : false}
+          // lange Balken (z. B. Projekte) nicht hinter „+ weitere“ verstecken
+          dayMaxEvents={mode === 'month' && !(isDate && cal.end) ? 5 : false}
           slotMinTime="05:00:00"
           slotMaxTime="22:00:00"
           scrollTime="06:00:00"
@@ -231,7 +258,29 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
             if (filterValue && cal.filter) d.set(`default.${cal.filter}`, filterValue);
             navigate(`/m/${def.name}/new?${d}`);
           }}
-          dayCellClassNames={(a) => (holidays.data?.items.some((h) => h.day === iso(a.date)) ? ['cal-holiday-day'] : [])}
+          dayCellClassNames={(a) => (holidayOf(a.date) ? ['cal-holiday-day'] : [])}
+          dayCellContent={(a) => {
+            const h = holidayOf(a.date);
+            return h ? (
+              <>
+                <span className="cal-hname">{h}</span>
+                {a.dayNumberText}
+              </>
+            ) : (
+              a.dayNumberText
+            );
+          }}
+          dayHeaderContent={(a) => {
+            const h = a.view.type.startsWith('dayGridMonth') ? null : holidayOf(a.date);
+            return h ? (
+              <>
+                {a.text}
+                <span className="cal-hname cal-hname-head">{h}</span>
+              </>
+            ) : (
+              a.text
+            );
+          }}
         />
       </div>
       {records.data && records.data.total > records.data.items.length && (
@@ -239,6 +288,25 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
       )}
     </div>
   );
+}
+
+/** Feldwert passt: leer (empty), einer der Werte (auch bei Mehrfachauswahl) oder einfach gesetzt */
+function matches(v: unknown, values?: string[], empty?: boolean) {
+  const isEmpty = v === null || v === undefined || v === '' || v === false || (Array.isArray(v) && !v.length);
+  if (empty) return isEmpty;
+  if (Array.isArray(v)) return values ? v.some((x) => values.includes(String(x))) : v.length > 0;
+  return values ? values.includes(String(v)) : !isEmpty;
+}
+
+/** Termin liegt vor heute (Datum) bzw. vor jetzt (Zeitpunkt) */
+function isPast(v: string | null | undefined) {
+  if (!v) return false;
+  return v.length === 10 ? v < iso(new Date()) : new Date(v) < new Date();
+}
+
+function nextDay(d: string) {
+  const [y, m, day] = d.slice(0, 10).split('-').map(Number);
+  return iso(new Date(y, m - 1, day + 1));
 }
 
 /** Gleichbleibende Farbe je Wert (z. B. je Mitarbeiter), 8 Töne */

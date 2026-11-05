@@ -132,6 +132,7 @@ export const purchaseOrderModel = defineModel({
   icon: 'cart',
   table: purchaseOrders,
   displayField: 'number',
+  calendar: { start: 'expectedDate', title: ['partnerId', 'number'], color: 'partnerId', filter: 'partnerId', warn: { field: 'state', values: ['approved', 'sent'], overdue: true, label: 'überfällig' }, muted: { field: 'state', values: ['received', 'cancelled'] }, holidays: true },
   order: '-id',
   companyField: 'companyId',
   // „bestellt“ bleibt offen: Liefertermin, Notizen und „jetzt erhalten“ in den Positionen (den Rest sperrt die Datenbank)
@@ -406,6 +407,7 @@ export const materialRequestModel = defineModel({
   icon: 'clipboard',
   table: materialRequests,
   displayField: 'number',
+  calendar: { start: 'neededBy', title: ['number', 'name'], color: 'projectId', filter: 'projectId', warn: { field: 'state', values: ['draft', 'to_approve', 'approved'], overdue: true, label: 'überfällig' }, muted: { field: 'state', values: ['done', 'cancelled'] }, holidays: true },
   order: '-id',
   companyField: 'companyId',
   readonlyIf: { state: ['to_approve', 'approved', 'done', 'cancelled'] },

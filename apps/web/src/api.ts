@@ -156,7 +156,8 @@ export interface ModelMeta {
     color?: string;
     filter?: string;
     initial?: 'month' | 'week';
-    warn?: { field: string; values?: string[]; unless?: string };
+    warn?: { field: string; values?: string[]; unless?: string; empty?: boolean; overdue?: boolean; label?: string };
+    muted?: { field: string; values?: string[] };
     holidays?: boolean;
   };
   actions: ActionMeta[];

@@ -3186,10 +3186,8 @@ button.fb-badge {
 .cal-wrap .fc-event.cal-warn {
   box-shadow: inset -4px 0 0 var(--danger);
 }
-.cal-wrap .fc-list-event.cal-warn .fc-list-event-title::after {
-  content: ' – prüfen';
+.cal-wrap .fc-list-event.cal-warn .fc-list-event-title {
   color: var(--danger);
-  font-weight: 600;
 }
 /* läuft noch (nicht abgemeldet) */
 .cal-wrap .fc-event.cal-open {
@@ -3200,11 +3198,29 @@ button.fb-badge {
 .cal-wrap .cal-holiday-day {
   background: var(--cal-holiday);
 }
-.cal-wrap .fc-bg-event.cal-holiday .fc-event-title {
-  font-style: normal;
-  font-size: 0.75rem;
+.cal-wrap .fc-daygrid-day-top {
+  align-items: baseline;
+}
+.cal-hname {
+  margin-right: auto;
+  padding-right: 0.4rem;
+  font-size: 0.72rem;
   color: var(--ink-2);
-  margin: 1.6rem 0.3rem 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cal-wrap .fc-daygrid-day-number {
+  display: flex;
+  width: 100%;
+  justify-content: flex-end;
+}
+.cal-hname-head {
+  display: block;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font);
+  font-weight: 400;
 }
 @media (max-width: 700px) {
   .cal-title {
@@ -3217,4 +3233,14 @@ button.fb-badge {
 }
 .cal-dates .fc-list-event-time {
   display: none;
+}
+/* erledigt / storniert: blass, damit Offenes auffällt */
+.cal-wrap .fc-event.cal-muted {
+  opacity: 0.5;
+}
+.cal-wrap .fc-event.cal-muted .fc-event-title {
+  text-decoration: line-through;
+}
+.cal-wrap .fc-list-event.cal-muted td {
+  opacity: 0.55;
 }

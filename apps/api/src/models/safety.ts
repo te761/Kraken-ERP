@@ -91,6 +91,7 @@ export const inspectionModel = defineModel({
   icon: 'clipboard',
   table: inspections,
   displayField: 'number',
+  calendar: { start: 'date', title: ['name'], color: 'projectId', filter: 'projectId', holidays: true },
   order: '-date',
   companyField: 'companyId',
   groups: [
@@ -177,6 +178,7 @@ export const findingModel = defineModel({
   icon: 'alert',
   table: findings,
   displayField: 'name',
+  calendar: { start: 'deadline', title: ['name'], color: 'inspectionId', filter: 'userId', warn: { field: 'closedAt', empty: true, overdue: true, label: 'überfällig' }, muted: { field: 'closedAt' }, holidays: true },
   order: 'sequence',
   companyField: 'companyId',
   defaultView: 'kanban',
@@ -336,6 +338,7 @@ export const healthCheckModel = defineModel({
   icon: 'heart',
   table: healthChecks,
   displayField: 'name',
+  calendar: { start: 'nextDue', title: ['employeeId', 'checkType'], color: 'checkType', filter: 'employeeId', warn: { field: 'nextDue', overdue: true, label: 'überfällig' }, holidays: true },
   order: 'nextDue',
   companyField: 'companyId',
   fields: {

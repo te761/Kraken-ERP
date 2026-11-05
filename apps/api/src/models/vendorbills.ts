@@ -73,6 +73,7 @@ export const vendorBillModel = defineModel({
   icon: 'receipt',
   table: vendorBills,
   displayField: 'number',
+  calendar: { start: 'dueDate', title: ['partnerId', 'vendorRef'], color: 'partnerId', filter: 'partnerId', warn: { field: 'state', values: ['draft', 'approved'], overdue: true, label: 'überfällig' }, muted: { field: 'state', values: ['paid', 'cancelled'] }, holidays: true },
   order: '-id',
   companyField: 'companyId',
   readonlyIf: { state: ['approved', 'paid', 'cancelled'] },

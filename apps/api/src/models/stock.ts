@@ -332,6 +332,7 @@ export const stockInventoryModel = defineModel({
   icon: 'list',
   table: stockInventories,
   displayField: 'number',
+  calendar: { start: 'date', title: ['number', 'name'], muted: { field: 'state', values: ['done', 'cancelled'] }, holidays: true },
   order: '-id',
   companyField: 'companyId',
   readonlyIf: { state: ['done', 'cancelled'] },

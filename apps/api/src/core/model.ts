@@ -170,7 +170,9 @@ export interface ModelDef {
    * Kalender: Einträge ab Feld `start` (Datum oder Zeitpunkt), optional bis `end`.
    * `title` = Felder für die Beschriftung, `color` = gleichbleibende Farbe je Wert (z. B. Mitarbeiter),
    * `filter` = Auswahl oben (Verknüpfung, z. B. Mitarbeiter), `warn` = Eintrag hervorheben, wenn eines der
-   * Werte gesetzt ist und `unless` nicht (z. B. Hinweise, die noch niemand geprüft hat), `holidays` = Feiertage zeigen.
+   * Werte gesetzt ist und `unless` nicht (z. B. Hinweise, die noch niemand geprüft hat); `empty` = wenn das Feld leer ist,
+   * `overdue` = nur wenn der Termin vorbei ist (z. B. Wartung noch geplant, Datum überschritten), `label` = Wort dafür in der Liste.
+   * `muted` = erledigte Einträge blass zeigen (z. B. Status erledigt/storniert), `holidays` = Feiertage zeigen.
    */
   calendar?: {
     start: string;
@@ -179,7 +181,8 @@ export interface ModelDef {
     color?: string;
     filter?: string;
     initial?: 'month' | 'week';
-    warn?: { field: string; values?: string[]; unless?: string };
+    warn?: { field: string; values?: string[]; unless?: string; empty?: boolean; overdue?: boolean; label?: string };
+    muted?: { field: string; values?: string[] };
     holidays?: boolean;
   };
   /** Kanban-Board: Spalten nach einer Verknüpfung (z. B. Phase), Karten zeigen die genannten Felder. */

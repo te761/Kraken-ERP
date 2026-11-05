@@ -48,6 +48,7 @@ export const assignmentModel = defineModel({
   icon: 'calendar',
   table: assignments,
   displayField: 'number',
+  calendar: { start: 'start', end: 'end', title: ['employeeId', 'projectId'], color: 'projectId', filter: 'employeeId', initial: 'week', holidays: true },
   order: '-start',
   companyField: 'companyId',
   defaultView: 'planning',

@@ -88,6 +88,7 @@ export const vehicleMaintenanceModel = defineModel({
   icon: 'wrench',
   table: vehicleMaintenances,
   displayField: 'name',
+  calendar: { start: 'plannedDate', title: ['vehicleId', 'name'], color: 'vehicleId', filter: 'vehicleId', warn: { field: 'state', values: ['planned'], overdue: true, label: 'überfällig' }, muted: { field: 'state', values: ['done', 'cancelled'] }, holidays: true },
   order: 'plannedDate',
   companyField: 'companyId',
   readonlyIf: { state: ['done', 'cancelled'] },
@@ -194,6 +195,7 @@ export const vehicleAccidentModel = defineModel({
   icon: 'crash',
   table: vehicleAccidents,
   displayField: 'number',
+  calendar: { start: 'date', title: ['vehicleId', 'name'], color: 'vehicleId', filter: 'vehicleId' },
   order: '-date',
   companyField: 'companyId',
   groups: [

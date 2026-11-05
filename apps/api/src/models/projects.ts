@@ -11,6 +11,7 @@ export const projectModel = defineModel({
   icon: 'folder',
   table: projects,
   displayField: 'name',
+  calendar: { start: 'startDate', end: 'endDate', title: ['name'], color: 'id', filter: 'managerId', holidays: true },
   order: 'name',
   companyField: 'companyId',
   groups: [
@@ -124,6 +125,7 @@ export const taskModel = defineModel({
   icon: 'check',
   table: tasks,
   displayField: 'name',
+  calendar: { start: 'deadline', title: ['number', 'name'], color: 'projectId', filter: 'projectId', warn: { field: 'priority', values: ['1'], label: 'dringend' }, holidays: true },
   order: 'sequence',
   companyField: 'companyId',
   defaultView: 'kanban',

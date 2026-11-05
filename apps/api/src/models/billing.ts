@@ -496,6 +496,7 @@ export const invoiceModel = defineModel({
   icon: 'receipt',
   table: invoices,
   displayField: 'displayName',
+  calendar: { start: 'dueDate', title: ['displayName', 'partnerId'], color: 'partnerId', filter: 'partnerId', warn: { field: 'state', values: ['posted'], overdue: true, label: 'überfällig' }, muted: { field: 'state', values: ['paid', 'cancelled'] }, holidays: true },
   order: '-id',
   companyField: 'companyId',
   readonlyIf: { state: ['posted', 'paid', 'cancelled'] },

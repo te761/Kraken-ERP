@@ -256,7 +256,8 @@ Unter `http://server:8080/prozesse/` läuft **Node-RED** mit eigenen Kraken-Baus
 
 - **Fotos und Dateien** an jedem Datensatz; Fotos werden vor dem Hochladen auf 1600 px verkleinert. Kaputte Bilddateien verhindern keinen Ausdruck; HTML/SVG werden nie im Browser angezeigt, nur heruntergeladen.
 - **Notizen** im Verlauf jedes Datensatzes (Ersatz für den Odoo-Chatter).
-- **Kalender** für jedes Modell mit Datumsfeld: im Modell `calendar: { start, end?, title, color?, filter?, warn?, holidays? }` eintragen, mehr braucht es nicht (FullCalendar, MIT). Feiertage: `GET /api/attendance/holidays?from=&to=`.
+- **Kalender** (Umschalter „Kalender“ neben Liste/Board/Plantafel) in Zeiterfassung, Wartungsterminen, Unfallberichten, Begehungen, Feststellungen (Maßnahmenfrist), Vorsorge (nächste fällig), Projekten (Beginn–Ende), Aufgaben (Frist), Einsätzen, Bautagesberichten, Bestellungen (Liefertermin), Materialanforderungen (benötigt bis), Rechnungen und Eingangsrechnungen (fällig am), Inventuren. Rote Kante = überfällig bzw. zu prüfen, blass und durchgestrichen = erledigt/storniert, Feiertage an der Tageszahl.
+- Für einen weiteren Bereich reicht ein Eintrag im Modell: `calendar: { start, end?, title, color?, filter?, warn?: { field, values?, unless?, empty?, overdue?, label? }, muted?, holidays? }` (FullCalendar, MIT). Feiertage: `GET /api/attendance/holidays?from=&to=`.
 - **Aktionen** als Knopf mit Eingabedialog (z. B. „Unterschreiben“), mit Rechteprüfung und Verlaufseintrag; Datensätze können sich nach einer Aktion sperren.
 
 ## Fahrplan zur Odoo-Ablösung
