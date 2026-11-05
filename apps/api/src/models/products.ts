@@ -28,6 +28,13 @@ export const productCategoryModel = defineModel({
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true },
     parentId: { label: 'Übergeordnete Kategorie', type: 'many2one', relation: 'product_category', list: true },
+    expenseAccount: {
+      label: 'Aufwandskonto (Eingangsrechnungen)',
+      type: 'char',
+      maxLength: 10,
+      list: true,
+      help: 'DATEV-Konto, z. B. 3400; leer = von der übergeordneten Kategorie bzw. Wareneingang nach Steuersatz',
+    },
     productIds: { label: 'Produkte', type: 'one2many', relation: 'product', inverse: 'categoryId' },
   },
   hooks: {

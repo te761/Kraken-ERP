@@ -48,7 +48,7 @@ export class RecordsController {
         defaultView: m.defaultView ?? 'list',
         readonlyIf: m.readonlyIf,
         actions: (m.actions ?? [])
-          .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'write'))
+          .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'write') && requiresOk(user, a.requires))
           .map((a) => ({
             key: a.key,
             label: a.label,
@@ -242,6 +242,7 @@ export class RecordsController {
   ) {
     const def = getModel(model);
     const action = def?.actions?.find((a) => a.key === key);
+    if (action && !requiresOk(user, action.requires)) throw new ForbiddenException('Keine Berechtigung');
     return this.records.runAction(this.model(model, user, action?.permission ?? 'write'), user, id, key, body);
   }
 
@@ -372,4 +373,11 @@ function listParams(query: Record<string, string>): Omit<ListParams, 'limit'> {
 function contentDisposition(name: string, type: 'attachment' | 'inline' = 'attachment') {
   const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
   return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+/** Zusatzrecht einer Aktion („modell.recht“) */
+function requiresOk(user: UserContext, requires?: string) {
+  if (!requires) return true;
+  const [model, action] = requires.split('.');
+  return hasPermission(user.permissions, model, action);
 }

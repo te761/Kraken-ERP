@@ -176,6 +176,20 @@
       "when": 1793877453723,
       "tag": "0024_cable_odoo_ref",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1793889424311,
+      "tag": "0025_vendor_bills",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1793889425399,
+      "tag": "0026_vendor_bills_logic",
+      "breakpoints": true
     }
   ]
 }

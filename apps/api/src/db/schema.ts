@@ -241,6 +241,8 @@ export const productCategories = pgTable('product_categories', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 100 }).notNull(),
   parentId: integer('parent_id').references((): AnyPgColumn => productCategories.id),
+  /** Aufwands-/Wareneingangskonto für Eingangsrechnungen (DATEV); leer = Standard nach Steuersatz */
+  expenseAccount: varchar('expense_account', { length: 10 }),
   odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
@@ -1194,6 +1196,8 @@ export const purchaseOrders = pgTable(
     amountTotal: numeric('amount_total', { precision: 14, scale: 2 }).notNull().default('0'),
     /** none / partial / full – von der Datenbank aus den Wareneingängen gepflegt */
     receiptState: varchar('receipt_state', { length: 10 }).notNull().default('none'),
+    /** none / partial / full – aus den erfassten Eingangsrechnungen */
+    billState: varchar('bill_state', { length: 10 }).notNull().default('none'),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
@@ -1218,6 +1222,8 @@ export const purchaseOrderLines = pgTable(
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
     subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
     qtyReceived: numeric('qty_received', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** in Eingangsrechnungen erfasste Menge (ohne stornierte) */
+    qtyBilled: numeric('qty_billed', { precision: 14, scale: 3 }).notNull().default('0'),
     /** Menge, die beim nächsten Wareneingang gebucht wird */
     receiveNow: numeric('receive_now', { precision: 14, scale: 3 }),
     projectId: integer('project_id').references(() => projects.id),
@@ -1369,4 +1375,67 @@ export const stockInventoryLines = pgTable(
     ...tracking,
   },
   (t) => [uniqueIndex('stock_inventory_lines_uq').on(t.inventoryId, t.locationId, t.productId)],
+);
+
+/* ───────────── Eingangsrechnungen (Lieferantenrechnungen) ───────────── */
+
+export const vendorBills = pgTable(
+  'vendor_bills',
+  {
+    id: serial('id').primaryKey(),
+    /** interne Belegnummer ER-… */
+    number: varchar('number', { length: 20 }).unique(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    purchaseOrderId: integer('purchase_order_id').references(() => purchaseOrders.id),
+    /** Rechnungsnummer des Lieferanten */
+    vendorRef: varchar('vendor_ref', { length: 100 }).notNull(),
+    invoiceDate: date('invoice_date').notNull(),
+    dueDate: date('due_date'),
+    receivedDate: date('received_date').notNull().default(sql`current_date`),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    /** § 13b UStG: Leistungsempfänger schuldet die Steuer */
+    reverseCharge: boolean('reverse_charge').notNull().default(false),
+    amountUntaxed: numeric('amount_untaxed', { precision: 14, scale: 2 }).notNull().default('0'),
+    amountTax: numeric('amount_tax', { precision: 14, scale: 2 }).notNull().default('0'),
+    amountTotal: numeric('amount_total', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** none (ohne Bestellung) / ok / deviation – von der Datenbank aus Bestellung und Wareneingang berechnet */
+    matchState: varchar('match_state', { length: 20 }).notNull().default('none'),
+    matchNotes: text('match_notes'),
+    deviationNote: varchar('deviation_note', { length: 500 }),
+    approvedBy: integer('approved_by').references(() => users.id),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    paidAt: date('paid_at'),
+    projectId: integer('project_id').references(() => projects.id),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('vendor_bills_partner_idx').on(t.partnerId), index('vendor_bills_order_idx').on(t.purchaseOrderId), index('vendor_bills_state_idx').on(t.state)],
+);
+
+export const vendorBillLines = pgTable(
+  'vendor_bill_lines',
+  {
+    id: serial('id').primaryKey(),
+    billId: integer('bill_id')
+      .notNull()
+      .references(() => vendorBills.id, { onDelete: 'cascade' }),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull().default('1'),
+    unitPrice: numeric('unit_price', { precision: 14, scale: 4 }).notNull().default('0'),
+    taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    /** Aufwandskonto (DATEV), vorbelegt aus der Produktkategorie */
+    account: varchar('account', { length: 10 }),
+    purchaseLineId: integer('purchase_line_id').references(() => purchaseOrderLines.id),
+    projectId: integer('project_id').references(() => projects.id),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('vendor_bill_lines_bill_idx').on(t.billId), index('vendor_bill_lines_po_line_idx').on(t.purchaseLineId)],
 );

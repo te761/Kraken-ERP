@@ -103,7 +103,9 @@ export interface ActionDef {
   /** Sicherheitsabfrage vor dem Ausführen */
   confirm?: string;
   /** benötigtes Recht am Modell (Standard: write) */
-  permission?: 'write' | 'create' | 'delete';
+  permission?: 'read' | 'write' | 'create' | 'delete';
+  /** zusätzlich benötigtes Recht an einem anderen Modell, z. B. „vendor_bill.create“ für „Rechnung erfassen“ an der Bestellung */
+  requires?: string;
   primary?: boolean;
   /** Vorbelegung des Dialogs aus dem Datensatz (z. B. Abrechnungsart des Auftrags) */
   defaults?: (record: Record<string, unknown>, ctx: HookContext) => Promise<Record<string, unknown>> | Record<string, unknown>;

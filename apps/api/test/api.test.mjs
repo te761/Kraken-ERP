@@ -1716,3 +1716,139 @@ describe('Lagerplätze, Scannen und Inventur', () => {
     assert.equal((await admin.del(`/models/stock_inventory/${inv.id}`)).status, 409);
   });
 });
+
+describe('Eingangsrechnungen', () => {
+  let supplier, rohr, armatur, po, petra, felix, lines, cat;
+  const act = (who, model, id, key, body = {}) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+  const bill = async (id) => (await admin.get(`/models/vendor_bill/${id}`)).data;
+
+  before(async () => {
+    await admin.patch('/models/company/1', { purchaseApprovalThreshold: '500' });
+    supplier = (await admin.post('/models/partner', { name: 'Armaturen Westfalen KG', isCompany: true, isSupplier: true, paymentTermDays: 14 })).data;
+    assert.ok(supplier.creditorNumber);
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    cat = (await admin.post('/models/product_category', { name: 'Armaturen (Test)', expenseAccount: '3410' })).data.id;
+    rohr = (await admin.post('/models/product', { name: 'Schutzrohr DN 110', type: 'storable', uomId: uoms.find((u) => u.symbol === 'm').id, costPrice: '2.50' })).data.id;
+    armatur = (await admin.post('/models/product', { name: 'Hausanschlussarmatur', type: 'storable', categoryId: cat, uomId: uoms.find((u) => u.symbol === 'Stk').id, costPrice: '180' })).data.id;
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    await admin.post('/models/user', { name: 'Petra Prüfung', login: 'petra@example.com', password: 'einkauf-123', companyId: 1, roleIds: [role('Einkauf')], approvalLimit: '5000' });
+    await admin.post('/models/user', { name: 'Felix Faktura', login: 'felix@example.com', password: 'faktura-123', companyId: 1, roleIds: [role('Faktura')] });
+    petra = await login('petra@example.com', 'einkauf-123');
+    felix = await login('felix@example.com', 'faktura-123');
+    // Bestellung (430 € netto, unter der Freigabeschwelle), bestellt, teilweise geliefert
+    po = (await petra.post('/models/purchase_order', { partnerId: supplier.id })).data;
+    await petra.post('/models/purchase_order_line', { orderId: po.id, productId: rohr, quantity: '100', unitPrice: '2.50' });
+    await petra.post('/models/purchase_order_line', { orderId: po.id, productId: armatur, quantity: '1', unitPrice: '180' });
+    assert.equal((await act(petra, 'purchase_order', po.id, 'submit')).data.record.state, 'approved');
+    assert.equal((await act(petra, 'purchase_order', po.id, 'send')).status, 200);
+    lines = (await petra.get(`/models/purchase_order_line?f.orderId=${po.id}`)).data.items;
+    await petra.patch(`/models/purchase_order_line/${lines.find((l) => l.productId === rohr).id}`, { receiveNow: '60' });
+    await petra.patch(`/models/purchase_order_line/${lines.find((l) => l.productId === armatur).id}`, { receiveNow: '1' });
+    assert.equal((await act(petra, 'purchase_order', po.id, 'receive', { mode: 'marked' })).status, 200);
+  });
+
+  test('Rechnung aus der Bestellung: nur Geliefertes, Fälligkeit, Konto aus der Kategorie, Betrag', async () => {
+    const r = await act(felix, 'purchase_order', po.id, 'bill', { vendorRef: 'AW-2026-0815', invoiceDate: '2026-11-02' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^ER-\d{5} erfasst – 2 Positionen/);
+    const b = await bill(r.data.open.id);
+    assert.equal(b.state, 'draft');
+    assert.equal(b.dueDate, '2026-11-16', 'Zahlungsziel 14 Tage');
+    assert.equal(b.amountUntaxed, '330.00'); // 60 m × 2,50 + 1 × 180
+    assert.equal(b.amountTax, '62.70');
+    assert.equal(b.amountTotal, '392.70');
+    assert.equal(b.matchState, 'ok');
+    const bl = (await felix.get(`/models/vendor_bill_line?f.billId=${b.id}`)).data.items;
+    assert.equal(bl.find((l) => l.productId === armatur).account, '3410');
+    assert.equal(bl.find((l) => l.productId === rohr).account, null);
+    const o = (await admin.get(`/models/purchase_order/${po.id}`)).data;
+    assert.equal(o.billState, 'partial');
+    assert.equal((await admin.get(`/models/purchase_order_line/${lines.find((l) => l.productId === rohr).id}`)).data.qtyBilled, '60.000');
+  });
+
+  test('Doppelt erfasst wird erkannt', async () => {
+    const dup = await felix.post('/models/vendor_bill', { partnerId: supplier.id, vendorRef: ' aw-2026-0815 ', invoiceDate: '2026-11-02' });
+    assert.equal(dup.status, 409);
+    assert.match(dup.data.message, /schon als ER-\d{5} erfasst/);
+    assert.ok(dup.data.fields.vendorRef);
+  });
+
+  test('Abweichung: mehr berechnet als geliefert und anderer Preis – Freigabe nur mit Begründung', async () => {
+    const b = (await felix.get(`/models/vendor_bill?f.purchaseOrderId=${po.id}`)).data.items[0];
+    const bl = (await felix.get(`/models/vendor_bill_line?f.billId=${b.id}`)).data.items;
+    const rl = bl.find((l) => l.productId === rohr);
+    assert.equal((await felix.patch(`/models/vendor_bill_line/${rl.id}`, { quantity: '80', unitPrice: '2.60' })).status, 200);
+    await felix.post('/models/vendor_bill_line', { billId: b.id, description: 'Frachtpauschale', quantity: '1', unitPrice: '25', taxRate: '19' });
+    let x = await bill(b.id);
+    assert.equal(x.matchState, 'deviation');
+    assert.match(x.matchNotes, /insgesamt 80 m berechnet, aber erst 60 m geliefert/);
+    assert.match(x.matchNotes, /Preis 2,60 € statt 2,50 € laut BE-/);
+    assert.match(x.matchNotes, /„Frachtpauschale“ steht nicht in der Bestellung/);
+    const no = await act(petra, 'vendor_bill', b.id, 'approve', {});
+    assert.equal(no.status, 400);
+    assert.ok(no.data.fields.deviationNote);
+    // Rest wird geliefert → die Mengenabweichung verschwindet von selbst
+    await petra.patch(`/models/purchase_order_line/${rl.purchaseLineId}`, { receiveNow: '40' });
+    await act(petra, 'purchase_order', po.id, 'receive', { mode: 'marked' });
+    x = await bill(b.id);
+    assert.doesNotMatch(x.matchNotes, /geliefert/);
+    assert.match(x.matchNotes, /Preis 2,60/);
+    // Freigabe mit Begründung; über 500 € netto nicht durch die Person, die erfasst hat
+    assert.equal(x.amountUntaxed, '413.00'); // 80 × 2,60 + 180 + 25
+    const ok = await act(petra, 'vendor_bill', b.id, 'approve', { deviationNote: 'Preiserhöhung und Fracht laut Mail vom 30.10. vereinbart' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    x = await bill(b.id);
+    assert.equal(x.state, 'approved');
+    assert.equal(x._display.approvedBy, 'Petra Prüfung');
+    // gesperrt
+    assert.equal((await felix.patch(`/models/vendor_bill/${b.id}`, { vendorRef: 'X' })).status, 409);
+    assert.equal((await felix.post('/models/vendor_bill_line', { billId: b.id, description: 'Nachtrag', quantity: '1', unitPrice: '1' })).status, 409);
+    assert.equal((await felix.del(`/models/vendor_bill/${b.id}`)).status, 409);
+  });
+
+  test('Freigabegrenze und Vier-Augen-Prinzip ab der Schwelle', async () => {
+    const big = (await petra.post('/models/vendor_bill', { partnerId: supplier.id, vendorRef: 'AW-2026-0900', invoiceDate: '2026-11-03' })).data;
+    await petra.post('/models/vendor_bill_line', { billId: big.id, description: 'Montagematerial', quantity: '1', unitPrice: '800' });
+    assert.equal((await bill(big.id)).matchState, 'none');
+    let r = await act(petra, 'vendor_bill', big.id, 'approve', {});
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Vier-Augen/);
+    r = await act(felix, 'vendor_bill', big.id, 'approve', {});
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Freigabegrenze/);
+    r = await act(admin, 'vendor_bill', big.id, 'approve', {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    // bezahlt und zurück
+    assert.equal((await act(felix, 'vendor_bill', big.id, 'pay', { paidAt: '2026-11-05' })).data.record.paidAt, '2026-11-05');
+    assert.equal((await act(felix, 'vendor_bill', big.id, 'unpay')).data.record.paidAt, null);
+    // stornierte Rechnung gibt die Nummer frei
+    const small = (await felix.post('/models/vendor_bill', { partnerId: supplier.id, vendorRef: 'AW-STORNO', invoiceDate: '2026-11-03' })).data;
+    assert.equal((await act(felix, 'vendor_bill', small.id, 'cancel', { reason: 'falscher Lieferant' })).status, 200);
+    assert.equal((await felix.post('/models/vendor_bill', { partnerId: supplier.id, vendorRef: 'AW-STORNO', invoiceDate: '2026-11-03' })).status, 201);
+  });
+
+  test('§ 13b ohne Umsatzsteuer; DATEV-Export mit Kreditor und Aufwandskonten', async () => {
+    const sub = (await admin.post('/models/partner', { name: 'Tiefbau Sub GmbH', isCompany: true, isSupplier: true, reverseCharge: true })).data;
+    const rc = (await felix.post('/models/vendor_bill', { partnerId: sub.id, vendorRef: 'TS-77', invoiceDate: '2026-11-04' })).data;
+    assert.equal(rc.reverseCharge, true);
+    await felix.post('/models/vendor_bill_line', { billId: rc.id, description: 'Spülbohrung 40 m', quantity: '40', unitPrice: '10' });
+    let x = await bill(rc.id);
+    assert.deepEqual([x.amountUntaxed, x.amountTax, x.amountTotal], ['400.00', '0.00', '400.00']);
+    assert.equal((await act(petra, 'vendor_bill', rc.id, 'approve', {})).status, 200);
+    const res = await felix.post('/models/vendor_bill/list-actions/datev', { from: '2026-11-01', to: '2026-11-30' });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    const raw = Buffer.from(res.data.file.base64, 'base64');
+    assert.ok(raw.includes(Buffer.from([0x96])), 'Gedankenstrich als Windows-1252');
+    const csv = raw.toString('latin1').replace(/\x96/g, '–');
+    const rows = csv.split('\r\n');
+    assert.match(rows[0], /^"EXTF";700;21;"Buchungsstapel"/);
+    assert.match(rows[0], /"Eingangsrechnungen 01\.11\.2026–30\.11\.2026"/);
+    const body = rows.slice(2).filter(Boolean);
+    const cred = String(supplier.creditorNumber);
+    assert.ok(body.some((l) => l.startsWith(`214,20;"H";"EUR";;;;${cred};3410;;0211;"AW-2026-0815";"161126"`)), body.join("\n")); // Armatur 180 € + 19 % auf ihr Kategorie-Konto
+    assert.ok(body.some((l) => l.startsWith(`277,27;"H";"EUR";;;;${cred};3400;`)), "Rohr und Fracht (233 €) auf Wareneingang 19 %");
+    assert.ok(body.some((l) => l.startsWith(`400,00;"H";"EUR";;;;${sub.creditorNumber};3120;`)), '§ 13b auf Bauleistungen');
+    assert.ok(!body.some((l) => l.includes('AW-STORNO')), 'Entwürfe und Stornos nicht exportiert');
+  });
+});

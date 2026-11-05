@@ -27,6 +27,7 @@ import { defineModel, HookContext, Options } from '../core/model';
 import { addressOf, positionsTable, totalsBlock } from '../billing/invoicing';
 import { formatDate, mm } from '../core/pdf';
 import type { Tx } from '../db/client';
+import { createBillAction } from './vendorbills';
 
 const TAX: Options = [
   ['19', '19 %'],
@@ -163,7 +164,20 @@ export const purchaseOrderModel = defineModel({
         ['full', 'Vollständig'],
       ],
     },
+    billState: {
+      label: 'Rechnung',
+      type: 'selection',
+      readonly: true,
+      list: true,
+      group: 'main',
+      options: [
+        ['none', 'Offen'],
+        ['partial', 'Teilweise berechnet'],
+        ['full', 'Berechnet'],
+      ],
+    },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'purchase_order_line', inverse: 'orderId', group: 'lines' },
+    billIds: { label: 'Eingangsrechnungen', type: 'one2many', relation: 'vendor_bill', inverse: 'purchaseOrderId', group: 'approval' },
     requestedBy: { label: 'Angefordert von', type: 'many2one', relation: 'user', readonly: true, group: 'approval' },
     approvedBy: { label: 'Freigegeben von', type: 'many2one', relation: 'user', readonly: true, group: 'approval' },
     approvedAt: { label: 'Freigegeben am', type: 'datetime', readonly: true, group: 'approval' },
@@ -254,6 +268,7 @@ export const purchaseOrderModel = defineModel({
         return o.state === 'received' ? 'Wareneingang gebucht – vollständig geliefert' : 'Wareneingang gebucht – Rest bleibt offen';
       },
     },
+    createBillAction,
     {
       key: 'cancel',
       label: 'Stornieren',
@@ -350,6 +365,7 @@ export const purchaseOrderLineModel = defineModel({
     taxRate: { label: 'Umsatzsteuer', type: 'selection', options: TAX },
     subtotal: { label: 'Betrag', type: 'money', readonly: true, list: true },
     qtyReceived: { label: 'Erhalten', type: 'decimal', readonly: true, list: true },
+    qtyBilled: { label: 'Berechnet', type: 'decimal', readonly: true, list: true },
     receiveNow: { label: 'Jetzt erhalten', type: 'decimal', list: true, help: 'Für einen Teil-Wareneingang' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project' },
     requestLineId: { label: 'Für Anforderung', type: 'many2one', relation: 'material_request_line', readonly: true },

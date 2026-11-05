@@ -14,6 +14,7 @@ const TODO: Record<string, { filter: () => string; label: string }> = {
   material_request: { filter: () => 'f.state=to_approve', label: 'zur Freigabe' },
   purchase_order: { filter: () => 'f.state=to_approve', label: 'zur Freigabe' },
   stock_inventory: { filter: () => 'f.state=counting', label: 'Zählung läuft' },
+  vendor_bill: { filter: () => 'f.state=draft', label: 'zu prüfen' },
   vehicle_maintenance: { filter: () => `f.state=planned&f.plannedDate__lt=${todayIso()}`, label: 'überfällig' },
   finding: { filter: () => `f.closedAt=null&f.deadline__lt=${todayIso()}`, label: 'Frist überschritten' },
 };

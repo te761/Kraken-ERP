@@ -8,6 +8,7 @@ import { assignmentModel } from './planning';
 import { maintenanceTagModel, vehicleAccidentModel, vehicleMaintenanceModel, vehicleModel } from './fleet';
 import { cableCutModel, cablePieceModel, stockInventoryLineModel, stockInventoryModel, stockLocationModel, stockMoveModel, stockQuantModel } from './stock';
 import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel, purchaseOrderModel } from './purchase';
+import { vendorBillLineModel, vendorBillModel } from './vendorbills';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -40,6 +41,8 @@ export function registerAllModels() {
     materialRequestLineModel,
     purchaseOrderModel,
     purchaseOrderLineModel,
+    vendorBillModel,
+    vendorBillLineModel,
     stockQuantModel,
     stockMoveModel,
     cablePieceModel,

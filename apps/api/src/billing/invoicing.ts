@@ -25,6 +25,8 @@ import {
   uoms,
   workReportLines,
   workReports,
+  vendorBills,
+  vendorBillLines,
 } from '../db/schema';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
@@ -765,7 +767,6 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
   const missing = [...new Set(rows.filter((r) => !r.partner.debitorNumber).map((r) => r.partner.name))];
   if (missing.length) throw new UserError(`Ohne Debitorennummer: ${missing.join(', ')} – bitte beim Kontakt „Ist Kunde“ setzen`);
   const acc = ACCOUNTS[company.datevChart] ?? ACCOUNTS['03'];
-  const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
   const dec = (n: number) => n.toFixed(2).replace('.', ',');
   const ddmm = (iso: string) => iso.slice(8, 10) + iso.slice(5, 7);
   const lines: string[] = [];
@@ -803,13 +804,20 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
       count++;
     }
   }
+  return extfFile(company, from, to, 'Ausgangsrechnungen', 'EXTF_Buchungsstapel', lines, count);
+}
+
+const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
+
+/** DATEV-Buchungsstapel (EXTF, Version 700, Formatversion 13) aus fertigen Buchungszeilen. */
+function extfFile(company: typeof companies.$inferSelect, from: string, to: string, title: string, filePrefix: string, lines: string[], count: number) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 17);
   const header = [
     q('EXTF'), '700', '21', q('Buchungsstapel'), '13', stamp, '', q('RE'), q('Kraken'), q(''),
     company.datevConsultantNumber ?? '', company.datevClientNumber ?? '',
     `${from.slice(0, 4)}0101`, '4', from.replace(/-/g, ''), to.replace(/-/g, ''),
-    q(`Ausgangsrechnungen ${formatDate(from)}–${formatDate(to)}`), q(''), '1', '0', '0', q('EUR'), '', q(''), '', '', q(company.datevChart), '', '', q(''), q(''),
+    q(`${title} ${formatDate(from)}–${formatDate(to)}`), q(''), '1', '0', '0', q('EUR'), '', q(''), '', '', q(company.datevChart), '', '', q(''), q(''),
   ].join(';');
   const columns = ['Umsatz (ohne Soll/Haben-Kz)', 'Soll/Haben-Kennzeichen', 'WKZ Umsatz', 'Kurs', 'Basis-Umsatz', 'WKZ Basis-Umsatz', 'Konto', 'Gegenkonto (ohne BU-Schlüssel)', 'BU-Schlüssel', 'Belegdatum', 'Belegfeld 1', 'Belegfeld 2', 'Skonto', 'Buchungstext']
     .map(q)
@@ -817,9 +825,84 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
   // DATEV erwartet Windows-1252
   const text = [header, columns, ...lines].join('\r\n') + '\r\n';
   return {
-    data: Buffer.from(text.replace(/[^\x00-\xff]/g, '?'), 'latin1'),
-    fileName: `EXTF_Buchungsstapel_${from}_${to}.csv`,
+    data: cp1252(text),
+    fileName: `${filePrefix}_${from}_${to}.csv`,
     count,
     missingConsultant: !company.datevConsultantNumber || !company.datevClientNumber,
   };
+}
+
+/** Windows-1252: wie Latin-1, dazu die Zeichen 0x80–0x9F (€, „“, –, … ); Unbekanntes wird „?“. */
+const CP1252: Record<string, number> = {
+  '€': 0x80, '‚': 0x82, 'ƒ': 0x83, '„': 0x84, '…': 0x85, '†': 0x86, '‡': 0x87, 'ˆ': 0x88, '‰': 0x89, 'Š': 0x8a, '‹': 0x8b, 'Œ': 0x8c,
+  'Ž': 0x8e, '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, '˜': 0x98, '™': 0x99, 'š': 0x9a, '›': 0x9b,
+  'œ': 0x9c, 'ž': 0x9e, 'Ÿ': 0x9f,
+};
+function cp1252(text: string) {
+  const out = Buffer.alloc(text.length);
+  let i = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    out[i++] = CP1252[ch] ?? (c <= 0xff && (c < 0x80 || c > 0x9f) ? c : 0x3f);
+  }
+  return out.subarray(0, i);
+}
+
+/** Aufwandskonten mit Vorsteuer-Automatik (Standardkontenrahmen); § 13b = Bauleistungen eines inländischen Unternehmers */
+const EXPENSE: Record<string, Record<string, string>> = {
+  '03': { '19': '3400', '7': '3300', '0': '3200', rc: '3120' },
+  '04': { '19': '5400', '7': '5300', '0': '5200', rc: '5920' },
+};
+
+/**
+ * Eingangsrechnungen als DATEV-Buchungsstapel: Kreditor im Haben gegen das Aufwandskonto der Position
+ * (aus der Produktkategorie, sonst Wareneingang nach Steuersatz). Belegfeld 1 = Rechnungsnummer des Lieferanten.
+ */
+export async function datevExportBills(tx: Tx, companyId: number, from: string, to: string) {
+  const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
+  const rows = await tx
+    .select({ bill: vendorBills, partner: partners })
+    .from(vendorBills)
+    .innerJoin(partners, eq(partners.id, vendorBills.partnerId))
+    .where(and(eq(vendorBills.companyId, companyId), inArray(vendorBills.state, ['approved', 'paid']), eq(vendorBills.active, true), gte(vendorBills.invoiceDate, from), lte(vendorBills.invoiceDate, to)))
+    .orderBy(asc(vendorBills.invoiceDate), asc(vendorBills.number));
+  const missing = [...new Set(rows.filter((r) => !r.partner.creditorNumber).map((r) => r.partner.name))];
+  if (missing.length) throw new UserError(`Ohne Kreditorennummer: ${missing.join(', ')} – bitte beim Kontakt „Ist Lieferant“ setzen`);
+  const acc = EXPENSE[company.datevChart] ?? EXPENSE['03'];
+  const dec = (n: number) => n.toFixed(2).replace('.', ',');
+  const ddmm = (iso: string) => iso.slice(8, 10) + iso.slice(5, 7);
+  const lines: string[] = [];
+  let count = 0;
+  for (const { bill, partner } of rows) {
+    const groups = await tx
+      .select({ taxRate: vendorBillLines.taxRate, account: vendorBillLines.account, net: sql<string>`sum(${vendorBillLines.subtotal})` })
+      .from(vendorBillLines)
+      .where(and(eq(vendorBillLines.billId, bill.id), eq(vendorBillLines.active, true)))
+      .groupBy(vendorBillLines.taxRate, vendorBillLines.account);
+    for (const g of groups) {
+      const net = num(g.net);
+      const gross = bill.reverseCharge ? net : r2(net + r2((net * Number(g.taxRate)) / 100));
+      if (!gross) continue;
+      lines.push(
+        [
+          dec(Math.abs(gross)),
+          q(gross < 0 ? 'S' : 'H'), // Rechnung: Kreditor im Haben; Gutschrift des Lieferanten (negativ): im Soll
+          q('EUR'),
+          '',
+          '',
+          '',
+          String(partner.creditorNumber),
+          g.account ?? (bill.reverseCharge ? acc.rc : (acc[g.taxRate] ?? acc['19'])),
+          '',
+          ddmm(bill.invoiceDate),
+          q(bill.vendorRef.slice(0, 36)),
+          q(bill.dueDate ? bill.dueDate.slice(8, 10) + bill.dueDate.slice(5, 7) + bill.dueDate.slice(2, 4) : ''),
+          '',
+          q(`${bill.number} ${partner.name}`.slice(0, 60)),
+        ].join(';'),
+      );
+      count++;
+    }
+  }
+  return extfFile(company, from, to, 'Eingangsrechnungen', 'EXTF_Eingangsrechnungen', lines, count);
 }
