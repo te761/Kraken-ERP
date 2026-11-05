@@ -8,6 +8,10 @@ import { AppIcon } from './AppIcon';
 import { OfflineBar } from './OfflineBar';
 
 /** Modelle nach App gruppieren, Reihenfolge wie vom Server geliefert. */
+/** Modelle mit eigener Arbeitsseite statt der Liste */
+const MODEL_PAGES: Record<string, string> = { measurement_sheet: '/aufmassblaetter' };
+export const modelLink = (name: string) => MODEL_PAGES[name] ?? `/m/${name}`;
+
 export function groupByApp(models: ModelMeta[]) {
   const apps = new Map<string, ModelMeta[]>();
   for (const m of models) {
@@ -113,9 +117,14 @@ export function Layout() {
                 )}
                 {list.map((m) => (
                   <li key={m.name}>
-                    <NavLink to={`/m/${m.name}`}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>
+                    <NavLink to={modelLink(m.name)}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>
                   </li>
                 ))}
+                {app === 'Faktura' && list.some((m) => m.name === 'bank_statement') && (
+                  <li>
+                    <NavLink to="/bank"><AppIcon icon="bank" app="Faktura" size={22} />Bankabgleich</NavLink>
+                  </li>
+                )}
               </ul>
             </div>
           ))}

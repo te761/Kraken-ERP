@@ -57,6 +57,10 @@ export const companies = pgTable('companies', {
   bankName: varchar('bank_name', { length: 100 }),
   /** Hinweis unter jeder Rechnung, z. B. Factoring-Abtretung */
   invoiceNote: text('invoice_note'),
+  /** Vorlage für Rechnungs-E-Mails (Platzhalter {nummer}, {art}, {kunde}, {betrag}, {faellig}, {unternehmen}) */
+  invoiceMailText: text('invoice_mail_text'),
+  /** Vorlage für Mahn-E-Mails (zusätzlich {stufe}, {offen}) */
+  dunningMailText: text('dunning_mail_text'),
   // DATEV-Übergabe der Ausgangsrechnungen
   datevConsultantNumber: varchar('datev_consultant_number', { length: 10 }),
   datevClientNumber: varchar('datev_client_number', { length: 10 }),
@@ -161,6 +165,11 @@ export const partners = pgTable(
     reverseCharge: boolean('reverse_charge').notNull().default(false),
     /** Leitweg-ID / Käuferreferenz für XRechnung (BT-10) */
     buyerReference: varchar('buyer_reference', { length: 100 }),
+    /** Rechnungen und Mahnungen per E-Mail an diese Adresse(n); leer = E-Mail des Kontakts */
+    invoiceEmail: varchar('invoice_email', { length: 300 }),
+    /** Skonto: Prozent bei Zahlung innerhalb von … Tagen */
+    skontoDays: integer('skonto_days'),
+    skontoPercent: numeric('skonto_percent', { precision: 5, scale: 2 }),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
@@ -689,6 +698,8 @@ export const measurementLines = pgTable(
     /** Leistung aus einem abgeschlossenen Formular: Eintrag und Feld */
     formEntryId: integer('form_entry_id').references(() => formEntries.id),
     formFieldKey: varchar('form_field_key', { length: 60 }),
+    /** aus einem hochgeladenen Aufmaßblatt übernommen */
+    sheetId: integer('sheet_id').references((): AnyPgColumn => measurementSheets.id),
     include: boolean('include').notNull().default(true),
     locked: boolean('locked').notNull().default(false),
     active: boolean('active').notNull().default(true),
@@ -738,6 +749,17 @@ export const invoices = pgTable(
     /** Mahnstufe: 0 = keine, 1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung */
     dunningLevel: integer('dunning_level').notNull().default(0),
     dunnedAt: date('dunned_at'),
+    /** Skonto (vom Kunden übernommen, beim Buchen berechnet) */
+    skontoDays: integer('skonto_days'),
+    skontoPercent: numeric('skonto_percent', { precision: 5, scale: 2 }),
+    skontoUntil: date('skonto_until'),
+    skontoAmount: amount('skonto_amount'),
+    /** Zahlungen (Datenbank: Summe der Zahlungen, offener Rest) */
+    amountPaid: amount('amount_paid'),
+    amountResidual: amount('amount_residual'),
+    /** zuletzt per E-Mail versendet */
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    sentTo: varchar('sent_to', { length: 300 }),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -1459,6 +1481,8 @@ export const vendorBills = pgTable(
     approvedBy: integer('approved_by').references(() => users.id),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     paidAt: date('paid_at'),
+    /** bezahlt laut Kontoauszug */
+    bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
     projectId: integer('project_id').references(() => projects.id),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
@@ -1714,4 +1738,149 @@ export const payrollExports = pgTable(
     ...tracking,
   },
   (t) => [index('payroll_exports_month_idx').on(t.companyId, t.month)],
+);
+
+/* ───────────── Zahlungen, Kontoauszüge, E-Mail-Ausgang, Aufmaßblätter ───────────── */
+
+/** Zahlungseingang (oder Erstattung bei Gutschriften) zu einer Rechnung; Skonto/Ausbuchung als writeoff */
+export const invoicePayments = pgTable(
+  'invoice_payments',
+  {
+    id: serial('id').primaryKey(),
+    invoiceId: integer('invoice_id')
+      .notNull()
+      .references(() => invoices.id),
+    date: date('date').notNull(),
+    /** gezahlter Betrag (immer positiv) */
+    amount: amount('amount'),
+    /** zusätzlich ausgeglichen ohne Geldfluss: Skonto, Kleindifferenz, Forderungsausfall */
+    writeoff: amount('writeoff'),
+    /** skonto / difference / bad_debt */
+    writeoffReason: varchar('writeoff_reason', { length: 20 }),
+    bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
+    note: varchar('note', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('invoice_payments_invoice_idx').on(t.invoiceId), index('invoice_payments_bank_idx').on(t.bankLineId)],
+);
+
+/** eingelesener Kontoauszug (camt.053 / camt.052 / camt.054) */
+export const bankStatements = pgTable(
+  'bank_statements',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 120 }).notNull(),
+    format: varchar('format', { length: 20 }).notNull(),
+    iban: varchar('iban', { length: 34 }).notNull(),
+    statementRef: varchar('statement_ref', { length: 100 }).notNull(),
+    dateFrom: date('date_from'),
+    dateTo: date('date_to'),
+    openingBalance: numeric('opening_balance', { precision: 14, scale: 2 }),
+    closingBalance: numeric('closing_balance', { precision: 14, scale: 2 }),
+    lineCount: integer('line_count').notNull().default(0),
+    openCount: integer('open_count').notNull().default(0),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('bank_statements_uq').on(t.companyId, t.iban, t.statementRef)],
+);
+
+export const bankStatementLines = pgTable(
+  'bank_statement_lines',
+  {
+    id: serial('id').primaryKey(),
+    statementId: integer('statement_id')
+      .notNull()
+      .references(() => bankStatements.id),
+    bookingDate: date('booking_date').notNull(),
+    valueDate: date('value_date'),
+    /** Gutschrift positiv, Lastschrift negativ */
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    currency: varchar('currency', { length: 3 }).notNull().default('EUR'),
+    counterpartyName: varchar('counterparty_name', { length: 200 }),
+    counterpartyIban: varchar('counterparty_iban', { length: 34 }),
+    remittance: text('remittance'),
+    endToEndId: varchar('end_to_end_id', { length: 100 }),
+    bankRef: varchar('bank_ref', { length: 100 }),
+    /** gleiche Buchung aus überlappenden Auszügen nur einmal */
+    dedupeKey: varchar('dedupe_key', { length: 64 }).notNull(),
+    /** open / partial / matched / ignored */
+    state: varchar('state', { length: 20 }).notNull().default('open'),
+    matchedAmount: amount('matched_amount'),
+    partnerId: integer('partner_id').references(() => partners.id),
+    /** Vorschläge der Zuordnung: [{ model, id, label, amount, reason }] */
+    suggestions: jsonb('suggestions'),
+    note: varchar('note', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('bank_statement_lines_uq').on(t.companyId, t.dedupeKey),
+    index('bank_statement_lines_statement_idx').on(t.statementId),
+    index('bank_statement_lines_state_idx').on(t.companyId, t.state),
+  ],
+);
+
+/** ausgehende E-Mails mit Anhängen (Rechnungen, Mahnungen); verschickt der Mail-Ausgang */
+export const mailOutbox = pgTable(
+  'mail_outbox',
+  {
+    id: serial('id').primaryKey(),
+    recipients: varchar('recipients', { length: 500 }).notNull(),
+    replyTo: varchar('reply_to', { length: 200 }),
+    subject: varchar('subject', { length: 300 }).notNull(),
+    body: text('body').notNull(),
+    attachmentIds: integer('attachment_ids').array().notNull().default(sql`'{}'::int[]`),
+    model: varchar('model', { length: 60 }),
+    recordId: integer('record_id'),
+    /** invoice / dunning / … */
+    purpose: varchar('purpose', { length: 30 }),
+    /** pending / sent / failed */
+    state: varchar('state', { length: 20 }).notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    lastError: varchar('last_error', { length: 500 }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    messageId: varchar('message_id', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('mail_outbox_due_idx').on(t.state, t.nextAttemptAt), index('mail_outbox_record_idx').on(t.model, t.recordId)],
+);
+
+/** hochgeladenes Aufmaßblatt (eine Seite oder ein Blatt aus einem Sammelscan) */
+export const measurementSheets = pgTable(
+  'measurement_sheets',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    fileName: varchar('file_name', { length: 200 }).notNull(),
+    /** Stapel: alle Blätter aus einem Hochladen */
+    batch: varchar('batch', { length: 40 }),
+    pageInBatch: integer('page_in_batch'),
+    sha256: varchar('sha256', { length: 64 }).notNull(),
+    /** processing / new / assigned / done / ignored / error */
+    state: varchar('state', { length: 20 }).notNull().default('processing'),
+    ocrText: text('ocr_text'),
+    confidence: integer('confidence'),
+    /** erkannt: Belegnummer, Auftrag, Adresse, Mengen-Vorschläge, Kandidaten */
+    recognized: jsonb('recognized'),
+    voucherNumber: varchar('voucher_number', { length: 50 }),
+    taskId: integer('task_id').references(() => tasks.id),
+    projectId: integer('project_id').references(() => projects.id),
+    orderId: integer('order_id').references(() => saleOrders.id),
+    partnerId: integer('partner_id').references(() => partners.id),
+    measurementId: integer('measurement_id').references(() => measurements.id),
+    matchNote: varchar('match_note', { length: 300 }),
+    note: text('note'),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('measurement_sheets_number_uq').on(t.companyId, t.number),
+    uniqueIndex('measurement_sheets_sha_uq').on(t.companyId, t.sha256),
+    index('measurement_sheets_state_idx').on(t.companyId, t.state),
+    index('measurement_sheets_task_idx').on(t.taskId),
+  ],
 );

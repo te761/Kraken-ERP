@@ -1,0 +1,514 @@
+/**
+ * Zahlungen und Kontoauszüge.
+ *  - Zahlung erfassen (auch Teilzahlung), Skonto innerhalb der Frist, Rest ausbuchen
+ *  - Kontoauszug im ISO-20022-Format einlesen: camt.053 (Tagesauszug), camt.052 (untertägig), camt.054 (Sammler-Einzelposten)
+ *  - Zuordnung: Rechnungsnummer im Verwendungszweck, sonst IBAN des Kunden + Betrag; nur Eindeutiges automatisch,
+ *    der Rest als Vorschlag für den Bankabgleich.
+ * Was gezahlt ist und was offen bleibt, rechnet die Datenbank (drizzle/0038_billing_completion_logic.sql).
+ */
+import { createHash } from 'node:crypto';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { XMLParser } from 'fast-xml-parser';
+import type { Tx } from '../db/client';
+import { bankStatementLines, bankStatements, companies, invoicePayments, invoices, messages, partnerBanks, partners, vendorBills } from '../db/schema';
+import { UserError } from '../core/errors';
+import type { UserContext } from '../core/model';
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const num = (v: unknown) => Number(v ?? 0);
+const eur = (n: number) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
+export const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+
+/* ───────────── Zahlung erfassen ───────────── */
+
+export interface PaymentInput {
+  date: string;
+  amount: number;
+  /** zusätzlich ausgleichen: Skonto, Differenz oder Forderungsausfall */
+  writeoff?: number;
+  writeoffReason?: 'skonto' | 'difference' | 'bad_debt' | null;
+  bankLineId?: number | null;
+  note?: string | null;
+}
+
+type InvoiceRow = typeof invoices.$inferSelect;
+
+/** Skonto, das bei Zahlung am Tag `date` abgezogen werden darf (0, wenn nicht vereinbart oder Frist vorbei). */
+export function skontoAllowed(inv: Pick<InvoiceRow, 'skontoUntil' | 'skontoAmount' | 'amountResidual' | 'amountTotal'>, date: string) {
+  if (!inv.skontoUntil || date > inv.skontoUntil) return 0;
+  // Skonto nur auf das, was noch offen ist (nach Teilzahlungen anteilig, höchstens der vereinbarte Betrag)
+  return Math.min(num(inv.skontoAmount), num(inv.amountResidual));
+}
+
+/** Wie viel ein Zahlungsbetrag an einer Rechnung ausgleicht: mit Skonto, wenn die Zahlung genau „Rest − Skonto“ ist. */
+export function settle(inv: InvoiceRow, amount: number, date: string): PaymentInput {
+  const residual = num(inv.amountResidual);
+  const sk = skontoAllowed(inv, date);
+  if (sk > 0 && Math.abs(amount - (residual - sk)) < 0.011) {
+    return { date, amount: r2(amount), writeoff: r2(residual - amount), writeoffReason: 'skonto' };
+  }
+  return { date, amount: r2(Math.min(amount, residual)) };
+}
+
+export async function addPayment(tx: Tx, user: UserContext, invoiceId: number, p: PaymentInput) {
+  const writeoff = r2(p.writeoff ?? 0);
+  const [row] = await tx
+    .insert(invoicePayments)
+    .values({
+      invoiceId,
+      date: p.date,
+      amount: String(r2(p.amount)),
+      writeoff: String(writeoff),
+      writeoffReason: writeoff > 0 ? (p.writeoffReason ?? 'difference') : null,
+      bankLineId: p.bankLineId ?? null,
+      note: p.note ?? null,
+      createdBy: user.id,
+      updatedBy: user.id,
+    })
+    .returning();
+  const [inv] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId));
+  const parts = [`${eur(num(row.amount))} am ${row.date.split('-').reverse().join('.')}`];
+  if (writeoff > 0) parts.push(`${WRITEOFF[row.writeoffReason ?? 'difference']} ${eur(writeoff)}`);
+  const state = inv.state === 'paid' ? (inv.kind === 'credit_note' ? 'erstattet' : 'bezahlt') : `offen noch ${eur(num(inv.amountResidual))}`;
+  await tx.insert(messages).values({
+    model: 'invoice',
+    recordId: invoiceId,
+    body: `${inv.kind === 'credit_note' ? 'Erstattung' : 'Zahlung'} ${parts.join(', ')}${p.bankLineId ? ' (Kontoauszug)' : ''} – ${state}.`,
+    createdBy: user.id,
+  });
+  return { payment: row, invoice: inv };
+}
+
+export const WRITEOFF: Record<string, string> = { skonto: 'Skonto', difference: 'Differenz ausgebucht', bad_debt: 'Forderungsausfall' };
+
+/** Zahlung zurücknehmen (z. B. falsch zugeordnet); der Kontoumsatz wird wieder offen. */
+export async function removePayment(tx: Tx, user: UserContext, paymentId: number) {
+  const [p] = await tx.delete(invoicePayments).where(eq(invoicePayments.id, paymentId)).returning();
+  if (!p) throw new UserError('Zahlung nicht gefunden', 404);
+  await tx.insert(messages).values({
+    model: 'invoice',
+    recordId: p.invoiceId,
+    body: `Zahlung über ${eur(num(p.amount))} vom ${p.date.split('-').reverse().join('.')} zurückgenommen.`,
+    createdBy: user.id,
+  });
+  return p;
+}
+
+/* ───────────── Kontoauszug lesen (camt) ───────────── */
+
+export interface CamtLine {
+  bookingDate: string;
+  valueDate: string | null;
+  amount: number;
+  currency: string;
+  counterpartyName: string | null;
+  counterpartyIban: string | null;
+  remittance: string | null;
+  endToEndId: string | null;
+  bankRef: string | null;
+}
+
+export interface CamtStatement {
+  format: string;
+  iban: string;
+  ref: string;
+  from: string | null;
+  to: string | null;
+  opening: number | null;
+  closing: number | null;
+  lines: CamtLine[];
+}
+
+const camtParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@',
+  removeNSPrefix: true,
+  parseTagValue: false,
+  processEntities: false,
+  isArray: (name) => ['Stmt', 'Rpt', 'Ntfctn', 'Ntry', 'NtryDtls', 'TxDtls', 'Bal', 'Ustrd', 'Strd'].includes(name),
+});
+
+type X = Record<string, unknown> | undefined;
+const at = (o: unknown, ...path: string[]): unknown => path.reduce<unknown>((v, k) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), o);
+const txt = (v: unknown): string | null => {
+  if (v == null) return null;
+  if (typeof v === 'object') return txt((v as Record<string, unknown>)['#text']);
+  const s = String(v).trim();
+  return s || null;
+};
+const dateOf = (v: unknown) => txt(at(v, 'Dt')) ?? txt(at(v, 'DtTm'))?.slice(0, 10) ?? null;
+const amountOf = (v: unknown) => {
+  const s = txt(v);
+  return s == null ? null : Number(s);
+};
+const cleanIban = (s: string | null) => (s ? s.replace(/\s+/g, '').toUpperCase() : null);
+
+/** Liest camt.052/053/054 (alle gängigen Versionen .001.02 bis .001.13). Ein Dokument kann mehrere Konten enthalten. */
+export function parseCamt(data: Buffer | string): CamtStatement[] {
+  const s = (typeof data === 'string' ? data : data.toString('utf8')).replace(/^﻿/, '');
+  if (/<!DOCTYPE/i.test(s)) throw new UserError('Kontoauszug mit DOCTYPE wird nicht gelesen', 400);
+  const m = /urn:iso:std:iso:20022:tech:xsd:(camt\.05[234])\.\d{3}\.\d{2}/.exec(s);
+  if (!m) throw new UserError('Die Datei ist kein Kontoauszug im camt-Format (camt.052, camt.053 oder camt.054)', 400);
+  let doc: Record<string, unknown>;
+  try {
+    doc = camtParser.parse(s);
+  } catch {
+    throw new UserError('Der Kontoauszug ist kein gültiges XML', 400);
+  }
+  const root = (at(doc, 'Document') ?? {}) as Record<string, unknown>;
+  const body = (root.BkToCstmrStmt ?? root.BkToCstmrAcctRpt ?? root.BkToCstmrDbtCdtNtfctn) as X;
+  const blocks = ((body?.Stmt ?? body?.Rpt ?? body?.Ntfctn) as Record<string, unknown>[] | undefined) ?? [];
+  return blocks.map((b) => {
+    const iban = cleanIban(txt(at(b, 'Acct', 'Id', 'IBAN')) ?? txt(at(b, 'Acct', 'Id', 'Othr', 'Id')));
+    if (!iban) throw new UserError('Im Kontoauszug fehlt die Kontonummer (IBAN)', 400);
+    const bal = (code: string) => {
+      const x = ((b.Bal as Record<string, unknown>[]) ?? []).find((y) => txt(at(y, 'Tp', 'CdOrPrtry', 'Cd')) === code);
+      if (!x) return null;
+      const v = amountOf(at(x, 'Amt')) ?? 0;
+      return txt(x.CdtDbtInd) === 'DBIT' ? -v : v;
+    };
+    const lines: CamtLine[] = [];
+    for (const e of (b.Ntry as Record<string, unknown>[]) ?? []) {
+      // nur gebuchte Umsätze; vorgemerkte (PDNG) später mit dem Tagesauszug
+      const status = txt(at(e, 'Sts', 'Cd')) ?? txt(e.Sts);
+      if (status && status !== 'BOOK') continue;
+      const sign = txt(e.CdtDbtInd) === 'DBIT' ? -1 : 1;
+      if (txt(e.RvslInd) === 'true') continue; // Rückbuchung als eigener Umsatz in Gegenrichtung reicht
+      const bookingDate = dateOf(e.BookgDt) ?? dateOf(e.ValDt);
+      if (!bookingDate) continue;
+      const details = ((e.NtryDtls as Record<string, unknown>[]) ?? []).flatMap((d) => (d.TxDtls as Record<string, unknown>[]) ?? []);
+      const entryAmount = amountOf(e.Amt) ?? 0;
+      const parts = details.length ? details : [undefined];
+      for (const d of parts) {
+        const txSign = d && txt(d.CdtDbtInd) ? (txt(d.CdtDbtInd) === 'DBIT' ? -1 : 1) : sign;
+        const amt = (d && (amountOf(at(d, 'Amt')) ?? amountOf(at(d, 'AmtDtls', 'TxAmt', 'Amt')))) ?? entryAmount;
+        const incoming = txSign > 0;
+        const party = incoming ? 'Dbtr' : 'Cdtr';
+        const name = txt(at(d, 'RltdPties', party, 'Nm')) ?? txt(at(d, 'RltdPties', party, 'Pty', 'Nm')) ?? txt(at(d, 'RltdPties', `Ultmt${party}`, 'Nm'));
+        const ciban = cleanIban(txt(at(d, 'RltdPties', `${party}Acct`, 'Id', 'IBAN')));
+        const ustrd = ((at(d, 'RmtInf', 'Ustrd') as unknown[]) ?? []).map(txt).filter(Boolean);
+        const strd = ((at(d, 'RmtInf', 'Strd') as unknown[]) ?? []).map((x) => txt(at(x, 'CdtrRefInf', 'Ref'))).filter(Boolean);
+        const info = txt(e.AddtlNtryInf);
+        const remittance = [...ustrd, ...strd].join(' ') || info;
+        lines.push({
+          bookingDate,
+          valueDate: dateOf(e.ValDt),
+          amount: r2(txSign * Math.abs(amt)),
+          currency: txt(at(e, 'Amt', '@Ccy')) ?? 'EUR',
+          counterpartyName: name,
+          counterpartyIban: ciban,
+          remittance: remittance ? remittance.replace(/\s+/g, ' ').trim() : null,
+          endToEndId: ((v) => (v && v !== 'NOTPROVIDED' ? v : null))(txt(at(d, 'Refs', 'EndToEndId'))),
+          bankRef: txt(at(d, 'Refs', 'AcctSvcrRef')) ?? txt(e.AcctSvcrRef),
+        });
+      }
+    }
+    const dates = lines.map((l) => l.bookingDate).sort();
+    return {
+      format: m[1],
+      iban,
+      ref: txt(b.Id) ?? txt(b.ElctrncSeqNb) ?? `${iban}-${dates[0] ?? ''}-${dates.at(-1) ?? ''}`,
+      from: dateOf(at(b, 'FrToDt', 'FrDtTm')) ?? txt(at(b, 'FrToDt', 'FrDtTm'))?.slice(0, 10) ?? dates[0] ?? null,
+      to: txt(at(b, 'FrToDt', 'ToDtTm'))?.slice(0, 10) ?? dates.at(-1) ?? null,
+      opening: bal('OPBD') ?? bal('PRCD'),
+      closing: bal('CLBD') ?? bal('CLAV'),
+      lines,
+    };
+  });
+}
+
+const dedupeKey = (iban: string, l: CamtLine) =>
+  createHash('sha256')
+    .update([iban, l.bookingDate, l.amount.toFixed(2), l.bankRef ?? '', l.endToEndId ?? '', l.counterpartyIban ?? '', l.remittance ?? ''].join('|'))
+    .digest('hex');
+
+/** Auszug speichern und zuordnen; dieselben Umsätze aus überlappenden Auszügen werden übersprungen. */
+export async function importStatement(tx: Tx, user: UserContext, file: { name: string; data: Buffer }) {
+  const parsed = parseCamt(file.data);
+  if (!parsed.length) throw new UserError('Der Kontoauszug enthält kein Konto', 400);
+  const own = await tx
+    .select({ id: companies.id, iban: companies.iban, name: companies.name })
+    .from(companies)
+    .where(inArray(companies.id, user.companyIds));
+  const results = [];
+  for (const st of parsed) {
+    const company = own.find((c) => cleanIban(c.iban) === st.iban);
+    if (!company) throw new UserError(`Das Konto ${st.iban.replace(/(.{4})/g, '$1 ').trim()} gehört zu keinem Ihrer Unternehmen (IBAN im Unternehmen eintragen)`, 400);
+    const [exists] = await tx
+      .select({ id: bankStatements.id })
+      .from(bankStatements)
+      .where(and(eq(bankStatements.companyId, company.id), eq(bankStatements.iban, st.iban), eq(bankStatements.statementRef, st.ref)));
+    if (exists) {
+      results.push({ id: exists.id, name: file.name, company: company.name, lines: 0, duplicates: st.lines.length, matched: 0, already: true });
+      continue;
+    }
+    const [row] = await tx
+      .insert(bankStatements)
+      .values({
+        name: `${st.from ? st.from.split('-').reverse().join('.') : ''}${st.to && st.to !== st.from ? ` – ${st.to.split('-').reverse().join('.')}` : ''} · ${file.name}`.slice(0, 120),
+        format: st.format,
+        iban: st.iban,
+        statementRef: st.ref.slice(0, 100),
+        dateFrom: st.from,
+        dateTo: st.to,
+        openingBalance: st.opening == null ? null : String(st.opening),
+        closingBalance: st.closing == null ? null : String(st.closing),
+        companyId: company.id,
+        createdBy: user.id,
+        updatedBy: user.id,
+      })
+      .returning();
+    let inserted = 0;
+    for (const l of st.lines) {
+      if (!l.amount) continue;
+      const res = await tx
+        .insert(bankStatementLines)
+        .values({
+          statementId: row.id,
+          bookingDate: l.bookingDate,
+          valueDate: l.valueDate,
+          amount: String(l.amount),
+          currency: l.currency,
+          counterpartyName: l.counterpartyName?.slice(0, 200) ?? null,
+          counterpartyIban: l.counterpartyIban,
+          remittance: l.remittance,
+          endToEndId: l.endToEndId?.slice(0, 100) ?? null,
+          bankRef: l.bankRef?.slice(0, 100) ?? null,
+          dedupeKey: dedupeKey(st.iban, l),
+          companyId: company.id,
+          createdBy: user.id,
+          updatedBy: user.id,
+        })
+        .onConflictDoNothing()
+        .returning({ id: bankStatementLines.id });
+      inserted += res.length;
+    }
+    await tx.update(bankStatements).set({ lineCount: inserted, openCount: inserted }).where(eq(bankStatements.id, row.id));
+    const matched = await autoMatch(tx, user, { statementId: row.id });
+    results.push({ id: row.id, name: row.name, company: company.name, lines: inserted, duplicates: st.lines.length - inserted, matched, already: false });
+  }
+  return results;
+}
+
+/* ───────────── Zuordnung ───────────── */
+
+/** nur Buchstaben und Ziffern, groß – „RE-2026-00012“ findet auch „RE 2026 00012“ und „re2026/00012“ */
+const norm = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+export interface Suggestion {
+  model: 'invoice' | 'vendor_bill';
+  id: number;
+  label: string;
+  /** Betrag, der zugeordnet würde */
+  amount: number;
+  writeoff?: number;
+  reason: string;
+  sure: boolean;
+}
+
+type Line = typeof bankStatementLines.$inferSelect;
+
+async function openInvoices(tx: Tx, companyId: number | null, kind: 'invoice' | 'credit_note') {
+  return tx
+    .select({ inv: invoices, partnerName: partners.name })
+    .from(invoices)
+    .innerJoin(partners, eq(partners.id, invoices.partnerId))
+    .where(
+      and(
+        companyId == null ? sql`true` : eq(invoices.companyId, companyId),
+        eq(invoices.kind, kind),
+        eq(invoices.state, 'posted'),
+        gt(invoices.amountResidual, '0'),
+      ),
+    );
+}
+
+const invLabel = (inv: InvoiceRow, partnerName: string) =>
+  `${inv.number} · ${partnerName} · offen ${eur(num(inv.amountResidual))}${inv.skontoUntil ? ` (Skonto bis ${inv.skontoUntil.split('-').reverse().join('.')})` : ''}`;
+
+/** Vorschläge für einen Kontoumsatz; `sure` = eindeutig genug für die automatische Zuordnung. */
+export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
+  const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
+  const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
+  const items: Suggestion[] = [];
+  // Kunde/Lieferant über die IBAN
+  let partnerId: number | null = null;
+  if (line.counterpartyIban) {
+    const [pb] = await tx
+      .select({ partnerId: partnerBanks.partnerId })
+      .from(partnerBanks)
+      .innerJoin(partners, eq(partners.id, partnerBanks.partnerId))
+      .where(and(sql`upper(replace(${partnerBanks.iban}, ' ', '')) = ${line.counterpartyIban}`, eq(partnerBanks.active, true)))
+      .limit(1);
+    partnerId = pb?.partnerId ?? null;
+  }
+
+  if (num(line.amount) > 0) {
+    const open = await openInvoices(tx, line.companyId, 'invoice');
+    // 1. Rechnungsnummern im Verwendungszweck
+    const named = open.filter(({ inv }) => inv.number && norm(inv.number).length >= 6 && text.includes(norm(inv.number)));
+    if (named.length) {
+      const total = named.reduce((s, { inv }) => s + num(inv.amountResidual), 0);
+      const totalSk = named.reduce((s, { inv }) => s + num(inv.amountResidual) - skontoAllowed(inv, line.bookingDate), 0);
+      const exact = Math.abs(total - free) < 0.011 || Math.abs(totalSk - free) < 0.011;
+      let rest = free;
+      for (const { inv, partnerName } of named.sort((a, b) => (a.inv.number! < b.inv.number! ? -1 : 1))) {
+        if (rest <= 0) break;
+        const want = Math.abs(totalSk - free) < 0.011 && Math.abs(total - free) >= 0.011 ? num(inv.amountResidual) - skontoAllowed(inv, line.bookingDate) : num(inv.amountResidual);
+        const s = settle(inv, Math.min(r2(want), rest), line.bookingDate);
+        rest = r2(rest - s.amount);
+        items.push({
+          model: 'invoice',
+          id: inv.id,
+          label: invLabel(inv, partnerName),
+          amount: s.amount,
+          writeoff: s.writeoff,
+          reason: exact ? (s.writeoffReason === 'skonto' ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Skonto' : 'Rechnungsnummer im Verwendungszweck, Betrag passt')
+            : s.amount < num(inv.amountResidual) - (s.writeoff ?? 0) ? 'Rechnungsnummer im Verwendungszweck – Teilzahlung' : 'Rechnungsnummer im Verwendungszweck',
+          // auch Teilzahlungen und Überzahlungen ordnen wir zu, wenn die Nummer genannt ist
+          sure: true,
+        });
+      }
+      return { items, partnerId: partnerId ?? named[0].inv.partnerId };
+    }
+    // 2. Kunde über IBAN, genau eine Rechnung mit passendem Betrag (auch mit Skonto)
+    const sameAmount = (inv: InvoiceRow) => Math.abs(num(inv.amountResidual) - free) < 0.011 || Math.abs(num(inv.amountResidual) - skontoAllowed(inv, line.bookingDate) - free) < 0.011;
+    if (partnerId) {
+      const mine = open.filter(({ inv }) => inv.partnerId === partnerId);
+      const hits = mine.filter(({ inv }) => sameAmount(inv));
+      for (const { inv, partnerName } of hits) {
+        const s = settle(inv, free, line.bookingDate);
+        items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: 'Kunde (IBAN) und Betrag passen', sure: hits.length === 1 });
+      }
+      // sonst die offenen Rechnungen des Kunden, älteste zuerst
+      if (!hits.length) {
+        for (const { inv, partnerName } of mine.sort((a, b) => ((a.inv.dueDate ?? '') < (b.inv.dueDate ?? '') ? -1 : 1)).slice(0, 5)) {
+          const s = settle(inv, Math.min(free, num(inv.amountResidual)), line.bookingDate);
+          items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: 'offene Rechnung desselben Kunden', sure: false });
+        }
+      }
+      if (items.length) return { items, partnerId };
+    }
+    // 3. nur der Betrag passt (oder der Name) – Vorschlag
+    const nameKey = norm(line.counterpartyName).slice(0, 8);
+    for (const { inv, partnerName } of open) {
+      const byAmount = sameAmount(inv);
+      const byName = nameKey.length >= 5 && norm(partnerName).includes(nameKey);
+      if (!byAmount && !byName) continue;
+      const s = settle(inv, Math.min(free, num(inv.amountResidual)), line.bookingDate);
+      items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: byAmount && byName ? 'Name und Betrag passen' : byAmount ? 'Betrag passt' : 'Name passt', sure: false });
+    }
+    items.sort((a, b) => Number(b.reason.includes('Name und')) - Number(a.reason.includes('Name und')));
+    return { items: items.slice(0, 6), partnerId };
+  }
+
+  // Abbuchung: Eingangsrechnungen (freigegeben, nicht bezahlt) oder Erstattung einer Gutschrift
+  const bills = await tx
+    .select({ b: vendorBills, partnerName: partners.name })
+    .from(vendorBills)
+    .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
+    .where(and(line.companyId == null ? sql`true` : eq(vendorBills.companyId, line.companyId), eq(vendorBills.state, 'approved')));
+  for (const { b, partnerName } of bills) {
+    const amountOk = Math.abs(num(b.amountTotal) - free) < 0.011;
+    const refOk = (b.vendorRef && norm(b.vendorRef).length >= 4 && text.includes(norm(b.vendorRef))) || (b.number && text.includes(norm(b.number)));
+    const partnerOk = partnerId != null && b.partnerId === partnerId;
+    if (!amountOk && !refOk) continue;
+    items.push({
+      model: 'vendor_bill',
+      id: b.id,
+      label: `${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''} · ${eur(num(b.amountTotal))}`,
+      amount: num(b.amountTotal),
+      reason: refOk && amountOk ? 'Rechnungsnummer und Betrag passen' : partnerOk && amountOk ? 'Lieferant (IBAN) und Betrag passen' : refOk ? 'Rechnungsnummer im Verwendungszweck' : 'Betrag passt',
+      sure: amountOk && (!!refOk || partnerOk),
+    });
+  }
+  const credits = await openInvoices(tx, line.companyId, 'credit_note');
+  for (const { inv, partnerName } of credits) {
+    const refOk = inv.number && text.includes(norm(inv.number));
+    const amountOk = Math.abs(num(inv.amountResidual) - free) < 0.011;
+    if (!refOk && !(amountOk && partnerId === inv.partnerId)) continue;
+    items.push({ model: 'invoice', id: inv.id, label: `Erstattung ${invLabel(inv, partnerName)}`, amount: Math.min(free, num(inv.amountResidual)), reason: refOk ? 'Gutschriftnummer im Verwendungszweck' : 'Kunde und Betrag passen', sure: !!refOk && amountOk });
+  }
+  // eindeutig nur, wenn genau ein sicherer Treffer
+  const sure = items.filter((i) => i.sure);
+  if (sure.length > 1) for (const i of items) i.sure = false;
+  return { items: items.slice(0, 6), partnerId };
+}
+
+/** Zuordnung ausführen: Zahlungen anlegen bzw. Eingangsrechnungen als bezahlt markieren. */
+export async function assignLine(
+  tx: Tx,
+  user: UserContext,
+  lineId: number,
+  items: { model: 'invoice' | 'vendor_bill'; id: number; amount?: number; writeoff?: number; writeoffReason?: PaymentInput['writeoffReason'] }[],
+) {
+  const [line] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, lineId)).for('update');
+  if (!line) throw new UserError('Kontoumsatz nicht gefunden', 404);
+  if (line.companyId != null && !user.companyIds.includes(line.companyId)) throw new UserError('Kontoumsatz nicht gefunden', 404);
+  let done = 0;
+  for (const it of items) {
+    if (it.model === 'vendor_bill') {
+      const [b] = await tx.select().from(vendorBills).where(eq(vendorBills.id, it.id));
+      if (!b) throw new UserError('Eingangsrechnung nicht gefunden', 404);
+      await tx.update(vendorBills).set({ bankLineId: lineId, updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBills.id, it.id));
+      await tx.insert(messages).values({ model: 'vendor_bill', recordId: it.id, body: `Bezahlt laut Kontoauszug vom ${line.bookingDate.split('-').reverse().join('.')} (${eur(Math.abs(num(line.amount)))}).`, createdBy: user.id });
+      done++;
+      continue;
+    }
+    const [inv] = await tx.select().from(invoices).where(eq(invoices.id, it.id));
+    if (!inv) throw new UserError('Rechnung nicht gefunden', 404);
+    const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
+    const free = r2(Math.abs(num(line.amount)) - num(cur.matched));
+    if (free <= 0) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
+    const amount = it.amount ?? Math.min(free, num(inv.amountResidual));
+    const p: PaymentInput = it.writeoff !== undefined ? { date: line.bookingDate, amount, writeoff: it.writeoff, writeoffReason: it.writeoffReason } : settle(inv, amount, line.bookingDate);
+    await addPayment(tx, user, inv.id, { ...p, bankLineId: lineId });
+    done++;
+  }
+  return done;
+}
+
+export async function unassignLine(tx: Tx, user: UserContext, lineId: number) {
+  const pays = await tx.select({ id: invoicePayments.id }).from(invoicePayments).where(eq(invoicePayments.bankLineId, lineId));
+  for (const p of pays) await removePayment(tx, user, p.id);
+  const bills = await tx.select({ id: vendorBills.id }).from(vendorBills).where(eq(vendorBills.bankLineId, lineId));
+  for (const b of bills) {
+    await tx.update(vendorBills).set({ bankLineId: null, state: 'approved', updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBills.id, b.id));
+    await tx.insert(messages).values({ model: 'vendor_bill', recordId: b.id, body: 'Zuordnung zum Kontoauszug gelöst – wieder offen.', createdBy: user.id });
+  }
+  return pays.length + bills.length;
+}
+
+/** Offene Umsätze zuordnen, wo es eindeutig ist; sonst Vorschläge speichern. Liefert die Zahl der zugeordneten Umsätze. */
+export async function autoMatch(tx: Tx, user: UserContext, where: { statementId?: number; lineIds?: number[] } = {}) {
+  const lines = await tx
+    .select()
+    .from(bankStatementLines)
+    .where(
+      and(
+        inArray(bankStatementLines.state, ['open', 'partial']),
+        where.statementId ? eq(bankStatementLines.statementId, where.statementId) : sql`true`,
+        where.lineIds?.length ? inArray(bankStatementLines.id, where.lineIds) : sql`true`,
+        bankStatementLines.companyId ? inArray(bankStatementLines.companyId, user.companyIds) : sql`true`,
+      ),
+    )
+    .orderBy(bankStatementLines.bookingDate, bankStatementLines.id);
+  let matched = 0;
+  for (const line of lines) {
+    const { items, partnerId } = await suggestionsFor(tx, line);
+    const sure = items.filter((i) => i.sure);
+    if (sure.length && line.state === 'open') {
+      await assignLine(tx, user, line.id, sure.map((s) => ({ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoff ? 'skonto' : null })));
+      matched++;
+      const [after] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, line.id));
+      const rest = r2(Math.abs(num(after.amount)) - num(after.matchedAmount));
+      await tx
+        .update(bankStatementLines)
+        .set({ partnerId, suggestions: [], note: rest > 0 ? `automatisch zugeordnet – ${eur(rest)} noch frei` : 'automatisch zugeordnet' })
+        .where(eq(bankStatementLines.id, line.id));
+    } else {
+      await tx.update(bankStatementLines).set({ partnerId, suggestions: items }).where(eq(bankStatementLines.id, line.id));
+    }
+  }
+  return matched;
+}

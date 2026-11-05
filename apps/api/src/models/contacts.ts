@@ -76,6 +76,15 @@ export const partnerModel = defineModel({
     debitorNumber: { label: 'Debitorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Kunden automatisch vergeben' },
     creditorNumber: { label: 'Kreditorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Lieferanten automatisch vergeben' },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'sales' },
+    skontoDays: { label: 'Skonto bei Zahlung binnen (Tage)', type: 'int', group: 'sales', help: 'z. B. 10 Tage – gilt für neue Rechnungen' },
+    skontoPercent: { label: 'Skonto (%)', type: 'decimal', group: 'sales', help: 'z. B. 2' },
+    invoiceEmail: {
+      label: 'Rechnungen an (E-Mail)',
+      type: 'char',
+      maxLength: 300,
+      group: 'sales',
+      help: 'Rechnungen und Mahnungen per E-Mail; mehrere Adressen mit Komma. Leer = E-Mail oben',
+    },
     reverseCharge: {
       label: 'Bauleistung § 13b UStG',
       type: 'bool',

@@ -64,6 +64,12 @@ export interface FieldDef {
   hidden?: boolean;
   /** json: Eingabe-Baustein der Oberfläche, z. B. „formdata“ (Formular ausfüllen) oder „formschema“ (Vorlage bauen) */
   widget?: string;
+  /**
+   * many2one: Auswahl auf passende Datensätze einschränken, z. B. { orderId: 'measurementId.orderId' } =
+   * nur Auftragspositionen des Auftrags, zu dem das Aufmaß gehört. Wert = Feld hier oder Feld.Feld im Verknüpften.
+   * Nur Komfort in der Oberfläche – die Regel selbst prüft die Datenbank.
+   */
+  domain?: Record<string, string>;
 }
 
 /** Bedingung { feld: wert } bzw. { feld: [wert1, wert2] } gegen einen Datensatz prüfen. */

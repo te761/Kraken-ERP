@@ -58,6 +58,18 @@ export const companyModel = defineModel({
     bic: { label: 'BIC', type: 'char', maxLength: 11, group: 'legal' },
     bankName: { label: 'Bank', type: 'char', group: 'legal' },
     invoiceNote: { label: 'Hinweis auf Rechnungen', type: 'text', group: 'legal', help: 'z. B. Factoring-Abtretung; erscheint unter jeder Rechnung' },
+    invoiceMailText: {
+      label: 'E-Mail-Text für Rechnungen',
+      type: 'text',
+      group: 'legal',
+      help: 'Leer = Standardtext. Platzhalter: {art} {nummer} {kunde} {betrag} {faellig} {datum} {unternehmen}',
+    },
+    dunningMailText: {
+      label: 'E-Mail-Text für Mahnungen',
+      type: 'text',
+      group: 'legal',
+      help: 'Leer = Standardtext. Zusätzlich {stufe} und {offen}',
+    },
     datevConsultantNumber: { label: 'DATEV Beraternummer', type: 'char', maxLength: 10, group: 'legal' },
     datevClientNumber: { label: 'DATEV Mandantennummer', type: 'char', maxLength: 10, group: 'legal' },
     lodasHoursWageType: {

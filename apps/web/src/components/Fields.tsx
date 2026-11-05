@@ -13,6 +13,8 @@ export interface FieldProps {
   readOnly: boolean;
   error?: string;
   onChange: (value: unknown, display?: unknown) => void;
+  /** übrige Werte des Formulars (für eingeschränkte Auswahl) */
+  record?: Record<string, unknown>;
 }
 
 /** Eine Formularzeile: Beschriftung, Eingabe, Hinweis oder Fehler. */
@@ -37,7 +39,7 @@ export function FieldRow(props: FieldProps) {
   );
 }
 
-function FieldInput({ field, value, display, readOnly, onChange, id }: FieldProps & { id: string }) {
+function FieldInput({ field, value, display, readOnly, onChange, id, record }: FieldProps & { id: string }) {
   if (readOnly && !['bool', 'many2one', 'many2many', 'multiselect'].includes(field.type)) {
     const text = formatValue(field, value, display);
     if (field.type === 'email' && text) return <a href={`mailto:${text}`} className="ro">{text}</a>;
@@ -86,7 +88,7 @@ function FieldInput({ field, value, display, readOnly, onChange, id }: FieldProp
     case 'multiselect':
       return <MultiSelect id={id} field={field} value={(value as string[]) ?? []} readOnly={readOnly} onChange={onChange} />;
     case 'many2one':
-      return <Many2One id={id} field={field} value={value as number | null} display={display as string | undefined} readOnly={readOnly} onChange={onChange} />;
+      return <Many2One id={id} field={field} value={value as number | null} display={display as string | undefined} readOnly={readOnly} onChange={onChange} record={record} />;
     case 'many2many':
       return (
         <Many2Many
@@ -111,13 +113,32 @@ function FieldInput({ field, value, display, readOnly, onChange, id }: FieldProp
 
 /* ───────────── Verknüpfung (many2one) mit Suche ───────────── */
 
-function useNameSearch(relation: string, term: string, enabled: boolean) {
+function useNameSearch(relation: string, term: string, enabled: boolean, filter = '') {
   return useQuery({
-    queryKey: ['namesearch', relation, term],
-    queryFn: () => api<ListResult>(`/models/${relation}?limit=8&q=${encodeURIComponent(term)}`),
+    queryKey: ['namesearch', relation, term, filter],
+    queryFn: () => api<ListResult>(`/models/${relation}?limit=8&q=${encodeURIComponent(term)}${filter}`),
     enabled,
     staleTime: 10_000,
   });
+}
+
+/** Filter für die Auswahl aus field.domain, z. B. nur Positionen des Auftrags, zu dem das Aufmaß gehört */
+function useDomainFilter(field: FieldMeta, record?: Record<string, unknown>) {
+  const via = field.domain?.find((d) => d.via);
+  const viaId = via ? record?.[via.field] : undefined;
+  const { data: related } = useQuery({
+    queryKey: ['record', via?.via?.model, viaId],
+    queryFn: () => api<Record<string, unknown>>(`/models/${via!.via!.model}/${viaId}`),
+    enabled: !!via?.via?.model && typeof viaId === 'number',
+    staleTime: 30_000,
+  });
+  if (!field.domain?.length) return '';
+  return field.domain
+    .map((d) => {
+      const v = d.via ? related?.[d.via.field] : record?.[d.field];
+      return v === undefined || v === null || v === '' ? '' : `&f.${d.target}=${encodeURIComponent(String(v))}`;
+    })
+    .join('');
 }
 
 function Many2One(props: {
@@ -127,9 +148,11 @@ function Many2One(props: {
   display?: string;
   readOnly: boolean;
   onChange: (v: unknown, d?: unknown) => void;
+  record?: Record<string, unknown>;
 }) {
   const { field, value, display, readOnly, onChange } = props;
   const target = useModel(field.relation);
+  const filter = useDomainFilter(field, props.record);
   if (readOnly) {
     if (!value) return <span className="ro">—</span>;
     return target ? <Link className="ro" to={`/m/${field.relation}/${value}`}>{display ?? `#${value}`}</Link> : <span className="ro">{display}</span>;
@@ -140,6 +163,7 @@ function Many2One(props: {
       relation={field.relation!}
       displayField={target?.displayField ?? 'name'}
       text={value ? (display ?? `#${value}`) : ''}
+      filter={filter}
       onPick={(id, name) => onChange(id, name)}
       onClear={value ? () => onChange(null, undefined) : undefined}
       openLink={value && target ? `/m/${field.relation}/${value}` : undefined}
@@ -159,12 +183,14 @@ export function Combobox(props: {
   placeholder?: string;
   /** eigene Beschriftung der Treffer, z. B. „Nummer – Name“ */
   optionLabel?: (row: Record<string, unknown>) => string;
+  /** zusätzliche Listenfilter, z. B. „&f.orderId=12“ */
+  filter?: string;
 }) {
   const [term, setTerm] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
   const listId = useId();
   const open = term !== null;
-  const { data } = useNameSearch(props.relation, term ?? '', open);
+  const { data } = useNameSearch(props.relation, term ?? '', open, props.filter);
   const options = useMemo(
     () => (data?.items ?? []).filter((r) => !props.exclude?.includes(r.id)),
     [data, props.exclude],

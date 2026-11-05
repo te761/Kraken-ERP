@@ -362,6 +362,8 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
       serviceStart: periodStart,
       serviceEnd: periodEnd,
       paymentTermDays: (order.paymentTermDays as number) ?? partner?.paymentTermDays ?? null,
+      skontoDays: partner?.skontoDays ?? null,
+      skontoPercent: partner?.skontoPercent ?? null,
       customerRef: (order.customerRef as string) ?? null,
       frameOrderRef: (order.frameOrderRef as string) ?? null,
       reverseCharge: !!partner?.reverseCharge,
@@ -426,6 +428,14 @@ const INTRO: Record<string, string> = {
 };
 
 /* ───────────── Beleg: Daten, PDF, XRechnung ───────────── */
+
+/** erste Adresse aus „a@x.de; b@y.de“ */
+export const firstEmail = (list: string | null | undefined) => splitEmails(list)[0] ?? null;
+export const splitEmails = (list: string | null | undefined) =>
+  (list ?? '')
+    .split(/[;,\s]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
 
 export async function loadInvoice(tx: Tx, id: number) {
   const [inv] = await tx.select().from(invoices).where(eq(invoices.id, id));
@@ -566,6 +576,15 @@ export function invoiceDocument(d: Loaded) {
           ? `Bitte überweisen Sie den Betrag innerhalb von ${inv.paymentTermDays} Tagen ohne Abzug${iban} unter Angabe der Rechnungsnummer.`
           : `Zahlbar sofort ohne Abzug${iban}.`,
     );
+    if (inv.skontoDays && inv.skontoPercent) {
+      const pct = num(inv.skontoPercent).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+      // gebucht: Datum und Betrag stehen fest; Entwurf: Frist in Tagen
+      notes.push(
+        inv.skontoUntil
+          ? `Bei Zahlung bis zum ${formatDate(inv.skontoUntil)} gewähren wir ${pct} % Skonto (${money.format(num(inv.skontoAmount))}); zu zahlen sind dann ${money.format(num(inv.amountTotal) - num(inv.skontoAmount))}.`
+          : `Bei Zahlung innerhalb von ${inv.skontoDays} Tagen gewähren wir ${pct} % Skonto.`,
+      );
+    }
   } else {
     notes.push('Der Betrag wird mit offenen Forderungen verrechnet bzw. erstattet.');
   }
@@ -577,6 +596,33 @@ export function invoiceDocument(d: Loaded) {
 
   const subject = draft ? `${title} – Entwurf` : `${title} ${inv.number}`;
   return { subject, recipient, info, body, fileName: `${title.split(' ')[0]}_${inv.number ?? `Entwurf-${inv.id}`}.pdf` };
+}
+
+/**
+ * Vor dem Buchen: Pflichtangaben nach § 14 Abs. 4 UStG und für eine gültige E-Rechnung (XRechnung/ZUGFeRD,
+ * geprüft gegen die offiziellen Regeln EN 16931 und XRechnung 3.0). Fehler verhindern das Buchen,
+ * Hinweise erscheinen nur im Verlauf.
+ */
+export function postingProblems(d: Loaded): { errors: string[]; hints: string[] } {
+  const errors: string[] = [];
+  const hints: string[] = [];
+  const c = d.company;
+  if (!c) return { errors: ['Die Rechnung ist keinem Unternehmen zugeordnet'], hints };
+  const missing: string[] = [];
+  if (!c.street || !c.zip || !c.city) missing.push('Anschrift');
+  if (!c.vatId && !c.taxNumber) missing.push('USt-IdNr. oder Steuernummer');
+  // E-Rechnung: ohne USt-IdNr. muss der Verkäufer anders eindeutig sein (BR-CO-26)
+  else if (!c.vatId && !c.registerNumber) missing.push('USt-IdNr. oder Handelsregisternummer (für die E-Rechnung)');
+  if (!c.phone || (c.phone.match(/\d/g) ?? []).length < 3) missing.push('Telefon');
+  if (!c.email || !/^[^@\s]+@([^@.\s]+\.)+[^@.\s]+$/.test(c.email)) missing.push('E-Mail');
+  if (!c.iban) missing.push('IBAN');
+  if (missing.length) errors.push(`Im Unternehmen ${c.name} fehlt: ${missing.join(', ')}`);
+  const p = d.partner;
+  if (!p.street || !p.zip || !p.city) errors.push(`Die Anschrift von ${p.name} ist unvollständig (Straße, PLZ, Ort)`);
+  if (d.inv.reverseCharge && !p.vatId) errors.push(`§ 13b: Die USt-IdNr. von ${p.name} fehlt`);
+  if (!p.email && !p.invoiceEmail) hints.push(`E-Mail des Kunden fehlt (BT-49, für den E-Mail-Versand)`);
+  if (!p.buyerReference && !d.inv.customerRef) hints.push('Käuferreferenz fehlt – öffentliche Auftraggeber brauchen die Leitweg-ID');
+  return { errors, hints };
 }
 
 /** Beim Buchen: unveränderliche Kopie als PDF und XRechnung am Beleg ablegen (GoBD). */
@@ -599,11 +645,12 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
     reverseCharge: d.inv.reverseCharge,
     note: d.inv.introText,
     precedingInvoice: d.reversed?.number ? { number: d.reversed.number, date: d.reversed.invoiceDate! } : null,
+    skonto: d.inv.skontoDays && d.inv.skontoPercent ? { days: d.inv.skontoDays, percent: Number(d.inv.skontoPercent) } : null,
     amountUntaxed: num(d.inv.amountUntaxed),
     amountTax: num(d.inv.amountTax),
     amountTotal: num(d.inv.amountTotal),
     seller: { ...d.company, contactName: d.company.name, countryCode: d.company.countryCode },
-    buyer: { ...d.partner, countryCode: d.partner.countryCode ?? 'DE' },
+    buyer: { ...d.partner, email: firstEmail(d.partner.invoiceEmail) ?? d.partner.email, countryCode: d.partner.countryCode ?? 'DE' },
     lines: d.lines.map(({ l, uom }) => ({
       description: l.description,
       quantity: num(l.quantity),
@@ -761,8 +808,11 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
         body: [
           ['Rechnung', 'vom', 'fällig seit', 'Tage überfällig', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i === 4 ? 'right' : 'left' })),
           [cell(d.inv.number!), cell(formatDate(d.inv.invoiceDate)), cell(formatDate(d.inv.dueDate)), cell(String(daysOver)), cell(money.format(num(d.inv.amountTotal)), { alignment: 'right' })],
+          ...(num(d.inv.amountPaid) > 0 || num(d.inv.amountResidual) < num(d.inv.amountTotal)
+            ? [[cell('bereits gezahlt'), cell(''), cell(''), cell(''), cell(`− ${money.format(num(d.inv.amountTotal) - num(d.inv.amountResidual))}`, { alignment: 'right' })]]
+            : []),
           ...(step.fee ? [[cell('Mahngebühr'), cell(''), cell(''), cell(''), cell(money.format(step.fee), { alignment: 'right' })]] : []),
-          [cell('Offener Betrag', { bold: true }), cell(''), cell(''), cell(''), cell(money.format(num(d.inv.amountTotal) + step.fee), { alignment: 'right', bold: true, color: BRAND })],
+          [cell('Offener Betrag', { bold: true }), cell(''), cell(''), cell(''), cell(money.format(num(d.inv.amountResidual) + step.fee), { alignment: 'right', bold: true, color: BRAND })],
         ],
       },
       layout: 'lightHorizontalLines',
@@ -786,7 +836,7 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
     subject: `${step.title} zur Rechnung ${d.inv.number}`,
     body,
   });
-  return { pdf, fileName: `${step.title.replace(/\W+/g, '_')}_${d.inv.number}.pdf`, title: step.title };
+  return { pdf, fileName: `${step.title.replace(/\W+/g, '_')}_${d.inv.number}.pdf`, title: step.title, open: num(d.inv.amountResidual) + step.fee };
 }
 
 /* ───────────── DATEV: Buchungsstapel der Ausgangsrechnungen ───────────── */

@@ -59,7 +59,7 @@ before(async () => {
     logger: false,
     onData(stream, session, cb) {
       simpleParser(stream).then((m) => {
-        outbox.push({ to: session.envelope.rcptTo.map((r) => r.address), subject: m.subject, text: m.text, html: m.html });
+        outbox.push({ to: session.envelope.rcptTo.map((r) => r.address), subject: m.subject, text: m.text, html: m.html, replyTo: m.replyTo?.text, from: m.from?.text, attachments: (m.attachments ?? []).map((a) => ({ name: a.filename, type: a.contentType, data: a.content })) });
         cb();
       }, cb);
     },
@@ -596,7 +596,7 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
 
   before(async () => {
     token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
-    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000' });
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund' });
     customer = (await admin.post('/models/partner', { name: 'Netzbetreiber Test AG', isCustomer: true, street: 'Werkstr. 1', zip: '44135', city: 'Dortmund', email: 'eingang@nb.example', paymentTermDays: 30 })).data.id;
     other = (await admin.post('/models/partner', { name: 'Anderer Kunde', isCustomer: true })).data.id;
     const uoms = (await admin.get('/models/uom?limit=50')).data.items;
@@ -771,7 +771,7 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
   });
 
   test('Pauschal nach Auftrag, § 13b ohne Steuer, Zahlung erfassen', async () => {
-    await admin.patch(`/models/partner/${other}`, { reverseCharge: true, vatId: 'DE999999999', email: 'a@b.example' });
+    await admin.patch(`/models/partner/${other}`, { reverseCharge: true, email: 'a@b.example' });
     const o = (await admin.post('/models/sale_order', { partnerId: other, billingMethod: 'ordered' })).data.id;
     await admin.post('/models/sale_order_line', { orderId: o, description: 'Pauschale Netzumbau', quantity: '1', unitPrice: '5000' });
     await act('sale_order', o, 'confirm');
@@ -780,11 +780,19 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
     assert.equal(inv.reverseCharge, true);
     assert.equal(inv.amountTax, '0.00');
     assert.equal(inv.amountTotal, '5000.00');
-    await act('invoice', id, 'post');
+    // Anschrift und (bei § 13b) USt-IdNr. des Kunden sind Pflicht
+    const blocked = await act('invoice', id, 'post');
+    assert.equal(blocked.status, 409);
+    assert.match(blocked.data.message, /Anschrift von Anderer Kunde ist unvollständig.*§ 13b: Die USt-IdNr\./);
+    await admin.patch(`/models/partner/${other}`, { vatId: 'DE999999999', street: 'Ring 5', zip: '44787', city: 'Bochum' });
+    assert.equal((await act('invoice', id, 'post')).status, 200);
     assert.match(await xmlOf(id), /<ram:CategoryCode>AE<\/ram:CategoryCode>/);
     assert.match((await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.message, /nichts mehr/);
-    const paid = await act('invoice', id, 'paid', { paidAt: '2026-11-20' });
+    const paid = await act('invoice', id, 'pay', { date: '2026-11-20', amount: '5000', rest: 'open' });
+    assert.equal(paid.status, 200, JSON.stringify(paid.data));
     assert.equal(paid.data.record.state, 'paid');
+    assert.equal(paid.data.record.paidAt, '2026-11-20');
+    assert.equal(paid.data.record.amountResidual, '0.00');
   });
 
   test('Faktura-Rolle sieht Rechnungen, Monteur nicht', async () => {
@@ -1550,6 +1558,14 @@ describe('Mehrere Unternehmen', () => {
     assert.equal((await in2('POST', `/models/sale_order/${o.id}/actions/confirm`, {})).status, 200);
     const inv = await in2('POST', `/models/sale_order/${o.id}/actions/invoice`, { invoiceType: 'standard', basis: 'ordered' });
     assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    // ohne Pflichtangaben des Unternehmens (§ 14 UStG, XRechnung) kein Buchen
+    const blocked = await in2('POST', `/models/invoice/${inv.data.open.id}/actions/post`, {});
+    assert.equal(blocked.status, 409);
+    assert.match(blocked.data.message, /fehlt: .*USt-IdNr\. oder Steuernummer.*Telefon.*E-Mail.*IBAN/);
+    await admin.patch(`/models/company/${c2}`, { street: 'Netzweg 2', zip: '44135', city: 'Dortmund', taxNumber: '315/5702/0815', phone: '0231 9876', email: 'faktura@zweite.example', iban: 'DE02120300000000202051' });
+    // nur Steuernummer reicht für § 14, die E-Rechnung braucht USt-IdNr. oder Handelsregister
+    assert.match((await in2('POST', `/models/invoice/${inv.data.open.id}/actions/post`, {})).data.message, /Handelsregisternummer/);
+    await admin.patch(`/models/company/${c2}`, { registerCourt: 'Amtsgericht Dortmund', registerNumber: 'HRB 12345' });
     const posted = await in2('POST', `/models/invoice/${inv.data.open.id}/actions/post`, {});
     assert.equal(posted.status, 200, JSON.stringify(posted.data));
     const year = new Date().getFullYear();
@@ -2700,5 +2716,359 @@ describe('Monatsliste (Arbeitszeitnachweis) als PDF', () => {
     // fremde Listen nicht
     assert.equal((await raw(t, '/attendance/timesheet?month=2026-10')).status, 403);
     assert.equal((await raw(t, '/attendance/self/timesheet?month=13-2026')).status, 400);
+  });
+});
+
+describe('Faktura: Zahlungen, Skonto, Kontoauszug, E-Mail-Versand, Aufmaßblätter', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const TODAY = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const plus = (d, n) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
+  let kunde, kunde2, token;
+  const invoiceFor = async (partnerId, net, extra = {}) => {
+    const o = (await admin.post('/models/sale_order', { partnerId, billingMethod: 'ordered' })).data.id;
+    await admin.post('/models/sale_order_line', { orderId: o, description: 'Pauschale Netzarbeiten', quantity: '1', unitPrice: String(net) });
+    await act('sale_order', o, 'confirm');
+    const id = (await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered', ...extra })).data.open.id;
+    const p = await act('invoice', id, 'post');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    return p.data.record;
+  };
+  const camt = (entries) => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>M1</MsgId><CreDtTm>${TODAY}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>STMT-${entries.id}</Id><ElctrncSeqNb>${entries.seq ?? 1}</ElctrncSeqNb><Acct><Id><IBAN>${entries.iban ?? 'DE89370400440532013000'}</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${TODAY}</Dt></Dt></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">5000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${TODAY}</Dt></Dt></Bal>
+${entries.lines.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>${e.dir ?? 'CRDT'}</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${e.date ?? TODAY}</Dt></BookgDt><ValDt><Dt>${e.date ?? TODAY}</Dt></ValDt><AcctSvcrRef>REF-${entries.id}-${i}</AcctSvcrRef>
+<NtryDtls><TxDtls><Refs><EndToEndId>${e.e2e ?? 'NOTPROVIDED'}</EndToEndId></Refs><RltdPties>${(e.dir ?? 'CRDT') === 'CRDT' ? `<Dbtr><Pty><Nm>${e.name}</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>${e.iban ?? 'DE75512108001245126199'}</IBAN></Id></DbtrAcct>` : `<Cdtr><Pty><Nm>${e.name}</Nm></Pty></Cdtr><CdtrAcct><Id><IBAN>${e.iban ?? 'DE75512108001245126199'}</IBAN></Id></CdtrAcct>`}</RltdPties>
+<RmtInf><Ustrd>${e.text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>`).join('\n')}
+</Stmt></BkToCstmrStmt></Document>`;
+  const upload = (xml, name = 'auszug.xml') => admin.post('/bank/statements', { name, data: Buffer.from(xml).toString('base64') });
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    kunde = (await admin.post('/models/partner', { name: 'Gemeindewerke Skonto', isCustomer: true, street: 'Markt 1', zip: '59425', city: 'Unna', email: 'info@gw.example', invoiceEmail: 'rechnung@gw.example, buchhaltung@gw.example', paymentTermDays: 30, skontoDays: 10, skontoPercent: '2' })).data;
+    assert.equal(kunde.skontoDays, 10);
+    kunde2 = (await admin.post('/models/partner', { name: 'Wohnbau Ruhr GmbH', isCustomer: true, street: 'Allee 9', zip: '44139', city: 'Dortmund', email: 'zahlung@wb.example', paymentTermDays: 14 })).data;
+    await admin.post('/models/partner_bank', { partnerId: kunde2.id, iban: 'DE02300209000106531065' });
+  });
+
+  test('Skonto in Rechnung, PDF-Text und XRechnung', async () => {
+    const inv = await invoiceFor(kunde.id, 1000);
+    assert.equal(inv.skontoDays, 10);
+    assert.equal(inv.skontoUntil, plus(inv.invoiceDate, 10));
+    assert.equal(inv.skontoAmount, '23.80');
+    assert.equal(inv.amountResidual, '1190.00');
+    const files = (await admin.get(`/models/invoice/${inv.id}/attachments`)).data;
+    const xml = await (await fetch(`${BASE}/attachments/${files.find((f) => f.purpose === 'xrechnung').id}`, { headers: { authorization: `Bearer ${token}` } })).text();
+    assert.match(xml, /\n#SKONTO#TAGE=10#PROZENT=2\.00#\n<\/ram:Description>/);
+    assert.match(xml, /rechnung@gw\.example/, 'BT-49: Rechnungsadresse');
+  });
+
+  test('Teilzahlung, zu viel abgelehnt, Skonto auf den Rest, Zahlung zurücknehmen', async () => {
+    const inv = await invoiceFor(kunde.id, 1000);
+    // Vorschlag im Dialog: mit Skonto
+    const d = (await admin.get(`/models/invoice/${inv.id}/actions/pay/defaults`)).data;
+    assert.deepEqual([d.amount, d.rest], ['1166.20', 'skonto']);
+    let r = await act('invoice', inv.id, 'pay', { date: TODAY, amount: '500', rest: 'open' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Teilzahlung erfasst – offen noch 690,00/);
+    assert.equal(r.data.record.state, 'posted');
+    assert.equal(r.data.record.amountPaid, '500.00');
+    // mehr als offen
+    assert.equal((await act('invoice', inv.id, 'pay', { date: TODAY, amount: '700', rest: 'open' })).status, 409);
+    // Skonto nach Ablauf der Frist lehnt die Datenbank ab
+    r = await act('invoice', inv.id, 'pay', { date: plus(TODAY, 11), amount: '670', rest: 'skonto' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Skontofrist .* abgelaufen/);
+    // mehr Skonto als vereinbart
+    assert.equal((await act('invoice', inv.id, 'pay', { date: TODAY, amount: '600', rest: 'skonto' })).status, 409);
+    r = await act('invoice', inv.id, 'pay', { date: TODAY, amount: '666.20', rest: 'skonto' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'paid');
+    assert.equal(r.data.record.amountResidual, '0.00');
+    const pays = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv.id}`)).data.items;
+    assert.deepEqual(pays.map((p) => [p.amount, p.writeoff, p.writeoffReason]).sort(), [['500.00', '0.00', null], ['666.20', '23.80', 'skonto']]);
+    // Zahlungen sind unveränderlich – zurücknehmen geht
+    assert.equal((await admin.patch(`/models/invoice_payment/${pays[0].id}`, { amount: '1' })).status, 409);
+    r = await act('invoice_payment', pays.find((p) => p.writeoff === '23.80').id, 'remove');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const back = (await admin.get(`/models/invoice/${inv.id}`)).data;
+    assert.equal(back.state, 'posted');
+    assert.equal(back.amountResidual, '690.00');
+    assert.equal(back.paidAt, null);
+    // Mahnung zeigt den Rest – Zahlung auf Entwürfe gibt es nicht
+    const c = new pg.Client(DB);
+    await c.connect();
+    const draft = (await c.query(`SELECT id FROM invoices WHERE state = 'draft' LIMIT 1`)).rows[0];
+    if (draft) await assert.rejects(c.query(`INSERT INTO invoice_payments (invoice_id, date, amount) VALUES ($1, current_date, 1)`, [draft.id]), /gebuchten Rechnungen/);
+    await c.end();
+  });
+
+  test('Storno einer teilweise bezahlten Rechnung: Gutschrift zeigt, was zu erstatten ist', async () => {
+    const inv = await invoiceFor(kunde2.id, 500);
+    await act('invoice', inv.id, 'pay', { date: TODAY, amount: '100', rest: 'open' });
+    const r = await act('invoice', inv.id, 'reverse');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'cancelled');
+    assert.equal(r.data.record.amountResidual, '0.00');
+    const cn = (await admin.get(`/models/invoice/${r.data.open.id}`)).data;
+    assert.equal(cn.state, 'posted');
+    assert.equal(cn.amountResidual, '100.00', 'nur die Anzahlung wird erstattet');
+    // Erstattung erfassen
+    const e = await act('invoice', cn.id, 'pay', { date: TODAY, amount: '100', rest: 'open' });
+    assert.equal(e.data.message, 'Erstattet');
+    // Storno ohne Zahlung: Gutschrift ist sofort erledigt
+    const inv2 = await invoiceFor(kunde2.id, 50);
+    const cn2 = (await admin.get(`/models/invoice/${(await act('invoice', inv2.id, 'reverse')).data.open.id}`)).data;
+    assert.equal(cn2.state, 'paid');
+    assert.equal(cn2.amountResidual, '0.00');
+  });
+
+  test('Kontoauszug (camt.053): Nummer im Verwendungszweck, IBAN + Betrag mit Skonto, Eingangsrechnung, Dubletten', async () => {
+    const a = await invoiceFor(kunde2.id, 250); // 297,50
+    const b = await invoiceFor(kunde2.id, 400, {}); // 476,00 – kein Skonto beim Kunden 2
+    await admin.patch(`/models/partner/${kunde2.id}`, { skontoDays: 7, skontoPercent: '3' });
+    const c = await invoiceFor(kunde2.id, 1000); // 1190,00, Skonto 35,70
+    assert.equal(c.skontoAmount, '35.70');
+    const supplier = (await admin.post('/models/partner', { name: 'Tiefbau Lieferant OHG', isSupplier: true })).data;
+    const vb = (await admin.post('/models/vendor_bill', { partnerId: supplier.id, vendorRef: 'TL-77812', invoiceDate: TODAY })).data;
+    await admin.post('/models/vendor_bill_line', { billId: vb.id, description: 'Baggerstunden', quantity: '2', unitPrice: '100', taxRate: '19' });
+    assert.equal((await act('vendor_bill', vb.id, 'approve', {})).status, 200);
+    const xml = camt({
+      id: 'A1',
+      lines: [
+        { amount: '297.50', name: 'WOHNBAU RUHR GMBH', iban: 'DE02300209000106531065', text: `RECHNUNG ${a.number.replace(/-/g, ' ')} VIELEN DANK` },
+        { amount: '1154.30', name: 'WOHNBAU RUHR GMBH', iban: 'DE02300209000106531065', text: 'ZAHLUNG LT. RECHNUNG ABZGL. 3% SKONTO' },
+        { amount: '77.77', name: 'UNBEKANNT', iban: 'DE91100000000123456789', text: 'SONSTIGES' },
+        { amount: '12.50', dir: 'DBIT', name: 'BANK', iban: 'DE89370400440532013000', text: 'KONTOFUEHRUNG 10/2026' },
+        { amount: '238.00', dir: 'DBIT', name: 'Tiefbau Lieferant OHG', text: 'RE TL-77812 KD 4711' },
+        { amount: '100.00', name: 'WOHNBAU RUHR GMBH', iban: 'DE02300209000106531065', text: `TEILZAHLUNG ${b.number}` },
+      ],
+    });
+    const r = await upload(xml);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const st = r.data.statements[0];
+    assert.equal(st.lines, 6);
+    assert.equal(st.matched, 4, 'Nummer, IBAN+Betrag mit Skonto, Eingangsrechnung, Teilzahlung mit Nummer');
+    assert.equal((await admin.get(`/models/invoice/${a.id}`)).data.state, 'paid');
+    const cc = (await admin.get(`/models/invoice/${c.id}`)).data;
+    assert.equal(cc.state, 'paid');
+    const pc = (await admin.get(`/models/invoice_payment?f.invoiceId=${c.id}`)).data.items[0];
+    assert.deepEqual([pc.amount, pc.writeoff, pc.writeoffReason], ['1154.30', '35.70', 'skonto']);
+    assert.equal((await admin.get(`/models/invoice/${b.id}`)).data.amountResidual, '376.00');
+    const bill = (await admin.get(`/models/vendor_bill/${vb.id}`)).data;
+    assert.equal(bill.state, 'paid');
+    assert.equal(bill.paidAt, TODAY);
+    // offen: 77,77 (keine Vorschläge) und die Gebühr
+    let open = (await admin.get('/bank/lines?state=open')).data.items.filter((l) => l.statementId === st.id);
+    assert.deepEqual(open.map((l) => l.amount).sort(), ['-12.50', '77.77']);
+    const fee = open.find((l) => l.amount === '-12.50');
+    assert.equal((await admin.post(`/bank/lines/${fee.id}/ignore`, { note: 'Bankgebühr' })).status, 200);
+    // 77,77 von Hand als Teilzahlung auf B, danach Zuordnung lösen
+    const odd = open.find((l) => l.amount === '77.77');
+    const items = (await admin.get(`/bank/open-items?q=${encodeURIComponent(b.number)}`)).data.items;
+    assert.equal(items[0].id, b.id);
+    let m = await admin.post(`/bank/lines/${odd.id}/assign`, { items: [{ model: 'invoice', id: b.id }] });
+    assert.equal(m.status, 200, JSON.stringify(m.data));
+    assert.equal(m.data.state, 'matched');
+    assert.equal((await admin.get(`/models/invoice/${b.id}`)).data.amountResidual, '298.23');
+    // doppelt zuordnen geht nicht
+    assert.equal((await admin.post(`/bank/lines/${odd.id}/assign`, { items: [{ model: 'invoice', id: b.id }] })).status, 409);
+    m = await admin.post(`/bank/lines/${odd.id}/unassign`);
+    assert.equal(m.data.removed, 1);
+    assert.equal((await admin.get(`/models/invoice/${b.id}`)).data.amountResidual, '376.00');
+    // derselbe Auszug noch einmal: nichts doppelt
+    const again = await upload(xml);
+    assert.equal(again.data.statements[0].already, true);
+    // überlappender Auszug mit einem bekannten und einem neuen Umsatz
+    const over = await upload(camt({ id: 'A2', lines: [{ amount: '297.50', name: 'WOHNBAU RUHR GMBH', iban: 'DE02300209000106531065', text: `RECHNUNG ${a.number.replace(/-/g, ' ')} VIELEN DANK` }].map((l) => ({ ...l })) }));
+    assert.equal(over.status, 201);
+    // fremdes Konto
+    const foreign = await upload(camt({ id: 'X', iban: 'DE44500105175407324931', lines: [{ amount: '1.00', name: 'x', text: 'y' }] }));
+    assert.equal(foreign.status, 400);
+    assert.match(foreign.data.message, /gehört zu keinem Ihrer Unternehmen/);
+    // kein camt
+    assert.equal((await upload('<x/>')).status, 400);
+    // Bankumsätze bleiben unverändert, zugeordnete Auszüge lassen sich nicht löschen
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    await assert.rejects(cl.query('UPDATE bank_statement_lines SET amount = 1 WHERE id = $1', [odd.id]), /unverändert/);
+    await cl.end();
+    assert.equal((await admin.del(`/models/bank_statement/${st.id}`)).status, 409);
+    const counts = (await admin.get('/bank/lines?state=all')).data.counts;
+    assert.ok(counts.matched.n >= 4 && counts.ignored.n === 1);
+  });
+
+  test('Rechnung per E-Mail an die Rechnungsadresse – ZUGFeRD-PDF als Anhang, Antwort an das Unternehmen', async () => {
+    const inv = await invoiceFor(kunde.id, 300);
+    const d = (await admin.get(`/models/invoice/${inv.id}/actions/send/defaults`)).data;
+    assert.equal(d.to, 'rechnung@gw.example, buchhaltung@gw.example');
+    assert.match(d.subject, new RegExp(`^Rechnung ${inv.number} – Testfirma GmbH`));
+    assert.match(d.message, /über 357,00\s€/);
+    assert.equal((await act('invoice', inv.id, 'send', { ...d, to: 'kein-at-zeichen' })).status, 400);
+    const before = outbox.length;
+    const r = await act('invoice', inv.id, 'send', { ...d, attachXml: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    for (let i = 0; i < 100 && outbox.length === before; i++) await new Promise((res) => setTimeout(res, 100));
+    const mail = outbox.at(-1);
+    assert.deepEqual(mail.to.sort(), ['buchhaltung@gw.example', 'rechnung@gw.example']);
+    assert.equal(mail.replyTo, 'rechnung@test.example');
+    assert.match(mail.from, /Testfirma GmbH/);
+    assert.deepEqual(mail.attachments.map((a) => a.name), [`Rechnung_${inv.number}.pdf`, `XRechnung_${inv.number}.xml`]);
+    assert.match(mail.attachments[0].data.subarray(0, 8).toString(), /^%PDF-1\.7/);
+    await new Promise((res) => setTimeout(res, 300));
+    const after = (await admin.get(`/models/invoice/${inv.id}`)).data;
+    assert.ok(after.sentAt);
+    assert.equal(after.sentTo, 'rechnung@gw.example, buchhaltung@gw.example');
+    const out = (await admin.get(`/models/mail_outbox?f.state=sent&limit=5`)).data.items;
+    assert.ok(out.some((o) => o.subject === d.subject));
+    // Entwürfe nicht
+    const o = (await admin.post('/models/sale_order', { partnerId: kunde.id, billingMethod: 'ordered' })).data.id;
+    await admin.post('/models/sale_order_line', { orderId: o, description: 'X', quantity: '1', unitPrice: '1' });
+    await act('sale_order', o, 'confirm');
+    const draft = (await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.open.id;
+    assert.equal((await act('invoice', draft, 'send', d)).status, 409);
+  });
+
+  test('Mahnung per E-Mail: Schreiben mit offenem Restbetrag und die Rechnung', async () => {
+    const inv = await invoiceFor(kunde2.id, 100, { invoiceDate: '2026-02-01' });
+    await act('invoice', inv.id, 'pay', { date: '2026-02-20', amount: '19', rest: 'open' });
+    const d = (await admin.get(`/models/invoice/${inv.id}/actions/dun/defaults`)).data;
+    assert.equal(d.sendMail, true);
+    assert.equal(d.to, 'zahlung@wb.example');
+    const before = outbox.length;
+    const r = await act('invoice', inv.id, 'dun', d);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Zahlungserinnerung erstellt – wird an zahlung@wb\.example gesendet/);
+    for (let i = 0; i < 100 && outbox.length === before; i++) await new Promise((res) => setTimeout(res, 100));
+    const mail = outbox.at(-1);
+    assert.match(mail.subject, /^Zahlungserinnerung zur Rechnung/);
+    assert.match(mail.text, /Offen sind 100,00\s€/);
+    assert.deepEqual(mail.attachments.map((a) => a.name), [`Zahlungserinnerung_${inv.number}.pdf`, `Rechnung_${inv.number}.pdf`]);
+    const { readDocument } = createRequire(import.meta.url)('../dist/inbox/reader.js');
+    const letter = await readDocument({ name: 'm.pdf', mimeType: 'application/pdf', data: mail.attachments[0].data });
+    assert.match(letter.text, /bereits gezahlt\s+− 19,00/);
+    assert.match(letter.text, /100,00/);
+  });
+
+  test('Aufmaßblätter: Sammelscan hochladen, Beleg erkennen, Mengen vorschlagen, ins Aufmaß übernehmen', async () => {
+    const { PDFDocument, StandardFonts } = createRequire(import.meta.url)('pdf-lib');
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    const stk = uoms.find((u) => u.symbol === 'Stk').id;
+    const m = uoms.find((u) => u.symbol === 'm').id;
+    const ha = (await admin.post('/models/product', { name: 'Hausanschluss Wasser DN 32', defaultCode: 'LV-01.010', type: 'service', uomId: stk, salePrice: '920' })).data.id;
+    const graben = (await admin.post('/models/product', { name: 'Rohrgraben ausheben und verfuellen', defaultCode: 'LV-02.020', type: 'service', uomId: m, salePrice: '48' })).data.id;
+    const project = (await admin.post('/models/project', { name: 'Wasser HA Kamen', partnerId: kunde.id, state: 'active' })).data.id;
+    const task = (await admin.post('/models/task', { name: 'HA Kirchstr. 12', projectId: project, voucherNumber: '2026-98765', siteStreet: 'Kirchstraße 12', siteZip: '59174', siteCity: 'Kamen' })).data.id;
+    const order = (await admin.post('/models/sale_order', { partnerId: kunde.id, projectId: project, name: 'Rahmenvertrag Wasser' })).data.id;
+    const l1 = (await admin.post('/models/sale_order_line', { orderId: order, productId: ha, quantity: '20' })).data.id;
+    const l2 = (await admin.post('/models/sale_order_line', { orderId: order, productId: graben, quantity: '300' })).data.id;
+    await act('sale_order', order, 'confirm');
+
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = (lines) => {
+      const p = doc.addPage([595, 842]);
+      lines.forEach((t, i) => p.drawText(t, { x: 50, y: 780 - i * 22, size: 12, font }));
+    };
+    page(['Gemeindewerke Unna - Aufmassblatt Hausanschluss', 'Beleg-Nr.: 2026-98765   Datum: 12.10.2026', 'Baustelle: Kirchstrasse 12, 59174 Kamen', 'LV-01.010 Hausanschluss Wasser DN 32   Stk   1', 'Rohrgraben ausheben und verfuellen   m   7,5', 'Unterschrift Bauleiter']);
+    page(['Rueckseite / Bemerkungen ohne Bezug']);
+    const pdf = Buffer.from(await doc.save());
+    const up = await admin.post('/measurement-sheets/upload', { files: [{ name: 'scan-oktober.pdf', mimeType: 'application/pdf', data: pdf.toString('base64') }] });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    assert.equal(up.data.created, 2);
+    // dieselbe Datei noch einmal: Seiten werden erkannt
+    const dup = await admin.post('/measurement-sheets/upload', { files: [{ name: 'scan-oktober.pdf', mimeType: 'application/pdf', data: pdf.toString('base64') }] });
+    assert.equal(dup.data.created, 0);
+    assert.equal(dup.data.duplicates.length, 2);
+    for (let i = 0; i < 100; i++) {
+      const sum = (await admin.get('/measurement-sheets/summary')).data;
+      if (!sum.processing) break;
+      await new Promise((res) => setTimeout(res, 200));
+    }
+    const [s1, s2] = up.data.ids;
+    let rv = (await admin.get(`/measurement-sheets/${s1}/review`)).data;
+    assert.equal(rv.sheet.state, 'assigned', JSON.stringify(rv.sheet));
+    assert.equal(rv.sheet.taskId, task);
+    assert.equal(rv.sheet.orderId, order);
+    assert.equal(rv.sheet.voucherNumber, '2026-98765');
+    assert.match(rv.sheet.matchNote, /Belegnummer 2026-98765/);
+    assert.equal(rv.sheet.recognized.date, '2026-10-12');
+    assert.deepEqual(rv.sheet.recognized.quantities.map((q) => [q.orderLineId, q.quantity]).sort(), [[l1, 1], [l2, 7.5]].sort());
+    assert.equal(rv.lines.length, 2);
+    const s2v = (await admin.get(`/measurement-sheets/${s2}/review`)).data.sheet;
+    assert.equal(s2v.state, 'new');
+    // Vorschau
+    const img = await fetch(`${BASE}/measurement-sheets/${s1}/image`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(img.headers.get('content-type'), 'image/png');
+    // Folgeseite von Hand der Aufgabe zuordnen → gleicher Auftrag
+    assert.equal((await admin.patch(`/models/measurement_sheet/${s2}`, { taskId: task })).data.state, 'assigned');
+    rv = (await admin.get(`/measurement-sheets/${s1}/review`)).data;
+    assert.deepEqual(rv.siblings.map((x) => x.id), [s2]);
+    const t = await admin.post('/measurement-sheets/takeover', { sheetIds: [s1, s2], lines: [{ orderLineId: l1, quantity: 1 }, { orderLineId: l2, quantity: 7.5 }, { orderLineId: null, quantity: 2, description: 'Asphalt Mehrfläche' }] });
+    assert.equal(t.status, 200, JSON.stringify(t.data));
+    const ml = (await admin.get(`/models/measurement_line?f.measurementId=${t.data.measurementId}`)).data.items;
+    assert.equal(ml.length, 3);
+    assert.ok(ml.every((x) => x.voucherNumber === '2026-98765' && x.sheetId === s1 && x.taskId === task));
+    assert.equal(ml.find((x) => !x.orderLineId).include, false, 'Nachtrag wird nicht berechnet');
+    const meas = (await admin.get(`/models/measurement/${t.data.measurementId}`)).data;
+    assert.equal(meas.amountUntaxed, String((920 + 7.5 * 48).toFixed(2)));
+    assert.equal(meas.periodStart, '2026-10-12');
+    const files = (await admin.get(`/models/measurement/${t.data.measurementId}/attachments`)).data;
+    assert.equal(files.filter((f) => f.purpose === 'sheet').length, 2);
+    assert.equal((await admin.get(`/models/measurement_sheet/${s1}`)).data.state, 'done');
+    // nicht zweimal, und übernommene Blätter bleiben
+    assert.equal((await admin.post('/measurement-sheets/takeover', { sheetIds: [s1], lines: [{ orderLineId: l1, quantity: 1 }] })).status, 409);
+    assert.equal((await admin.del(`/models/measurement_sheet/${s1}`)).status, 409);
+    // nur Positionen des eigenen Auftrags: Auswahl eingeschränkt, Datenbank prüft
+    const meta = (await admin.get('/meta')).data.find((x) => x.name === 'measurement_line');
+    assert.deepEqual(meta.fields.find((f) => f.key === 'orderLineId').domain, [{ target: 'orderId', field: 'measurementId', via: { model: 'measurement', field: 'orderId' } }]);
+    const other = (await admin.get('/models/sale_order_line?limit=1&sort=id')).data.items[0];
+    const bad = await admin.post('/models/measurement_line', { measurementId: t.data.measurementId, orderLineId: other.id, quantity: '1' });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields.orderLineId, JSON.stringify(bad.data));
+    // auch direkt in der Datenbank
+    const cdb = new pg.Client(DB);
+    await cdb.connect();
+    await assert.rejects(cdb.query('UPDATE measurement_lines SET order_line_id = $1 WHERE id = $2', [other.id, ml[0].id]), /gehört nicht zum Auftrag/);
+    await cdb.end();
+  });
+});
+
+// Offizielle Prüfregeln (XSD, EN 16931, XRechnung) über tools/einvoice-check – braucht Python mit saxonche/lxml/pypdf
+// und die Regeln im Cache (erster Lauf klont sie). Ohne diese Voraussetzungen wird der Test übersprungen; EINVOICE_CHECK=1 erzwingt ihn.
+describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
+  test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
+    const { spawnSync } = await import('node:child_process');
+    const { mkdtempSync, writeFileSync, existsSync } = await import('node:fs');
+    const os = await import('node:os');
+    const deps = spawnSync('python3', ['-I', '-c', 'import saxonche, lxml, pypdf'], { encoding: 'utf8' });
+    const cache = path.join(process.env.KRAKEN_EINVOICE_CACHE ?? path.join(os.homedir(), '.cache', 'kraken-einvoice'));
+    if (!process.env.EINVOICE_CHECK && (deps.status !== 0 || !existsSync(cache))) {
+      t.skip('Prüfwerkzeug nicht eingerichtet (siehe tools/einvoice-check)');
+      return;
+    }
+    const c = new pg.Client(DB);
+    await c.connect();
+    const { rows } = await c.query(
+      `SELECT a.data, i.number FROM attachments a JOIN invoices i ON i.id = a.record_id WHERE a.model = 'invoice' AND a.purpose = 'invoice_pdf' ORDER BY i.id`,
+    );
+    await c.end();
+    assert.ok(rows.length >= 5, `nur ${rows.length} Rechnungen`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kraken-einv-'));
+    const files = rows.map((r) => {
+      const f = path.join(dir, `${r.number}.pdf`);
+      writeFileSync(f, r.data);
+      return f;
+    });
+    const script = path.join(import.meta.dirname, '..', '..', '..', 'tools', 'einvoice-check', 'check.py');
+    const res = spawnSync('python3', ['-I', script, ...files], { encoding: 'utf8', env: { ...process.env, KRAKEN_EINVOICE_JSON: '1' }, timeout: 600_000 });
+    assert.ok(res.stdout, res.stderr);
+    const report = JSON.parse(res.stdout);
+    const bad = report.filter((r) => !r.valid).map((r) => `${path.basename(r.file)}: ${r.errors.map((e) => `${e.rule} ${e.text}`).join(' | ')}`);
+    assert.deepEqual(bad, []);
+    // Hinweise (warning) sollen auch nicht auftreten
+    const warn = report.flatMap((r) => r.errors.map((e) => `${path.basename(r.file)}: ${e.rule} ${e.text}`));
+    assert.deepEqual(warn, []);
   });
 });

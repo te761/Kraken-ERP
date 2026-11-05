@@ -15,6 +15,8 @@ import { payrollExportModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
+import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
+import { measurementSheetModel } from './sheets';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
 
 /** Reihenfolge = Reihenfolge im Menü. Neue Module hier eintragen. */
@@ -35,6 +37,11 @@ export function registerAllModels() {
     measurementLineModel,
     invoiceModel,
     invoiceLineModel,
+    invoicePaymentModel,
+    bankStatementModel,
+    bankStatementLineModel,
+    measurementSheetModel,
+    mailOutboxModel,
     employeeModel,
     departmentModel,
     productModel,

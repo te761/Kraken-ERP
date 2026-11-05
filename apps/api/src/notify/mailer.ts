@@ -1,5 +1,7 @@
 /**
- * Mail-Ausgang für Benachrichtigungen (nodemailer, MIT-0).
+ * Mail-Ausgang für Benachrichtigungen und Belege (nodemailer, MIT-0).
+ * Belege (Rechnungen, Mahnungen) stehen mit Anhängen in `mail_outbox`; gleiche Wiederholung, nach dem letzten Versuch
+ * bekommt die Person, die gesendet hat, eine Benachrichtigung.
  * Offene E-Mails stehen in `notifications` (email_state = pending) – die Datenbank weckt uns per pg_notify('kraken_mail'),
  * dazu jede Minute ein Durchlauf. Fehlgeschlagenes wird mit wachsendem Abstand wiederholt (1, 5, 15, 60, 240 Minuten),
  * danach „failed“; die Benachrichtigung bleibt dann in der App ungelesen stehen.
@@ -119,6 +121,104 @@ ${link ? `<p style="margin:0 0 24px"><a href="${esc(link)}" style="background:#1
   return res;
 }
 
+interface Outgoing {
+  id: number;
+  recipients: string;
+  reply_to: string | null;
+  subject: string;
+  body: string;
+  attachment_ids: number[];
+  model: string | null;
+  record_id: number | null;
+  purpose: string | null;
+  attempts: number;
+  created_by: number | null;
+  company_name: string | null;
+}
+
+/** Belege aus dem Postausgang senden (bis zu 10 je Durchlauf). */
+export async function processOutbox(): Promise<{ sent: number; failed: number }> {
+  const res = { sent: 0, failed: 0 };
+  if (!mailConfigured()) return res;
+  const { rows } = await pool.query<Outgoing>(`
+    WITH c AS (
+      SELECT id FROM mail_outbox WHERE state = 'pending' AND next_attempt_at <= now() ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED)
+    UPDATE mail_outbox m SET next_attempt_at = now() + interval '10 minutes'
+    FROM c WHERE m.id = c.id
+    RETURNING m.id, m.recipients, m.reply_to, m.subject, m.body, m.attachment_ids, m.model, m.record_id, m.purpose, m.attempts, m.created_by,
+      (SELECT name FROM companies WHERE id = m.company_id) AS company_name`);
+  const s = mailSettings();
+  const fromAddress = /<([^>]+)>/.exec(s.from)?.[1] ?? s.from;
+  for (const m of rows) {
+    try {
+      const files = m.attachment_ids.length
+        ? (await pool.query<{ name: string; mime_type: string; data: Buffer }>(
+            'SELECT name, mime_type, data FROM attachments WHERE id = ANY($1::int[]) ORDER BY array_position($1::int[], id)',
+            [m.attachment_ids],
+          )).rows
+        : [];
+      const info = await transporter().sendMail({
+        // Absender: Name des Unternehmens, Adresse des Mailservers (SPF/DKIM); Antworten gehen an das Unternehmen
+        from: m.company_name ? { name: m.company_name, address: fromAddress } : s.from,
+        to: m.recipients,
+        replyTo: m.reply_to ?? undefined,
+        subject: m.subject,
+        text: m.body,
+        html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1b2a2c">${esc(m.body).replace(/\n/g, '<br>')}</div>`,
+        attachments: files.map((f) => ({ filename: f.name, content: f.data, contentType: f.mime_type })),
+      });
+      await pool.query(`UPDATE mail_outbox SET state = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL, message_id = left($2, 300) WHERE id = $1`, [
+        m.id,
+        info.messageId ?? null,
+      ]);
+      if (m.model && m.record_id) {
+        if (m.model === 'invoice' && m.purpose === 'invoice') {
+          await pool.query('UPDATE invoices SET sent_at = now(), sent_to = left($2, 300) WHERE id = $1', [m.record_id, m.recipients]);
+        }
+        await pool.query('INSERT INTO messages (model, record_id, body, created_by) VALUES ($1, $2, $3, $4)', [
+          m.model,
+          m.record_id,
+          `Per E-Mail gesendet an ${m.recipients}: „${m.subject}“${files.length ? ` mit ${files.map((f) => f.name).join(', ')}` : ''}.`,
+          m.created_by,
+        ]);
+      }
+      res.sent++;
+    } catch (err) {
+      const attempts = m.attempts + 1;
+      const final = attempts >= BACKOFF_MIN.length;
+      const msg = String((err as Error).message ?? err);
+      await pool.query(
+        `UPDATE mail_outbox SET attempts = $2, last_error = left($3, 500), state = $4,
+           next_attempt_at = CASE WHEN $4 = 'pending' THEN now() + make_interval(mins => $5) ELSE next_attempt_at END WHERE id = $1`,
+        [m.id, attempts, msg, final ? 'failed' : 'pending', BACKOFF_MIN[Math.min(attempts, BACKOFF_MIN.length - 1)]],
+      );
+      res.failed++;
+      if (final) {
+        log.warn(`Beleg-E-Mail #${m.id} an ${m.recipients} endgültig fehlgeschlagen: ${msg}`);
+        if (m.model && m.record_id) {
+          await pool.query('INSERT INTO messages (model, record_id, body, created_by) VALUES ($1, $2, $3, $4)', [
+            m.model,
+            m.record_id,
+            `E-Mail an ${m.recipients} konnte nicht zugestellt werden: ${msg.slice(0, 200)}`,
+            m.created_by,
+          ]);
+        }
+        if (m.created_by) {
+          await pool.query(`SELECT kraken_notify(ARRAY[$1::int], $2, $3, $4, 'mail_failed', $5, $6)`, [
+            m.created_by,
+            `E-Mail nicht zugestellt: ${m.subject}`.slice(0, 200),
+            `An ${m.recipients}: ${msg.slice(0, 300)}`,
+            m.model && m.record_id ? `/m/${m.model}/${m.record_id}` : null,
+            m.model,
+            m.record_id,
+          ]);
+        }
+      }
+    }
+  }
+  return res;
+}
+
 /** Läuft, solange die API läuft: wartet auf pg_notify und schaut jede Minute nach. */
 export function startMailer() {
   let running = false;
@@ -133,7 +233,10 @@ export function startMailer() {
       do {
         again = false;
         const r = await processMailQueue();
-        if (r.sent || r.failed) log.log(`${r.sent} E-Mail(s) gesendet${r.failed ? `, ${r.failed} fehlgeschlagen (wird wiederholt)` : ''}`);
+        const o = await processOutbox();
+        const sent = r.sent + o.sent;
+        const failed = r.failed + o.failed;
+        if (sent || failed) log.log(`${sent} E-Mail(s) gesendet${failed ? `, ${failed} fehlgeschlagen (wird wiederholt)` : ''}`);
       } while (again);
     } catch (e) {
       log.error(String(e));

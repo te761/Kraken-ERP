@@ -9,6 +9,8 @@ import { MyDay } from './pages/MyDay';
 import { MyLeave } from './pages/MyLeave';
 import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
+import { BankReconcile } from './pages/BankReconcile';
+import { MeasurementSheets } from './pages/MeasurementSheets';
 import { useSession } from './session';
 
 export function App() {
@@ -25,6 +27,9 @@ export function App() {
         <Route path="urlaub" element={<MyLeave />} />
         <Route path="benachrichtigungen" element={<Notifications />} />
         <Route path="scan" element={<Scan />} />
+        <Route path="bank" element={<BankReconcile />} />
+        <Route path="aufmassblaetter" element={<MeasurementSheets />} />
+        <Route path="aufmassblaetter/:id" element={<MeasurementSheets />} />
         <Route path="m/:model" element={<ListView />} />
         <Route path="m/:model/:id" element={<FormView />} />
         <Route path="*" element={<Navigate to="/" replace />} />

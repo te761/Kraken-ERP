@@ -3689,3 +3689,464 @@ button.fb-badge {
   font-size: 0.9rem;
   color: var(--ink-2);
 }
+
+/* ───────────── Bankabgleich und Aufmaßblätter ───────────── */
+
+.bank-tabs {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  margin: 0 0 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.bank-tabs button {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink-2);
+  padding: 0.35rem 0.9rem;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.bank-tabs button.on {
+  background: var(--action);
+  color: #fff;
+}
+.bank-tabs button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.tab-count {
+  min-width: 1.4rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  line-height: 1.4rem;
+  text-align: center;
+  background: var(--danger);
+  color: #fff;
+}
+.bank-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+.bank-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.35rem 1rem;
+  padding: 0.85rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.bank-line.in {
+  border-left-color: var(--brand);
+}
+.bank-line.is-matched,
+.bank-line.is-ignored {
+  border-left-color: var(--ok);
+}
+.bank-line.is-partial {
+  border-left-color: #e0a400;
+}
+.bank-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.5rem;
+}
+.bank-date {
+  color: var(--ink-3);
+  font-size: 0.85rem;
+}
+.bank-text {
+  margin: 0.15rem 0 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.bank-iban {
+  margin: 0.1rem 0 0;
+  font-size: 0.8rem;
+}
+.bank-amount {
+  display: grid;
+  justify-items: end;
+  align-content: start;
+  font-size: 1.1rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.bank-line.in .bank-amount > .num {
+  color: var(--ok);
+}
+.bank-amount small {
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+.bank-assigned,
+.bank-do,
+.bank-line > .bank-tools {
+  grid-column: 1 / -1;
+}
+.bank-assigned {
+  list-style: none;
+  margin: 0.2rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  font-size: 0.9rem;
+}
+.bank-assigned li {
+  display: inline-flex;
+  gap: 0.4rem;
+}
+.bank-do {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.25rem;
+}
+.bank-sugg {
+  display: grid;
+  gap: 0.1rem;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  padding: 0.5rem 0.75rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--brand-soft);
+  color: var(--ink);
+  cursor: pointer;
+}
+.bank-sugg:hover {
+  border-style: solid;
+  border-color: var(--action);
+}
+.bank-sugg:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.bank-sugg-label {
+  font-weight: 600;
+}
+.bank-sugg-why {
+  font-size: 0.82rem;
+  color: var(--ink-2);
+}
+.bank-none {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.bank-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+.bank-ignore,
+.bank-pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: end;
+}
+.bank-ignore input {
+  flex: 1 1 14rem;
+}
+.bank-pick {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.bank-pick p {
+  margin: 0;
+}
+.bank-pick-row label {
+  display: grid;
+  gap: 0.15rem;
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+.bank-pick-row input {
+  width: 9rem;
+}
+.bank-search {
+  display: grid;
+  gap: 0.35rem;
+}
+.bank-search ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 16rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.bank-search li + li {
+  border-top: 1px solid var(--line);
+}
+.bank-search li.muted {
+  padding: 0.5rem 0.75rem;
+}
+.bank-search button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 0.75rem;
+  width: 100%;
+  padding: 0.45rem 0.75rem;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.bank-search button:hover,
+.bank-search button:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.bank-search button small {
+  grid-column: 1 / -1;
+}
+.bank-empty {
+  max-width: 40rem;
+}
+
+.sheets.is-drag {
+  outline: 3px dashed var(--brand);
+  outline-offset: -8px;
+  border-radius: var(--card-radius);
+}
+.sheet-drop {
+  cursor: pointer;
+  max-width: 44rem;
+}
+.sheet-table {
+  background: var(--surface);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+.sheet-table tbody tr {
+  cursor: pointer;
+}
+.sheet-table tbody tr:hover,
+.sheet-table tbody tr:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.chip.state-assigned,
+.chip.state-done {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.chip.state-new,
+.chip.state-processing {
+  background: #fdebc8;
+  color: #7a5200;
+}
+.chip.state-error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.sheet-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+.sheet-image {
+  position: sticky;
+  top: 1rem;
+  display: block;
+  width: 100%;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  background: #fff;
+  cursor: zoom-in;
+}
+.sheet-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.sheet-image.zoom {
+  cursor: zoom-out;
+}
+.sheet-image.zoom img {
+  width: 180%;
+  max-width: none;
+}
+.sheet-image.loading {
+  padding: 3rem;
+  text-align: center;
+  color: var(--ink-3);
+  cursor: default;
+}
+.sheet-panel {
+  display: grid;
+  gap: 1rem;
+}
+.sheet-review .card {
+  padding: 1rem 1.1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.sheet-review .section-title {
+  margin-top: 0;
+}
+.sheet-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.sheet-fields {
+  display: grid;
+  gap: 0.6rem;
+}
+.sheet-fields > label {
+  display: grid;
+  gap: 0.2rem;
+}
+.sheet-fields > label > span:first-child,
+.sheet-take label > span {
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+.sheet-candidates {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+.sheet-candidates p {
+  margin: 0;
+}
+.sheet-panel,
+.sheet-panel > .card {
+  min-width: 0;
+}
+.sheet-lines td {
+  vertical-align: top;
+  white-space: normal;
+}
+.sheet-lines input.qty.suggested {
+  background: #fff7e0;
+  border-color: #e0a400;
+}
+.sheet-lines table {
+  table-layout: fixed;
+}
+.sheet-lines th:nth-child(2) {
+  width: 5.5rem;
+}
+.sheet-lines th:nth-child(3) {
+  width: 4rem;
+}
+.sheet-lines th:nth-child(4) {
+  width: 7.5rem;
+}
+.sheet-lines input.qty {
+  width: 100%;
+}
+.sheet-sugg {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-top: 0.15rem;
+  color: #7a5200;
+  font-size: 0.78rem;
+}
+.sheet-take {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: end;
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+.sheet-take fieldset {
+  flex: 1 0 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.sheet-take legend {
+  font-size: 0.85rem;
+  color: var(--ink-2);
+  margin-bottom: 0.25rem;
+}
+.sheet-take label {
+  display: grid;
+  gap: 0.15rem;
+}
+.check-row {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 0.35rem;
+  margin-right: 1rem;
+}
+.check-row input {
+  width: auto;
+}
+.sheet-ocr {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 0.82rem;
+  color: var(--ink-2);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .sheet-lines input.qty.suggested {
+    background: #3a3015;
+  }
+  :root:not([data-theme='light']) .chip.state-new,
+  :root:not([data-theme='light']) .chip.state-processing {
+    background: #3a3015;
+    color: #f2cf7a;
+  }
+}
+:root[data-theme='dark'] .sheet-lines input.qty.suggested,
+:root[data-theme='dark'] .chip.state-new {
+  background: #3a3015;
+}
+@media (max-width: 900px) {
+  .sheet-split {
+    grid-template-columns: 1fr;
+  }
+  .sheet-image {
+    position: static;
+    max-height: 70vh;
+  }
+}
+@media (max-width: 560px) {
+  .bank-line {
+    grid-template-columns: 1fr;
+  }
+  .bank-amount {
+    justify-items: start;
+  }
+}

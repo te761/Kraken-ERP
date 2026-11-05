@@ -136,6 +136,8 @@ export interface FieldMeta {
   showIf?: Record<string, unknown>;
   hidden?: boolean;
   widget?: string;
+  /** Auswahl einschränken: Zielfeld = Wert aus diesem Datensatz (field) bzw. aus dem verknüpften (via) */
+  domain?: { target: string; field: string; via?: { model: string; field: string } }[];
   default?: unknown;
 }
 

@@ -7,7 +7,10 @@ import { and, eq } from 'drizzle-orm';
 import { invoiceLines, invoices, measurementLines, measurements, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
-import { archivedPdf, archiveInvoice, createInvoiceFromOrder, datevExport, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
+import { addPayment } from '../billing/payments';
+import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
+import { mailConfigured } from '../notify/mailer';
+import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 const TAX: Options = [
   ['19', '19 %'],
@@ -459,13 +462,14 @@ export const measurementLineModel = defineModel({
   readonlyIf: { locked: true },
   fields: {
     measurementId: { label: 'Aufmaß', type: 'many2one', relation: 'measurement', required: true },
-    orderLineId: { label: 'Auftragsposition', type: 'many2one', relation: 'sale_order_line', help: 'Leer = Nachtrag, wird nicht berechnet' },
+    orderLineId: { label: 'Auftragsposition', type: 'many2one', relation: 'sale_order_line', help: 'Leer = Nachtrag, wird nicht berechnet', domain: { orderId: 'measurementId.orderId' } },
     productId: { label: 'Produkt / Leistung', type: 'many2one', relation: 'product' },
     description: { label: 'Beschreibung', type: 'char', maxLength: 500, list: true, search: true },
     taskId: { label: 'Aufgabe / Beleg', type: 'many2one', relation: 'task' },
     voucherNumber: { label: 'Belegnummer', type: 'char', maxLength: 50, list: true, search: true },
     formEntryId: { label: 'Aus Formular', type: 'many2one', relation: 'form_entry', readonly: true },
     formFieldKey: { label: 'Formularfeld', type: 'char', readonly: true, hidden: true },
+    sheetId: { label: 'Aus Aufmaßblatt', type: 'many2one', relation: 'measurement_sheet', readonly: true },
     quantity: { label: 'Menge', type: 'decimal', required: true, list: true },
     uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true },
     unitPrice: { label: 'Einzelpreis', type: 'money', readonly: true, list: true, help: 'aus der Auftragsposition' },
@@ -502,8 +506,9 @@ export const invoiceModel = defineModel({
   readonlyIf: { state: ['posted', 'paid', 'cancelled'] },
   groups: [
     { key: 'main', label: 'Rechnung' },
-    { key: 'refs', label: 'Bezüge und Zahlung' },
+    { key: 'refs', label: 'Bezüge und Zahlungsbedingungen' },
     { key: 'lines', label: 'Positionen' },
+    { key: 'payments', label: 'Zahlungen' },
     { key: 'texts', label: 'Texte' },
   ],
   fields: {
@@ -558,7 +563,16 @@ export const invoiceModel = defineModel({
     reverseCharge: { label: 'Steuerschuldnerschaft § 13b UStG', type: 'bool', group: 'refs' },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'refs' },
     dueDate: { label: 'Fällig am', type: 'date', list: true, group: 'refs', help: 'Leer = Rechnungsdatum + Zahlungsziel' },
-    paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'refs' },
+    skontoDays: { label: 'Skonto bei Zahlung binnen (Tage)', type: 'int', group: 'refs', help: 'Leer = kein Skonto; vom Kunden übernommen' },
+    skontoPercent: { label: 'Skonto (%)', type: 'decimal', group: 'refs' },
+    skontoUntil: { label: 'Skonto bis', type: 'date', readonly: true, group: 'refs' },
+    skontoAmount: { label: 'Skontobetrag', type: 'money', readonly: true, group: 'refs' },
+    sentAt: { label: 'Per E-Mail gesendet', type: 'datetime', readonly: true, group: 'refs' },
+    sentTo: { label: 'Gesendet an', type: 'char', readonly: true, group: 'refs' },
+    amountPaid: { label: 'Gezahlt', type: 'money', readonly: true, group: 'payments' },
+    amountResidual: { label: 'Offen', type: 'money', readonly: true, list: true, group: 'payments', help: 'Brutto abzüglich Zahlungen, Skonto und Ausbuchungen' },
+    paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'payments' },
+    paymentIds: { label: 'Zahlungen', type: 'one2many', relation: 'invoice_payment', inverse: 'invoiceId', group: 'payments' },
     dunningLevel: { label: 'Mahnstufe', type: 'int', readonly: true, list: true, group: 'refs', help: '1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung' },
     dunnedAt: { label: 'Zuletzt gemahnt am', type: 'date', readonly: true, group: 'refs' },
     postedAt: { label: 'Gebucht am', type: 'datetime', readonly: true, group: 'refs' },
@@ -576,29 +590,90 @@ export const invoiceModel = defineModel({
       visibleIf: { state: 'draft' },
       confirm: 'Rechnung jetzt buchen? Sie erhält eine fortlaufende Nummer und ist danach unveränderbar (GoBD). Korrekturen nur noch per Storno.',
       async run(record, _input, ctx) {
+        const check = postingProblems(await loadInvoice(ctx.tx, record.id as number));
+        if (check.errors.length) throw new UserError(`Noch nicht buchbar: ${check.errors.join('; ')}`, 409);
         await ctx.set({ state: 'posted' });
-        const warnings = await archiveInvoice(ctx.tx, record.id as number, ctx.user);
+        const warnings = [...check.hints, ...(await archiveInvoice(ctx.tx, record.id as number, ctx.user)).filter((w) => !/fehlt|unvollständig/.test(w))];
         const [inv] = await ctx.tx.select({ number: invoices.number }).from(invoices).where(eq(invoices.id, record.id as number));
-        await ctx.note(`Gebucht als ${inv.number}. PDF und XRechnung archiviert.${warnings.length ? `\nXRechnung unvollständig: ${warnings.join('; ')}` : ''}`);
-        return `Gebucht als ${inv.number}${warnings.length ? ` – Hinweis: XRechnung unvollständig (${warnings.length} fehlende Angaben, siehe Verlauf)` : ''}`;
+        await ctx.note(`Gebucht als ${inv.number}. PDF und XRechnung archiviert.${warnings.length ? `\nHinweise: ${warnings.join('; ')}` : ''}`);
+        return `Gebucht als ${inv.number}${warnings.length ? ` – ${warnings.length} Hinweis${warnings.length > 1 ? 'e' : ''} im Verlauf` : ''}`;
       },
     },
     {
-      key: 'paid',
+      key: 'pay',
       label: 'Zahlung erfassen',
-      visibleIf: { state: 'posted', kind: 'invoice' },
-      input: { paidAt: { label: 'Zahlungseingang am', type: 'date', required: true } },
-      defaults: () => ({ paidAt: today() }),
-      async run(_record, input, ctx) {
-        await ctx.set({ state: 'paid', paidAt: input.paidAt });
-        return 'Als bezahlt markiert';
+      primary: true,
+      visibleIf: { state: 'posted' },
+      requires: 'invoice_payment.create',
+      input: {
+        date: { label: 'Zahlungseingang am', type: 'date', required: true },
+        amount: { label: 'Betrag', type: 'money', required: true, help: 'Teilzahlungen sind möglich' },
+        rest: {
+          label: 'Rest',
+          type: 'selection',
+          options: [
+            ['open', 'bleibt offen'],
+            ['skonto', 'ist Skonto'],
+            ['difference', 'als Differenz ausbuchen'],
+            ['bad_debt', 'Forderungsausfall'],
+          ],
+          help: 'Was mit dem Unterschied zum offenen Betrag passiert',
+        },
+        note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
+      },
+      defaults: (record) => {
+        const d = today();
+        const residual = Number(record.amountResidual ?? 0);
+        const sk = record.skontoUntil && d <= (record.skontoUntil as string) ? Math.min(Number(record.skontoAmount ?? 0), residual) : 0;
+        return { date: d, amount: (residual - sk).toFixed(2), rest: sk > 0 ? 'skonto' : 'open' };
+      },
+      async run(record, input, ctx) {
+        const residual = Number(record.amountResidual ?? 0);
+        const amount = Math.round(Number(input.amount) * 100) / 100;
+        if (!(amount >= 0)) throw new UserError('Betrag angeben', 400, { amount: 'Pflicht' });
+        const rest = Math.round((residual - amount) * 100) / 100;
+        const reason = input.rest as string | null;
+        const writeoff = rest > 0 && reason && reason !== 'open' ? rest : 0;
+        if (amount === 0 && !writeoff) throw new UserError('Betrag angeben', 400, { amount: 'Pflicht' });
+        const { invoice } = await addPayment(ctx.tx, ctx.user, record.id as number, {
+          date: input.date as string,
+          amount,
+          writeoff,
+          writeoffReason: writeoff ? (reason as 'skonto' | 'difference' | 'bad_debt') : null,
+          note: (input.note as string) || null,
+        });
+        return invoice.state === 'paid' ? (record.kind === 'credit_note' ? 'Erstattet' : 'Bezahlt') : `Teilzahlung erfasst – offen noch ${Number(invoice.amountResidual).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}`;
+      },
+    },
+    {
+      key: 'send',
+      label: 'Per E-Mail senden',
+      visibleIf: { state: ['posted', 'paid', 'cancelled'] },
+      input: {
+        to: { label: 'An', type: 'char', required: true, maxLength: 500, help: 'Mehrere Adressen mit Komma trennen' },
+        subject: { label: 'Betreff', type: 'char', required: true, maxLength: 300 },
+        message: { label: 'Text', type: 'text', required: true },
+        attachXml: { label: 'XRechnung zusätzlich als XML anhängen', type: 'bool', help: 'Für öffentliche Auftraggeber und Empfänger, die nur XML einlesen' },
+      },
+      defaults: (record, ctx) => invoiceMailDefaults(ctx.tx, record.id as number),
+      async run(record, input, ctx) {
+        const m = await sendInvoiceMail(ctx.tx, ctx.user, record.id as number, input as never);
+        return `Wird an ${m.to.join(', ')} gesendet`;
       },
     },
     {
       key: 'dun',
       label: 'Mahnen',
       visibleIf: { state: 'posted', kind: 'invoice' },
-      async run(record, _input, ctx) {
+      input: {
+        sendMail: { label: 'Per E-Mail senden', type: 'bool', help: 'Mahnschreiben und Rechnung an die Rechnungsadresse des Kunden' },
+        to: { label: 'An', type: 'char', maxLength: 500, showIf: { sendMail: true } },
+      },
+      defaults: async (record, ctx) => {
+        const d = await invoiceMailDefaults(ctx.tx, record.id as number);
+        return { sendMail: mailConfigured() && !!d.to, to: d.to };
+      },
+      async run(record, input, ctx) {
         const due = record.dueDate as string | null;
         if (!due || due >= today()) throw new UserError('Die Rechnung ist noch nicht fällig', 409);
         const level = Number(record.dunningLevel ?? 0);
@@ -608,6 +683,11 @@ export const invoiceModel = defineModel({
         const id = await ctx.attach({ name: letter.fileName, mimeType: 'application/pdf', data: letter.pdf, purpose: 'dunning' });
         await ctx.set({ dunningLevel: next, dunnedAt: today() });
         await ctx.note(`${letter.title} erstellt.`);
+        if (input.sendMail) {
+          const m = await dunningMailDefaults(ctx.tx, record.id as number, letter.title, letter.open);
+          const sent = await sendDunningMail(ctx.tx, ctx.user, record.id as number, id, { ...m, to: (input.to as string) || m.to });
+          return { message: `${letter.title} erstellt – wird an ${sent.to.join(', ')} gesendet` };
+        }
         return { message: `${letter.title} erstellt`, download: id };
       },
     },
@@ -659,6 +739,10 @@ export const invoiceModel = defineModel({
         const [p] = await ctx.tx.select().from(partners).where(eq(partners.id, data.partnerId as number));
         if (data.reverseCharge === undefined) data.reverseCharge = !!p?.reverseCharge;
         if (data.paymentTermDays == null) data.paymentTermDays = p?.paymentTermDays ?? null;
+        if (data.skontoDays === undefined && p?.skontoDays) {
+          data.skontoDays = p.skontoDays;
+          data.skontoPercent = p.skontoPercent;
+        }
       }
     },
     beforeWrite(_data, old) {

@@ -287,6 +287,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                     readOnly={!canEdit || f.readonly}
                     error={fieldErrors[f.key]}
                     onChange={(v, d) => change(f.key, v, d)}
+                    record={values}
                   />
                 ),
               )}

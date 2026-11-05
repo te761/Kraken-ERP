@@ -119,6 +119,7 @@ export const vendorBillModel = defineModel({
     approvedBy: { label: 'Freigegeben von', type: 'many2one', relation: 'user', readonly: true, group: 'check' },
     approvedAt: { label: 'Freigegeben am', type: 'datetime', readonly: true, group: 'check' },
     paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'check' },
+    bankLineId: { label: 'Bezahlt laut Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, group: 'check' },
     notes: { label: 'Notizen', type: 'text', group: 'check' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
@@ -200,7 +201,7 @@ export const vendorBillModel = defineModel({
       visibleIf: { state: 'paid' },
       confirm: 'Die Zahlung zurücknehmen? Die Rechnung ist dann wieder offen.',
       async run(_record, _input, ctx) {
-        await ctx.set({ state: 'approved' });
+        await ctx.set({ state: 'approved', bankLineId: null });
         await ctx.note('Zahlung zurückgenommen.');
         return 'Wieder offen';
       },

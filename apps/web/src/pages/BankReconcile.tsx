@@ -1,0 +1,381 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChangeEvent, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api, ApiError, fileToUpload } from '../api';
+import { PageHead } from '../components/PageHead';
+
+/**
+ * Bankabgleich: Kontoauszug (camt.053/052/054) einlesen, Eindeutiges ordnet Kraken selbst zu,
+ * der Rest steht hier mit Vorschlägen – ein Klick ordnet zu, eine Suche findet jede offene Rechnung.
+ */
+interface Suggestion {
+  model: 'invoice' | 'vendor_bill';
+  id: number;
+  label: string;
+  amount: number;
+  writeoff?: number;
+  reason: string;
+}
+interface Assigned {
+  model: 'invoice' | 'vendor_bill';
+  id: number;
+  number: string | null;
+  amount: number;
+  writeoff: number;
+  reason: string | null;
+}
+interface Line {
+  id: number;
+  bookingDate: string;
+  amount: string;
+  counterpartyName: string | null;
+  counterpartyIban: string | null;
+  remittance: string | null;
+  state: 'open' | 'partial' | 'matched' | 'ignored';
+  matchedAmount: string;
+  note: string | null;
+  partnerName: string | null;
+  statementName: string;
+  suggestions: Suggestion[] | null;
+  assigned: Assigned[];
+}
+interface Lines {
+  counts: Record<string, { n: number; sum: number }>;
+  items: Line[];
+}
+interface OpenItem {
+  model: 'invoice' | 'vendor_bill';
+  id: number;
+  label: string;
+  amount: number;
+  due: string | null;
+  skontoUntil?: string | null;
+  skontoAmount?: number;
+}
+
+const eur = (n: number) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
+const date = (d: string | null | undefined) => (d ? d.split('-').reverse().join('.') : '');
+const iban = (s: string | null) => (s ? s.replace(/(.{4})/g, '$1 ').trim() : '');
+const linkOf = (a: { model: string; id: number }) => `/m/${a.model}/${a.id}`;
+
+export function BankReconcile() {
+  const qc = useQueryClient();
+  const [tab, setTab] = useState<'open' | 'done'>('open');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const lines = useQuery({ queryKey: ['bank', 'lines', tab], queryFn: () => api<Lines>(`/bank/lines?state=${tab}`) });
+  const refresh = () => qc.invalidateQueries({ queryKey: ['bank'] });
+
+  const upload = useMutation({
+    mutationFn: async (files: FileList) => {
+      const out: string[] = [];
+      for (const f of Array.from(files)) {
+        const u = await fileToUpload(f);
+        const r = await api<{ statements: { name: string; lines: number; duplicates: number; matched: number; already: boolean }[] }>('/bank/statements', {
+          method: 'POST',
+          body: { name: u.name, data: u.data },
+        });
+        for (const s of r.statements) {
+          out.push(
+            s.already
+              ? `${f.name}: schon eingelesen`
+              : `${s.lines} Umsätze eingelesen, ${s.matched} automatisch zugeordnet${s.duplicates ? `, ${s.duplicates} schon bekannt` : ''}`,
+          );
+        }
+      }
+      return out.join(' · ');
+    },
+    onSuccess: (text) => {
+      setMsg({ ok: true, text });
+      setTab('open');
+      refresh();
+    },
+    onError: (e) => setMsg({ ok: false, text: (e as Error).message }),
+  });
+  const rematch = useMutation({
+    mutationFn: () => api<{ matched: number }>('/bank/rematch', { method: 'POST', body: {} }),
+    onSuccess: (r) => {
+      setMsg({ ok: true, text: r.matched ? `${r.matched} weitere Umsätze zugeordnet` : 'Nichts Neues eindeutig zuzuordnen' });
+      refresh();
+    },
+    onError: (e) => setMsg({ ok: false, text: (e as Error).message }),
+  });
+
+  const c = lines.data?.counts ?? {};
+  const openN = (c.open?.n ?? 0) + (c.partial?.n ?? 0);
+  const openSum = (c.open?.sum ?? 0) + (c.partial?.sum ?? 0);
+
+  return (
+    <div className="page bank">
+      <PageHead
+        icon="bank"
+        app="Faktura"
+        title="Bankabgleich"
+        crumbs={[{ label: 'Faktura' }, { label: 'Kontoauszüge', to: '/m/bank_statement' }, { label: 'Bankabgleich' }]}
+        sub={lines.data ? (openN ? `${openN} Umsätze offen · ${eur(openSum)} nicht zugeordnet` : 'Alle Umsätze zugeordnet') : ' '}
+      >
+        <button type="button" className="btn" onClick={() => rematch.mutate()} disabled={rematch.isPending || !openN}>
+          Erneut zuordnen
+        </button>
+        <button type="button" className="btn primary" onClick={() => file.current?.click()} disabled={upload.isPending}>
+          {upload.isPending ? 'Wird eingelesen …' : 'Kontoauszug einlesen'}
+        </button>
+        <input
+          ref={file}
+          type="file"
+          accept=".xml,.camt,application/xml,text/xml"
+          multiple
+          hidden
+          onChange={(e: ChangeEvent<HTMLInputElement>) => {
+            if (e.target.files?.length) upload.mutate(e.target.files);
+            e.target.value = '';
+          }}
+        />
+      </PageHead>
+
+      {msg && (
+        <p className={`banner${msg.ok ? ' ok' : ' error'}`} role={msg.ok ? 'status' : 'alert'}>
+          {msg.text}
+        </p>
+      )}
+
+      <div className="bank-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === 'open'} className={tab === 'open' ? 'on' : ''} onClick={() => setTab('open')}>
+          Offen{openN ? <span className="tab-count">{openN}</span> : null}
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'done'} className={tab === 'done' ? 'on' : ''} onClick={() => setTab('done')}>
+          Erledigt
+        </button>
+      </div>
+
+      {lines.data && !lines.data.items.length && (
+        <div className="empty bank-empty">
+          {tab === 'open' ? (
+            <>
+              <p>Keine offenen Umsätze.</p>
+              <p className="muted">
+                Den Tagesauszug im Online-Banking als <strong>camt.053</strong> (XML) herunterladen und hier einlesen. Zahlungen mit Rechnungsnummer im
+                Verwendungszweck ordnet Kraken selbst zu.
+              </p>
+            </>
+          ) : (
+            <p>Noch nichts zugeordnet.</p>
+          )}
+        </div>
+      )}
+
+      <ul className="bank-list">
+        {lines.data?.items.map((l) => <BankLine key={l.id} line={l} onDone={refresh} onMessage={setMsg} />)}
+      </ul>
+    </div>
+  );
+}
+
+function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void; onMessage: (m: { ok: boolean; text: string }) => void }) {
+  const amount = Number(line.amount);
+  const free = Math.round((Math.abs(amount) - Number(line.matchedAmount)) * 100) / 100;
+  const [searching, setSearching] = useState(false);
+  const [ignoring, setIgnoring] = useState(false);
+  const [note, setNote] = useState('');
+  const run = useMutation({
+    mutationFn: (p: { url: string; body?: unknown }) => api(p.url, { method: 'POST', body: p.body ?? {} }),
+    onSuccess: () => {
+      setSearching(false);
+      setIgnoring(false);
+      onDone();
+    },
+    onError: (e) => onMessage({ ok: false, text: (e as ApiError).message }),
+  });
+  const assign = (items: { model: string; id: number; amount?: number; writeoff?: number; writeoffReason?: string | null }[]) =>
+    run.mutate({ url: `/bank/lines/${line.id}/assign`, body: { items } });
+  const done = line.state === 'matched' || line.state === 'ignored';
+
+  return (
+    <li className={`bank-line is-${line.state}${amount > 0 ? ' in' : ' out'}`}>
+      <div className="bank-main">
+        <div className="bank-who">
+          <span className="bank-date num">{date(line.bookingDate)}</span>
+          <strong>{line.counterpartyName ?? '—'}</strong>
+          {line.partnerName && line.partnerName !== line.counterpartyName && <span className="muted">· {line.partnerName}</span>}
+        </div>
+        <p className="bank-text">{line.remittance ?? <span className="muted">ohne Verwendungszweck</span>}</p>
+        {line.counterpartyIban && <p className="bank-iban muted num">{iban(line.counterpartyIban)}</p>}
+      </div>
+      <div className="bank-amount">
+        <span className="num">{eur(amount)}</span>
+        {line.state === 'partial' && <small className="muted">noch {eur(free)} frei</small>}
+        {line.state === 'ignored' && <small className="muted">{line.note ?? 'ohne Beleg'}</small>}
+      </div>
+
+      {line.assigned.length > 0 && (
+        <ul className="bank-assigned">
+          {line.assigned.map((a) => (
+            <li key={`${a.model}${a.id}`}>
+              <Link to={linkOf(a)}>{a.number}</Link>
+              <span className="num">{eur(a.amount)}</span>
+              {a.writeoff > 0 && <span className="muted">+ {eur(a.writeoff)} {a.reason === 'skonto' ? 'Skonto' : 'ausgebucht'}</span>}
+            </li>
+          ))}
+          {line.note && line.state !== 'ignored' && <li className="muted">{line.note}</li>}
+        </ul>
+      )}
+
+      {!done && (
+        <div className="bank-do">
+          {(line.suggestions ?? []).map((s) => (
+            <button key={`${s.model}${s.id}`} type="button" className="bank-sugg" disabled={run.isPending} onClick={() => assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }])}>
+              <span className="bank-sugg-label">{s.label}</span>
+              <span className="bank-sugg-why">
+                {s.reason}
+                {s.writeoff ? ` · ${eur(s.amount)} + ${eur(s.writeoff)} Skonto` : ''}
+              </span>
+            </button>
+          ))}
+          {!(line.suggestions ?? []).length && line.state === 'open' && <p className="muted bank-none">Kein passender Beleg gefunden.</p>}
+          <div className="bank-tools">
+            <button type="button" className="btn small" onClick={() => setSearching((v) => !v)} aria-expanded={searching}>
+              {amount > 0 ? 'Rechnung suchen' : 'Beleg suchen'}
+            </button>
+            {line.state === 'open' && (
+              <button type="button" className="btn small" onClick={() => setIgnoring((v) => !v)} aria-expanded={ignoring}>
+                Ohne Beleg
+              </button>
+            )}
+            {line.state === 'partial' && (
+              <button type="button" className="btn small" disabled={run.isPending} onClick={() => run.mutate({ url: `/bank/lines/${line.id}/unassign` })}>
+                Zuordnung lösen
+              </button>
+            )}
+          </div>
+          {ignoring && (
+            <form
+              className="bank-ignore"
+              onSubmit={(e) => {
+                e.preventDefault();
+                run.mutate({ url: `/bank/lines/${line.id}/ignore`, body: { note: note || undefined } });
+              }}
+            >
+              <input autoFocus placeholder="z. B. Bankgebühr, Lohn, Steuer" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} aria-label="Bemerkung" />
+              <button type="submit" className="btn small primary" disabled={run.isPending}>
+                Als „ohne Beleg“ ablegen
+              </button>
+            </form>
+          )}
+          {searching && <OpenItemSearch kind={amount > 0 ? 'in' : 'out'} free={free} date={line.bookingDate} busy={run.isPending} onPick={(it) => assign([it])} />}
+        </div>
+      )}
+
+      {done && (
+        <div className="bank-tools">
+          {line.state === 'matched' && (
+            <button type="button" className="btn small" disabled={run.isPending} onClick={() => run.mutate({ url: `/bank/lines/${line.id}/unassign` })}>
+              Zuordnung lösen
+            </button>
+          )}
+          {line.state === 'ignored' && (
+            <button type="button" className="btn small" disabled={run.isPending} onClick={() => run.mutate({ url: `/bank/lines/${line.id}/reopen` })}>
+              Wieder öffnen
+            </button>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** Offene Rechnungen (Eingänge) bzw. freigegebene Eingangsrechnungen und Erstattungen (Abbuchungen) suchen */
+function OpenItemSearch(props: {
+  kind: 'in' | 'out';
+  free: number;
+  date: string;
+  busy: boolean;
+  onPick: (it: { model: string; id: number; amount?: number; writeoff?: number; writeoffReason?: string | null }) => void;
+}) {
+  const [q, setQ] = useState('');
+  const [choice, setChoice] = useState<OpenItem | null>(null);
+  const [amount, setAmount] = useState('');
+  const [rest, setRest] = useState<'open' | 'skonto' | 'difference'>('open');
+  const { data } = useQuery({
+    queryKey: ['bank', 'open-items', props.kind, q],
+    queryFn: () => api<{ items: OpenItem[] }>(`/bank/open-items?kind=${props.kind}&q=${encodeURIComponent(q)}`),
+    staleTime: 5_000,
+  });
+  const items = useMemo(() => data?.items ?? [], [data]);
+
+  if (choice) {
+    const pay = Number(amount.replace(',', '.')) || 0;
+    const diff = Math.round((choice.amount - pay) * 100) / 100;
+    const skontoOk = !!choice.skontoUntil && props.date <= choice.skontoUntil && diff > 0 && diff <= (choice.skontoAmount ?? 0) + 0.01;
+    return (
+      <form
+        className="bank-pick"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (choice.model === 'vendor_bill') return props.onPick({ model: choice.model, id: choice.id });
+          props.onPick({ model: choice.model, id: choice.id, amount: pay, writeoff: rest !== 'open' && diff > 0 ? diff : 0, writeoffReason: rest !== 'open' && diff > 0 ? rest : null });
+        }}
+      >
+        <p>
+          <strong>{choice.label}</strong> <span className="muted">offen {eur(choice.amount)}</span>
+        </p>
+        {choice.model === 'invoice' && (
+          <div className="bank-pick-row">
+            <label>
+              <span>Betrag</span>
+              <input inputMode="decimal" className="num right" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus />
+            </label>
+            {diff > 0.004 && (
+              <label>
+                <span>Rest {eur(diff)}</span>
+                <select value={rest} onChange={(e) => setRest(e.target.value as typeof rest)}>
+                  <option value="open">bleibt offen</option>
+                  {skontoOk && <option value="skonto">ist Skonto</option>}
+                  <option value="difference">als Differenz ausbuchen</option>
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+        <div className="bank-tools">
+          <button type="submit" className="btn small primary" disabled={props.busy || (choice.model === 'invoice' && !(pay > 0))}>
+            Zuordnen
+          </button>
+          <button type="button" className="btn small" onClick={() => setChoice(null)}>
+            Andere wählen
+          </button>
+        </div>
+      </form>
+    );
+  }
+  return (
+    <div className="bank-search">
+      <input
+        autoFocus
+        type="search"
+        placeholder={props.kind === 'in' ? 'Rechnungsnummer, Kunde oder Betrag' : 'Eingangsrechnung, Lieferant oder Gutschrift'}
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        aria-label="Offene Belege suchen"
+      />
+      <ul>
+        {items.map((it) => (
+          <li key={`${it.model}${it.id}`}>
+            <button
+              type="button"
+              onClick={() => {
+                setChoice(it);
+                setAmount(Math.min(props.free, it.amount).toFixed(2).replace('.', ','));
+                setRest('open');
+              }}
+            >
+              <span>{it.label}</span>
+              <span className="num">{eur(it.amount)}</span>
+              {it.due && <small className="muted">fällig {date(it.due)}</small>}
+            </button>
+          </li>
+        ))}
+        {data && !items.length && <li className="muted">Nichts Offenes gefunden.</li>}
+      </ul>
+    </div>
+  );
+}

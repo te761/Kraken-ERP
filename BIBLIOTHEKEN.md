@@ -94,3 +94,14 @@ Sonderfälle, bewusst geprüft:
 | pg-boss | Hintergrundjobs und Zeitpläne in PostgreSQL (ersetzt Odoo-Cron und queue_job, kein Redis nötig) | MIT |
 | openid-client | Anmeldung mit Microsoft-Konto (ersetzt auth_oidc) | MIT |
 | nodemailer | E-Mail-Versand | MIT-0 |
+
+## Prüfwerkzeug E-Rechnung (nur Entwicklung, `tools/einvoice-check`, nicht im Docker-Image)
+
+| Werkzeug | Zweck | Lizenz |
+| --- | --- | --- |
+| Saxon-HE (Python-Paket saxonche 12) | XSLT 2.0/3.0 für die Prüfregeln | MPL-2.0 |
+| lxml | XML-Schema-Prüfung, Schematron lesen | BSD-3-Clause |
+| pypdf | eingebettete XML aus ZUGFeRD-PDFs | BSD-3-Clause |
+| EN-16931-Validierungsartefakte (CEN/TC 434, ConnectingEurope/eInvoicing-EN16931) | CII-Schema D16B und Geschäftsregeln – werden beim ersten Lauf geklont, nicht mitgeliefert | EUPL-1.2 |
+| XRechnung-Schematron (KoSIT, itplr-kosit/xrechnung-schematron) | XRechnung-3.0-Regeln – werden beim ersten Lauf geklont, nicht mitgeliefert | Apache-2.0 |
+

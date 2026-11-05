@@ -2,7 +2,7 @@ import { useQueries } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, getCompanySelection, ListResult, ModelMeta } from '../api';
 import { AppIcon } from '../components/AppIcon';
-import { groupByApp } from '../components/Layout';
+import { groupByApp, modelLink } from '../components/Layout';
 import { useMeta, useSession } from '../session';
 
 /** Was auf der Kachel als „zu erledigen“ zählt (roter Punkt) */
@@ -21,6 +21,8 @@ const TODO: Record<string, { filter: () => string; label: string }> = {
   attendance_day: { filter: () => 'f.reviewed=false&f.flags=early,auto,over10h,rest,sunday_holiday,missing', label: 'zu prüfen' },
   leave: { filter: () => 'f.state=requested', label: 'zur Genehmigung' },
   finding: { filter: () => `f.closedAt=null&f.deadline__lt=${todayIso()}`, label: 'Frist überschritten' },
+  measurement_sheet: { filter: () => 'f.state=new,assigned,error', label: 'zu prüfen' },
+  bank_statement: { filter: () => 'f.openCount__gte=1', label: 'mit offenen Umsätzen' },
 };
 
 /** Schnellzugriff unten im Dock, falls vorhanden */
@@ -54,7 +56,7 @@ export function Home() {
     const n = TODO[m.name] ? todoOf(m.name) : 0;
     return (
       <li key={m.name}>
-        <Link className="launcher-tile" to={`/m/${m.name}`} title={n ? `${n} ${TODO[m.name].label}` : undefined}>
+        <Link className="launcher-tile" to={modelLink(m.name)} title={n ? `${n} ${TODO[m.name].label}` : undefined}>
           <AppIcon icon={m.icon} app={m.app} size={size} />
           {n > 0 && (
             <span className="launcher-badge" aria-label={`${n} ${TODO[m.name].label}`}>
@@ -106,6 +108,14 @@ export function Home() {
                   </li>
                 )}
                 {list.map((m) => tile(m))}
+                {app === 'Faktura' && list.some((m) => m.name === 'bank_statement') && (
+                  <li>
+                    <Link className="launcher-tile" to="/bank">
+                      <AppIcon icon="bank" app="Faktura" size={64} />
+                      <span>Bankabgleich</span>
+                    </Link>
+                  </li>
+                )}
                 {app === 'Einstellungen' && me?.permissions.includes('*') && (
                   <li>
                     <a className="launcher-tile" href="/prozesse/" target="_blank" rel="noopener">

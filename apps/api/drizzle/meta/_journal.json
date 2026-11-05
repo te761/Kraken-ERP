@@ -260,6 +260,20 @@
       "when": 1793914169380,
       "tag": "0036_payroll_export_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793916651627,
+      "tag": "0037_billing_completion",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1793916714623,
+      "tag": "0038_billing_completion_logic",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,232 @@
+/**
+ * Bankabgleich:
+ *  - POST /api/bank/statements              Kontoauszug einlesen { name, data (Base64) } – camt.052/053/054
+ *  - GET  /api/bank/lines?state=open|done|all&statementId=
+ *  - POST /api/bank/lines/:id/assign        { items: [{ model: 'invoice'|'vendor_bill', id, amount?, writeoff?, writeoffReason? }] }
+ *  - POST /api/bank/lines/:id/unassign      Zuordnung lösen (Zahlungen zurücknehmen)
+ *  - POST /api/bank/lines/:id/ignore        { note } – Umsatz ohne Beleg (Gebühren, Löhne, Steuern …)
+ *  - POST /api/bank/lines/:id/reopen
+ *  - POST /api/bank/rematch                 offene Umsätze erneut zuordnen (z. B. nach neuen Rechnungen)
+ *  - GET  /api/bank/open-items?q=&kind=in|out   offene Rechnungen/Gutschriften bzw. freigegebene Eingangsrechnungen zum Suchen
+ */
+import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { CurrentUser } from '../auth/auth';
+import { UserError } from '../core/errors';
+import type { UserContext } from '../core/model';
+import { hasPermission } from '../core/registry';
+import { db } from '../db/client';
+import { bankStatementLines, bankStatements, invoicePayments, invoices, partners, vendorBills } from '../db/schema';
+import { assignLine, autoMatch, importStatement, suggestionsFor, unassignLine } from './payments';
+
+const UPLOAD = z.object({ name: z.string().max(200), data: z.string().max(30_000_000) });
+const ASSIGN = z.object({
+  items: z
+    .array(
+      z.object({
+        model: z.enum(['invoice', 'vendor_bill']),
+        id: z.number().int(),
+        amount: z.number().nonnegative().optional(),
+        writeoff: z.number().nonnegative().optional(),
+        writeoffReason: z.enum(['skonto', 'difference', 'bad_debt']).nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+const NOTE = z.object({ note: z.string().trim().max(300).optional() });
+
+function need(user: UserContext, model: string, action: string) {
+  if (!hasPermission(user.permissions, model, action)) throw new ForbiddenException('Keine Berechtigung für den Bankabgleich');
+}
+
+@Controller('bank')
+export class BankController {
+  @Post('statements')
+  async upload(@CurrentUser() user: UserContext, @Body() body: unknown) {
+    need(user, 'bank_statement', 'create');
+    const f = UPLOAD.parse(body);
+    const data = Buffer.from(f.data, 'base64');
+    if (!data.length) throw new UserError('Die Datei ist leer', 400);
+    const statements = await db.transaction((tx) => importStatement(tx, user, { name: f.name, data }));
+    return { statements };
+  }
+
+  @Get('lines')
+  async lines(@CurrentUser() user: UserContext, @Query('state') state = 'open', @Query('statementId') statementId?: string) {
+    need(user, 'bank_statement_line', 'read');
+    const states = state === 'done' ? ['matched', 'ignored'] : state === 'all' ? ['open', 'partial', 'matched', 'ignored'] : ['open', 'partial'];
+    const rows = await db
+      .select({ l: bankStatementLines, partnerName: partners.name, statementName: bankStatements.name })
+      .from(bankStatementLines)
+      .innerJoin(bankStatements, eq(bankStatements.id, bankStatementLines.statementId))
+      .leftJoin(partners, eq(partners.id, bankStatementLines.partnerId))
+      .where(
+        and(
+          inArray(bankStatementLines.state, states),
+          inArray(bankStatementLines.companyId, user.companyIds),
+          statementId ? eq(bankStatementLines.statementId, Number(statementId)) : sql`true`,
+        ),
+      )
+      .orderBy(state === 'open' ? asc(bankStatementLines.bookingDate) : desc(bankStatementLines.bookingDate), asc(bankStatementLines.id))
+      .limit(300);
+    const ids = rows.map((r) => r.l.id);
+    // was schon zugeordnet ist (für „Zuordnung lösen“ und die Anzeige)
+    const pays = ids.length
+      ? await db
+          .select({ lineId: invoicePayments.bankLineId, invoiceId: invoices.id, number: invoices.number, amount: invoicePayments.amount, writeoff: invoicePayments.writeoff, reason: invoicePayments.writeoffReason })
+          .from(invoicePayments)
+          .innerJoin(invoices, eq(invoices.id, invoicePayments.invoiceId))
+          .where(inArray(invoicePayments.bankLineId, ids))
+      : [];
+    const bills = ids.length
+      ? await db.select({ lineId: vendorBills.bankLineId, id: vendorBills.id, number: vendorBills.number, amount: vendorBills.amountTotal }).from(vendorBills).where(inArray(vendorBills.bankLineId, ids))
+      : [];
+    const counts = await db
+      .select({ state: bankStatementLines.state, n: sql<number>`count(*)::int`, sum: sql<string>`coalesce(sum(abs(${bankStatementLines.amount}) - ${bankStatementLines.matchedAmount}), 0)` })
+      .from(bankStatementLines)
+      .where(inArray(bankStatementLines.companyId, user.companyIds))
+      .groupBy(bankStatementLines.state);
+    return {
+      counts: Object.fromEntries(counts.map((c) => [c.state, { n: c.n, sum: Number(c.sum) }])),
+      items: rows.map(({ l, partnerName, statementName }) => ({
+        ...l,
+        partnerName,
+        statementName,
+        assigned: [
+          ...pays.filter((p) => p.lineId === l.id).map((p) => ({ model: 'invoice', id: p.invoiceId, number: p.number, amount: Number(p.amount), writeoff: Number(p.writeoff), reason: p.reason })),
+          ...bills.filter((b) => b.lineId === l.id).map((b) => ({ model: 'vendor_bill', id: b.id, number: b.number, amount: Number(b.amount), writeoff: 0, reason: null })),
+        ],
+      })),
+    };
+  }
+
+  @Post('lines/:id/assign')
+  @HttpCode(200)
+  async assign(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    need(user, 'bank_statement_line', 'write');
+    const { items } = ASSIGN.parse(body);
+    if (items.some((i) => i.model === 'invoice')) need(user, 'invoice_payment', 'create');
+    if (items.some((i) => i.model === 'vendor_bill')) need(user, 'vendor_bill', 'write');
+    return db.transaction(async (tx) => {
+      const n = await assignLine(tx, user, id, items);
+      const [l] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, id));
+      await tx.update(bankStatementLines).set({ suggestions: [], updatedBy: user.id, updatedAt: new Date() }).where(eq(bankStatementLines.id, id));
+      return { assigned: n, state: l.state, matchedAmount: l.matchedAmount };
+    });
+  }
+
+  @Post('lines/:id/unassign')
+  @HttpCode(200)
+  async unassign(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    need(user, 'bank_statement_line', 'write');
+    need(user, 'invoice_payment', 'delete');
+    return db.transaction(async (tx) => {
+      await this.line(tx, user, id);
+      const n = await unassignLine(tx, user, id);
+      const [l] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, id));
+      const s = await suggestionsFor(tx, l);
+      await tx.update(bankStatementLines).set({ suggestions: s.items, note: null }).where(eq(bankStatementLines.id, id));
+      return { removed: n };
+    });
+  }
+
+  @Post('lines/:id/ignore')
+  @HttpCode(200)
+  async ignore(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    need(user, 'bank_statement_line', 'write');
+    const { note } = NOTE.parse(body ?? {});
+    await db.transaction(async (tx) => {
+      await this.line(tx, user, id);
+      await tx.update(bankStatementLines).set({ state: 'ignored', note: note || 'ohne Beleg', updatedBy: user.id, updatedAt: new Date() }).where(eq(bankStatementLines.id, id));
+    });
+    return { ok: true };
+  }
+
+  @Post('lines/:id/reopen')
+  @HttpCode(200)
+  async reopen(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    need(user, 'bank_statement_line', 'write');
+    await db.transaction(async (tx) => {
+      const l = await this.line(tx, user, id);
+      if (l.state !== 'ignored') throw new UserError('Nur Umsätze ohne Beleg lassen sich wieder öffnen', 409);
+      await tx.update(bankStatementLines).set({ state: 'open', note: null, updatedBy: user.id, updatedAt: new Date() }).where(eq(bankStatementLines.id, id));
+      const [fresh] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, id));
+      const s = await suggestionsFor(tx, fresh);
+      await tx.update(bankStatementLines).set({ suggestions: s.items, partnerId: s.partnerId }).where(eq(bankStatementLines.id, id));
+    });
+    return { ok: true };
+  }
+
+  @Post('rematch')
+  @HttpCode(200)
+  async rematch(@CurrentUser() user: UserContext) {
+    need(user, 'bank_statement_line', 'write');
+    need(user, 'invoice_payment', 'create');
+    const matched = await db.transaction((tx) => autoMatch(tx, user));
+    return { matched };
+  }
+
+  @Get('open-items')
+  async openItems(@CurrentUser() user: UserContext, @Query('q') q = '', @Query('kind') kind = 'in') {
+    need(user, 'bank_statement_line', 'read');
+    const term = `%${q.trim()}%`;
+    if (kind === 'out') {
+      const bills = await db
+        .select({ id: vendorBills.id, number: vendorBills.number, vendorRef: vendorBills.vendorRef, amount: vendorBills.amountTotal, due: vendorBills.dueDate, partnerName: partners.name })
+        .from(vendorBills)
+        .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
+        .where(
+          and(
+            eq(vendorBills.state, 'approved'),
+            inArray(vendorBills.companyId, user.companyIds),
+            q ? or(ilike(vendorBills.number, term), ilike(vendorBills.vendorRef, term), ilike(partners.name, term)) : sql`true`,
+          ),
+        )
+        .orderBy(asc(vendorBills.dueDate))
+        .limit(20);
+      const credits = await this.openInvoices(user, 'credit_note', term, !!q);
+      return {
+        items: [
+          ...bills.map((b) => ({ model: 'vendor_bill', id: b.id, label: `${b.number} · ${b.partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''}`, amount: Number(b.amount), due: b.due })),
+          ...credits,
+        ],
+      };
+    }
+    return { items: await this.openInvoices(user, 'invoice', term, !!q) };
+  }
+
+  private async openInvoices(user: UserContext, kind: 'invoice' | 'credit_note', term: string, filtered: boolean) {
+    const rows = await db
+      .select({ id: invoices.id, number: invoices.number, residual: invoices.amountResidual, due: invoices.dueDate, skontoUntil: invoices.skontoUntil, skontoAmount: invoices.skontoAmount, partnerName: partners.name })
+      .from(invoices)
+      .innerJoin(partners, eq(partners.id, invoices.partnerId))
+      .where(
+        and(
+          eq(invoices.kind, kind),
+          eq(invoices.state, 'posted'),
+          gt(invoices.amountResidual, '0'),
+          inArray(invoices.companyId, user.companyIds),
+          filtered ? or(ilike(invoices.number, term), ilike(partners.name, term), sql`${invoices.amountResidual}::text = replace(replace(${term.replace(/%/g, '')}, '.', ''), ',', '.')`) : sql`true`,
+        ),
+      )
+      .orderBy(asc(invoices.dueDate))
+      .limit(20);
+    return rows.map((r) => ({
+      model: 'invoice',
+      id: r.id,
+      label: `${kind === 'credit_note' ? 'Erstattung ' : ''}${r.number} · ${r.partnerName}`,
+      amount: Number(r.residual),
+      due: r.due,
+      skontoUntil: r.skontoUntil,
+      skontoAmount: Number(r.skontoAmount),
+    }));
+  }
+
+  private async line(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], user: UserContext, id: number) {
+    const [l] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, id));
+    if (!l || (l.companyId != null && !user.companyIds.includes(l.companyId))) throw new UserError('Kontoumsatz nicht gefunden', 404);
+    return l;
+  }
+}

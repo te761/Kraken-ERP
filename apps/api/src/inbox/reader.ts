@@ -126,20 +126,23 @@ async function pdfText(data: Buffer) {
   }
 }
 
-async function ocrPdf(data: Buffer, pages: number) {
+/** Seiten eines PDFs als PNG (z. B. für die Texterkennung oder die Vorschau) */
+export async function renderPdfPages(data: Buffer, opts: { dpi?: number; maxPages?: number } = {}): Promise<Buffer[]> {
   const lib = await pdfium();
   const doc = await lib.loadDocument(new Uint8Array(data));
   const images: Buffer[] = [];
   try {
-    for (let i = 0; i < Math.min(pages, MAX_OCR_PAGES); i++) {
+    const pages = doc.getPageCount();
+    for (let i = 0; i < Math.min(pages, opts.maxPages ?? MAX_OCR_PAGES); i++) {
       const img = await doc.getPage(i).render({
-        scale: OCR_DPI / 72,
-        render: async ({ data: bgra, width, height }) => {
+        scale: (opts.dpi ?? OCR_DPI) / 72,
+        // die Bibliothek liefert die Pixel schon als RGBA
+        render: async ({ data: rgba, width, height }) => {
           const png = new PNG({ width, height });
-          for (let p = 0; p < bgra.length; p += 4) {
-            png.data[p] = bgra[p + 2];
-            png.data[p + 1] = bgra[p + 1];
-            png.data[p + 2] = bgra[p];
+          for (let p = 0; p < rgba.length; p += 4) {
+            png.data[p] = rgba[p];
+            png.data[p + 1] = rgba[p + 1];
+            png.data[p + 2] = rgba[p + 2];
             png.data[p + 3] = 255;
           }
           return PNG.sync.write(png);
@@ -150,7 +153,11 @@ async function ocrPdf(data: Buffer, pages: number) {
   } finally {
     doc.destroy();
   }
-  return recognize(images);
+  return images;
+}
+
+async function ocrPdf(data: Buffer, pages: number) {
+  return recognize(await renderPdfPages(data, { maxPages: Math.min(pages, MAX_OCR_PAGES) }));
 }
 
 /* ───────────── Texterkennung (Tesseract, deutsch) ───────────── */

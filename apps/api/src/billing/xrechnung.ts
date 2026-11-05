@@ -19,10 +19,12 @@ export interface XInvoice {
   reverseCharge: boolean;
   note: string | null;
   precedingInvoice?: { number: string; date: string } | null;
+  /** Skonto: Prozent bei Zahlung innerhalb von Tagen (XRechnung-Konvention #SKONTO# in BT-20) */
+  skonto?: { days: number; percent: number } | null;
   amountUntaxed: number;
   amountTax: number;
   amountTotal: number;
-  seller: XParty & { iban: string | null; bic: string | null; taxNumber: string | null; phone: string | null; contactName: string };
+  seller: XParty & { iban: string | null; bic: string | null; taxNumber: string | null; phone: string | null; contactName: string; registerNumber?: string | null; registerCourt?: string | null };
   buyer: XParty;
   lines: XLine[];
 }
@@ -137,7 +139,11 @@ export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[]
     .join('');
 
   const s = inv.seller;
-  const sellerExtra = `
+  // BT-30: Handelsregisternummer als rechtliche Registrierung (BR-CO-26 braucht sie ohne USt-IdNr.)
+  const legal = s.registerNumber
+    ? `<ram:SpecifiedLegalOrganization><ram:ID>${esc([s.registerCourt, s.registerNumber].filter(Boolean).join(' '))}</ram:ID></ram:SpecifiedLegalOrganization>`
+    : '';
+  const sellerExtra = `${legal}
       <ram:DefinedTradeContact><ram:PersonName>${esc(s.contactName)}</ram:PersonName>${s.phone ? `<ram:TelephoneUniversalCommunication><ram:CompleteNumber>${esc(s.phone)}</ram:CompleteNumber></ram:TelephoneUniversalCommunication>` : ''}${s.email ? `<ram:EmailURIUniversalCommunication><ram:URIID>${esc(s.email)}</ram:URIID></ram:EmailURIUniversalCommunication>` : ''}</ram:DefinedTradeContact>`;
   const sellerTax = [s.vatId && `<ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${esc(s.vatId)}</ram:ID></ram:SpecifiedTaxRegistration>`, s.taxNumber && `<ram:SpecifiedTaxRegistration><ram:ID schemeID="FC">${esc(s.taxNumber)}</ram:ID></ram:SpecifiedTaxRegistration>`]
     .filter(Boolean)
@@ -147,7 +153,9 @@ export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[]
     inv.serviceStart && inv.serviceEnd
       ? `<ram:BillingSpecifiedPeriod><ram:StartDateTime><udt:DateTimeString format="102">${d102(inv.serviceStart)}</udt:DateTimeString></ram:StartDateTime><ram:EndDateTime><udt:DateTimeString format="102">${d102(inv.serviceEnd)}</udt:DateTimeString></ram:EndDateTime></ram:BillingSpecifiedPeriod>`
       : '';
-  const terms = `<ram:SpecifiedTradePaymentTerms><ram:Description>${inv.dueDate ? `Zahlbar ohne Abzug bis ${inv.dueDate.split('-').reverse().join('.')}` : 'Zahlbar sofort ohne Abzug'}</ram:Description>${inv.dueDate ? `<ram:DueDateDateTime><udt:DateTimeString format="102">${d102(inv.dueDate)}</udt:DateTimeString></ram:DueDateDateTime>` : ''}</ram:SpecifiedTradePaymentTerms>`;
+  const termsText = inv.dueDate ? `Zahlbar ohne Abzug bis ${inv.dueDate.split('-').reverse().join('.')}` : 'Zahlbar sofort ohne Abzug';
+  const skontoText = inv.skonto ? `\n#SKONTO#TAGE=${inv.skonto.days}#PROZENT=${inv.skonto.percent.toFixed(2)}#\n` : '';
+  const terms = `<ram:SpecifiedTradePaymentTerms><ram:Description>${esc(termsText)}${skontoText}</ram:Description>${inv.dueDate ? `<ram:DueDateDateTime><udt:DateTimeString format="102">${d102(inv.dueDate)}</udt:DateTimeString></ram:DueDateDateTime>` : ''}</ram:SpecifiedTradePaymentTerms>`;
   const preceding = inv.precedingInvoice
     ? `<ram:InvoiceReferencedDocument><ram:IssuerAssignedID>${esc(inv.precedingInvoice.number)}</ram:IssuerAssignedID><ram:FormattedIssueDateTime><qdt:DateTimeString format="102">${d102(inv.precedingInvoice.date)}</qdt:DateTimeString></ram:FormattedIssueDateTime></ram:InvoiceReferencedDocument>`
     : '';
