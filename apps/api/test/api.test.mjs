@@ -2649,3 +2649,56 @@ describe('Lohnexport DATEV LODAS: Monatsdatei mit Stunden und Abwesenheiten', ()
     assert.equal((await m.post('/models/payroll_export/list-actions/lodas', { month: '2026-10-01' })).status, 403);
   });
 });
+
+describe('Monatsliste (Arbeitszeitnachweis) als PDF', () => {
+  const raw = async (token, url) => {
+    const res = await fetch(BASE + url, { headers: { authorization: `Bearer ${token}` } });
+    return { status: res.status, type: res.headers.get('content-type'), disposition: res.headers.get('content-disposition'), data: Buffer.from(await res.arrayBuffer()) };
+  };
+  const pdfText = async (data) => {
+    const { readDocument } = createRequire(import.meta.url)('../dist/inbox/reader.js');
+    return (await readDocument({ name: 'x.pdf', mimeType: 'application/pdf', data })).text.replace(/\s+/g, ' ');
+  };
+  const token = async (l, p) => (await call(null, 'POST', '/auth/login', { login: l, password: p })).data.token;
+
+  test('Personal: Liste eines Mitarbeiters mit Tagen, Abwesenheiten, Summen und Unterschriftsfeldern', async () => {
+    const hans = (await admin.get('/models/employee?q=Stunde')).data.items.find((e) => e.personnelNumber === '4711');
+    const t = await token('admin@example.com', 'test-admin-1');
+    const r = await raw(t, `/attendance/timesheet?month=2026-10&employees=${hans.id}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.type, 'application/pdf');
+    assert.match(r.disposition, /Arbeitszeitnachweis_2026-10_Hans-Stunde\.pdf/);
+    const text = await pdfText(r.data);
+    for (const s of ['Arbeitszeitnachweis', 'Hans Stunde', 'Personalnr. 4711', 'Mo 05.10.', '07:00–15:30', 'Urlaub', 'Krankheit', 'Tag der Deutschen Einheit', 'Datum, Mitarbeiter/in', 'Datum, Arbeitgeber']) {
+      assert.ok(text.includes(s), `fehlt: ${s}`);
+    }
+    // 8:00 + 5:00 gearbeitet, 3 Tage angerechnet
+    assert.match(text, /Arbeitszeit \(netto, nach Pausen\) 13:00 Std\./);
+    assert.match(text, /Abwesenheit angerechnet 24:00 Std\./);
+    assert.match(text, /Urlaub im Monat 2 Tage/);
+    assert.match(text, /Krankheit im Monat 1 Tag\b/);
+  });
+
+  test('alle auf einmal (eine Seite je Mitarbeiter), Listenaktion in der Tagesübersicht; Monteur nur die eigene', async () => {
+    const r = await admin.post('/models/attendance_day/list-actions/timesheet', { month: '2026-10-20' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Arbeitszeitnachweise für 10\/2026/);
+    assert.equal(r.data.file.mimeType, 'application/pdf');
+    const all = await pdfText(Buffer.from(r.data.file.base64, 'base64'));
+    assert.ok(all.includes('Hans Stunde') && all.includes('Gabi Gehalt'));
+
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const u = (await admin.post('/models/user', { name: 'Mona Monat', login: 'mona@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((x) => x.name === 'Monteur').id] })).data;
+    const emp = (await admin.post('/models/employee', { firstName: 'Mona', lastName: 'Monat', weeklyHours: '40', userId: u.id, entryDate: '2020-01-01' })).data;
+    await admin.post('/models/attendance', { employeeId: emp.id, checkIn: '2026-10-14T06:00:00+02:00', checkOut: '2026-10-14T14:30:00+02:00', note: 'Test' });
+    const t = await token('mona@example.com', 'geheim-1234');
+    const own = await raw(t, '/attendance/self/timesheet?month=2026-10');
+    assert.equal(own.status, 200);
+    const text = await pdfText(own.data);
+    assert.ok(text.includes('Mona Monat') && text.includes('06:00–14:30') && text.includes('vor Arbeitsbeginn'));
+    assert.ok(!text.includes('Hans Stunde'));
+    // fremde Listen nicht
+    assert.equal((await raw(t, '/attendance/timesheet?month=2026-10')).status, 403);
+    assert.equal((await raw(t, '/attendance/self/timesheet?month=13-2026')).status, 400);
+  });
+});

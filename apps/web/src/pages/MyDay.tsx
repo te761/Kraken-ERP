@@ -1,8 +1,9 @@
 import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { formatMinutes } from '../format';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, ListResult, Rec } from '../api';
+import { api, ListResult, openPdf, Rec } from '../api';
 import { useModel, useSession } from '../session';
 
 /**
@@ -236,6 +237,7 @@ function ClockCard() {
           <span>Zeitkonto <b className="num">{formatMinutes(status.data.balanceMinutes, true)} h</b></span>
         </p>
         {toggle.error && <p className="clock-error" role="alert">{(toggle.error as Error).message}</p>}
+        <TimesheetLinks />
       </div>
       <button type="button" className={`btn${open ? '' : ' primary'}`} disabled={toggle.isPending} onClick={() => toggle.mutate()}>
         {open ? 'Gehen' : 'Kommen'}
@@ -266,6 +268,26 @@ function LeaveStrip() {
           {q.data.approvalsPending === 1 ? '1 Antrag' : `${q.data.approvalsPending} Anträge`} zu genehmigen
         </Link>
       )}
+    </p>
+  );
+}
+
+/** Eigene Monatsliste (Arbeitszeitnachweis) als PDF – dieser und letzter Monat */
+function TimesheetLinks() {
+  const [err, setErr] = useState('');
+  const now = new Date();
+  const months = [new Date(now.getFullYear(), now.getMonth(), 1), new Date(now.getFullYear(), now.getMonth() - 1, 1)];
+  const label = new Intl.DateTimeFormat('de-DE', { month: 'long' });
+  const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  return (
+    <p className="clock-sheets">
+      <span>Monatsliste:</span>
+      {months.map((d) => (
+        <button key={key(d)} type="button" className="link-btn" onClick={() => openPdf(`/attendance/self/timesheet?month=${key(d)}`).catch((e) => setErr((e as Error).message))}>
+          {label.format(d)}
+        </button>
+      ))}
+      {err && <span className="clock-error">{err}</span>}
     </p>
   );
 }

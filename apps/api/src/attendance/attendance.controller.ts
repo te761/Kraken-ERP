@@ -6,8 +6,10 @@
  *  - App: GET/POST /api/attendance/self – Recht „attendance.self“, bucht für den eigenen Mitarbeiter.
  * Die Regeln (Kommen/Gehen, doppelt gehalten, Reihenfolge) stecken in der Datenbankfunktion attendance_toggle().
  */
-import { Body, Controller, ForbiddenException, Get, HttpCode, Post, Query } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { buildTimesheetPdf, employeesWithTime } from './timesheet';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth';
 import { UserError } from '../core/errors';
@@ -97,9 +99,67 @@ export class AttendanceController {
     return (res.rows[0] as { r: unknown }).r;
   }
 
+  /**
+   * Arbeitszeitnachweis (Monatsliste) als PDF.
+   * GET /api/attendance/self/timesheet?month=JJJJ-MM – eigener (Recht attendance.self oder leave.self)
+   * GET /api/attendance/timesheet?month=JJJJ-MM&employees=1,2 – andere (Recht attendance_day.read); ohne employees: alle mit Zeiten
+   */
+  @Get('self/timesheet')
+  async ownTimesheet(@CurrentUser() user: UserContext, @Query('month') month: string, @Res() res: Response) {
+    if (!['*', 'attendance.self', 'leave.self', 'attendance_day.read'].some((p) => user.permissions.has(p))) throw new ForbiddenException('Keine Berechtigung');
+    const emp = await this.employeeOf(user);
+    await this.sendTimesheet(res, [emp.id], monthOf(month), emp.fullName ?? undefined);
+  }
+
+  @Get('timesheet')
+  async timesheet(@CurrentUser() user: UserContext, @Query('month') month: string, @Query('employees') employeesQ: string | undefined, @Res() res: Response) {
+    if (!hasPermission(user.permissions, 'attendance_day', 'read')) throw new ForbiddenException('Keine Berechtigung');
+    const m = monthOf(month);
+    let ids = String(employeesQ ?? '')
+      .split(',')
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0);
+    if (ids.length) {
+      // nur Mitarbeiter der eigenen Unternehmen
+      const ok = await db.select({ id: employees.id, company: employees.companyId }).from(employees).where(inArray(employees.id, ids));
+      ids = ok.filter((e) => e.company === null || user.companyIds.includes(e.company)).map((e) => e.id);
+    } else {
+      ids = await employeesWithTime(db, user.companyIds, m);
+    }
+    await this.sendTimesheet(res, ids, m, ids.length === 1 ? undefined : 'alle');
+  }
+
+  private async sendTimesheet(res: Response, ids: number[], month: string, who?: string) {
+    if (!ids.length) throw new UserError('Für diesen Monat gibt es keine Zeiten', 404);
+    let name = who;
+    if (!name) {
+      const [e] = await db.select({ n: employees.fullName }).from(employees).where(eq(employees.id, ids[0]));
+      name = e?.n ?? 'Mitarbeiter';
+    }
+    const { data } = await buildTimesheetPdf(db, ids, month);
+    const file = `Arbeitszeitnachweis_${month.slice(0, 7)}_${String(name).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')}.pdf`;
+    res
+      .status(200)
+      .set({
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${file.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(file)}`,
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+      })
+      .send(data);
+  }
+
   private async employeeOf(user: UserContext) {
     const [emp] = await db.select({ id: employees.id, fullName: employees.fullName }).from(employees).where(eq(employees.userId, user.id)).limit(1);
     if (!emp) throw new UserError('Ihr Benutzer ist keinem Mitarbeiter zugeordnet (Mitarbeiter › Benutzer)', 400);
     return emp;
   }
+}
+
+/** JJJJ-MM (oder ein Datum) → erster Tag des Monats; ohne Angabe der laufende Monat */
+function monthOf(v: string | undefined) {
+  const m = /^(\d{4})-(\d{2})/.exec(String(v ?? ''));
+  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) return `${m[1]}-${m[2]}-01`;
+  if (v) throw new UserError('Monat als JJJJ-MM angeben', 400);
+  return `${new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }).slice(0, 7)}-01`;
 }

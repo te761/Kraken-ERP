@@ -3681,3 +3681,11 @@ button.fb-badge {
     grid-template-columns: 1fr;
   }
 }
+.clock-sheets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  color: var(--ink-2);
+}

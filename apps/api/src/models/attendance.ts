@@ -7,6 +7,7 @@ import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { attendanceDays, attendances } from '../db/schema';
+import { buildTimesheetPdf, employeesWithTime } from '../attendance/timesheet';
 
 const APP = 'Zeiterfassung';
 
@@ -110,6 +111,30 @@ export const attendanceDayModel = defineModel({
       throw new UserError('Die Tagesübersicht entsteht aus den Anwesenheiten', 400);
     },
   },
+  listActions: [
+    {
+      key: 'timesheet',
+      label: 'Monatslisten (PDF)',
+      input: {
+        month: { label: 'Monat', type: 'date', required: true, help: 'Ein beliebiger Tag im Monat' },
+        employeeId: { label: 'Mitarbeiter', type: 'many2one', relation: 'employee', help: 'Leer = alle mit Zeiten oder Abwesenheiten im Monat' },
+      },
+      defaults: () => {
+        const n = new Date();
+        return { month: new Date(n.getFullYear(), n.getMonth() - (n.getDate() < 10 ? 1 : 0), 1).toLocaleDateString('sv-SE') };
+      },
+      async run(input, ctx) {
+        const month = `${String(input.month).slice(0, 7)}-01`;
+        const ids = input.employeeId ? [Number(input.employeeId)] : await employeesWithTime(ctx.tx, ctx.user.companyIds, month);
+        if (!ids.length) throw new UserError('In diesem Monat gibt es keine Zeiten', 400);
+        const { data, count } = await buildTimesheetPdf(ctx.tx, ids, month);
+        return {
+          message: `${count} ${count === 1 ? 'Arbeitszeitnachweis' : 'Arbeitszeitnachweise'} für ${month.slice(5, 7)}/${month.slice(0, 4)}`,
+          file: { name: `Arbeitszeitnachweise_${month.slice(0, 7)}.pdf`, mimeType: 'application/pdf', data },
+        };
+      },
+    },
+  ],
 });
 
 /** „Tagesübersicht neu berechnen“ am Mitarbeiter (z. B. nach geänderter Wochenarbeitszeit) */
