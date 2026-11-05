@@ -3055,3 +3055,166 @@ button.fb-badge {
 .kiosk-error {
   color: #ffd2cc !important;
 }
+
+/* ───────────── Kalender (FullCalendar, an die Kraken-Farben angepasst) ───────────── */
+
+:root {
+  --cal-0: #d8f0f0; --cal-0-line: #4fa9a9;
+  --cal-1: #fdebc8; --cal-1-line: #c98f1f;
+  --cal-2: #e4e2f7; --cal-2-line: #7a72c6;
+  --cal-3: #dcefd9; --cal-3-line: #5a9a51;
+  --cal-4: #d6eef7; --cal-4-line: #3f8fb0;
+  --cal-5: #dde9f7; --cal-5-line: #5b88c0;
+  --cal-6: #f4e3f1; --cal-6-line: #b0649f;
+  --cal-7: #ecebe4; --cal-7-line: #8a866f;
+  --cal-holiday: #fff4d6;
+}
+:root:not([data-theme='light']) {
+  @media (prefers-color-scheme: dark) {
+    --cal-0: #1d4446; --cal-1: #4a3a16; --cal-2: #33304f; --cal-3: #24402a;
+    --cal-4: #1c3d4b; --cal-5: #233a55; --cal-6: #46263f; --cal-7: #3a3a32;
+    --cal-holiday: #3a3218;
+  }
+}
+:root[data-theme='dark'] {
+  --cal-0: #1d4446; --cal-1: #4a3a16; --cal-2: #33304f; --cal-3: #24402a;
+  --cal-4: #1c3d4b; --cal-5: #233a55; --cal-6: #46263f; --cal-7: #3a3a32;
+  --cal-holiday: #3a3218;
+}
+
+.cal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+}
+.cal-title {
+  flex: 1;
+  margin: 0;
+  font-family: var(--font-cond);
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+.cal-bar .btn[aria-pressed='true'] {
+  background: var(--rail);
+  border-color: var(--rail);
+  color: #fff;
+}
+.cal-wrap {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+  padding: 0.5rem;
+  transition: opacity 120ms;
+}
+.cal-wrap.is-loading {
+  opacity: 0.7;
+}
+.cal-wrap .fc {
+  --fc-border-color: var(--line);
+  --fc-page-bg-color: var(--surface);
+  --fc-neutral-bg-color: var(--paper);
+  --fc-today-bg-color: var(--brand-soft);
+  --fc-now-indicator-color: var(--danger);
+  --fc-highlight-color: var(--selected);
+  --fc-list-event-hover-bg-color: var(--hover);
+  --fc-event-text-color: var(--ink);
+  --fc-bg-event-opacity: 1;
+  --fc-small-font-size: 0.8rem;
+  font-family: var(--font);
+  color: var(--ink);
+}
+.cal-wrap .fc a {
+  color: inherit;
+  text-decoration: none;
+}
+.cal-wrap .fc .fc-col-header-cell-cushion,
+.cal-wrap .fc .fc-list-day-cushion {
+  font-family: var(--font-cond);
+  font-weight: 600;
+}
+.cal-wrap .fc .fc-daygrid-day-number {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.cal-wrap .fc .fc-daygrid-week-number,
+.cal-wrap .fc .fc-timegrid-axis-cushion {
+  font-size: 0.75rem;
+  color: var(--ink-3);
+  background: transparent;
+}
+.cal-wrap .fc-event {
+  cursor: pointer;
+  border-width: 0 0 0 3px;
+  border-radius: 4px;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+.cal-wrap .fc-event:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.cal-wrap .fc-event .fc-event-main {
+  color: var(--ink);
+}
+.cal-wrap .fc-daygrid-block-event .fc-event-time {
+  font-weight: 600;
+}
+.cal-c-0 { background: var(--cal-0); border-color: var(--cal-0-line); }
+.cal-c-1 { background: var(--cal-1); border-color: var(--cal-1-line); }
+.cal-c-2 { background: var(--cal-2); border-color: var(--cal-2-line); }
+.cal-c-3 { background: var(--cal-3); border-color: var(--cal-3-line); }
+.cal-c-4 { background: var(--cal-4); border-color: var(--cal-4-line); }
+.cal-c-5 { background: var(--cal-5); border-color: var(--cal-5-line); }
+.cal-c-6 { background: var(--cal-6); border-color: var(--cal-6-line); }
+.cal-c-7 { background: var(--cal-7); border-color: var(--cal-7-line); }
+.cal-c-none { background: var(--paper); border-color: var(--line-strong); }
+.fc-list-event.cal-c-0 .fc-list-event-dot { border-color: var(--cal-0-line); }
+.fc-list-event.cal-c-1 .fc-list-event-dot { border-color: var(--cal-1-line); }
+.fc-list-event.cal-c-2 .fc-list-event-dot { border-color: var(--cal-2-line); }
+.fc-list-event.cal-c-3 .fc-list-event-dot { border-color: var(--cal-3-line); }
+.fc-list-event.cal-c-4 .fc-list-event-dot { border-color: var(--cal-4-line); }
+.fc-list-event.cal-c-5 .fc-list-event-dot { border-color: var(--cal-5-line); }
+.fc-list-event.cal-c-6 .fc-list-event-dot { border-color: var(--cal-6-line); }
+.fc-list-event.cal-c-7 .fc-list-event-dot { border-color: var(--cal-7-line); }
+.cal-wrap .fc-list-event {
+  background: transparent;
+}
+/* zu prüfen: rote Kante rechts, damit die Farbe je Mitarbeiter erkennbar bleibt */
+.cal-wrap .fc-event.cal-warn {
+  box-shadow: inset -4px 0 0 var(--danger);
+}
+.cal-wrap .fc-list-event.cal-warn .fc-list-event-title::after {
+  content: ' – prüfen';
+  color: var(--danger);
+  font-weight: 600;
+}
+/* läuft noch (nicht abgemeldet) */
+.cal-wrap .fc-event.cal-open {
+  border-style: dashed;
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgb(255 255 255 / 0.35) 6px 12px);
+}
+.cal-wrap .fc-bg-event.cal-holiday,
+.cal-wrap .cal-holiday-day {
+  background: var(--cal-holiday);
+}
+.cal-wrap .fc-bg-event.cal-holiday .fc-event-title {
+  font-style: normal;
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  margin: 1.6rem 0.3rem 0;
+}
+@media (max-width: 700px) {
+  .cal-title {
+    order: -1;
+    flex-basis: 100%;
+  }
+  .cal-wrap {
+    padding: 0.25rem;
+  }
+}
+.cal-dates .fc-list-event-time {
+  display: none;
+}

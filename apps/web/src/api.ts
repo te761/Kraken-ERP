@@ -147,8 +147,18 @@ export interface ModelMeta {
   icon?: string;
   displayField: string;
   hideInMenu: boolean;
-  defaultView: 'list' | 'kanban' | 'planning';
+  defaultView: 'list' | 'kanban' | 'planning' | 'calendar';
   kanban?: { groupBy: string; fields: string[] };
+  calendar?: {
+    start: string;
+    end?: string;
+    title: string[];
+    color?: string;
+    filter?: string;
+    initial?: 'month' | 'week';
+    warn?: { field: string; values?: string[]; unless?: string };
+    holidays?: boolean;
+  };
   actions: ActionMeta[];
   listActions: ActionMeta[];
   readonlyIf?: Record<string, unknown>;

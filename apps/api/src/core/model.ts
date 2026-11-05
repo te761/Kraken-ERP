@@ -165,7 +165,23 @@ export interface ModelDef {
   /** Zusätzlicher Inhalt am Ende des PDFs (z. B. Unterschrift, Fotos). */
   pdfAppend?: (record: Record<string, unknown>, ctx: { tx: Tx }) => Promise<import('pdfmake/interfaces').Content[]>;
   /** Ansicht beim Öffnen aus dem Menü. */
-  defaultView?: 'list' | 'kanban' | 'planning';
+  defaultView?: 'list' | 'kanban' | 'planning' | 'calendar';
+  /**
+   * Kalender: Einträge ab Feld `start` (Datum oder Zeitpunkt), optional bis `end`.
+   * `title` = Felder für die Beschriftung, `color` = gleichbleibende Farbe je Wert (z. B. Mitarbeiter),
+   * `filter` = Auswahl oben (Verknüpfung, z. B. Mitarbeiter), `warn` = Eintrag hervorheben, wenn eines der
+   * Werte gesetzt ist und `unless` nicht (z. B. Hinweise, die noch niemand geprüft hat), `holidays` = Feiertage zeigen.
+   */
+  calendar?: {
+    start: string;
+    end?: string;
+    title: string[];
+    color?: string;
+    filter?: string;
+    initial?: 'month' | 'week';
+    warn?: { field: string; values?: string[]; unless?: string };
+    holidays?: boolean;
+  };
   /** Kanban-Board: Spalten nach einer Verknüpfung (z. B. Phase), Karten zeigen die genannten Felder. */
   kanban?: { groupBy: string; fields: string[] };
   /** Anschrift für das Anschriftfeld im PDF (DIN 5008), z. B. Name, Straße, PLZ Ort. */

@@ -1,7 +1,7 @@
 import { Link, useSearchParams } from 'react-router-dom';
 import type { ModelMeta } from '../api';
 
-type View = 'list' | 'kanban' | 'planning';
+type View = 'list' | 'kanban' | 'planning' | 'calendar';
 
 /** Umschalter zwischen den Ansichten eines Modells; Filter bleiben erhalten. */
 export function ViewSwitch({ def, current }: { def: ModelMeta; current: View }) {
@@ -9,11 +9,13 @@ export function ViewSwitch({ def, current }: { def: ModelMeta; current: View }) 
   const views: [View, string][] = [];
   if (def.defaultView === 'planning') views.push(['planning', 'Plantafel']);
   if (def.kanban) views.push(['kanban', 'Board']);
+  if (def.calendar) views.push(['calendar', 'Kalender']);
   views.push(['list', 'Liste']);
   if (views.length < 2) return null;
   const href = (v: View) => {
     const next = new URLSearchParams();
-    for (const [k, val] of params) if (k === 'q' || k.startsWith('f.')) next.set(k, val);
+    // Filter mitnehmen, aber keine Zeitraum-Filter des Kalenders
+    for (const [k, val] of params) if (k === 'q' || (k.startsWith('f.') && !/__(gte|lt)$/.test(k))) next.set(k, val);
     if (v !== def.defaultView) next.set('view', v);
     const qs = next.toString();
     return `/m/${def.name}${qs ? `?${qs}` : ''}`;

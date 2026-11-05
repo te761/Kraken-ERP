@@ -21,6 +21,7 @@ import { useModel } from '../session';
 const PAGE = 80;
 
 const PlanningView = lazy(() => import('./PlanningView'));
+const CalendarView = lazy(() => import('./CalendarView'));
 
 export function ListView() {
   const { model = '' } = useParams();
@@ -34,6 +35,13 @@ export function ListView() {
     return (
       <Suspense fallback={<div className="page"><p className="muted">Plantafel wird geladen …</p></div>}>
         <PlanningView key={model} def={def} />
+      </Suspense>
+    );
+  }
+  if (view === 'calendar' && def.calendar) {
+    return (
+      <Suspense fallback={<div className="page"><p className="muted">Kalender wird geladen …</p></div>}>
+        <CalendarView key={model} def={def} />
       </Suspense>
     );
   }

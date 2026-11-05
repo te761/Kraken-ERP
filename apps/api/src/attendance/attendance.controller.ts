@@ -6,7 +6,7 @@
  *  - App: GET/POST /api/attendance/self – Recht „attendance.self“, bucht für den eigenen Mitarbeiter.
  * Die Regeln (Kommen/Gehen, doppelt gehalten, Reihenfolge) stecken in der Datenbankfunktion attendance_toggle().
  */
-import { Body, Controller, ForbiddenException, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Post, Query } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth';
@@ -43,6 +43,18 @@ export class AttendanceController {
     const source = r.data.at ? 'terminal' : 'kiosk';
     const res = await db.execute(sql`SELECT attendance_badge(${r.data.badge}, ${at.toISOString()}::timestamptz, ${source}, ${r.data.device ?? null}, ${user.id}) AS r`);
     return (res.rows[0] as { r: unknown }).r;
+  }
+
+  /** Gesetzliche Feiertage im Zeitraum (Bundesland des aktiven Unternehmens) – für Kalender und Plantafel */
+  @Get('holidays')
+  async holidays(@CurrentUser() user: UserContext, @Query('from') from?: string, @Query('to') to?: string) {
+    const ok = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    if (!ok(from) || !ok(to) || to! < from! || Number(to!.slice(0, 4)) - Number(from!.slice(0, 4)) > 2) throw new UserError('Zeitraum von/bis (JJJJ-MM-TT) fehlt', 400);
+    const res = await db.execute(sql`
+      SELECT h.day::text AS day, h.name FROM companies c,
+        generate_series(${Number(from!.slice(0, 4))}::int, ${Number(to!.slice(0, 4))}::int) y, kraken_holidays(y, c.holiday_state) h
+      WHERE c.id = ${user.companyId} AND h.day BETWEEN ${from}::date AND ${to}::date ORDER BY h.day`);
+    return { items: res.rows };
   }
 
   /** Name des Unternehmens für den Kiosk-Bildschirm */

@@ -29,6 +29,9 @@ export const DAY_FLAGS: Options = [
   ['missing', 'keine Anwesenheit'],
 ];
 
+/** Hinweise, die jemand ansehen sollte (die Pause nach ArbZG ist nur zur Information) */
+export const REVIEW_FLAGS = ['early', 'open', 'auto', 'over10h', 'rest', 'sunday_holiday', 'missing'];
+
 export const attendanceModel = defineModel({
   name: 'attendance',
   label: 'Anwesenheit',
@@ -38,6 +41,7 @@ export const attendanceModel = defineModel({
   table: attendances,
   displayField: 'checkIn',
   order: '-checkIn',
+  calendar: { start: 'checkIn', end: 'checkOut', title: ['employeeId', 'minutes'], color: 'employeeId', filter: 'employeeId', initial: 'week', warn: { field: 'autoClosed' }, holidays: true },
   companyField: 'companyId',
   fields: {
     employeeId: { label: 'Mitarbeiter', type: 'many2one', relation: 'employee', required: true, list: true, search: true },
@@ -73,6 +77,15 @@ export const attendanceDayModel = defineModel({
   table: attendanceDays,
   displayField: 'day',
   order: '-day',
+  calendar: {
+    start: 'day',
+    title: ['employeeId', 'netMinutes'],
+    color: 'employeeId',
+    filter: 'employeeId',
+    initial: 'month',
+    warn: { field: 'flags', values: REVIEW_FLAGS, unless: 'reviewed' },
+    holidays: true,
+  },
   companyField: 'companyId',
   fields: {
     day: { label: 'Tag', type: 'date', readonly: true, list: true },

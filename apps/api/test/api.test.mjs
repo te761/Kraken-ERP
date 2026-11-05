@@ -2232,6 +2232,20 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     assert.equal((await admin.patch(`/models/attendance/${a.id}`, { checkOut: new Date(new Date(a.checkIn).getTime() + 8 * 3600_000).toISOString(), note: 'Laut Vorarbeiter 8 Std.' })).data.autoClosed, false);
   });
 
+  test('Kalender: Beschreibung in den Metadaten, Feiertage des Unternehmens, Zeitraum-Filter', async () => {
+    const meta = (await admin.get('/meta')).data;
+    const day = meta.find((m) => m.name === 'attendance_day');
+    assert.equal(day.calendar.start, 'day');
+    assert.equal(day.calendar.filter, 'employeeId');
+    const h = await monteur.get('/attendance/holidays?from=2026-12-20&to=2027-01-02');
+    assert.equal(h.status, 200);
+    assert.deepEqual(h.data.items.map((x) => x.day), ['2026-12-25', '2026-12-26', '2027-01-01']);
+    assert.equal((await admin.get('/attendance/holidays?from=2026-12-20')).status, 400);
+    // so fragt der Kalender eine Woche ab
+    const r = await admin.get(`/models/attendance_day?f.employeeId=${emp.id}&f.day__gte=2026-10-26&f.day__lt=2026-11-02&f.flags=over10h,missing&limit=2000`);
+    assert.deepEqual(r.data.items.map((x) => x.day).sort(), ['2026-10-29', '2026-10-30']);
+  });
+
   test('App: Monteur bucht selbst Kommen/Gehen und sieht Tag und Saldo', async () => {
     let s = await monteur.get('/attendance/self');
     assert.equal(s.status, 200, JSON.stringify(s.data));

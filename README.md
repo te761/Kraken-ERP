@@ -235,6 +235,7 @@ Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst a
 - **Hinweise** (nur markiert, nichts wird gekürzt): vor Arbeitsbeginn angemeldet (Uhrzeit je Unternehmen, Standard 7 Uhr), nicht abgemeldet, automatisch beendet, mehr als 10 Std., Ruhezeit unter 11 Std., Sonntag/Feiertag gearbeitet, keine Anwesenheit an einem Arbeitstag. Neue Hinweise heben „Geprüft“ wieder auf; die Startseite zählt ungeprüfte Tage.
 - **Soll und Zeitkonto:** Wochenarbeitszeit und Arbeitstage am Mitarbeiter, gesetzliche **Feiertage je Bundesland** (Unternehmen › Bundesland, berechnet in PostgreSQL inkl. Ostern). Das Zeitkonto zählt abgeschlossene Tage bis gestern. „Zeiten neu berechnen“ am Mitarbeiter nach geänderter Wochenarbeitszeit.
 - **Korrekturen** von Hand mit Pflicht-Begründung, alles im Verlauf. Überschneidende Zeiten lehnt die Datenbank ab (Ausschlussbedingung), ebenso Zeiten in der Zukunft und Stücke über 16 Std.
+- **Kalender** für Anwesenheiten und Tagesübersicht (Umschalter „Kalender | Liste“): Monat, Woche, Liste; oben einen Mitarbeiter wählen. Farbe je Mitarbeiter, rote Kante = zu prüfen, gestrichelt = läuft noch, Feiertage hinterlegt. Die Woche mit Uhrzeiten gibt es für einen Mitarbeiter, für alle als Liste je Tag. Klick öffnet den Eintrag; in der Woche eine freie Zeit aufziehen legt einen Nachtrag an.
 - Rollen **Personal** (alles zur Zeiterfassung), **Zeiterfassung (Terminal)** (nur stempeln); Monteure und Disposition stempeln selbst in der App. Node-RED liest die Tagesübersicht (z. B. wöchentliche Liste der Hinweise an die Bauleitung).
 - Offen: Urlaub/Krankheit mit Freigabe und auf der Plantafel, Export nach DATEV LODAS.
 
@@ -255,6 +256,7 @@ Unter `http://server:8080/prozesse/` läuft **Node-RED** mit eigenen Kraken-Baus
 
 - **Fotos und Dateien** an jedem Datensatz; Fotos werden vor dem Hochladen auf 1600 px verkleinert. Kaputte Bilddateien verhindern keinen Ausdruck; HTML/SVG werden nie im Browser angezeigt, nur heruntergeladen.
 - **Notizen** im Verlauf jedes Datensatzes (Ersatz für den Odoo-Chatter).
+- **Kalender** für jedes Modell mit Datumsfeld: im Modell `calendar: { start, end?, title, color?, filter?, warn?, holidays? }` eintragen, mehr braucht es nicht (FullCalendar, MIT). Feiertage: `GET /api/attendance/holidays?from=&to=`.
 - **Aktionen** als Knopf mit Eingabedialog (z. B. „Unterschreiben“), mit Rechteprüfung und Verlaufseintrag; Datensätze können sich nach einer Aktion sperren.
 
 ## Fahrplan zur Odoo-Ablösung
