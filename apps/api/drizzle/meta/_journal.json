@@ -246,6 +246,20 @@
       "when": 1793912548033,
       "tag": "0034_notifications_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1793914168432,
+      "tag": "0035_payroll_export",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793914169380,
+      "tag": "0036_payroll_export_logic",
+      "breakpoints": true
     }
   ]
 }

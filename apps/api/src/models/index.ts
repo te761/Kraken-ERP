@@ -11,6 +11,7 @@ import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel,
 import { inboxMessageModel, vendorBillLineModel, vendorBillModel } from './vendorbills';
 import { attendanceDayModel, attendanceModel } from './attendance';
 import { leaveAdjustmentModel, leaveModel, leaveTypeModel } from './leave';
+import { payrollExportModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -51,6 +52,7 @@ export function registerAllModels() {
     leaveModel,
     leaveTypeModel,
     leaveAdjustmentModel,
+    payrollExportModel,
     stockQuantModel,
     stockMoveModel,
     cablePieceModel,

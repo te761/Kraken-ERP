@@ -101,6 +101,15 @@ export const employeeModel = defineModel({
     badge: { label: 'RFID-Ausweis', type: 'char', maxLength: 64, search: true, group: 'time', help: 'Nummer wie vom Lesegerät gelesen (am Kiosk wird unbekannte Nummer angezeigt)' },
     overtimeMinutes: { label: 'Überstunden-Saldo', type: 'minutes', readonly: true, list: true, group: 'time', help: 'Summe der abgeschlossenen Tage seit Eintritt' },
     attendanceDayIds: { label: 'Tagesübersicht', type: 'one2many', relation: 'attendance_day', inverse: 'employeeId', group: 'time', readonly: true },
+    wageType: {
+      label: 'Entlohnung',
+      type: 'selection',
+      options: [
+        ['hourly', 'Stundenlohn (Stunden an die Lohnabrechnung)'],
+        ['salary', 'Gehalt (nur Abwesenheiten an die Lohnabrechnung)'],
+      ],
+      group: 'time',
+    },
     vacationDays: { label: 'Urlaubstage im Jahr', type: 'decimal', group: 'leave', help: 'Leer = Wert des Unternehmens, anteilig nach Arbeitstagen' },
     vacationDaysLeft: { label: 'Resturlaub (dieses Jahr)', type: 'decimal', readonly: true, list: true, group: 'leave', help: 'Anspruch + Übertrag + Korrekturen − genommen (genehmigt)' },
     leaveApproverId: { label: 'Abwesenheiten genehmigt durch', type: 'many2one', relation: 'user', group: 'leave', help: 'Leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal' },

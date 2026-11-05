@@ -241,7 +241,7 @@ Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst a
 - **Korrekturen** von Hand mit Pflicht-Begründung, alles im Verlauf. Überschneidende Zeiten lehnt die Datenbank ab (Ausschlussbedingung), ebenso Zeiten in der Zukunft und Stücke über 16 Std.
 - **Kalender** für Anwesenheiten und Tagesübersicht (Umschalter „Kalender | Liste“): Monat, Woche, Liste; oben einen Mitarbeiter wählen. Farbe je Mitarbeiter, rote Kante = zu prüfen, gestrichelt = läuft noch, Feiertage hinterlegt. Die Woche mit Uhrzeiten gibt es für einen Mitarbeiter, für alle als Liste je Tag. Klick öffnet den Eintrag; in der Woche eine freie Zeit aufziehen legt einen Nachtrag an.
 - Rollen **Personal** (alles zur Zeiterfassung), **Zeiterfassung (Terminal)** (nur stempeln); Monteure und Disposition stempeln selbst in der App. Node-RED liest die Tagesübersicht (z. B. wöchentliche Liste der Hinweise an die Bauleitung).
-- Offen: Export nach DATEV LODAS.
+- Lohnexport: siehe „Lohnexport an DATEV LODAS“.
 
 ### Urlaub und Abwesenheiten (Stufe 8, zweiter Teil)
 
@@ -253,6 +253,14 @@ Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst a
 - **Tagesübersicht:** Urlaub, Krankheit, Berufsschule gelten als gearbeitet (Soll erfüllt); unbezahlt = kein Soll; Überstundenabbau = Soll bleibt. „Keine Anwesenheit“ entfällt an solchen Tagen (bei halben Tagen nicht).
 - **Plantafel und Kalender:** Abwesenheiten schraffiert in der Zeile des Mitarbeiters und unter dem Namen; Einsätze während genehmigter Abwesenheit werden rot. Kalender „Abwesenheiten“ für Team-Übersicht.
 - Hinweis Datenschutz: Die Disposition sieht, dass jemand krank ist (für die Planung), aber keine Diagnose. Node-RED bekommt standardmäßig keinen Zugriff auf Abwesenheiten.
+
+### Lohnexport an DATEV LODAS (Stufe 10, erster Teil)
+
+- **Zeiterfassung › Lohnexporte (DATEV) › „Monat exportieren (LODAS)“** erzeugt die ASCII-Importdatei für LODAS (Bewegungsdaten) eines Monats und legt sie mit Kennzahlen und Hinweisen als unveränderlichen Nachweis ab.
+- **Inhalt:** Stundenlöhner: Nettoarbeitszeit (nach ArbZG-Pause) auf die Lohnart „Arbeitsstunden“ – als Monatssumme (Bearbeitungsschlüssel 01) oder je Tag im Kalendarium (z. B. Baulohn). Alle Mitarbeiter: genehmigte Abwesenheiten je Arbeitstag im Kalendarium mit Ausfallschlüssel und ausgefallenen Sollstunden; bei Stundenlöhnern zusätzlich die Lohnart der Abwesenheitsart (Urlaubslohn, Lohnfortzahlung). Gehaltsempfänger: nur Abwesenheiten.
+- **Einrichten (einmal, mit dem Steuerbüro abstimmen):** Einstellungen › Unternehmen: DATEV-Berater- und Mandantennummer, „LODAS: Lohnart Arbeitsstunden“, Stunden als Summe oder je Tag. Zeiterfassung › Abwesenheitsarten: „LODAS: Ausfallschlüssel“ und ggf. „LODAS: Lohnart“. Mitarbeiter: Personalnummer wie in LODAS (1–5 Ziffern), „Entlohnung“ Stundenlohn oder Gehalt.
+- **Hinweise in der Datei** (Kommentarzeilen, LODAS überliest sie) und am Export: Monat noch nicht abgeschlossen, Tage mit offenen Hinweisen, noch nicht entschiedene Anträge, fehlende AU, Personalnummern, die nicht passen, Abwesenheitsarten ohne Ausfallschlüssel, Monat schon einmal exportiert.
+- Format nach dem LODAS-Schnittstellenhandbuch (ASCII-Import): `[Allgemein]` mit Ziel=LODAS, `[Satzbeschreibung]` mit `u_lod_bwd_buchung_kalendarium` und `u_lod_bwd_buchung_standard`, `[Bewegungsdaten]`; ein Mandant und ein Monat je Datei, Windows-1252, CR LF. **Vor dem ersten echten Einsatz einmal mit dem Steuerbüro testweise einlesen.**
 
 ### Benachrichtigungen
 
@@ -300,6 +308,6 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen, Ereignisse aus der Datenbank, API-Schlüssel · offen: weitere Odoo-Automatisierungen als Beispiel-Abläufe | Automatisierungsregeln, Serveraktionen |
 | 8 ◐ | ✔ Kommen/Gehen mit RFID-Ausweis (Kiosk, Terminal, App), Tagesübersicht mit Pausen nach ArbZG, Hinweisen, Feiertagen je Bundesland und Zeitkonto, Urlaub/Krankheit mit Freigabe, Urlaubskonto und Übertrag, Abwesenheiten auf Plantafel und Kalender · offen: Spesen/Verpflegungspauschalen | Anwesenheit (hr_attendance), Urlaub (hr_holidays), Spesen |
 | 9 | Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen | Buchhaltung (Belegseite) |
-| 10 | Lohn: Export nach DATEV LODAS statt eigener Lohnabrechnung | Payroll |
+| 10 ◐ | ✔ Monatsexport nach DATEV LODAS (Stunden, Abwesenheiten mit Ausfallschlüssel, Nachweis) · offen: Testimport beim Steuerbüro, Zuschläge/Spesen, Stammdaten-Übergabe | Payroll |
 
 Empfehlung: Finanzbuchhaltung und Lohnabrechnung nicht selbst nachbauen, sondern sauber an DATEV übergeben (Stufen 9 und 10). Das erspart Zertifizierungs- und Haftungsfragen.

@@ -66,6 +66,19 @@ export const leaveTypeModel = defineModel({
       type: 'int',
       help: 'Kalendertage, ab denen ein Nachweis (z. B. AU) fehlt; 0 = immer, leer = nie. Krankheit: 3 (EntgFG § 5)',
     },
+    lodasAbsenceKey: {
+      label: 'LODAS: Ausfallschlüssel',
+      type: 'char',
+      maxLength: 4,
+      list: true,
+      help: 'Wie im LODAS-Mandanten angelegt (beim Steuerbüro erfragen). Ohne Schlüssel wird die Art nicht übergeben.',
+    },
+    lodasWageType: {
+      label: 'LODAS: Lohnart (Stundenlöhner)',
+      type: 'char',
+      maxLength: 4,
+      help: 'Lohnart für die bezahlten Ausfallstunden, z. B. Urlaubslohn oder Lohnfortzahlung; leer = nur Ausfallschlüssel',
+    },
     sequence: { label: 'Reihenfolge', type: 'int' },
   },
 });

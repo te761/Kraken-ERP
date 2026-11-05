@@ -60,6 +60,22 @@ export const companyModel = defineModel({
     invoiceNote: { label: 'Hinweis auf Rechnungen', type: 'text', group: 'legal', help: 'z. B. Factoring-Abtretung; erscheint unter jeder Rechnung' },
     datevConsultantNumber: { label: 'DATEV Beraternummer', type: 'char', maxLength: 10, group: 'legal' },
     datevClientNumber: { label: 'DATEV Mandantennummer', type: 'char', maxLength: 10, group: 'legal' },
+    lodasHoursWageType: {
+      label: 'LODAS: Lohnart Arbeitsstunden',
+      type: 'char',
+      maxLength: 4,
+      group: 'legal',
+      help: 'Eigene Lohnart im LODAS-Mandanten für die Stunden der Stundenlöhner (beim Steuerbüro erfragen)',
+    },
+    lodasHoursMode: {
+      label: 'LODAS: Stunden übergeben als',
+      type: 'selection',
+      options: [
+        ['sum', 'Monatssumme je Mitarbeiter'],
+        ['daily', 'Je Tag (Kalendarium, z. B. Baulohn)'],
+      ],
+      group: 'legal',
+    },
     datevChart: {
       label: 'Kontenrahmen',
       type: 'selection',

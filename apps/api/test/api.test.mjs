@@ -2554,3 +2554,98 @@ describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es 
     assert.equal((await staff.get('/notifications')).data.items[0].title, 'Wartung überfällig');
   });
 });
+
+describe('Lohnexport DATEV LODAS: Monatsdatei mit Stunden und Abwesenheiten', () => {
+  let types, hourly, salaried, odd;
+  const act = (who, model, id, key, body = {}) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+  const listAct = (key, body) => admin.post(`/models/payroll_export/list-actions/${key}`, body);
+  const leave = async (employeeId, typeId, from, to, dayPart = 'full') => {
+    const r = await admin.post('/models/leave', { employeeId, typeId, dateFrom: from, dateTo: to, dayPart });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    if (r.data.state === 'requested') assert.equal((await act(admin, 'leave', r.data.id, 'approve')).status, 200);
+    return r.data;
+  };
+
+  before(async () => {
+    types = Object.fromEntries((await admin.get('/models/leave_type?limit=50')).data.items.map((t) => [t.kind, t.id]));
+    hourly = (await admin.post('/models/employee', { firstName: 'Hans', lastName: 'Stunde', personnelNumber: '4711', weeklyHours: '40', entryDate: '2020-01-01', wageType: 'hourly' })).data;
+    salaried = (await admin.post('/models/employee', { firstName: 'Gabi', lastName: 'Gehalt', personnelNumber: '4712', weeklyHours: '40', entryDate: '2020-01-01', wageType: 'salary' })).data;
+    odd = (await admin.post('/models/employee', { firstName: 'Olaf', lastName: 'Ohnenummer', personnelNumber: 'A-17', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    const add = (employeeId, a, b) => admin.post('/models/attendance', { employeeId, checkIn: a, checkOut: b, note: 'Test LODAS' });
+    assert.equal((await add(hourly.id, '2026-10-05T07:00:00+02:00', '2026-10-05T15:30:00+02:00')).status, 201); // 8:30 − 30 Pause = 8:00
+    assert.equal((await add(hourly.id, '2026-10-06T07:00:00+02:00', '2026-10-06T12:00:00+02:00')).status, 201); // 5:00
+    assert.equal((await add(salaried.id, '2026-10-05T08:00:00+02:00', '2026-10-05T16:00:00+02:00')).status, 201); // Gehalt: keine Stunden
+    assert.equal((await add(odd.id, '2026-10-05T07:00:00+02:00', '2026-10-05T15:00:00+02:00')).status, 201);
+    await leave(hourly.id, types.vacation, '2026-10-07', '2026-10-08');
+    await leave(hourly.id, types.sick, '2026-10-09', '2026-10-09');
+    await leave(salaried.id, types.vacation, '2026-10-12', '2026-10-12', 'am');
+    await leave(salaried.id, types.child_sick, '2026-10-13', '2026-10-13');
+  });
+
+  test('ohne Berater-/Mandantennummer und Lohnart kein Export, mit klarer Meldung', async () => {
+    await admin.patch('/models/company/1', { datevConsultantNumber: null, datevClientNumber: null });
+    const r = await listAct('lodas', { month: '2026-10-15' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Beraternummer/);
+    await admin.patch('/models/company/1', { datevConsultantNumber: '1234567', datevClientNumber: '12345', lodasHoursWageType: null });
+    const r2 = await listAct('lodas', { month: '2026-10-15' });
+    assert.equal(r2.status, 400);
+    assert.match(r2.data.message, /Lohnart für Arbeitsstunden/);
+    // ungültige Lohnart lehnt die Datenbank ab
+    assert.equal((await admin.patch('/models/company/1', { lodasHoursWageType: 'abc' })).status, 400);
+  });
+
+  test('Monatssumme: genaue Datei (Satzbeschreibung, Stunden, Kalendarium je Abwesenheitstag, Hinweise), Nachweis gespeichert', async () => {
+    assert.equal((await admin.patch('/models/company/1', { lodasHoursWageType: '100', lodasHoursMode: 'sum' })).status, 200);
+    assert.equal((await admin.patch(`/models/leave_type/${types.vacation}`, { lodasAbsenceKey: 'U', lodasWageType: '200' })).status, 200);
+    assert.equal((await admin.patch(`/models/leave_type/${types.sick}`, { lodasAbsenceKey: 'K', lodasWageType: '210' })).status, 200);
+    const r = await listAct('lodas', { month: '2026-10-15' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.file.name, 'LODAS_1234567_12345_2026-10.txt');
+    const text = new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+    assert.ok(text.includes('\r\n'), 'Zeilenende CR LF');
+    const lines = text.split('\r\n');
+    assert.deepEqual(lines.slice(0, 9), [
+      '[Allgemein]', 'Ziel=LODAS', 'Version_SST=1.0', 'BeraterNr=1234567', 'MandantenNr=12345', 'Datumsformat=TT.MM.JJJJ', 'Feldtrennzeichen=;', 'Zahlenkomma=,', 'Stringbegrenzer="',
+    ]);
+    assert.ok(lines.includes('20;u_lod_bwd_buchung_kalendarium;abrechnung_zeitraum#bwd;pnr#bwd;kalendertag#bwd;kalenderwoche#bwd;wochentag#kal;stunden_pro_tag#bwd;la_eigene#bwd;as_kal#bwd;'));
+    assert.ok(lines.includes('21;u_lod_bwd_buchung_standard;abrechnung_zeitraum#bwd;pnr#bwd;bs_wert_butab#bwd;bs_nr#bwd;la_eigene#bwd;'));
+    const data = lines.slice(lines.indexOf('[Bewegungsdaten]') + 1).filter((l) => /^2[01];01\.10\.2026;471[12];/.test(l));
+    assert.deepEqual(data, [
+      '21;01.10.2026;4711;13,00;01;100;',
+      '20;01.10.2026;4711;07;41;Mi;8,00;200;U;',
+      '20;01.10.2026;4711;08;41;Do;8,00;200;U;',
+      '20;01.10.2026;4711;09;41;Fr;8,00;210;K;',
+      '20;01.10.2026;4712;12;42;Mo;4,00;;U;',
+    ]);
+    assert.match(text, /\* Hinweis: Olaf Ohnenummer: Personalnummer „A-17“ passt nicht zu LODAS/);
+    assert.match(text, /\* Hinweis: Abwesenheitsart „Kind krank“ hat keinen LODAS-Ausfallschlüssel – 1 Tage nicht übergeben/);
+    assert.match(r.data.message, /LODAS-Datei für 10\/2026: \d+ Mitarbeiter/);
+    // Nachweis mit Datei
+    const rec = (await admin.get('/models/payroll_export?limit=5')).data.items[0];
+    assert.equal(rec.month, '2026-10-01');
+    assert.ok(rec.employees >= 2 && Number(rec.hours) >= 13 && Number(rec.absenceDays) >= 3.5, JSON.stringify(rec));
+    assert.match(rec.warnings, /Ohnenummer/);
+    const files = (await admin.get(`/models/payroll_export/${rec.id}/attachments`)).data;
+    assert.equal(files[0]?.name ?? files.items?.[0]?.name, 'LODAS_1234567_12345_2026-10.txt');
+    assert.equal((await admin.del(`/models/payroll_export/${rec.id}`)).status, 409, 'Nachweis bleibt');
+    const fileId = files[0]?.id ?? files.items?.[0]?.id;
+    assert.equal((await admin.del(`/attachments/${fileId}`)).status, 409, 'Datei bleibt');
+    assert.equal((await admin.post('/models/payroll_export', { month: '2026-10-01' })).status, 400);
+  });
+
+  test('Je Tag (Kalendarium): Arbeitsstunden tageweise; zweiter Export desselben Monats wird angemerkt; Monteur darf nicht', async () => {
+    await admin.patch('/models/company/1', { lodasHoursMode: 'daily' });
+    const r = await listAct('lodas', { month: '2026-10-01' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const text = new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+    const data = text.split('\r\n').filter((l) => /^2[01];01\.10\.2026;471[12];/.test(l));
+    assert.deepEqual(data.slice(0, 2), ['20;01.10.2026;4711;05;41;Mo;8,00;100;;', '20;01.10.2026;4711;06;41;Di;5,00;100;;']);
+    assert.ok(!data.some((l) => l.startsWith('21;')));
+    assert.match(text, /gab es schon einen Export/);
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    await admin.post('/models/user', { name: 'Lohn Leser', login: 'lohn.monteur@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((x) => x.name === 'Monteur').id] });
+    const m = await login('lohn.monteur@example.com', 'geheim-1234');
+    assert.equal((await m.post('/models/payroll_export/list-actions/lodas', { month: '2026-10-01' })).status, 403);
+  });
+});

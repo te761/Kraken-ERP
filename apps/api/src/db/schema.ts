@@ -77,6 +77,10 @@ export const companies = pgTable('companies', {
     vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }).notNull().default('30'),
     /** Resturlaub aus dem Vorjahr verfällt nach diesem Tag (MM-TT) */
     vacationCarryUntil: varchar('vacation_carry_until', { length: 5 }).notNull().default('03-31'),
+    /** DATEV LODAS: eigene Lohnart für Arbeitsstunden (Stundenlöhner) */
+    lodasHoursWageType: varchar('lodas_hours_wage_type', { length: 10 }),
+    /** DATEV LODAS: Stunden als Monatssumme (sum) oder je Tag im Kalendarium (daily) */
+    lodasHoursMode: varchar('lodas_hours_mode', { length: 5 }).notNull().default('sum'),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -246,6 +250,8 @@ export const employees = pgTable(
     leaveApproverId: integer('leave_approver_id').references(() => users.id),
     /** Resturlaub im laufenden Jahr (von der Datenbank gepflegt) */
     vacationDaysLeft: numeric('vacation_days_left', { precision: 5, scale: 1 }).notNull().default('0'),
+    /** Entlohnung: hourly = Stundenlohn (Stunden gehen an die Lohnabrechnung), salary = Gehalt (nur Abwesenheiten) */
+    wageType: varchar('wage_type', { length: 10 }).notNull().default('hourly'),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
@@ -1598,6 +1604,10 @@ export const leaveTypes = pgTable('leave_types', {
   selfService: boolean('self_service').notNull().default(false),
   /** Nachweis (z. B. AU) nötig ab so vielen Kalendertagen; 0 = immer, leer = nie */
   certificateAfterDays: integer('certificate_after_days'),
+  /** DATEV LODAS: Ausfallschlüssel (wie im Mandanten angelegt, z. B. U, K) – Abwesenheitstage gehen ins Kalendarium */
+  lodasAbsenceKey: varchar('lodas_absence_key', { length: 10 }),
+  /** DATEV LODAS: Lohnart für die bezahlten Ausfallstunden bei Stundenlöhnern (leer = nur Ausfallschlüssel) */
+  lodasWageType: varchar('lodas_wage_type', { length: 10 }),
   sequence: integer('sequence').notNull().default(10),
   active: boolean('active').notNull().default(true),
   ...tracking,
@@ -1679,4 +1689,29 @@ export const notifications = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('notifications_user_idx').on(t.userId, t.createdAt), index('notifications_mail_idx').on(t.emailState, t.emailNextAt)],
+);
+
+
+/* ───────────── Lohnexport (DATEV LODAS) ───────────── */
+
+/** Ein erzeugter Monatsexport – die Datei hängt als Anhang am Datensatz (Nachweis, erneut herunterladen) */
+export const payrollExports = pgTable(
+  'payroll_exports',
+  {
+    id: serial('id').primaryKey(),
+    /** Abrechnungsmonat (erster Tag) */
+    month: date('month').notNull(),
+    /** sum / daily */
+    hoursMode: varchar('hours_mode', { length: 5 }).notNull(),
+    fileName: varchar('file_name', { length: 120 }).notNull(),
+    employees: integer('employees').notNull().default(0),
+    lines: integer('lines').notNull().default(0),
+    hours: numeric('hours', { precision: 10, scale: 2 }).notNull().default('0'),
+    absenceDays: numeric('absence_days', { precision: 8, scale: 1 }).notNull().default('0'),
+    /** Hinweise beim Erzeugen, eine Zeile je Hinweis */
+    warnings: text('warnings'),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('payroll_exports_month_idx').on(t.companyId, t.month)],
 );

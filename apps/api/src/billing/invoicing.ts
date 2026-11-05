@@ -879,7 +879,7 @@ const CP1252: Record<string, number> = {
   'Ž': 0x8e, '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, '˜': 0x98, '™': 0x99, 'š': 0x9a, '›': 0x9b,
   'œ': 0x9c, 'ž': 0x9e, 'Ÿ': 0x9f,
 };
-function cp1252(text: string) {
+export function cp1252(text: string) {
   const out = Buffer.alloc(text.length);
   let i = 0;
   for (const ch of text) {
