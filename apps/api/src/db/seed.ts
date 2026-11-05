@@ -42,14 +42,15 @@ export async function seed() {
         permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...DISPO_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['purchase_order.read', 'purchase_order_line.read', 'stock_quant.read', 'stock_location.read', 'cable_piece.read', 'product.read', 'uom.read'])
-          .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ]),
+          .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ])
+          .concat(['attendance.read', 'attendance_day.read', 'attendance.self']),
       },
       {
         name: 'Monteur',
         description: 'Eigene Einsätze sehen, Bautagesberichte mit Fotos und Unterschrift erfassen',
         permissions: ['work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...MONTEUR_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
+          .concat(['attendance.self', 'cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
           .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
       },
       {
@@ -77,6 +78,18 @@ export async function seed() {
         permissions: [...STOCK, 'material_request', 'material_request_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['stock_quant.read', 'cable_cut.read', 'purchase_order.read', 'purchase_order.write', 'purchase_order_line.read', 'purchase_order_line.write', 'product.read', 'product.write', 'uom.read', 'vehicle.read', 'project.read', 'task.read', 'partner.read']),
+      },
+      {
+        name: 'Personal',
+        description: 'Mitarbeiter, Zeiterfassung (Anwesenheiten korrigieren, Tagesübersicht prüfen), Ausweise zuordnen',
+        permissions: ['employee', 'department', 'attendance', 'attendance_day']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['attendance.delete', 'company.read', 'user.read', 'attendance.self']),
+      },
+      {
+        name: 'Zeiterfassung (Terminal)',
+        description: 'Für Stempel-Kiosk und Terminals: Kommen/Gehen mit RFID-Ausweis. Benutzer mit API-Schlüssel anlegen, sonst nichts.',
+        permissions: ['attendance.kiosk'],
       },
       {
         name: 'Prozessverantwortliche',

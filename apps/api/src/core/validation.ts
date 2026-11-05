@@ -38,6 +38,24 @@ export function fieldSchema(f: FieldDef): z.ZodType {
         .refine((v) => /^-?\d{1,10}(\.\d{1,2})?$/.test(v), 'Zahl mit höchstens 2 Nachkommastellen erwartet')
         .transform((v) => Number(v).toFixed(2));
       break;
+    case 'minutes':
+      // 485, "485", "8:05" oder "8,1" (Stunden) → Minuten
+      s = z
+        .union([z.number(), z.string()])
+        .transform((v, ctx) => {
+          const t = String(v).trim();
+          let m: number | null = null;
+          const hm = /^(-)?(\d{1,3}):([0-5]\d)$/.exec(t);
+          if (typeof v === 'number' || /^-?\d+$/.test(t)) m = Number(t);
+          else if (hm) m = (hm[1] ? -1 : 1) * (Number(hm[2]) * 60 + Number(hm[3]));
+          else if (/^-?\d+[,.]\d+$/.test(t)) m = Math.round(Number(t.replace(',', '.')) * 60);
+          if (m === null || !Number.isFinite(m)) {
+            ctx.addIssue({ code: 'custom', message: 'Dauer als Std:Min erwartet, z. B. 8:30' });
+            return z.NEVER;
+          }
+          return Math.trunc(m);
+        });
+      break;
     case 'bool':
       s = z.boolean();
       break;

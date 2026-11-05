@@ -266,7 +266,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
               {s.label && <h2>{s.label}</h2>}
               {s.fields.map((f) =>
                 f.type === 'one2many' ? (
-                  <One2Many key={f.key} field={f} parentId={id} readOnly={locked} />
+                  <One2Many key={f.key} field={f} parentId={id} readOnly={locked || !!f.readonly} />
                 ) : f.type === 'json' && f.widget === 'formdata' ? (
                   <FormDataInput
                     key={f.key}

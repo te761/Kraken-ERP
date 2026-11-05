@@ -47,6 +47,8 @@ export const PERMISSION_ACTIONS = [
 export const EXTRA_PERMISSIONS: [string, string][] = [
   ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen'],
   ['prozesse.view', 'Prozess-Editor (Node-RED): Abläufe nur ansehen'],
+  ['attendance.self', 'Zeiterfassung: selbst Kommen/Gehen buchen (App)'],
+  ['attendance.kiosk', 'Zeiterfassung: Stempel-Terminal/Kiosk (RFID-Ausweise aller Mitarbeiter)'],
 ];
 
 export function permissionOptions(): [string, string][] {

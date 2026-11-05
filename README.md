@@ -30,6 +30,15 @@ Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Ca
 
 Kraken nimmt nur Mails an die eingetragenen Adressen an und nur von erlaubten Rechnern (`INBOX_SMTP_ALLOW`, Standard private Netze). Die Texterkennung läuft im API-Container (ein Scan braucht einige Sekunden); Mails werden erst gespeichert, dann bestätigt und danach verarbeitet – auch nach einem Neustart.
 
+## Stempel-Kiosk mit RFID-Ausweisen einrichten
+
+1. Einstellungen › Benutzer: Benutzer für das Gerät anlegen (z. B. „Kiosk Eingang Halle“), Rolle **Zeiterfassung (Terminal)** – darf nur stempeln. Dort „API-Schlüssel erzeugen“.
+2. Am Tablet oder Bildschirm am Eingang `http://server:8080/kiosk` öffnen, Schlüssel und Gerätenamen eintragen. Am besten im Vollbild-/Kiosk-Modus des Browsers.
+3. USB- oder Bluetooth-RFID-Leser anschließen, der die Ausweisnummer **wie eine Tastatur tippt** und mit Enter abschließt (die meisten 125-kHz- und 13,56-MHz-Leser können das ab Werk).
+4. Bei jedem Mitarbeiter unter „Zeiterfassung“ die Ausweisnummer eintragen (am einfachsten: Ausweis an den Kiosk halten, die angezeigte unbekannte Nummer übernehmen). Leerzeichen, Groß/klein und führende Nullen spielen keine Rolle.
+
+**Terminals mit eigenem Speicher** (z. B. an der Baustelle) buchen über `POST /api/attendance/badge` mit `{"badge":"…","at":"2026-11-05T06:58:00+01:00","device":"Tor 2"}` und demselben API-Schlüssel – höchstens 7 Tage zurück und in zeitlicher Reihenfolge. Der Kiosk macht das ohne Netz genauso: Buchungen werden im Gerät mit Uhrzeit gemerkt und übertragen, sobald das Netz wieder da ist.
+
 ## Daten aus Odoo übernehmen
 
 Der Import übernimmt Kontakte (mit Ansprechpartnern und Bankkonten), Abteilungen, Mitarbeiter, Produktkategorien, Produkte, Fahrzeuge, Aufgabenphasen, Projekte, Aufgaben und die Einsatzplanung (Studio-Objekt `x_assignment`) sowie die Studio-Objekte für Fuhrpark und Arbeitssicherheit: Wartungstermine mit Stichwörtern, Unfallberichte, Begehungen mit Feststellungen und Phasen, Personenschäden mit Körperteilen und Phasen, Vorsorge – und das Lager: Lagerorte, Bestände und Kabelstücke (Eigenmodul `cable_roll`). Auswahlwerte aus Studio werden über ihren Text zugeordnet; was nicht passt, steht unter „Hinweise“ im Bericht. Erledigte Wartungstermine aus Odoo erzeugen keinen zweiten Folgetermin. Jeder Datensatz durchläuft dieselbe Prüfung wie eine Eingabe in der Oberfläche; im Verlauf steht „Odoo-Import“. Ein erneuter Lauf aktualisiert nur, was sich in Odoo geändert hat – Odoo und ERP können also eine Weile parallel laufen.
@@ -219,6 +228,16 @@ Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst a
 - Rollen **Einkauf** und **Lager**; Disposition und Monteure dürfen Material anfordern, Monteure buchen Entnahmen aus dem Fahrzeug per Scan selbst. Startseite zeigt, was auf Freigabe wartet.
 - **Abläufe in Node-RED** (Beispiele): Freigabe nötig → E-Mail an den Einkauf; Wareneingang → Hinweis am Projekt; abholbereit → E-Mail an die anfordernde Person.
 
+### Zeiterfassung (Stufe 8, erster Teil)
+
+- **Kommen/Gehen** mit RFID-Ausweis am Kiosk, an Terminals oder in der App („Mein Tag“ › Kommen/Gehen). Derselbe Ausweis zweimal innerhalb einer Minute zählt einmal. Wer sich nicht abmeldet, wird nach „Nicht abgemeldet: beenden nach … Std.“ (Unternehmen, Standard 12) automatisch beendet – angerechnet wird die Sollzeit plus Pause – und der Tag zur Prüfung markiert.
+- **Tagesübersicht** je Mitarbeiter und Tag: gestempelt, Pausen, Arbeitszeit, Soll, Differenz, Feiertag. **Pausen nach ArbZG § 4**: über 6 Std. 30 Min., über 9 Std. 45 Min.; gestempelte Pausen ab 15 Min. werden angerechnet, abgezogen wird nur, was fehlt, und nie so viel, dass jemand unter 6 bzw. 9 Std. fällt.
+- **Hinweise** (nur markiert, nichts wird gekürzt): vor Arbeitsbeginn angemeldet (Uhrzeit je Unternehmen, Standard 7 Uhr), nicht abgemeldet, automatisch beendet, mehr als 10 Std., Ruhezeit unter 11 Std., Sonntag/Feiertag gearbeitet, keine Anwesenheit an einem Arbeitstag. Neue Hinweise heben „Geprüft“ wieder auf; die Startseite zählt ungeprüfte Tage.
+- **Soll und Zeitkonto:** Wochenarbeitszeit und Arbeitstage am Mitarbeiter, gesetzliche **Feiertage je Bundesland** (Unternehmen › Bundesland, berechnet in PostgreSQL inkl. Ostern). Das Zeitkonto zählt abgeschlossene Tage bis gestern. „Zeiten neu berechnen“ am Mitarbeiter nach geänderter Wochenarbeitszeit.
+- **Korrekturen** von Hand mit Pflicht-Begründung, alles im Verlauf. Überschneidende Zeiten lehnt die Datenbank ab (Ausschlussbedingung), ebenso Zeiten in der Zukunft und Stücke über 16 Std.
+- Rollen **Personal** (alles zur Zeiterfassung), **Zeiterfassung (Terminal)** (nur stempeln); Monteure und Disposition stempeln selbst in der App. Node-RED liest die Tagesübersicht (z. B. wöchentliche Liste der Hinweise an die Bauleitung).
+- Offen: Urlaub/Krankheit mit Freigabe und auf der Plantafel, Export nach DATEV LODAS.
+
 ### Abläufe ohne Programmierung: Node-RED (Prozess-Editor)
 
 Unter `http://server:8080/prozesse/` läuft **Node-RED** mit eigenen Kraken-Bausteinen. Damit bauen Fachleute Abläufe selbst zusammen – das, was in Odoo Automatisierungsregeln und Serveraktionen waren.
@@ -252,7 +271,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 6 ◐ | ✔ Materialanforderung mit Freigabe ab Betrag und Lieferstatus, Bestellung mit Freigabe und Wareneingang, Lager mit Fahrzeuglagern, Lagerplätze mit QR-Etiketten, Scannen am Handy, Inventur, Kabelstücke, Eingangsrechnungen mit Abgleich, Freigabe und DATEV-Export, Rechnungseingang per E-Mail mit E-Rechnung und Texterkennung, Weiterberechnung an Kunden, Odoo-Import von Lagerorten, Beständen und Kabelstücken · offen: Nachbestellregeln (Großhändler-Schnittstelle entfällt) | Einkauf, Lager, Approvals, cable_roll, Lieferstatus |
 | 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Dateianhänge (Nachweise, Unfalldokumente) | Fuhrpark, Studio-Objekte |
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen, Ereignisse aus der Datenbank, API-Schlüssel · offen: weitere Odoo-Automatisierungen als Beispiel-Abläufe | Automatisierungsregeln, Serveraktionen |
-| 8 | Zeiterfassung, Anwesenheit, Urlaub, Spesen/Verpflegungspauschalen | HR-Module |
+| 8 ◐ | ✔ Kommen/Gehen mit RFID-Ausweis (Kiosk, Terminal, App), Tagesübersicht mit Pausen nach ArbZG, Hinweisen, Feiertagen je Bundesland und Zeitkonto · offen: Urlaub/Krankheit mit Freigabe, Spesen/Verpflegungspauschalen | Anwesenheit (hr_attendance), Urlaub, Spesen |
 | 9 | Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen | Buchhaltung (Belegseite) |
 | 10 | Lohn: Export nach DATEV LODAS statt eigener Lohnabrechnung | Payroll |
 

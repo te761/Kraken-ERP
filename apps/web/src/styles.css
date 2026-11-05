@@ -2841,3 +2841,217 @@ button.fb-badge {
   margin-top: 0.2rem;
   font-size: 0.78rem;
 }
+
+/* ───────────── Zeiterfassung: Kommen/Gehen in „Mein Tag“ ───────────── */
+
+.clock-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.clock-card.is-in {
+  border-left-color: var(--ok);
+}
+.clock-card .btn {
+  min-width: 7.5rem;
+  min-height: 3rem;
+  font-size: 1.05rem;
+}
+.clock-state {
+  margin: 0;
+  font-family: var(--font-cond);
+  font-weight: 600;
+  font-size: 1.15rem;
+}
+.clock-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0.2rem 0 0;
+  color: var(--ink-2);
+}
+.clock-facts b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.clock-error {
+  margin: 0.35rem 0 0;
+  color: var(--danger);
+}
+
+/* ───────────── Stempel-Kiosk (Bildschirm am Eingang, aus 2–3 m lesbar) ───────────── */
+
+.kiosk {
+  --k-bg: var(--rail);
+  --k-ink: #f1f7f7;
+  --k-soft: rgb(241 247 247 / 0.68);
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  background: var(--k-bg);
+  color: var(--k-ink);
+  font-family: var(--font);
+  transition: background-color 180ms ease-out;
+  user-select: none;
+}
+.kiosk-in {
+  --k-bg: #1d6b3c;
+}
+.kiosk-out {
+  --k-bg: #1f5f7a;
+}
+.kiosk-bad {
+  --k-bg: #9a2a1f;
+}
+.kiosk-neutral {
+  --k-bg: #3c4a4c;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kiosk {
+    transition: none;
+  }
+}
+.kiosk-top,
+.kiosk-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem clamp(1rem, 4vw, 3rem);
+  color: var(--k-soft);
+  font-size: clamp(1rem, 2.2vw, 1.4rem);
+}
+.kiosk-top span:first-child {
+  color: var(--k-ink);
+  font-weight: 600;
+}
+.kiosk-center {
+  display: grid;
+  place-content: center;
+  text-align: center;
+  padding: 0 1rem;
+}
+.kiosk-clock {
+  display: block;
+  font-family: var(--font-cond);
+  font-weight: 500;
+  font-size: clamp(6rem, 24vw, 18rem);
+  line-height: 0.9;
+  letter-spacing: -0.02em;
+}
+.kiosk-hint {
+  margin: 1.5rem 0 0;
+  font-size: clamp(1.3rem, 3.4vw, 2.2rem);
+  color: var(--k-soft);
+}
+.kiosk-msg h1 {
+  margin: 0;
+  font-family: var(--font-cond);
+  font-weight: 600;
+  font-size: clamp(2.6rem, 8vw, 6rem);
+  line-height: 1.02;
+}
+.kiosk-msg p {
+  margin: 1rem auto 0;
+  max-width: 36ch;
+  font-size: clamp(1.2rem, 3vw, 2rem);
+  color: var(--k-soft);
+}
+.kiosk-msg .kiosk-kind {
+  margin: 0 auto 0.6rem;
+  font-family: var(--font-cond);
+  font-size: clamp(1.4rem, 4vw, 2.8rem);
+  color: var(--k-ink);
+  opacity: 0.85;
+}
+.kiosk-facts {
+  display: flex;
+  justify-content: center;
+  gap: clamp(1.5rem, 6vw, 5rem);
+  margin: 2.2rem 0 0;
+}
+.kiosk-facts dt {
+  font-size: clamp(1rem, 2.2vw, 1.4rem);
+  color: var(--k-soft);
+}
+.kiosk-facts dd {
+  margin: 0.2rem 0 0;
+  font-family: var(--font-cond);
+  font-weight: 600;
+  font-size: clamp(2.2rem, 6vw, 4.4rem);
+}
+.kiosk-foot button {
+  font: inherit;
+  font-size: 0.85em;
+  color: var(--k-soft);
+  background: transparent;
+  border: 1px solid rgb(241 247 247 / 0.25);
+  border-radius: var(--radius);
+  padding: 0.4rem 0.9rem;
+  cursor: pointer;
+}
+.kiosk-foot button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.kiosk-foot button.danger {
+  color: #fff;
+  border-color: #f2877d;
+  background: #9a2a1f;
+}
+.kiosk-settings {
+  display: flex;
+  gap: 0.5rem;
+}
+.kiosk-setup {
+  grid-row: 2;
+  align-self: center;
+  justify-self: center;
+  width: min(32rem, calc(100% - 2rem));
+  display: grid;
+  gap: 1rem;
+}
+.kiosk-setup h1 {
+  margin: 0;
+  font-family: var(--font-cond);
+  font-size: 2rem;
+}
+.kiosk-setup p {
+  margin: 0;
+  color: var(--k-soft);
+  line-height: 1.5;
+}
+.kiosk-setup label {
+  display: grid;
+  gap: 0.35rem;
+  font-weight: 500;
+}
+.kiosk-setup input {
+  font: inherit;
+  padding: 0.7rem 0.8rem;
+  border-radius: var(--radius);
+  border: 1px solid rgb(241 247 247 / 0.3);
+  background: rgb(0 0 0 / 0.2);
+  color: var(--k-ink);
+}
+.kiosk-setup input:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.kiosk-setup .btn {
+  justify-self: start;
+  min-height: 3rem;
+  padding-inline: 1.5rem;
+}
+.kiosk-error {
+  color: #ffd2cc !important;
+}

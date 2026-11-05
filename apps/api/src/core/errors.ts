@@ -16,6 +16,7 @@ const PG_MESSAGES: Record<string, [number, string]> = {
   '23502': [400, 'Ein Pflichtfeld fehlt'],
   '22001': [400, 'Ein Text ist zu lang'],
   '23514': [400, 'Ein Wert passt nicht zu den Regeln (z. B. Datum vor Beginn oder negativer Betrag)'],
+  '23P01': [409, 'Die Zeiten überschneiden sich mit einem anderen Eintrag'],
 };
 
 /** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */

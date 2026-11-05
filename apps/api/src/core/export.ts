@@ -19,6 +19,9 @@ function cellValue(f: FieldDef, key: string, row: Row): unknown {
     case 'money':
     case 'decimal':
       return Number(v);
+    case 'minutes':
+      // Excel-Zeitwert (Tage), angezeigt als [h]:mm
+      return Number(v) / 1440;
     case 'bool':
       return v ? 'Ja' : 'Nein';
     case 'date': {
@@ -52,6 +55,8 @@ export async function toXlsx(def: ModelDef, fields: [string, FieldDef][], rows: 
         ? { numFmt: '#,##0.00 "€"' }
         : f.type === 'decimal'
           ? { numFmt: '#,##0.00' }
+        : f.type === 'minutes'
+          ? { numFmt: '[h]:mm' }
         : f.type === 'date'
           ? { numFmt: 'dd.mm.yyyy' }
           : f.type === 'datetime'
@@ -78,6 +83,10 @@ export function toCsv(fields: [string, FieldDef][], rows: Row[]): Buffer {
     const v = cellValue(f, key, row);
     if (v === null || v === undefined) return '';
     if (f.type === 'money' || f.type === 'decimal') return (v as number).toFixed(2).replace('.', ',');
+    if (f.type === 'minutes') {
+      const m = Math.round((v as number) * 1440);
+      return `${m < 0 ? '-' : ''}${Math.floor(Math.abs(m) / 60)}:${String(Math.abs(m) % 60).padStart(2, '0')}`;
+    }
     if (f.type === 'date') return (v as Date).toISOString().slice(0, 10).split('-').reverse().join('.');
     if (f.type === 'datetime') return (v as Date).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' });
     return String(v);

@@ -90,6 +90,18 @@ export const companyModel = defineModel({
       group: 'legal',
       help: 'z. B. eingangsrechnungen@firma.de – der Mailserver leitet diese Adresse per SMTP an Kraken weiter; Anhänge werden Eingangsrechnungen',
     },
+    holidayState: {
+      label: 'Bundesland (Feiertage)',
+      type: 'selection',
+      group: 'legal',
+      options: [
+        ['BW', 'Baden-Württemberg'], ['BY', 'Bayern'], ['BE', 'Berlin'], ['BB', 'Brandenburg'], ['HB', 'Bremen'], ['HH', 'Hamburg'],
+        ['HE', 'Hessen'], ['MV', 'Mecklenburg-Vorpommern'], ['NI', 'Niedersachsen'], ['NW', 'Nordrhein-Westfalen'], ['RP', 'Rheinland-Pfalz'],
+        ['SL', 'Saarland'], ['SN', 'Sachsen'], ['ST', 'Sachsen-Anhalt'], ['SH', 'Schleswig-Holstein'], ['TH', 'Thüringen'],
+      ],
+    },
+    attendanceEarlyHour: { label: 'Anmeldung vor … Uhr markieren', type: 'int', group: 'legal', help: 'Zeit zählt wie gestempelt, der Tag wird nur zur Prüfung markiert' },
+    attendanceAutoCloseHours: { label: 'Nicht abgemeldet: beenden nach … Std.', type: 'int', group: 'legal' },
     rebillMarkup: {
       label: 'Zuschlag beim Weiterberechnen (%)',
       type: 'decimal',

@@ -1,5 +1,6 @@
 import { PageHead } from '../components/PageHead';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { formatMinutes } from '../format';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ListResult, Rec } from '../api';
 import { useModel, useSession } from '../session';
@@ -114,6 +115,8 @@ export function MyDay() {
           )}
       </PageHead>
 
+      {!empParam && me?.employeeId && (me.permissions.includes('attendance.self') || me.permissions.includes('*')) && iso(day) === iso(new Date()) && <ClockCard />}
+
       {!employeeId && <p className="banner">Ihr Benutzer ist keinem Mitarbeiter zugeordnet. Wählen Sie oben, wessen Tag angezeigt werden soll.</p>}
       {employeeId && dayAssignments.data && !mine.length && <p className="empty">Für diesen Tag ist nichts eingeplant.</p>}
 
@@ -193,5 +196,47 @@ export function MyDay() {
         })}
       </ol>
     </div>
+  );
+}
+
+interface SelfStatus {
+  name: string;
+  openSince: string | null;
+  todayMinutes: number;
+  todayNetMinutes: number;
+  balanceMinutes: number;
+}
+
+/** Kommen/Gehen in der App (z. B. direkt auf der Baustelle) – dieselben Regeln wie am Kiosk */
+function ClockCard() {
+  const qc = useQueryClient();
+  // läuft die Zeit, jede Minute neu holen (Pause nach ArbZG rechnet die Datenbank)
+  const status = useQuery({
+    queryKey: ['attendance-self'],
+    queryFn: () => api<SelfStatus>('/attendance/self'),
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.openSince ? 60_000 : false),
+  });
+  const toggle = useMutation({
+    mutationFn: () => api<{ status: string }>('/attendance/self', { method: 'POST' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['attendance-self'] }),
+  });
+  if (!status.data) return null;
+  const open = status.data.openSince ? new Date(status.data.openSince) : null;
+  const today = status.data.todayNetMinutes;
+  return (
+    <section className={`clock-card${open ? ' is-in' : ''}`} aria-label="Kommen und Gehen">
+      <div>
+        <p className="clock-state">{open ? `Angemeldet seit ${timeFmt.format(open)}` : 'Nicht angemeldet'}</p>
+        <p className="clock-facts">
+          <span>Heute <b className="num">{formatMinutes(today)} h</b></span>
+          <span>Zeitkonto <b className="num">{formatMinutes(status.data.balanceMinutes, true)} h</b></span>
+        </p>
+        {toggle.error && <p className="clock-error" role="alert">{(toggle.error as Error).message}</p>}
+      </div>
+      <button type="button" className={`btn${open ? '' : ' primary'}`} disabled={toggle.isPending} onClick={() => toggle.mutate()}>
+        {open ? 'Gehen' : 'Kommen'}
+      </button>
+    </section>
   );
 }

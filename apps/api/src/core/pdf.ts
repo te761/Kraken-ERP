@@ -79,6 +79,10 @@ export function textValue(f: FieldDef, key: string, row: Row): string {
       return money.format(Number(v));
     case 'decimal':
       return Number(v).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+    case 'minutes': {
+      const m = Math.abs(Math.round(Number(v)));
+      return `${Number(v) < 0 ? '−' : ''}${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} h`;
+    }
     case 'bool':
       return v ? 'Ja' : 'Nein';
     case 'date': {

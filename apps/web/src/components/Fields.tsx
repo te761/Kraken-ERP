@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, FieldMeta, ListResult } from '../api';
-import { formatValue, fromLocalInput, toLocalInput } from '../format';
+import { formatMinutes, formatValue, fromLocalInput, toLocalInput } from '../format';
 import { SignatureInput } from './Signature';
 import { useModel } from '../session';
 
@@ -64,6 +64,16 @@ function FieldInput({ field, value, display, readOnly, onChange, id }: FieldProp
       );
     case 'decimal':
       return <input id={id} inputMode="decimal" className="right num" value={str} onChange={(e) => onChange(e.target.value)} />;
+    case 'minutes':
+      return (
+        <input
+          id={id}
+          className="right num"
+          placeholder="Std:Min"
+          defaultValue={value === null || value === undefined || value === '' ? '' : formatMinutes(Number(value)).replace('−', '-')}
+          onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)}
+        />
+      );
     case 'selection':
       return (
         <select id={id} value={str} onChange={(e) => onChange(e.target.value || null)}>

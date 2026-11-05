@@ -47,7 +47,7 @@ before(async () => {
   await c.query('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS drizzle CASCADE;');
   await c.end();
   server = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'dist', 'main.js')], {
-    env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT) },
+    env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT), DISABLE_JOBS: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -2101,5 +2101,153 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     assert.equal(inv.status, 200, JSON.stringify(inv.data));
     lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}`)).data.items;
     assert.equal(lines.find((l) => l.vendorBillLineId === line.id).unitPrice, '38.00');
+  });
+});
+
+describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, Kiosk', () => {
+  let emp, kioskEmp, terminal, monteurEmp, monteur, pgc;
+  const act = (who, model, id, key, body = {}) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+  const add = (employeeId, from, to, note = 'Nachtrag Test') => admin.post('/models/attendance', { employeeId, checkIn: from, checkOut: to, note });
+  const day = async (employeeId, d) => (await admin.get(`/models/attendance_day?f.employeeId=${employeeId}&f.day__gte=${d}&f.day__lte=${d}`)).data.items[0];
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    await admin.patch('/models/company/1', { holidayState: 'NW', attendanceEarlyHour: 7, attendanceAutoCloseHours: 12 });
+    emp = (await admin.post('/models/employee', { firstName: 'Zeit', lastName: 'Tester', weeklyHours: '40', workDays: '12345', entryDate: '2026-01-01' })).data;
+    kioskEmp = (await admin.post('/models/employee', { firstName: 'Mehmet', lastName: 'Kiosk', weeklyHours: '40', badge: ' 0004 718 345 ' })).data;
+    // Terminal-Benutzer mit API-Schlüssel (wie am Kiosk-Tablet)
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const u = (await admin.post('/models/user', { name: 'Terminal Halle', login: 'terminal@example.com', password: 'terminal-123', companyId: 1, roleIds: [role('Zeiterfassung (Terminal)')] })).data;
+    const key = (await act(admin, 'user', u.id, 'apiKey', { name: 'Kiosk Halle' })).data.message.match(/kr_[A-Za-z0-9_-]+/)[0];
+    terminal = as(key);
+    const mu = (await admin.post('/models/user', { name: 'Tim Monteur', login: 'tim@example.com', password: 'monteur-123', companyId: 1, roleIds: [role('Monteur')] })).data;
+    monteurEmp = (await admin.post('/models/employee', { firstName: 'Tim', lastName: 'Monteur', weeklyHours: '40', userId: mu.id })).data;
+    monteur = await login('tim@example.com', 'monteur-123');
+  });
+  after(() => pgc.end());
+
+  test('Ausweisnummer wird vereinheitlicht und ist eindeutig', async () => {
+    assert.equal(kioskEmp.badge, '4718345');
+    const dup = await admin.post('/models/employee', { lastName: 'Doppelt', badge: '4718345' });
+    assert.equal(dup.status, 409);
+  });
+
+  test('Tagesübersicht: Pausenabzug nach ArbZG (gekappt), gestempelte Pausen, Hinweise, Feiertag, Saldo', async () => {
+    // Woche ab Montag, 26.10.2026 (Winterzeit, +01:00)
+    for (const [a, b] of [
+      ['2026-10-26T06:45:00+01:00', '2026-10-26T16:15:00+01:00'], // 9:30 gestempelt → 45 min Pause abgezogen
+      ['2026-10-27T07:00:00+01:00', '2026-10-27T11:00:00+01:00'],
+      ['2026-10-27T11:30:00+01:00', '2026-10-27T15:40:00+01:00'], // 30 min Pause gestempelt → nichts abziehen
+      ['2026-10-28T07:00:00+01:00', '2026-10-28T13:10:00+01:00'], // 6:10 → nur 10 min abziehen
+      ['2026-10-30T11:00:00+01:00', '2026-10-30T22:30:00+01:00'], // über 10 Stunden
+      ['2026-10-31T07:00:00+01:00', '2026-10-31T09:00:00+01:00'], // Samstag, Ruhezeit nur 8:30
+      ['2026-11-01T09:00:00+01:00', '2026-11-01T11:00:00+01:00'], // Sonntag und Allerheiligen (NRW)
+    ]) {
+      const r = await add(emp.id, a, b);
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+    }
+    await pgc.query(`SELECT attendance_mark_missing('2026-10-29')`);
+    const mon = await day(emp.id, '2026-10-26');
+    assert.deepEqual([mon.workedMinutes, mon.deductedMinutes, mon.netMinutes, mon.targetMinutes, mon.balanceMinutes], [570, 45, 525, 480, 45]);
+    assert.deepEqual(mon.flags.sort(), ['break_deducted', 'early']);
+    const tue = await day(emp.id, '2026-10-27');
+    assert.deepEqual([tue.workedMinutes, tue.breakMinutes, tue.deductedMinutes, tue.netMinutes, tue.flags], [490, 30, 0, 490, []]);
+    const wed = await day(emp.id, '2026-10-28');
+    assert.deepEqual([wed.deductedMinutes, wed.netMinutes, wed.balanceMinutes], [10, 360, -120]);
+    const thu = await day(emp.id, '2026-10-29');
+    assert.deepEqual([thu.netMinutes, thu.balanceMinutes, thu.flags], [0, -480, ['missing']]);
+    const fri = await day(emp.id, '2026-10-30');
+    assert.ok(fri.flags.includes('over10h'));
+    const sat = await day(emp.id, '2026-10-31');
+    assert.deepEqual([sat.targetMinutes, sat.flags], [0, ['rest']]);
+    const sun = await day(emp.id, '2026-11-01');
+    assert.equal(sun.holiday, 'Allerheiligen');
+    assert.deepEqual(sun.flags, ['sunday_holiday']);
+    // Saldo: 45 + 10 − 120 − 480 + 165 + 120 + 120
+    assert.equal((await admin.get(`/models/employee/${emp.id}`)).data.overtimeMinutes, -140);
+  });
+
+  test('Regeln: keine Überschneidung, Begründung bei Nachträgen, nichts in der Zukunft, höchstens 16 Stunden', async () => {
+    const overlap = await add(emp.id, '2026-10-26T10:00:00+01:00', '2026-10-26T11:00:00+01:00');
+    assert.equal(overlap.status, 409);
+    assert.match(overlap.data.message, /überschneiden/);
+    const noNote = await admin.post('/models/attendance', { employeeId: emp.id, checkIn: '2026-10-20T07:00:00+02:00', checkOut: '2026-10-20T15:00:00+02:00' });
+    assert.equal(noNote.status, 400);
+    assert.ok(noNote.data.fields.note);
+    const future = await add(emp.id, new Date(Date.now() + 3600_000).toISOString(), null);
+    assert.equal(future.status, 400);
+    assert.equal((await add(emp.id, '2026-10-21T05:00:00+02:00', '2026-10-21T22:00:00+02:00')).status, 400);
+    // Korrektur verlangt Begründung und rechnet den Tag neu
+    const row = (await admin.get(`/models/attendance?f.employeeId=${emp.id}&f.checkIn__gte=2026-10-28T00:00:00Z&f.checkIn__lt=2026-10-29T00:00:00Z`)).data.items[0];
+    assert.equal((await admin.patch(`/models/attendance/${row.id}`, { checkOut: '2026-10-28T15:00:00+01:00' })).status, 400);
+    assert.equal((await admin.patch(`/models/attendance/${row.id}`, { checkOut: '2026-10-28T15:30:00+01:00', note: 'Gehen vergessen, laut Bautagesbericht' })).status, 200);
+    assert.equal((await day(emp.id, '2026-10-28')).netMinutes, 480); // 8:30 − 30
+  });
+
+  test('Kiosk: Ausweis an den Leser – Kommen, doppelt gehalten zählt nicht, Gehen, unbekannter Ausweis', async () => {
+    assert.equal((await monteur.post('/attendance/badge', { badge: '4718345' })).status, 403);
+    const unknown = await terminal.post('/attendance/badge', { badge: '999 000' });
+    assert.deepEqual(unknown.data, { status: 'unknown', badge: '999000' });
+    const inn = await terminal.post('/attendance/badge', { badge: '0004718345' });
+    assert.equal(inn.status, 200, JSON.stringify(inn.data));
+    assert.equal(inn.data.status, 'in');
+    assert.equal(inn.data.name, 'Mehmet Kiosk');
+    assert.equal((await terminal.post('/attendance/badge', { badge: '4718345' })).data.status, 'ignored');
+    // zwei Stunden später gehen
+    await pgc.query(`UPDATE attendances SET check_in = now() - interval '2 hours' WHERE employee_id = $1 AND check_out IS NULL`, [kioskEmp.id]);
+    const out = await terminal.post('/attendance/badge', { badge: '4718345' });
+    assert.equal(out.data.status, 'out');
+    assert.ok(out.data.todayMinutes >= 119 && out.data.todayMinutes <= 121, JSON.stringify(out.data));
+    const a = (await admin.get(`/models/attendance?f.employeeId=${kioskEmp.id}`)).data.items[0];
+    assert.deepEqual([a.source, a.checkOutSource], ['kiosk', 'kiosk']);
+    assert.equal((await terminal.get('/attendance/kiosk')).data.company, 'Testfirma GmbH');
+  });
+
+  test('Terminal mit Zwischenspeicher: Uhrzeit wird übernommen, Reihenfolge und Zukunft geprüft', async () => {
+    // letzte Buchung: Gehen vor einer Stunde
+    await pgc.query(`UPDATE attendances SET check_in = now() - interval '3 hours', check_out = now() - interval '1 hour' WHERE employee_id = $1`, [kioskEmp.id]);
+    const t1 = new Date(Date.now() - 90 * 60_000).toISOString();
+    assert.equal((await terminal.post('/attendance/badge', { badge: '4718345', at: t1, device: 'Terminal Tor 2' })).status, 409, 'liegt vor dem letzten Gehen');
+    const t2 = new Date(Date.now() - 10 * 60_000).toISOString();
+    const r = await terminal.post('/attendance/badge', { badge: '4718345', at: t2, device: 'Terminal Tor 2' });
+    assert.equal(r.data.status, 'in');
+    const a = (await admin.get(`/models/attendance?f.employeeId=${kioskEmp.id}&sort=-checkIn`)).data.items[0];
+    assert.deepEqual([a.source, a.device, new Date(a.checkIn).toISOString()], ['terminal', 'Terminal Tor 2', t2]);
+    assert.equal((await terminal.post('/attendance/badge', { badge: '4718345', at: new Date(Date.now() + 3600_000).toISOString() })).status, 400);
+  });
+
+  test('Abmelden vergessen: wird automatisch beendet und zur Prüfung markiert', async () => {
+    await pgc.query(`DELETE FROM attendances WHERE employee_id = $1 AND check_out IS NOT NULL`, [kioskEmp.id]);
+    await pgc.query(`UPDATE attendances SET check_in = now() - interval '13 hours' WHERE employee_id = $1 AND check_out IS NULL`, [kioskEmp.id]);
+    const { rows } = await pgc.query(`SELECT attendance_auto_close() AS n`);
+    assert.equal(rows[0].n, 1);
+    const a = (await admin.get(`/models/attendance?f.employeeId=${kioskEmp.id}&sort=-checkIn`)).data.items[0];
+    assert.equal(a.autoClosed, true);
+    assert.equal(a.checkOutSource, 'auto');
+    const d = (await admin.get(`/models/attendance_day?f.employeeId=${kioskEmp.id}&sort=-day`)).data.items.find((x) => x.flags.includes('auto'));
+    assert.ok(d, 'Hinweis „automatisch beendet“');
+    // Korrektur hebt die Markierung auf
+    assert.equal((await admin.patch(`/models/attendance/${a.id}`, { checkOut: new Date(new Date(a.checkIn).getTime() + 8 * 3600_000).toISOString(), note: 'Laut Vorarbeiter 8 Std.' })).data.autoClosed, false);
+  });
+
+  test('App: Monteur bucht selbst Kommen/Gehen und sieht Tag und Saldo', async () => {
+    let s = await monteur.get('/attendance/self');
+    assert.equal(s.status, 200, JSON.stringify(s.data));
+    assert.equal(s.data.openSince, null);
+    const r = await monteur.post('/attendance/self', {});
+    assert.equal(r.data.status, 'in');
+    s = await monteur.get('/attendance/self');
+    assert.ok(s.data.openSince);
+    assert.equal(typeof s.data.todayNetMinutes, 'number');
+    // laufender Tag: noch keine Differenz, Hinweis „nicht abgemeldet“
+    const today = s.data.days[0];
+    assert.equal(today.balanceMinutes, 0);
+    assert.ok(today.flags.includes('open'));
+    const a = (await admin.get(`/models/attendance?f.employeeId=${monteurEmp.id}`)).data.items[0];
+    assert.equal(a.source, 'app');
+    // Monteure ändern keine Zeiten
+    assert.equal((await monteur.patch(`/models/attendance/${a.id}`, { checkIn: '2026-10-20T07:00:00+02:00', note: 'x' })).status, 403);
   });
 });

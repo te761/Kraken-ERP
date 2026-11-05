@@ -1,6 +1,7 @@
 import { departments, employees } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
+import { recomputeAction } from './attendance';
 
 export const departmentModel = defineModel({
   name: 'department',
@@ -47,6 +48,7 @@ export const employeeModel = defineModel({
     { key: 'main', label: 'Allgemein' },
     { key: 'work', label: 'Arbeit' },
     { key: 'contract', label: 'Beschäftigung' },
+    { key: 'time', label: 'Zeiterfassung' },
     { key: 'private', label: 'Privat' },
     { key: 'safety', label: 'Arbeitsmedizinische Vorsorge' },
     { key: 'notes', label: 'Notizen' },
@@ -87,6 +89,17 @@ export const employeeModel = defineModel({
     },
     entryDate: { label: 'Eintritt', type: 'date', group: 'contract' },
     exitDate: { label: 'Austritt', type: 'date', group: 'contract' },
+    weeklyHours: { label: 'Wochenarbeitszeit (Std.)', type: 'decimal', group: 'time', help: 'Grundlage für Soll und Überstunden' },
+    workDays: {
+      label: 'Arbeitstage',
+      type: 'char',
+      maxLength: 7,
+      group: 'time',
+      help: 'Ziffern 1 = Montag … 7 = Sonntag, z. B. 12345 für Montag bis Freitag',
+    },
+    badge: { label: 'RFID-Ausweis', type: 'char', maxLength: 64, search: true, group: 'time', help: 'Nummer wie vom Lesegerät gelesen (am Kiosk wird unbekannte Nummer angezeigt)' },
+    overtimeMinutes: { label: 'Überstunden-Saldo', type: 'minutes', readonly: true, list: true, group: 'time', help: 'Summe der abgeschlossenen Tage seit Eintritt' },
+    attendanceDayIds: { label: 'Tagesübersicht', type: 'one2many', relation: 'attendance_day', inverse: 'employeeId', group: 'time', readonly: true },
     // Straße und Hausnummer getrennt – so verlangt es der Lohn-Export (DATEV LODAS).
     privateStreet: { label: 'Straße', type: 'char', group: 'private' },
     privateHouseNumber: { label: 'Hausnummer', type: 'char', maxLength: 20, group: 'private' },
@@ -96,6 +109,7 @@ export const employeeModel = defineModel({
     healthCheckIds: { label: 'Vorsorge', type: 'one2many', relation: 'health_check', inverse: 'employeeId', group: 'safety' },
     notes: { label: 'Notizen', type: 'text', group: 'notes' },
   },
+  actions: [recomputeAction],
   hooks: {
     async beforeCreate(data, ctx) {
       if (!data.personnelNumber) data.personnelNumber = await ctx.nextSequence('employee');

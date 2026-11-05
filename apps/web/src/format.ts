@@ -30,6 +30,8 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
       return money.format(Number(value));
     case 'decimal':
       return Number(value).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+    case 'minutes':
+      return formatMinutes(Number(value));
     case 'date':
       return formatDate(String(value));
     case 'datetime':
@@ -73,4 +75,12 @@ export function fromLocalInput(v: string): string | null {
 export function matches(cond: Record<string, unknown> | undefined, values: Record<string, unknown> | undefined): boolean {
   if (!cond) return true;
   return Object.entries(cond).every(([k, v]) => (Array.isArray(v) ? v.includes(values?.[k]) : (values?.[k] ?? false) === v));
+}
+
+/** Minuten als „8:09“, negativ „−1:30“ */
+export function formatMinutes(m: number, signed = false): string {
+  const neg = m < 0;
+  const a = Math.abs(Math.round(m));
+  const t = `${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
+  return neg ? `−${t}` : signed && a > 0 ? `+${t}` : t;
 }

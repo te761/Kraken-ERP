@@ -18,6 +18,8 @@ export type FieldType =
   | 'int'
   | 'money'
   | 'decimal'
+  /** Dauer in Minuten, angezeigt als „8:09“ */
+  | 'minutes'
   | 'bool'
   | 'date'
   | 'datetime'

@@ -1,6 +1,7 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { FormView } from './pages/FormView';
+import { Kiosk } from './pages/Kiosk';
 import { Home } from './pages/Home';
 import { ListView } from './pages/ListView';
 import { Login } from './pages/Login';
@@ -10,6 +11,8 @@ import { useSession } from './session';
 
 export function App() {
   const { me, loading } = useSession();
+  // Der Stempel-Kiosk meldet sich mit dem API-Schlüssel des Geräts an, nicht mit einem Benutzer
+  if (useLocation().pathname === '/kiosk') return <Kiosk />;
   if (loading) return <div className="boot">Lädt …</div>;
   if (!me) return <Login />;
   return (

@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- generischer Zugriff auf beliebige Tabellen */
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, desc, eq, gt, gte, ilike, inArray, is, isNull, lt, lte, or, SQL } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gt, gte, ilike, inArray, is, isNull, lt, lte, or, SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db, Tx } from '../db/client';
 import { attachments, auditLog, messages, users } from '../db/schema';
@@ -57,10 +57,10 @@ export class RecordsService {
         const [, key, op] = m;
         const col = cols[key];
         const f = def.fields[key];
-        if (!col || !f || !['date', 'datetime', 'int', 'money', 'decimal'].includes(f.type)) {
+        if (!col || !f || !['date', 'datetime', 'int', 'money', 'decimal', 'minutes'].includes(f.type)) {
           throw new UserError(`Bereichsfilter auf "${key}" nicht möglich`);
         }
-        const value = f.type === 'datetime' ? new Date(raw) : ['int', 'money', 'decimal'].includes(f.type) ? Number(raw) : raw;
+        const value = f.type === 'datetime' ? new Date(raw) : ['int', 'money', 'decimal', 'minutes'].includes(f.type) ? Number(raw) : raw;
         if (value instanceof Date ? isNaN(value.getTime()) : f.type === 'date' ? !/^\d{4}-\d{2}-\d{2}$/.test(raw) : Number.isNaN(value)) {
           throw new UserError(`Ungültiger Wert für "${key}"`);
         }
@@ -78,6 +78,8 @@ export class RecordsService {
         if (ids.some((n) => !Number.isInteger(n))) throw new UserError(`Ungültiger Filterwert für "${key}"`);
         where.push(inArray(col, ids));
       } else if (f?.type === 'selection' && raw.includes(',')) where.push(inArray(col, raw.split(',')));
+      // Mehrfachauswahl: mindestens einer der Werte gesetzt
+      else if (f?.type === 'multiselect') where.push(arrayOverlaps(col, raw.split(',')));
       else where.push(eq(col, raw));
     }
 

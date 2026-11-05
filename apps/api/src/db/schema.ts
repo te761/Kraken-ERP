@@ -67,6 +67,12 @@ export const companies = pgTable('companies', {
     invoiceInbox: varchar('invoice_inbox', { length: 200 }).unique(),
     /** Zuschlag beim Weiterberechnen von Fremdkosten an Kunden, in % */
     rebillMarkup: numeric('rebill_markup', { precision: 6, scale: 2 }).notNull().default('10'),
+    /** Bundesland für die Feiertage (ISO 3166-2 ohne „DE-“, z. B. NW) */
+    holidayState: varchar('holiday_state', { length: 2 }).notNull().default('NW'),
+    /** Anmeldungen vor dieser Uhrzeit werden markiert (Stunde, Ortszeit) */
+    attendanceEarlyHour: integer('attendance_early_hour').notNull().default(7),
+    /** offene Anwesenheiten nach so vielen Stunden automatisch beenden */
+    attendanceAutoCloseHours: integer('attendance_auto_close_hours').notNull().default(12),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -218,6 +224,14 @@ export const employees = pgTable(
     entryDate: date('entry_date'),
     exitDate: date('exit_date'),
     employmentType: varchar('employment_type', { length: 20 }),
+    /** RFID-Ausweis (Nummer, wie das Lesegerät sie liefert) – normalisiert von der Datenbank */
+    badge: varchar('badge', { length: 64 }),
+    /** vertragliche Wochenarbeitszeit in Stunden */
+    weeklyHours: numeric('weekly_hours', { precision: 5, scale: 2 }),
+    /** Arbeitstage als Ziffern 1 = Montag … 7 = Sonntag, z. B. „12345“ */
+    workDays: varchar('work_days', { length: 7 }).notNull().default('12345'),
+    /** Überstunden-Saldo in Minuten (aus der Tagesübersicht, von der Datenbank gepflegt) */
+    overtimeMinutes: integer('overtime_minutes').notNull().default(0),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
@@ -227,6 +241,7 @@ export const employees = pgTable(
   (t) => [
     uniqueIndex('employees_odoo_ref_uq').on(t.odooRef),
     uniqueIndex('employees_personnel_number_uq').on(t.companyId, t.personnelNumber),
+    uniqueIndex('employees_badge_uq').on(t.badge),
     index('employees_department_idx').on(t.departmentId),
   ],
 );
@@ -1489,4 +1504,61 @@ export const inboxMessages = pgTable(
     ...tracking,
   },
   (t) => [index('inbox_messages_state_idx').on(t.state)],
+);
+
+/* ───────────── Zeiterfassung (Anwesenheit) ───────────── */
+
+export const attendances = pgTable(
+  'attendances',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    checkIn: timestamp('check_in', { withTimezone: true }).notNull(),
+    checkOut: timestamp('check_out', { withTimezone: true }),
+    /** kiosk / terminal / app / manual / auto */
+    source: varchar('source', { length: 20 }).notNull().default('manual'),
+    checkOutSource: varchar('check_out_source', { length: 20 }),
+    device: varchar('device', { length: 100 }),
+    /** Dauer in Minuten (von der Datenbank) */
+    minutes: integer('minutes'),
+    /** automatisch beendet (Abmeldung vergessen) – bitte prüfen */
+    autoClosed: boolean('auto_closed').notNull().default(false),
+    note: varchar('note', { length: 500 }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('attendances_employee_idx').on(t.employeeId, t.checkIn)],
+);
+
+/** Tagesübersicht je Mitarbeiter – von der Datenbank aus den Anwesenheiten berechnet */
+export const attendanceDays = pgTable(
+  'attendance_days',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    day: date('day').notNull(),
+    firstIn: timestamp('first_in', { withTimezone: true }),
+    lastOut: timestamp('last_out', { withTimezone: true }),
+    /** gestempelte Zeit (ohne gestempelte Pausen) */
+    workedMinutes: integer('worked_minutes').notNull().default(0),
+    /** gestempelte Pausen (Lücken ab 15 Minuten zählen nach ArbZG) */
+    breakMinutes: integer('break_minutes').notNull().default(0),
+    /** nach ArbZG § 4 abgezogene Pause, soweit nicht gestempelt */
+    deductedMinutes: integer('deducted_minutes').notNull().default(0),
+    netMinutes: integer('net_minutes').notNull().default(0),
+    targetMinutes: integer('target_minutes').notNull().default(0),
+    balanceMinutes: integer('balance_minutes').notNull().default(0),
+    holiday: varchar('holiday', { length: 60 }),
+    flags: text('flags').array().notNull().default(sql`'{}'::text[]`),
+    /** geprüft (Hinweise erledigt) */
+    reviewed: boolean('reviewed').notNull().default(false),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('attendance_days_uq').on(t.employeeId, t.day), index('attendance_days_day_idx').on(t.day)],
 );

@@ -178,7 +178,7 @@ function List({ def }: { def: ModelMeta }) {
       ...fields.map<ColumnDef<Rec>>((f) => ({
         id: f.key,
         header: f.label,
-        size: f.type === 'bool' ? 90 : ['money', 'int', 'date'].includes(f.type) ? 120 : 170,
+        size: f.type === 'bool' ? 90 : ['money', 'int', 'date', 'minutes'].includes(f.type) ? 120 : 170,
         minSize: 60,
         meta: { field: f },
         cell: ({ row }) => {
@@ -463,7 +463,7 @@ function List({ def }: { def: ModelMeta }) {
 }
 
 function alignClass(f: FieldMeta) {
-  return ['money', 'int'].includes(f.type) ? 'right' : f.type === 'bool' ? 'center' : undefined;
+  return ['money', 'int', 'minutes'].includes(f.type) ? 'right' : f.type === 'bool' ? 'center' : undefined;
 }
 
 /** Aus "f.parentId=5" wird beim Anlegen "default.parentId=5". */
