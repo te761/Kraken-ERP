@@ -19,6 +19,14 @@ const PG_MESSAGES: Record<string, [number, string]> = {
   '23P01': [409, 'Die Zeiten überschneiden sich mit einem anderen Eintrag'],
 };
 
+const known_ = (code?: string) => !!code && code in PG_MESSAGES;
+
+/** Genauere Meldung für bestimmte Bedingungen (Name der Bedingung in der Datenbank) */
+const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
+  leaves_no_overlap: ['In diesem Zeitraum ist schon eine Abwesenheit beantragt oder genehmigt', 'dateFrom'],
+  attendances_no_overlap: ['Die Zeiten überschneiden sich mit einer anderen Anwesenheit', 'checkIn'],
+};
+
 /** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */
 @Catch()
 export class ErrorFilter implements ExceptionFilter {
@@ -44,6 +52,12 @@ export class ErrorFilter implements ExceptionFilter {
       // HINT = betroffenes Feld, damit die Oberfläche es markiert
       const hint = (pg as { hint?: string }).hint;
       res.status(code === 'KR409' ? 409 : 400).json({ message: msg, ...(hint && /^[a-zA-Z.]+$/.test(hint) ? { fields: { [hint]: msg } } : {}) });
+      return;
+    }
+    const constraint = (pg as { constraint?: string }).constraint;
+    const special = constraint ? CONSTRAINT_MESSAGES[constraint] : undefined;
+    if (known_(code) && special) {
+      res.status(PG_MESSAGES[code!][0]).json({ message: special[0], ...(special[1] ? { fields: { [special[1]]: special[0] } } : {}) });
       return;
     }
     const known = code ? PG_MESSAGES[code] : undefined;

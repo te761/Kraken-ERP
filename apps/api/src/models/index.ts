@@ -10,6 +10,7 @@ import { cableCutModel, cablePieceModel, stockInventoryLineModel, stockInventory
 import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel, purchaseOrderModel } from './purchase';
 import { inboxMessageModel, vendorBillLineModel, vendorBillModel } from './vendorbills';
 import { attendanceDayModel, attendanceModel } from './attendance';
+import { leaveAdjustmentModel, leaveModel, leaveTypeModel } from './leave';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -47,6 +48,9 @@ export function registerAllModels() {
     inboxMessageModel,
     attendanceModel,
     attendanceDayModel,
+    leaveModel,
+    leaveTypeModel,
+    leaveAdjustmentModel,
     stockQuantModel,
     stockMoveModel,
     cablePieceModel,

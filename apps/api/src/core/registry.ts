@@ -49,6 +49,8 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['prozesse.view', 'Prozess-Editor (Node-RED): Abläufe nur ansehen'],
   ['attendance.self', 'Zeiterfassung: selbst Kommen/Gehen buchen (App)'],
   ['attendance.kiosk', 'Zeiterfassung: Stempel-Terminal/Kiosk (RFID-Ausweise aller Mitarbeiter)'],
+  ['leave.self', 'Abwesenheiten: selbst Urlaub beantragen und krank melden (App)'],
+  ['leave.approve', 'Abwesenheiten: alle Anträge genehmigen (sonst nur die eigenen Mitarbeiter)'],
 ];
 
 export function permissionOptions(): [string, string][] {

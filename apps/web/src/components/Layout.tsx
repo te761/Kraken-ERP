@@ -20,6 +20,8 @@ export function groupByApp(models: ModelMeta[]) {
 
 export function Layout() {
   const { me, logout } = useSession();
+  // eigener Urlaub (Recht leave.self) – Vorgesetzte entscheiden ebenfalls dort
+  const mayLeave = !!me && (me.permissions.includes('*') || me.permissions.includes('leave.self'));
   const { data: models, error } = useMeta();
   const [open, setOpen] = useState(false);
   const location = useLocation();
@@ -69,6 +71,11 @@ export function Layout() {
                 <li>
                   <NavLink to="/heute"><AppIcon icon="sun" app="Außendienst" size={22} />Mein Tag</NavLink>
                 </li>
+                {mayLeave && (
+                  <li>
+                    <NavLink to="/urlaub"><AppIcon icon="calendar" app="Zeiterfassung" size={22} />Mein Urlaub</NavLink>
+                  </li>
+                )}
                 {models.filter((m) => m.app === 'Außendienst' && !m.hideInMenu).map((m) => (
                   <li key={m.name}>
                     <NavLink to={`/m/${m.name}`}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>
@@ -81,6 +88,11 @@ export function Layout() {
             <div className="rail-app" key={app}>
               <div className="rail-app-name">{app}</div>
               <ul>
+                {app === 'Zeiterfassung' && mayLeave && !models?.some((m) => m.name === 'assignment') && (
+                  <li>
+                    <NavLink to="/urlaub"><AppIcon icon="calendar" app="Zeiterfassung" size={22} />Mein Urlaub</NavLink>
+                  </li>
+                )}
                 {app === 'Lager' && list.some((m) => m.name === 'stock_location') && (
                   <li>
                     <NavLink to="/scan"><AppIcon icon="scan" app="Lager" size={22} />Scannen</NavLink>

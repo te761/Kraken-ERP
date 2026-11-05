@@ -59,7 +59,9 @@ export function MyDay() {
     },
     enabled: mine.length > 0 && !!employeeId,
   });
-  const stages = useQuery({ queryKey: ['list', 'task_stage', 'myday'], queryFn: () => api<ListResult>('/models/task_stage?limit=100') });
+  // Phasen nur mit Leserecht (Monteure sehen dann auch erledigte Aufgaben)
+  const stageDef = useModel('task_stage');
+  const stages = useQuery({ queryKey: ['list', 'task_stage', 'myday'], queryFn: () => api<ListResult>('/models/task_stage?limit=100'), enabled: !!stageDef });
   const closed = new Set((stages.data?.items ?? []).filter((s) => s.closed).map((s) => s.id));
   const reports = useQuery({
     queryKey: ['list', 'work_report', 'myday', iso(day)],
@@ -116,6 +118,7 @@ export function MyDay() {
       </PageHead>
 
       {!empParam && me?.employeeId && (me.permissions.includes('attendance.self') || me.permissions.includes('*')) && iso(day) === iso(new Date()) && <ClockCard />}
+      {!empParam && me?.employeeId && (me.permissions.includes('leave.self') || me.permissions.includes('*')) && <LeaveStrip />}
 
       {!employeeId && <p className="banner">Ihr Benutzer ist keinem Mitarbeiter zugeordnet. Wählen Sie oben, wessen Tag angezeigt werden soll.</p>}
       {employeeId && dayAssignments.data && !mine.length && <p className="empty">Für diesen Tag ist nichts eingeplant.</p>}
@@ -238,5 +241,31 @@ function ClockCard() {
         {open ? 'Gehen' : 'Kommen'}
       </button>
     </section>
+  );
+}
+
+/** Resturlaub und schnelle Wege zu „Urlaub beantragen“ / „Krank melden“ */
+function LeaveStrip() {
+  const q = useQuery({
+    queryKey: ['leave-self'],
+    queryFn: () => api<{ balance: { remaining: number; planned: number } | null; types: { kind: string }[]; approvalsPending: number }>('/leave/self'),
+    retry: false,
+    staleTime: 60_000,
+  });
+  if (!q.data) return null;
+  const left = q.data.balance?.remaining ?? 0;
+  return (
+    <p className="leave-strip">
+      <span>
+        Resturlaub <span className="num">{left.toLocaleString('de-DE', { maximumFractionDigits: 1 })} Tage</span>
+      </span>
+      {q.data.types.some((t) => t.kind === 'vacation') && <Link to="/urlaub?neu=vacation">Urlaub beantragen</Link>}
+      {q.data.types.some((t) => t.kind === 'sick') && <Link to="/urlaub?neu=sick">Krank melden</Link>}
+      {q.data.approvalsPending > 0 && (
+        <Link to="/urlaub" className="leave-pending">
+          {q.data.approvalsPending === 1 ? '1 Antrag' : `${q.data.approvalsPending} Anträge`} zu genehmigen
+        </Link>
+      )}
+    </p>
   );
 }

@@ -237,7 +237,18 @@ Vorbild: Odoo Einkauf/Lager/Genehmigungen und die Eigenmodule „Freigabe erst a
 - **Korrekturen** von Hand mit Pflicht-Begründung, alles im Verlauf. Überschneidende Zeiten lehnt die Datenbank ab (Ausschlussbedingung), ebenso Zeiten in der Zukunft und Stücke über 16 Std.
 - **Kalender** für Anwesenheiten und Tagesübersicht (Umschalter „Kalender | Liste“): Monat, Woche, Liste; oben einen Mitarbeiter wählen. Farbe je Mitarbeiter, rote Kante = zu prüfen, gestrichelt = läuft noch, Feiertage hinterlegt. Die Woche mit Uhrzeiten gibt es für einen Mitarbeiter, für alle als Liste je Tag. Klick öffnet den Eintrag; in der Woche eine freie Zeit aufziehen legt einen Nachtrag an.
 - Rollen **Personal** (alles zur Zeiterfassung), **Zeiterfassung (Terminal)** (nur stempeln); Monteure und Disposition stempeln selbst in der App. Node-RED liest die Tagesübersicht (z. B. wöchentliche Liste der Hinweise an die Bauleitung).
-- Offen: Urlaub/Krankheit mit Freigabe und auf der Plantafel, Export nach DATEV LODAS.
+- Offen: Export nach DATEV LODAS.
+
+### Urlaub und Abwesenheiten (Stufe 8, zweiter Teil)
+
+- **Mein Urlaub** (App, auch über „Mein Tag“): Resturlaub, *Urlaub beantragen*, *Krank melden* und weitere Arten, die Mitarbeiter selbst eintragen dürfen; eigene Anträge mit Status, Zurückziehen solange sie in der Zukunft liegen. Krankmeldung höchstens 7 Tage rückwirkend, Urlaub nicht rückwirkend.
+- **Genehmigung:** wer beim Mitarbeiter unter „Abwesenheiten genehmigt durch“ steht; sonst der Benutzer der/des Vorgesetzten; sonst die Rolle **Personal** (Recht „alle Anträge genehmigen“). Vorgesetzte entscheiden in „Mein Urlaub“ unter *Zu genehmigen* – mit Resturlaub danach und wer gleichzeitig fehlt. Ablehnen nur mit Grund. Niemand genehmigt den eigenen Antrag (prüft die Datenbank).
+- **Arten** (Zeiterfassung › Abwesenheitsarten, änderbar): Urlaub (zählt aufs Urlaubskonto), Krankheit (gilt sofort, AU ab dem 4. Kalendertag), Kind krank (unbezahlt, Nachweis immer), Sonderurlaub, Überstundenabbau (geht vom Zeitkonto ab), Berufsschule, unbezahlter Urlaub. Je Art: Wirkung auf die Arbeitszeit, Genehmigung ja/nein, selbst eintragen ja/nein, Nachweis ab Tag X. Keine Diagnosen – nur ob ein Nachweis vorliegt.
+- **Tage** zählt die Datenbank: Arbeitstage des Mitarbeiters ohne Wochenenden und Feiertage seines Bundeslands, halbe Tage möglich. Überschneidende Abwesenheiten werden abgelehnt; nach der Entscheidung sind Zeitraum und Art fest (stornieren und neu eintragen).
+- **Urlaubskonto** je Jahr: Anspruch (Unternehmen, z. B. 30 Tage bei 5-Tage-Woche, Teilzeit anteilig; am Mitarbeiter änderbar; im Ein-/Austrittsjahr 1/12 je vollem Monat nach BUrlG § 5) + Korrekturen + Übertrag aus dem Vorjahr − genommen. Der Übertrag verfällt nach dem Stichtag (Standard 31. März), soweit er bis dahin nicht genommen ist; die App erinnert daran. Ein neuer Antrag geht nur, wenn der Resturlaub reicht. Das Konto beginnt im ersten Jahr mit Einträgen – Resturlaub bei der Einführung als **Urlaubskorrektur** eintragen.
+- **Tagesübersicht:** Urlaub, Krankheit, Berufsschule gelten als gearbeitet (Soll erfüllt); unbezahlt = kein Soll; Überstundenabbau = Soll bleibt. „Keine Anwesenheit“ entfällt an solchen Tagen (bei halben Tagen nicht).
+- **Plantafel und Kalender:** Abwesenheiten schraffiert in der Zeile des Mitarbeiters und unter dem Namen; Einsätze während genehmigter Abwesenheit werden rot. Kalender „Abwesenheiten“ für Team-Übersicht.
+- Hinweis Datenschutz: Die Disposition sieht, dass jemand krank ist (für die Planung), aber keine Diagnose. Node-RED bekommt standardmäßig keinen Zugriff auf Abwesenheiten.
 
 ### Abläufe ohne Programmierung: Node-RED (Prozess-Editor)
 
@@ -268,13 +279,13 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | --- | --- | --- |
 | 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
-| 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel), Fahrzeuge · offen: Abwesenheiten auf der Plantafel, Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
+| 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel mit Abwesenheiten), Fahrzeuge · offen: Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
 | 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline, Leistungen aus Formularen ins Aufmaß | Studio-Worksheets |
 | 5 ◐ | ✔ Auftrag, Aufmaß mit Prüfung/Freigabe, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Storno, XRechnung · offen: Angebote, ZUGFeRD-PDF, Mahnwesen, Aufmaßblatt-Upload/OCR | Verkauf, LHInvoice |
 | 6 ◐ | ✔ Materialanforderung mit Freigabe ab Betrag und Lieferstatus, Bestellung mit Freigabe und Wareneingang, Lager mit Fahrzeuglagern, Lagerplätze mit QR-Etiketten, Scannen am Handy, Inventur, Kabelstücke, Eingangsrechnungen mit Abgleich, Freigabe und DATEV-Export, Rechnungseingang per E-Mail mit E-Rechnung und Texterkennung, Weiterberechnung an Kunden, Odoo-Import von Lagerorten, Beständen und Kabelstücken · offen: Nachbestellregeln (Großhändler-Schnittstelle entfällt) | Einkauf, Lager, Approvals, cable_roll, Lieferstatus |
 | 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Dateianhänge (Nachweise, Unfalldokumente) | Fuhrpark, Studio-Objekte |
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen, Ereignisse aus der Datenbank, API-Schlüssel · offen: weitere Odoo-Automatisierungen als Beispiel-Abläufe | Automatisierungsregeln, Serveraktionen |
-| 8 ◐ | ✔ Kommen/Gehen mit RFID-Ausweis (Kiosk, Terminal, App), Tagesübersicht mit Pausen nach ArbZG, Hinweisen, Feiertagen je Bundesland und Zeitkonto · offen: Urlaub/Krankheit mit Freigabe, Spesen/Verpflegungspauschalen | Anwesenheit (hr_attendance), Urlaub, Spesen |
+| 8 ◐ | ✔ Kommen/Gehen mit RFID-Ausweis (Kiosk, Terminal, App), Tagesübersicht mit Pausen nach ArbZG, Hinweisen, Feiertagen je Bundesland und Zeitkonto, Urlaub/Krankheit mit Freigabe, Urlaubskonto und Übertrag, Abwesenheiten auf Plantafel und Kalender · offen: Spesen/Verpflegungspauschalen | Anwesenheit (hr_attendance), Urlaub (hr_holidays), Spesen |
 | 9 | Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen | Buchhaltung (Belegseite) |
 | 10 | Lohn: Export nach DATEV LODAS statt eigener Lohnabrechnung | Payroll |
 

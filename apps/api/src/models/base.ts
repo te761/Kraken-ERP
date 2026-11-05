@@ -102,6 +102,8 @@ export const companyModel = defineModel({
     },
     attendanceEarlyHour: { label: 'Anmeldung vor … Uhr markieren', type: 'int', group: 'legal', help: 'Zeit zählt wie gestempelt, der Tag wird nur zur Prüfung markiert' },
     attendanceAutoCloseHours: { label: 'Nicht abgemeldet: beenden nach … Std.', type: 'int', group: 'legal' },
+    vacationDays: { label: 'Urlaubstage im Jahr (5-Tage-Woche)', type: 'decimal', group: 'legal', help: 'Teilzeit mit weniger Arbeitstagen anteilig; am Mitarbeiter änderbar' },
+    vacationCarryUntil: { label: 'Resturlaub verfällt nach (MM-TT)', type: 'char', maxLength: 5, group: 'legal', help: 'Standard 03-31 (BUrlG § 7). Verfall setzt einen rechtzeitigen Hinweis an die Mitarbeiter voraus.' },
     rebillMarkup: {
       label: 'Zuschlag beim Weiterberechnen (%)',
       type: 'decimal',

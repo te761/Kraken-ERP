@@ -11,6 +11,7 @@ import { EventsController, EventsService } from './events/events';
 import { ScanController } from './stock/scan';
 import { InboxController } from './inbox/inbox.controller';
 import { AttendanceController } from './attendance/attendance.controller';
+import { LeaveController } from './attendance/leave.controller';
 
 @Controller('health')
 class HealthController {
@@ -23,7 +24,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController],
   providers: [
     RecordsService,
     EventsService,

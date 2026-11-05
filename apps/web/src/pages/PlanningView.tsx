@@ -15,6 +15,7 @@ import * as vis from 'vis-timeline/standalone';
 import type { TimelineItem, TimelineOptions } from 'vis-timeline/standalone';
 import { api, ListResult, ModelMeta, Rec } from '../api';
 import { ViewSwitch } from '../components/ViewSwitch';
+import { useModel } from '../session';
 
 // DataSet ist im Standalone-Paket enthalten, aber nicht in dessen Typdefinitionen – hier minimal beschrieben.
 interface DataSetLike<T> {
@@ -93,6 +94,24 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
     queryFn: () => api<ListResult>(`/models/${def.name}?${rangeQuery}`),
   });
 
+  // Abwesenheiten (Urlaub, Krankheit …) als Hintergrund in der Zeile des Mitarbeiters – nur mit Leserecht
+  const leaveDef = useModel('leave');
+  const leaveQuery = `limit=2000&f.state=approved,requested&f.dateFrom__lte=${iso(new Date(to.getTime() - DAY))}&f.dateTo__gte=${iso(from)}`;
+  const leaves = useQuery({
+    queryKey: ['list', 'leave', 'planning', leaveQuery],
+    queryFn: () => api<ListResult>(`/models/leave?${leaveQuery}`),
+    enabled: !!leaveDef,
+  });
+  /** Zeitraum einer Abwesenheit (halbe Tage: vormittags bis 12 Uhr, nachmittags ab 12 Uhr) */
+  const leaveSpan = (l: Rec) => {
+    const start = parseDay(l.dateFrom as string)!;
+    const end = new Date(parseDay(l.dateTo as string)!.getTime() + DAY + 2 * 3600 * 1000);
+    end.setHours(0, 0, 0, 0);
+    if (l.dayPart === 'am') end.setTime(start.getTime() + 12 * 3600 * 1000);
+    if (l.dayPart === 'pm') start.setHours(12);
+    return { start, end };
+  };
+
   const onlyPlanned = params.get('nur') === '1';
   const planned = useMemo(() => new Set((assignments.data?.items ?? []).map((a) => a.employeeId as number)), [assignments.data]);
   const allEmps = employees.data?.items ?? [];
@@ -122,8 +141,18 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
         }
       }
     }
+    // eingeplant, obwohl genehmigt abwesend
+    for (const l of leaves.data?.items ?? []) {
+      if (l.state !== 'approved') continue;
+      const { start, end } = leaveSpan(l);
+      for (const a of all) {
+        if (a.employeeId !== l.employeeId || !(new Date(a.start as string) < end && start < new Date(a.end as string))) continue;
+        out.set(a.id as number, [...(out.get(a.id as number) ?? []), `${a._display?.employeeId} ist abwesend (${l._display?.typeId ?? 'Abwesenheit'})`]);
+      }
+    }
     return out;
-  }, [assignments.data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assignments.data, leaves.data]);
 
   // Zeitachse einmal anlegen
   useEffect(() => {
@@ -131,6 +160,8 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
     const tl = new Timeline(container.current, items.current as never, groups.current as never, {});
     timeline.current = tl;
     tl.on('doubleClick', (props) => {
+      // Abwesenheit (Hintergrund) → Abwesenheit öffnen
+      if (typeof props.item === 'string' && props.item.startsWith('leave-')) return navigate(`/m/leave/${props.item.slice(6)}`);
       if (props.item) navigate(`/m/${def.name}/${props.item}`);
     });
     return () => {
@@ -238,15 +269,30 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
       const job = document.createElement('small');
       job.textContent = String(e.jobTitle ?? '');
       el.append(name, job);
+      // Abwesenheiten im sichtbaren Zeitraum unter dem Namen (die Schraffur steht hinter den Balken)
+      const away = (leaves.data?.items ?? []).filter((l) => l.employeeId === e.id);
+      if (away.length) {
+        const tag = document.createElement('small');
+        tag.className = `plan-away${away.every((l) => l.state === 'requested') ? ' requested' : ''}`;
+        tag.textContent = away
+          .map((l) => {
+            const a = parseDay(l.dateFrom as string)!;
+            const b = parseDay(l.dateTo as string)!;
+            const when = l.dateFrom === l.dateTo ? fmtShort.format(a) : `${fmtShort.format(a)}–${fmtShort.format(b)}`;
+            return `${l._display?.typeId ?? 'Abwesend'} ${when}${l.state === 'requested' ? ' (beantragt)' : ''}`;
+          })
+          .join(', ');
+        el.append(tag);
+      }
       return { id: e.id, content: el, order: i };
     });
     groups.current.clear();
     groups.current.add(rows);
-  }, [emps]);
+  }, [emps, leaves.data]);
 
   // Balken = Einsätze
   useEffect(() => {
-    const list = visible.map((a) => {
+    const list: TimelineItem[] = visible.map((a) => {
       const el = document.createElement('div');
       el.className = 'plan-item';
       const title = document.createElement('strong');
@@ -282,9 +328,24 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
         className: `${projectClass(a.projectId)}${why ? ' conflict' : ''}`,
       };
     });
+    for (const l of leaves.data?.items ?? []) {
+      if (!empIds.has(l.employeeId as number)) continue;
+      const { start, end } = leaveSpan(l);
+      const requested = l.state === 'requested';
+      list.push({
+        id: `leave-${l.id}`,
+        group: l.employeeId as number,
+        start,
+        end,
+        type: 'background',
+        content: `${l._display?.typeId ?? 'Abwesend'}${requested ? ' (beantragt)' : ''}`,
+        className: `leave-bg${requested ? ' leave-requested' : ''}`,
+      } as TimelineItem);
+    }
     items.current.clear();
     items.current.add(list);
-  }, [visible, conflicts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, conflicts, leaves.data, empIds]);
 
   const shift = (dir: -1 | 1) => update({ from: iso(new Date(from.getTime() + dir * ZOOMS[zoom] * DAY)) });
   const lastDay = new Date(to.getTime() - DAY);

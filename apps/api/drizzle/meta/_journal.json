@@ -218,6 +218,20 @@
       "when": 1793893721901,
       "tag": "0030_attendance_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1793910975486,
+      "tag": "0031_leave",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1793911023931,
+      "tag": "0032_leave_logic",
+      "breakpoints": true
     }
   ]
 }

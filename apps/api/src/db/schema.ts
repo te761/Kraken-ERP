@@ -73,6 +73,10 @@ export const companies = pgTable('companies', {
     attendanceEarlyHour: integer('attendance_early_hour').notNull().default(7),
     /** offene Anwesenheiten nach so vielen Stunden automatisch beenden */
     attendanceAutoCloseHours: integer('attendance_auto_close_hours').notNull().default(12),
+    /** Urlaubstage im Jahr bei 5-Tage-Woche (Teilzeit mit weniger Tagen anteilig) */
+    vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }).notNull().default('30'),
+    /** Resturlaub aus dem Vorjahr verfällt nach diesem Tag (MM-TT) */
+    vacationCarryUntil: varchar('vacation_carry_until', { length: 5 }).notNull().default('03-31'),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -232,6 +236,12 @@ export const employees = pgTable(
     workDays: varchar('work_days', { length: 7 }).notNull().default('12345'),
     /** Überstunden-Saldo in Minuten (aus der Tagesübersicht, von der Datenbank gepflegt) */
     overtimeMinutes: integer('overtime_minutes').notNull().default(0),
+    /** eigener Urlaubsanspruch im Jahr (leer = Unternehmen, anteilig nach Arbeitstagen) */
+    vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }),
+    /** genehmigt Abwesenheiten (leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal) */
+    leaveApproverId: integer('leave_approver_id').references(() => users.id),
+    /** Resturlaub im laufenden Jahr (von der Datenbank gepflegt) */
+    vacationDaysLeft: numeric('vacation_days_left', { precision: 5, scale: 1 }).notNull().default('0'),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
@@ -1554,6 +1564,10 @@ export const attendanceDays = pgTable(
     targetMinutes: integer('target_minutes').notNull().default(0),
     balanceMinutes: integer('balance_minutes').notNull().default(0),
     holiday: varchar('holiday', { length: 60 }),
+    /** genehmigte Abwesenheit an diesem Tag (z. B. Urlaub, halber Tag) */
+    leaveName: varchar('leave_name', { length: 80 }),
+    /** als gearbeitet angerechnet (Urlaub, Krankheit …) */
+    leaveMinutes: integer('leave_minutes').notNull().default(0),
     flags: text('flags').array().notNull().default(sql`'{}'::text[]`),
     /** geprüft (Hinweise erledigt) */
     reviewed: boolean('reviewed').notNull().default(false),
@@ -1562,3 +1576,72 @@ export const attendanceDays = pgTable(
   },
   (t) => [uniqueIndex('attendance_days_uq').on(t.employeeId, t.day), index('attendance_days_day_idx').on(t.day)],
 );
+
+
+/* ───────────── Abwesenheiten (Urlaub, Krankheit …) ───────────── */
+
+/** Abwesenheitsarten – was sie für Soll, Urlaubskonto und Freigabe bedeuten */
+export const leaveTypes = pgTable('leave_types', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 60 }).notNull(),
+  /** vacation / sick / child_sick / special / overtime / school / unpaid / other */
+  kind: varchar('kind', { length: 20 }).notNull().default('other'),
+  /** credit = Sollzeit gilt als gearbeitet, none = kein Soll an dem Tag, overtime = Soll bleibt (Zeitkonto sinkt) */
+  effect: varchar('effect', { length: 10 }).notNull().default('credit'),
+  deductsVacation: boolean('deducts_vacation').notNull().default(false),
+  needsApproval: boolean('needs_approval').notNull().default(true),
+  /** Mitarbeiter dürfen selbst beantragen bzw. melden */
+  selfService: boolean('self_service').notNull().default(false),
+  /** Nachweis (z. B. AU) nötig ab so vielen Kalendertagen; 0 = immer, leer = nie */
+  certificateAfterDays: integer('certificate_after_days'),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const leaves = pgTable(
+  'leaves',
+  {
+    id: serial('id').primaryKey(),
+    /** Bezeichnung, z. B. „Urlaub 03.11.–07.11.2026“ (von der Datenbank) */
+    name: varchar('name', { length: 120 }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    typeId: integer('type_id')
+      .notNull()
+      .references(() => leaveTypes.id),
+    dateFrom: date('date_from').notNull(),
+    dateTo: date('date_to').notNull(),
+    /** full / am / pm (halbe Tage nur bei einem Tag) */
+    dayPart: varchar('day_part', { length: 4 }).notNull().default('full'),
+    /** Arbeitstage ohne Feiertage (von der Datenbank) */
+    days: numeric('days', { precision: 5, scale: 1 }).notNull().default('0'),
+    /** requested / approved / rejected / cancelled */
+    state: varchar('state', { length: 12 }).notNull().default('requested'),
+    approverId: integer('approver_id').references(() => users.id),
+    decidedBy: integer('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: varchar('reject_reason', { length: 500 }),
+    certificateRequired: boolean('certificate_required').notNull().default(false),
+    certificateReceived: boolean('certificate_received').notNull().default(false),
+    note: varchar('note', { length: 500 }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('leaves_employee_idx').on(t.employeeId, t.dateFrom), index('leaves_state_idx').on(t.state)],
+);
+
+/** Urlaubskorrektur: Startbestand bei Einführung, Sonderregelungen (+/- Tage in einem Jahr) */
+export const leaveAdjustments = pgTable('leave_adjustments', {
+  id: serial('id').primaryKey(),
+  employeeId: integer('employee_id')
+    .notNull()
+    .references(() => employees.id),
+  year: integer('year').notNull(),
+  days: numeric('days', { precision: 5, scale: 1 }).notNull(),
+  reason: varchar('reason', { length: 200 }).notNull(),
+  companyId: integer('company_id').references(() => companies.id),
+  ...tracking,
+});

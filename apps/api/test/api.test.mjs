@@ -2277,3 +2277,153 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     assert.equal((await monteur.patch(`/models/attendance/${a.id}`, { checkIn: '2026-10-20T07:00:00+02:00', note: 'x' })).status, 403);
   });
 });
+
+describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubskonto, Tagesübersicht', () => {
+  let pgc, roles, chef, worker, personal, ownHr, workerEmp, chefEmp, hrEmp, tina, types;
+  const act = (who, model, id, key, body = {}) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const addDays = (iso, n) => { const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const today = berlin(new Date());
+  // nächster Montag, mindestens 14 Tage hin (keine Feiertage in NRW in dieser Woche angenommen → unten geprüft)
+  const nextMonday = (() => { let d = addDays(today, 14); while (new Date(`${d}T12:00:00Z`).getUTCDay() !== 1) d = addDays(d, 1); return d; })();
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const mkUser = async (name, login, roleName) => (await admin.post('/models/user', { name, login, password: 'geheim-1234', companyId: 1, roleIds: [role(roleName)] })).data;
+    const uChef = await mkUser('Vera Vorgesetzt', 'vera.leave@example.com', 'Disposition');
+    const uWorker = await mkUser('Max Monteur', 'max.leave@example.com', 'Monteur');
+    const uHr = await mkUser('Paula Personal', 'paula.leave@example.com', 'Personal');
+    chefEmp = (await admin.post('/models/employee', { firstName: 'Vera', lastName: 'Vorgesetzt', weeklyHours: '40', userId: uChef.id, entryDate: '2020-01-01' })).data;
+    workerEmp = (await admin.post('/models/employee', { firstName: 'Max', lastName: 'Monteur', weeklyHours: '40', userId: uWorker.id, managerId: chefEmp.id, entryDate: '2020-01-01' })).data;
+    hrEmp = (await admin.post('/models/employee', { firstName: 'Paula', lastName: 'Personal', weeklyHours: '40', userId: uHr.id, entryDate: '2020-01-01' })).data;
+    tina = (await admin.post('/models/employee', { firstName: 'Tina', lastName: 'Eintritt', weeklyHours: '40', entryDate: '2025-04-15' })).data;
+    chef = await login('vera.leave@example.com', 'geheim-1234');
+    worker = await login('max.leave@example.com', 'geheim-1234');
+    personal = await login('paula.leave@example.com', 'geheim-1234');
+    types = Object.fromEntries((await admin.get('/models/leave_type?limit=50')).data.items.map((t) => [t.kind, t.id]));
+  });
+  after(() => pgc.end());
+
+  test('Urlaubskonto: Anspruch anteilig im Eintrittsjahr, Übertrag verfällt nach dem 31. März, soweit nicht genommen', async () => {
+    const a = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2025-08-04', dateTo: '2025-08-15' });
+    assert.equal(a.status, 201, JSON.stringify(a.data));
+    assert.deepEqual([Number(a.data.days), a.data.state, a.data.name], [10, 'requested', 'Urlaub 04.08.–15.08.2025']);
+    assert.equal((await act(admin, 'leave', a.data.id, 'approve')).status, 200);
+    const b = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-02-02', dateTo: '2026-02-06' });
+    await act(admin, 'leave', b.data.id, 'approve');
+    const { rows: [y25] } = await pgc.query('SELECT * FROM leave_vacation_balance($1, 2025)', [tina.id]);
+    assert.deepEqual([Number(y25.entitlement), Number(y25.taken), Number(y25.remaining)], [20, 10, 10]); // Eintritt 15.04. → 8 volle Monate
+    const { rows: [y26] } = await pgc.query('SELECT * FROM leave_vacation_balance($1, 2026)', [tina.id]);
+    assert.deepEqual([Number(y26.carried), Number(y26.expired), Number(y26.remaining)], [10, 5, 30]); // 5 vom Übertrag genommen, 5 verfallen
+    assert.equal(Number((await admin.get(`/models/employee/${tina.id}`)).data.vacationDaysLeft), 30);
+    // Korrektur (z. B. Zusatzurlaub) wirkt sofort
+    assert.equal((await admin.post('/models/leave_adjustment', { employeeId: tina.id, year: 2026, days: '5', reason: 'Zusatzurlaub' })).status, 201);
+    assert.equal(Number((await admin.get(`/models/employee/${tina.id}`)).data.vacationDaysLeft), 35);
+    // Feiertage zählen nicht: 21.12.2026–08.01.2027 = 13 Arbeitstage (25./26.12. und 1.1. frei)
+    const c = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-12-21', dateTo: '2027-01-08' });
+    assert.equal(Number(c.data.days), 13);
+    // zu viel
+    const d = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-06-01', dateTo: '2026-08-31' });
+    assert.equal(d.status, 400);
+    assert.match(d.data.message, /Nicht genug Resturlaub 2026/);
+    // Überschneidung, nur Wochenende, halber Tag über mehrere Tage
+    const e = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.sick, dateFrom: '2026-12-22', dateTo: '2026-12-23' });
+    assert.equal(e.status, 409);
+    assert.match(e.data.message, /schon eine Abwesenheit/);
+    assert.equal((await admin.post('/models/leave', { employeeId: tina.id, typeId: types.sick, dateFrom: '2026-11-07', dateTo: '2026-11-08' })).status, 400);
+    assert.equal((await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-11-09', dateTo: '2026-11-10', dayPart: 'am' })).status, 400);
+    // entschieden = fest
+    const fixed = await admin.patch(`/models/leave/${a.data.id}`, { dateTo: '2025-08-14' });
+    assert.ok([400, 409].includes(fixed.status), JSON.stringify(fixed.data));
+  });
+
+  test('App: Antrag geht an die Vorgesetzte; nur sie (oder Personal) entscheidet, nie man selbst', async () => {
+    const me = await worker.get('/leave/self');
+    assert.equal(me.status, 200, JSON.stringify(me.data));
+    assert.equal(me.data.employee.id, workerEmp.id);
+    assert.ok(me.data.types.some((t) => t.kind === 'vacation') && me.data.types.some((t) => t.kind === 'sick'));
+    assert.ok(!me.data.types.some((t) => t.kind === 'school'), 'Berufsschule trägt das Büro ein');
+    assert.equal(me.data.balance.remaining, 30);
+
+    const to = addDays(nextMonday, 4);
+    const r = await worker.post('/leave/self', { typeId: types.vacation, dateFrom: nextMonday, dateTo: to, note: 'Familienfeier' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.state, 'requested');
+    const rec = (await admin.get(`/models/leave/${r.data.id}`)).data;
+    assert.equal(rec.approverId, (await admin.get(`/models/employee/${chefEmp.id}`)).data.userId);
+    // rückwirkend beantragen geht nicht, Berufsschule nicht selbst
+    assert.equal((await worker.post('/leave/self', { typeId: types.vacation, dateFrom: addDays(today, -3), dateTo: addDays(today, -3) })).status, 400);
+    assert.equal((await worker.post('/leave/self', { typeId: types.school, dateFrom: nextMonday, dateTo: nextMonday })).status, 400);
+
+    // Monteur darf nicht entscheiden – auch nicht über den eigenen Antrag
+    assert.equal((await worker.post(`/leave/approvals/${r.data.id}`, { decision: 'approve' })).status, 403);
+    // Vorgesetzte sieht ihn mit Resturlaub danach
+    const list = (await chef.get('/leave/approvals')).data;
+    const mine = list.find((x) => x.id === r.data.id);
+    assert.ok(mine, JSON.stringify(list));
+    assert.equal(mine.remainingAfter, 30 - Number(rec.days));
+    assert.equal((await chef.post(`/leave/approvals/${r.data.id}`, { decision: 'reject' })).status, 400, 'Ablehnen nur mit Grund');
+    assert.equal((await chef.post(`/leave/approvals/${r.data.id}`, { decision: 'approve' })).status, 200);
+    assert.equal((await admin.get(`/models/leave/${r.data.id}`)).data.state, 'approved');
+    // in der Zukunft: zurückziehen geht noch
+    const self = (await worker.get('/leave/self')).data;
+    assert.ok(self.leaves.find((l) => l.id === r.data.id).cancellable);
+    assert.equal((await worker.post(`/leave/self/${r.data.id}/cancel`, {})).status, 200);
+    assert.equal((await admin.get(`/models/leave/${r.data.id}`)).data.state, 'cancelled');
+
+    // Personal entscheidet, wenn niemand eingetragen ist – aber nicht über den eigenen Antrag
+    const own = await admin.post('/models/leave', { employeeId: hrEmp.id, typeId: types.vacation, dateFrom: nextMonday, dateTo: nextMonday });
+    assert.equal(own.data.approverId, null);
+    const selfApprove = await act(personal, 'leave', own.data.id, 'approve');
+    assert.equal(selfApprove.status, 409, JSON.stringify(selfApprove.data));
+    assert.match(selfApprove.data.message, /Eigene Anträge/);
+    assert.equal((await act(admin, 'leave', own.data.id, 'approve')).status, 200);
+  });
+
+  test('Krankmeldung in der App gilt sofort; ab dem 4. Tag ist eine AU nötig, Personal vermerkt den Eingang', async () => {
+    const r = await worker.post('/leave/self', { typeId: types.sick, dateFrom: today, dateTo: addDays(today, 4) });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.state, 'approved');
+    const rec = (await admin.get(`/models/leave/${r.data.id}`)).data;
+    assert.equal(rec.certificateRequired, true);
+    assert.equal(rec.certificateReceived, false);
+    assert.equal((await act(personal, 'leave', r.data.id, 'certificate')).status, 200);
+    assert.equal((await admin.get(`/models/leave/${r.data.id}`)).data.certificateReceived, true);
+    // laufende Krankmeldung kann der Mitarbeiter nicht mehr selbst zurückziehen
+    assert.equal((await worker.post(`/leave/self/${r.data.id}/cancel`, {})).status, 409);
+    // nicht mehr als 7 Tage rückwirkend
+    assert.equal((await worker.post('/leave/self', { typeId: types.sick, dateFrom: addDays(today, -20), dateTo: addDays(today, -19) })).status, 400);
+    // Monteur sieht die Liste aller Abwesenheiten nicht
+    assert.equal((await worker.get('/models/leave')).status, 403);
+  });
+
+  test('Tagesübersicht: Krankheit gilt als gearbeitet, halber Urlaubstag halb, unbezahlt ohne Soll, Überstundenabbau vom Zeitkonto', async () => {
+    const e = chefEmp.id;
+    const mk = async (typeId, from, to, dayPart = 'full') => {
+      const r = await admin.post('/models/leave', { employeeId: e, typeId, dateFrom: from, dateTo: to, dayPart });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      if (r.data.state === 'requested') assert.equal((await act(admin, 'leave', r.data.id, 'approve')).status, 200);
+    };
+    await mk(types.sick, '2026-10-26', '2026-10-27');
+    await mk(types.vacation, '2026-10-28', '2026-10-28', 'am');
+    await mk(types.unpaid, '2026-10-29', '2026-10-29');
+    await mk(types.overtime, '2026-10-30', '2026-10-30');
+    const { rows } = await pgc.query(
+      `SELECT day::text, target_minutes, leave_minutes, balance_minutes, leave_name, flags FROM attendance_days WHERE employee_id = $1 AND day BETWEEN '2026-10-26' AND '2026-10-30' ORDER BY day`, [e]);
+    const by = Object.fromEntries(rows.map((r) => [r.day, r]));
+    assert.deepEqual([by['2026-10-26'].leave_minutes, by['2026-10-26'].balance_minutes, by['2026-10-26'].flags], [480, 0, []]);
+    assert.equal(by['2026-10-26'].leave_name, 'Krankheit');
+    assert.deepEqual([by['2026-10-28'].leave_minutes, by['2026-10-28'].balance_minutes, by['2026-10-28'].flags], [240, -240, ['missing']]);
+    assert.equal(by['2026-10-28'].leave_name, 'Urlaub (vormittags)');
+    assert.deepEqual([by['2026-10-29'].target_minutes, by['2026-10-29'].balance_minutes], [0, 0]);
+    assert.deepEqual([by['2026-10-30'].leave_minutes, by['2026-10-30'].balance_minutes, by['2026-10-30'].flags], [0, -480, []]);
+    // stornieren macht den Tag wieder zu „keine Anwesenheit“
+    const sick = (await admin.get(`/models/leave?f.employeeId=${e}&f.typeId=${types.sick}`)).data.items[0];
+    assert.equal((await act(personal, 'leave', sick.id, 'cancel', { reason: 'Test' })).status, 200);
+    const { rows: [d26] } = await pgc.query(`SELECT balance_minutes, flags FROM attendance_days WHERE employee_id = $1 AND day = '2026-10-26'`, [e]);
+    assert.deepEqual([d26.balance_minutes, d26.flags], [-480, ['missing']]);
+  });
+});

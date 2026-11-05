@@ -19,6 +19,7 @@ const TODO: Record<string, { filter: () => string; label: string }> = {
   vehicle_maintenance: { filter: () => `f.state=planned&f.plannedDate__lt=${todayIso()}`, label: 'überfällig' },
   // Tage mit Hinweisen (vor 7 Uhr, automatisch beendet, über 10 Std., Ruhezeit …), die noch niemand geprüft hat
   attendance_day: { filter: () => 'f.reviewed=false&f.flags=early,auto,over10h,rest,sunday_holiday,missing', label: 'zu prüfen' },
+  leave: { filter: () => 'f.state=requested', label: 'zur Genehmigung' },
   finding: { filter: () => `f.closedAt=null&f.deadline__lt=${todayIso()}`, label: 'Frist überschritten' },
 };
 
@@ -43,6 +44,7 @@ export function Home() {
   });
   const todoOf = (name: string) => counts[todo.findIndex((m) => m.name === name)]?.data?.total ?? 0;
   const hasField = models.some((m) => m.name === 'assignment');
+  const mayLeave = !!me && (me.permissions.includes('*') || me.permissions.includes('leave.self'));
   const sel = getCompanySelection();
   const company = sel === 'all' ? null : me?.companies.find((c) => c.id === sel);
   const companyLabel = company?.name ?? ((me?.companies.length ?? 0) > 1 ? 'Alle Unternehmen' : me?.companies.find((c) => c.id === me.companyId)?.name);
@@ -84,6 +86,14 @@ export function Home() {
                     <Link className="launcher-tile" to="/heute">
                       <AppIcon icon="sun" app="Außendienst" size={64} />
                       <span>Mein Tag</span>
+                    </Link>
+                  </li>
+                )}
+                {((app === 'Außendienst' && hasField) || (app === 'Zeiterfassung' && !hasField)) && mayLeave && (
+                  <li>
+                    <Link className="launcher-tile" to="/urlaub">
+                      <AppIcon icon="calendar" app="Zeiterfassung" size={64} />
+                      <span>Mein Urlaub</span>
                     </Link>
                   </li>
                 )}

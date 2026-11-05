@@ -99,6 +99,8 @@ export const attendanceDayModel = defineModel({
     targetMinutes: { label: 'Soll', type: 'minutes', readonly: true, list: true },
     balanceMinutes: { label: 'Differenz', type: 'minutes', readonly: true, list: true },
     holiday: { label: 'Feiertag', type: 'char', readonly: true },
+    leaveName: { label: 'Abwesenheit', type: 'char', readonly: true, list: true },
+    leaveMinutes: { label: 'Angerechnet (Abwesenheit)', type: 'minutes', readonly: true },
     flags: { label: 'Hinweise', type: 'multiselect', options: DAY_FLAGS, readonly: true, list: true },
     reviewed: { label: 'Geprüft', type: 'bool', list: true, help: 'Hinweise erledigt (neue Hinweise heben das wieder auf)' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },

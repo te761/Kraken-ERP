@@ -1,7 +1,8 @@
 /**
  * Regelmäßige Aufgaben der Zeiterfassung (alle 15 Minuten, nur eine API-Instanz zugleich über eine Advisory-Sperre):
  *  - offene Anwesenheiten nach der eingestellten Zeit beenden („Abmelden vergessen“, markiert zur Prüfung)
- *  - Arbeitstage ohne Anwesenheit (gestern) in der Tagesübersicht anlegen („keine Anwesenheit“)
+ *  - Arbeitstage ohne Anwesenheit (gestern) in der Tagesübersicht anlegen („keine Anwesenheit“, Urlaub/Krankheit angerechnet)
+ *  - einmal am Tag: Resturlaub aller Mitarbeiter neu (Jahreswechsel, Verfall des Übertrags am Stichtag)
  */
 import { Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
@@ -9,6 +10,7 @@ import { db } from '../db/client';
 
 const log = new Logger('Zeiterfassung');
 const LOCK = 7_310_001;
+let lastLeaveRefresh = '';
 
 export async function runAttendanceJobs() {
   return db.transaction(async (tx) => {
@@ -16,6 +18,11 @@ export async function runAttendanceJobs() {
     if (!(lock.rows[0] as { ok: boolean }).ok) return null;
     const closed = (await tx.execute(sql`SELECT attendance_auto_close() AS n`)).rows[0] as { n: number };
     const missing = (await tx.execute(sql`SELECT attendance_mark_missing(kraken_local_day(now()) - 1) AS n`)).rows[0] as { n: number };
+    const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    if (day !== lastLeaveRefresh) {
+      await tx.execute(sql`SELECT leave_refresh_all()`);
+      lastLeaveRefresh = day;
+    }
     return { closed: closed.n, checked: missing.n };
   });
 }
