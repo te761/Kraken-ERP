@@ -32,6 +32,14 @@ services:
       ADMIN_LOGIN: ${ADMIN_LOGIN:-admin@example.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD in .env setzen}
       EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
+      # Rechnungseingang per E-Mail: der Mailserver der Firma leitet die Rechnungsadresse per SMTP hierher weiter
+      INBOX_SMTP_PORT: 2525
+      INBOX_SMTP_ALLOW: ${INBOX_SMTP_ALLOW:-}
+      INBOX_SMTP_USER: ${INBOX_SMTP_USER:-}
+      INBOX_SMTP_PASSWORD: ${INBOX_SMTP_PASSWORD:-}
+    ports:
+      # nur im Firmennetz erreichbar machen, z. B. INBOX_SMTP_BIND=10.0.0.5 (Adresse des Servers im internen Netz)
+      - "${INBOX_SMTP_BIND:-127.0.0.1}:${INBOX_SMTP_PUBLISH:-2525}:2525"
 
   # Prozess-Editor ohne Programmierung (Node-RED), erreichbar unter http://server:8080/prozesse/
   nodered:

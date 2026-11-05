@@ -7,6 +7,8 @@ import { config } from './config';
 import { runMigrations } from './db/client';
 import { seed } from './db/seed';
 import { registerAllModels } from './models';
+import { startSmtp } from './inbox/smtp';
+import { stopOcr } from './inbox/reader';
 
 async function bootstrap() {
   const log = new Logger('Kraken');
@@ -24,6 +26,15 @@ async function bootstrap() {
   if (!config.isProduction) app.enableCors();
   await app.listen(config.port);
   log.log(`API läuft auf Port ${config.port}`);
+  // Rechnungseingang per E-Mail (SMTP-Relay vom Mailserver der Firma)
+  const smtpPort = Number(process.env.INBOX_SMTP_PORT ?? 0);
+  if (smtpPort) {
+    const smtp = startSmtp(smtpPort);
+    process.once('SIGTERM', () => {
+      smtp.close();
+      void stopOcr();
+    });
+  }
 }
 
 bootstrap().catch((err) => {

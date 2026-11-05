@@ -212,9 +212,15 @@ export const saleOrderModel = defineModel({
           showIf: { invoiceType: ['standard', 'final'] },
           help: 'Nur Aufträge desselben Kunden',
         },
+        rebill: {
+          label: 'Weiterzuberechnende Kosten übernehmen',
+          type: 'bool',
+          showIf: { invoiceType: ['standard', 'final'] },
+          help: 'Freigegebene Eingangsrechnungs-Positionen des Projekts, die „an Kunden weiterberechnen“ sind – mit Zuschlag',
+        },
         invoiceDate: { label: 'Rechnungsdatum', type: 'date', help: 'Leer = Tag des Buchens' },
       },
-      defaults: (record) => ({ invoiceType: 'standard', basis: record.billingMethod, layout: 'position', dpMode: 'percent' }),
+      defaults: (record) => ({ invoiceType: 'standard', basis: record.billingMethod, layout: 'position', dpMode: 'percent', rebill: true }),
       async run(record, input, ctx) {
         const id = await createInvoiceFromOrder(ctx.tx, ctx.user, record, {
           invoiceType: input.invoiceType as 'standard',
@@ -224,6 +230,7 @@ export const saleOrderModel = defineModel({
           dpValue: input.dpValue as string,
           invoiceDate: input.invoiceDate as string,
           extraOrderIds: (input.extraOrderIds as number[]) ?? [],
+          rebill: input.rebill !== false,
         });
         await ctx.note('Rechnungsentwurf erstellt.');
         return { message: 'Rechnungsentwurf erstellt – bitte prüfen und buchen', open: { model: 'invoice', id } };
@@ -676,6 +683,7 @@ export const invoiceLineModel = defineModel({
     orderLineId: { label: 'Auftragsposition', type: 'many2one', relation: 'sale_order_line', readonly: true },
     measurementId: { label: 'Aufmaß', type: 'many2one', relation: 'measurement', readonly: true },
     deductsInvoiceId: { label: 'Verrechneter Abschlag', type: 'many2one', relation: 'invoice', readonly: true },
+    vendorBillLineId: { label: 'Weiterberechnet aus', type: 'many2one', relation: 'vendor_bill_line', readonly: true },
     locked: { label: 'Gesperrt', type: 'bool', readonly: true, hidden: true },
     },
   ),

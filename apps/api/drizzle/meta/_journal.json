@@ -190,6 +190,20 @@
       "when": 1793889425399,
       "tag": "0026_vendor_bills_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1793891004416,
+      "tag": "0027_inbox_rebill",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1793891006080,
+      "tag": "0028_inbox_rebill_logic",
+      "breakpoints": true
     }
   ]
 }

@@ -9,6 +9,7 @@ import { db } from './db/client';
 import { FormsController } from './forms/forms.controller';
 import { EventsController, EventsService } from './events/events';
 import { ScanController } from './stock/scan';
+import { InboxController } from './inbox/inbox.controller';
 
 @Controller('health')
 class HealthController {
@@ -21,7 +22,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController],
   providers: [
     RecordsService,
     EventsService,

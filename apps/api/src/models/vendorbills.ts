@@ -4,11 +4,13 @@
  * (Freigabegrenze, Vier-Augen-Prinzip ab der Schwelle des Unternehmens, Abweichungen nur mit Begründung)
  * → bezahlt → DATEV-Buchungsstapel. Die Rechnung des Lieferanten (PDF/XRechnung) hängt als Datei am Beleg.
  */
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { datevExportBills } from '../billing/invoicing';
+import { billFromDocument, queueMessage } from '../inbox/intake';
+import { isImage, isPdf, isXml } from '../inbox/reader';
 import { UserError } from '../core/errors';
 import { defineModel, HookContext, Options } from '../core/model';
-import { purchaseOrderLines, purchaseOrders, vendorBillLines, vendorBills } from '../db/schema';
+import { attachments, inboxMessages, purchaseOrderLines, purchaseOrders, vendorBillLines, vendorBills } from '../db/schema';
 
 const APP = 'Einkauf';
 
@@ -81,9 +83,10 @@ export const vendorBillModel = defineModel({
   ],
   fields: {
     number: { label: 'Beleg', type: 'char', readonly: true, list: true, search: true, group: 'main' },
-    partnerId: { label: 'Lieferant', type: 'many2one', relation: 'partner', required: true, list: true, group: 'main' },
-    vendorRef: { label: 'Rechnungsnummer des Lieferanten', type: 'char', required: true, maxLength: 100, list: true, search: true, group: 'main' },
-    invoiceDate: { label: 'Rechnungsdatum', type: 'date', required: true, list: true, group: 'main' },
+    // Pflicht erst bei der Freigabe (per E-Mail Eingegangenes ist anfangs oft unvollständig)
+    partnerId: { label: 'Lieferant', type: 'many2one', relation: 'partner', list: true, group: 'main' },
+    vendorRef: { label: 'Rechnungsnummer des Lieferanten', type: 'char', maxLength: 100, list: true, search: true, group: 'main' },
+    invoiceDate: { label: 'Rechnungsdatum', type: 'date', list: true, group: 'main' },
     dueDate: { label: 'Fällig am', type: 'date', list: true, group: 'main', help: 'leer = Zahlungsziel des Lieferanten' },
     receivedDate: { label: 'Eingegangen am', type: 'date', group: 'main' },
     purchaseOrderId: { label: 'Bestellung', type: 'many2one', relation: 'purchase_order', list: true, group: 'main' },
@@ -92,8 +95,23 @@ export const vendorBillModel = defineModel({
     amountUntaxed: { label: 'Netto', type: 'money', readonly: true, list: true, group: 'main' },
     amountTax: { label: 'Umsatzsteuer', type: 'money', readonly: true, group: 'main' },
     amountTotal: { label: 'Brutto', type: 'money', readonly: true, list: true, group: 'main' },
+    documentTotal: { label: 'Summe laut Beleg (brutto)', type: 'money', readonly: true, group: 'main' },
+    source: {
+      label: 'Eingang',
+      type: 'selection',
+      readonly: true,
+      list: true,
+      group: 'main',
+      options: [
+        ['manual', 'Von Hand'],
+        ['email', 'E-Mail'],
+        ['upload', 'Beleg eingelesen'],
+      ],
+    },
+    inboxMessageId: { label: 'E-Mail', type: 'many2one', relation: 'inbox_message', readonly: true, group: 'main', showIf: { source: 'email' } },
     state: { label: 'Status', type: 'selection', readonly: true, options: BILL_STATES, list: true, group: 'main' },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'vendor_bill_line', inverse: 'billId', group: 'lines' },
+    intakeNotes: { label: 'Beim Einlesen erkannt', type: 'text', readonly: true, group: 'check', showIf: { source: ['email', 'upload'] } },
     matchState: { label: 'Abgleich', type: 'selection', readonly: true, options: MATCH_STATES, list: true, group: 'check' },
     matchNotes: { label: 'Abweichungen', type: 'text', readonly: true, group: 'check', showIf: { matchState: 'deviation' } },
     deviationNote: { label: 'Begründung der Abweichung', type: 'char', maxLength: 500, group: 'check', showIf: { matchState: 'deviation' } },
@@ -104,6 +122,31 @@ export const vendorBillModel = defineModel({
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
   actions: [
+    {
+      key: 'read',
+      label: 'Beleg einlesen',
+      visibleIf: { state: 'draft' },
+      async run(record, _input, ctx) {
+        // neuester angehängter Beleg (PDF, XRechnung, Foto)
+        const files = await ctx.tx
+          .select({ id: attachments.id, name: attachments.name, mimeType: attachments.mimeType, data: attachments.data })
+          .from(attachments)
+          .where(and(eq(attachments.model, 'vendor_bill'), eq(attachments.recordId, record.id as number)))
+          .orderBy(desc(attachments.id));
+        const file = files.find((f) => isXml(f) || isPdf(f) || isImage(f));
+        if (!file) throw new UserError('Bitte zuerst den Beleg (PDF, XRechnung oder Foto) unter „Fotos und Dateien“ hinzufügen', 400);
+        const r = await billFromDocument(
+          { name: file.name, mimeType: file.mimeType, data: Buffer.from(file.data) },
+          { companyId: (record.companyId as number) ?? ctx.user.companyId, source: 'upload', user: ctx.user, billId: record.id as number, tx: ctx.tx },
+        );
+        if (r.status === 'skipped') throw new UserError(`Nichts erkannt: ${r.reason}`, 400);
+        if (r.status === 'duplicate') throw new UserError(`${r.reason} (${r.number})`, 409);
+        if (record.source === 'manual') await ctx.set({ source: 'upload' });
+        // die Datei hängt schon an der Rechnung – das zweite Exemplar vom Einlesen entfernen
+        await ctx.tx.execute(sql`DELETE FROM attachments WHERE id = (SELECT max(id) FROM attachments WHERE model = 'vendor_bill' AND record_id = ${record.id as number} AND purpose = 'invoice_document') AND id <> ${file.id}`);
+        return 'Beleg eingelesen – leere Felder sind ausgefüllt, bitte prüfen';
+      },
+    },
     {
       key: 'fromOrder',
       label: 'Positionen aus Bestellung',
@@ -256,7 +299,10 @@ export const vendorBillLineModel = defineModel({
     taxRate: { label: 'USt', type: 'selection', options: TAX_RATES, list: true },
     subtotal: { label: 'Netto', type: 'money', readonly: true, list: true },
     account: { label: 'Aufwandskonto', type: 'char', maxLength: 10, list: true, help: 'leer = aus der Produktkategorie bzw. Wareneingang nach Steuersatz' },
-    projectId: { label: 'Projekt', type: 'many2one', relation: 'project' },
+    projectId: { label: 'Projekt', type: 'many2one', relation: 'project', help: 'Nötig zum Weiterberechnen' },
+    rebill: { label: 'An Kunden weiterberechnen', type: 'bool', list: true, help: 'Erscheint bei der nächsten Rechnung zum Auftrag des Projekts' },
+    rebillMarkup: { label: 'Zuschlag (%)', type: 'decimal', showIf: { rebill: true }, help: 'leer = Vorgabe des Unternehmens' },
+    rebillInvoiceId: { label: 'Weiterberechnet in', type: 'many2one', relation: 'invoice', readonly: true, list: true },
     sequence: { label: 'Reihenfolge', type: 'int', hidden: true },
   },
   hooks: {
@@ -303,3 +349,59 @@ export const createBillAction = {
     };
   },
 };
+
+/* ───────────── Posteingang ───────────── */
+
+export const inboxMessageModel = defineModel({
+  name: 'inbox_message',
+  label: 'E-Mail',
+  labelPlural: 'Rechnungseingang (E-Mail)',
+  app: APP,
+  icon: 'folder',
+  table: inboxMessages,
+  displayField: 'subject',
+  order: '-id',
+  companyField: 'companyId',
+  fields: {
+    receivedAt: { label: 'Eingegangen', type: 'datetime', readonly: true, list: true },
+    mailFrom: { label: 'Von', type: 'char', readonly: true, list: true, search: true },
+    subject: { label: 'Betreff', type: 'char', readonly: true, list: true, search: true },
+    mailTo: { label: 'An', type: 'char', readonly: true },
+    state: {
+      label: 'Status',
+      type: 'selection',
+      readonly: true,
+      list: true,
+      options: [
+        ['new', 'Wird verarbeitet'],
+        ['done', 'Verarbeitet'],
+        ['ignored', 'Kein Beleg'],
+        ['error', 'Fehler'],
+      ],
+    },
+    note: { label: 'Ergebnis', type: 'text', readonly: true, list: true },
+    size: { label: 'Größe (Byte)', type: 'int', readonly: true },
+    billIds: { label: 'Eingangsrechnungen', type: 'one2many', relation: 'vendor_bill', inverse: 'inboxMessageId' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true },
+  },
+  actions: [
+    {
+      key: 'reprocess',
+      label: 'Erneut verarbeiten',
+      visibleIf: { state: ['error', 'ignored'] },
+      async run(record) {
+        // erst nach dem Ende dieser Aktion verarbeiten (die Aktion sperrt den Eintrag)
+        setImmediate(() => void queueMessage(record.id as number));
+        return 'Wird neu verarbeitet – das Ergebnis steht in wenigen Sekunden hier';
+      },
+    },
+  ],
+  hooks: {
+    beforeCreate() {
+      throw new UserError('E-Mails kommen über die Rechnungsadresse herein', 400);
+    },
+    beforeWrite() {
+      throw new UserError('E-Mails bleiben unverändert (Aufbewahrung)', 400);
+    },
+  },
+});

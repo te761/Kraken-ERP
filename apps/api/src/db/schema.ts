@@ -63,6 +63,10 @@ export const companies = pgTable('companies', {
   datevChart: varchar('datev_chart', { length: 2 }).notNull().default('03'),
   /** Materialanforderungen und Bestellungen ab diesem Betrag (netto) brauchen eine Freigabe */
   purchaseApprovalThreshold: numeric('purchase_approval_threshold', { precision: 14, scale: 2 }).notNull().default('500'),
+    /** E-Mail-Adresse, an die Lieferanten Rechnungen schicken (Posteingang über SMTP) */
+    invoiceInbox: varchar('invoice_inbox', { length: 200 }).unique(),
+    /** Zuschlag beim Weiterberechnen von Fremdkosten an Kunden, in % */
+    rebillMarkup: numeric('rebill_markup', { precision: 6, scale: 2 }).notNull().default('10'),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -734,6 +738,8 @@ export const invoiceLines = pgTable(
     isDownPayment: boolean('is_down_payment').notNull().default(false),
     /** Abzug einer früheren Abschlagsrechnung (Schlussrechnung) */
     deductsInvoiceId: integer('deducts_invoice_id').references(() => invoices.id),
+    /** weiterberechnete Kosten aus einer Eingangsrechnung */
+    vendorBillLineId: integer('vendor_bill_line_id').references((): AnyPgColumn => vendorBillLines.id),
     locked: boolean('locked').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -1385,13 +1391,12 @@ export const vendorBills = pgTable(
     id: serial('id').primaryKey(),
     /** interne Belegnummer ER-… */
     number: varchar('number', { length: 20 }).unique(),
-    partnerId: integer('partner_id')
-      .notNull()
-      .references(() => partners.id),
+    /** Lieferant, Rechnungsnummer und -datum: Pflicht erst bei der Freigabe (per E-Mail Eingegangenes ist anfangs unvollständig) */
+    partnerId: integer('partner_id').references(() => partners.id),
     purchaseOrderId: integer('purchase_order_id').references(() => purchaseOrders.id),
     /** Rechnungsnummer des Lieferanten */
-    vendorRef: varchar('vendor_ref', { length: 100 }).notNull(),
-    invoiceDate: date('invoice_date').notNull(),
+    vendorRef: varchar('vendor_ref', { length: 100 }),
+    invoiceDate: date('invoice_date'),
     dueDate: date('due_date'),
     receivedDate: date('received_date').notNull().default(sql`current_date`),
     state: varchar('state', { length: 20 }).notNull().default('draft'),
@@ -1404,6 +1409,18 @@ export const vendorBills = pgTable(
     matchState: varchar('match_state', { length: 20 }).notNull().default('none'),
     matchNotes: text('match_notes'),
     deviationNote: varchar('deviation_note', { length: 500 }),
+    /** manual / email / upload */
+    source: varchar('source', { length: 20 }).notNull().default('manual'),
+    /** Beträge laut Beleg (E-Rechnung oder Texterkennung) – zum Abgleich mit den erfassten Positionen */
+    documentNet: numeric('document_net', { precision: 14, scale: 2 }),
+    documentTotal: numeric('document_total', { precision: 14, scale: 2 }),
+    /** was beim Einlesen erkannt wurde und wie sicher */
+    intakeNotes: text('intake_notes'),
+    /** Text des Belegs (aus PDF oder Texterkennung) – durchsuchbar */
+    documentText: text('document_text'),
+    /** SHA-256 des Belegs – derselbe Beleg wird nicht zweimal angelegt */
+    documentHash: varchar('document_hash', { length: 64 }),
+    inboxMessageId: integer('inbox_message_id').references((): AnyPgColumn => inboxMessages.id),
     approvedBy: integer('approved_by').references(() => users.id),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     paidAt: date('paid_at'),
@@ -1433,9 +1450,43 @@ export const vendorBillLines = pgTable(
     account: varchar('account', { length: 10 }),
     purchaseLineId: integer('purchase_line_id').references(() => purchaseOrderLines.id),
     projectId: integer('project_id').references(() => projects.id),
+    /** an den Kunden des Projekts weiterberechnen */
+    rebill: boolean('rebill').notNull().default(false),
+    /** Zuschlag in %, leer = Vorgabe des Unternehmens */
+    rebillMarkup: numeric('rebill_markup', { precision: 6, scale: 2 }),
+    /** Ausgangsrechnung, in der die Kosten weiterberechnet sind (von der Datenbank gepflegt; Storno gibt sie frei) */
+    rebillInvoiceId: integer('rebill_invoice_id').references((): AnyPgColumn => invoices.id),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('vendor_bill_lines_bill_idx').on(t.billId), index('vendor_bill_lines_po_line_idx').on(t.purchaseLineId)],
+  (t) => [
+    index('vendor_bill_lines_bill_idx').on(t.billId),
+    index('vendor_bill_lines_po_line_idx').on(t.purchaseLineId),
+    index('vendor_bill_lines_rebill_idx').on(t.projectId).where(sql`rebill AND rebill_invoice_id IS NULL`),
+  ],
+);
+
+/* ───────────── Posteingang (E-Mails an die Rechnungsadresse) ───────────── */
+
+export const inboxMessages = pgTable(
+  'inbox_messages',
+  {
+    id: serial('id').primaryKey(),
+    messageId: varchar('message_id', { length: 500 }).unique(),
+    mailFrom: varchar('mail_from', { length: 320 }),
+    mailTo: varchar('mail_to', { length: 1000 }),
+    subject: varchar('subject', { length: 500 }),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Größe der Original-E-Mail; die .eml-Datei selbst liegt unverändert als Anhang am Eintrag (GoBD) */
+    size: integer('size').notNull(),
+    /** new / done / ignored / error */
+    state: varchar('state', { length: 20 }).notNull().default('new'),
+    note: text('note'),
+    attempts: integer('attempts').notNull().default(0),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('inbox_messages_state_idx').on(t.state)],
 );

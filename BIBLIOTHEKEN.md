@@ -24,6 +24,14 @@ node scripts/licenses.js apps/nodered
 | pdfmake | PDF-Belege nach DIN 5008 | MIT |
 | csv-parse | CSV-Exporte aus Odoo einlesen | MIT |
 | reflect-metadata, rxjs | von NestJS benötigt | Apache-2.0 |
+| smtp-server 3.20 | SMTP-Empfang für den Rechnungseingang (Nodemailer-Projekt) | MIT-0 |
+| mailparser 3.10 | E-Mails und Anhänge zerlegen (Nodemailer-Projekt) | MIT |
+| @hyzyla/pdfium 2.1 | PDF-Text lesen und Seiten für die Texterkennung rendern; PDFium (Chrome) als WebAssembly | MIT (PDFium: BSD-3-Clause/Apache-2.0) |
+| tesseract.js 7 | Texterkennung für gescannte Rechnungen; Tesseract als WebAssembly | Apache-2.0 |
+| @tesseract.js-data/deu | deutsches Sprachmodell für Tesseract (aus dem npm-Paket, kein Nachladen) | MIT (Daten: Apache-2.0) |
+| pdf-lib 1.17 | eingebettete Rechnungs-XML aus ZUGFeRD-PDFs lesen | MIT |
+| fast-xml-parser 5.11 | XRechnung/ZUGFeRD (CII, UBL) lesen, ohne DTD/Entitäten | MIT |
+| pngjs 7 | Seitenbilder für die Texterkennung | MIT |
 
 ### Prozess-Editor (`apps/nodered`)
 
@@ -60,6 +68,7 @@ Sonderfälle, bewusst geprüft:
 | --- | --- | --- |
 | jszip | exceljs | wahlweise MIT oder GPL-3 – wir nutzen es unter MIT |
 | pako | exceljs | MIT und Zlib, beide freizügig |
+| @zone-eu/mailsplit | mailparser | wahlweise MIT oder EUPL-1.1 – wir nutzen es unter MIT |
 | chainsaw | exceljs | MIT/X11, freizügig |
 | png-js | pdfmake | package.json ohne Angabe, beiliegende Lizenzdatei: MIT |
 | buffers | exceljs → unzipper → binary | **keine Lizenzangabe.** Wird nur zum *Einlesen* von Excel-Dateien gebraucht; unser Code schreibt nur. Risiko gering, aber vor einem Verkauf des ERP klären oder Excel-Import mit anderer Bibliothek bauen. |

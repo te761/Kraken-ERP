@@ -8,10 +8,13 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import pg from 'pg';
+import net from 'node:net';
+import { readFileSync } from 'node:fs';
 
 const DB = process.env.TEST_DATABASE_URL ?? 'postgres://erp:erp@localhost:5432/erp_test';
 const PORT = 3999;
 const BASE = `http://localhost:${PORT}/api`;
+const SMTP_PORT = 2599;
 let server;
 let admin;
 
@@ -43,7 +46,7 @@ before(async () => {
   await c.query('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS drizzle CASCADE;');
   await c.end();
   server = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'dist', 'main.js')], {
-    env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH' },
+    env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -1850,5 +1853,228 @@ describe('Eingangsrechnungen', () => {
     assert.ok(body.some((l) => l.startsWith(`277,27;"H";"EUR";;;;${cred};3400;`)), "Rohr und Fracht (233 €) auf Wareneingang 19 %");
     assert.ok(body.some((l) => l.startsWith(`400,00;"H";"EUR";;;;${sub.creditorNumber};3120;`)), '§ 13b auf Bauleistungen');
     assert.ok(!body.some((l) => l.includes('AW-STORNO')), 'Entwürfe und Stornos nicht exportiert');
+  });
+});
+
+describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
+  const FIX = path.join(import.meta.dirname, 'fixtures');
+  const INBOX = 'eingangsrechnungen@testfirma.example';
+  let westfalen, po, poLine, project, order, mailNo = 0;
+  const act = (who, model, id, key, body = {}) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+
+  /** Minimaler SMTP-Client (wie der Mailserver der Firma beim Relay) */
+  function smtpSend({ from = 'rechnung@westfalen-rohr.example', to = INBOX, raw }) {
+    return new Promise((resolve, reject) => {
+      const sock = net.connect(SMTP_PORT, '127.0.0.1');
+      const steps = [`EHLO mail.testfirma.example`, `MAIL FROM:<${from}>`, `RCPT TO:<${to}>`, 'DATA', null, 'QUIT'];
+      const replies = [];
+      let buf = '';
+      sock.on('data', (d) => {
+        buf += d.toString();
+        let i;
+        while ((i = buf.indexOf('\r\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (/^\d{3}-/.test(line)) continue; // Folgezeilen (EHLO)
+          replies.push(line);
+          const code = Number(line.slice(0, 3));
+          if (code >= 400) {
+            sock.end('QUIT\r\n');
+            return resolve(replies);
+          }
+          const next = steps.shift();
+          if (next === undefined) return;
+          if (next === null) sock.write(raw.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..') + '\r\n.\r\n');
+          else sock.write(next + '\r\n');
+        }
+      });
+      sock.on('end', () => resolve(replies));
+      sock.on('error', reject);
+    });
+  }
+  function mime(subject, files, { messageId } = {}) {
+    const b = 'grenze' + Math.random().toString(16).slice(2);
+    const parts = files.map(
+      (f) => `--${b}\nContent-Type: ${f.type}; name="${f.name}"\nContent-Disposition: attachment; filename="${f.name}"\nContent-Transfer-Encoding: base64\n\n${f.data.toString('base64').replace(/.{76}/g, '$&\n')}\n`,
+    );
+    return [
+      `From: Westfalen Rohr <rechnung@westfalen-rohr.example>`,
+      `To: ${INBOX}`,
+      `Subject: ${subject}`,
+      `Message-ID: <${messageId ?? `m${++mailNo}-${Date.now()}@westfalen-rohr.example`}>`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${b}"`,
+      '',
+      `--${b}\nContent-Type: text/plain; charset=utf-8\n\nAnbei unsere Rechnung.\n`,
+      ...parts,
+      `--${b}--`,
+    ].join('\n');
+  }
+  const file = (name, type, replace) => {
+    let data = readFileSync(path.join(FIX, name));
+    if (replace) data = Buffer.from(data.toString('utf8').replace('{{BE}}', replace));
+    return { name, type, data };
+  };
+  async function processed(subject) {
+    for (let i = 0; i < 200; i++) {
+      const m = (await admin.get(`/models/inbox_message?q=${encodeURIComponent(subject)}`)).data.items[0];
+      if (m && m.state !== 'new') return m;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`E-Mail „${subject}“ wurde nicht verarbeitet`);
+  }
+  const billOf = async (ref) => (await admin.get(`/models/vendor_bill?q=${encodeURIComponent(ref)}`)).data.items[0];
+
+  before(async () => {
+    await admin.patch('/models/company/1', { invoiceInbox: INBOX, rebillMarkup: '10' });
+    westfalen = (await admin.post('/models/partner', { name: 'Westfalen Rohr & Armatur GmbH', isCompany: true, isSupplier: true, vatId: 'DE811234567', paymentTermDays: 14 })).data;
+    const m = (await admin.get('/models/uom?limit=50')).data.items.find((u) => u.symbol === 'm').id;
+    po = (await admin.post('/models/purchase_order', { partnerId: westfalen.id })).data;
+    poLine = (await admin.post('/models/purchase_order_line', { orderId: po.id, description: 'PE-Rohr da32 gelb', quantity: '100', unitPrice: '2.50', uomId: m })).data;
+    await act(admin, 'purchase_order', po.id, 'submit');
+    await act(admin, 'purchase_order', po.id, 'send');
+    await admin.patch(`/models/purchase_order_line/${poLine.id}`, { receiveNow: '60' });
+    await act(admin, 'purchase_order', po.id, 'receive', { mode: 'marked' });
+    // Kunde, Projekt und Auftrag für die Weiterberechnung
+    const customer = (await admin.post('/models/partner', { name: 'Stadtwerke Musterhausen', isCompany: true, isCustomer: true, street: 'Markt 1', zip: '59174', city: 'Kamen' })).data;
+    project = (await admin.post('/models/project', { name: 'HA-Programm Kamen', partnerId: customer.id, state: 'active' })).data;
+    order = (await admin.post('/models/sale_order', { name: 'HA Kamen', partnerId: customer.id, projectId: project.id, billingMethod: 'ordered' })).data;
+    await admin.post('/models/sale_order_line', { orderId: order.id, description: 'Hausanschluss Gas', quantity: '1', unitPrice: '1500' });
+    assert.equal((await act(admin, 'sale_order', order.id, 'confirm')).status, 200);
+  });
+
+  test('SMTP: nur die Rechnungsadresse wird angenommen', async () => {
+    const r = await smtpSend({ to: 'chef@testfirma.example', raw: mime('falsch', []) });
+    assert.match(r.at(-1), /^550 .*Unbekannter Empfänger/);
+  });
+
+  test('XRechnung per E-Mail: Lieferant über USt-IdNr., Bestellung, Positionen, Abgleich', async () => {
+    const r = await smtpSend({ raw: mime('Rechnung WRA-2026-4800', [file('xrechnung-cii.xml', 'application/xml', po.number)]) });
+    assert.match(r.find((l) => l.startsWith('250 Gespeichert')) ?? '', /Gespeichert/, r.join('\n'));
+    const msg = await processed('WRA-2026-4800');
+    assert.equal(msg.state, 'done', msg.note);
+    const b = await billOf('WRA-2026-4800');
+    assert.equal(b.partnerId, westfalen.id);
+    assert.equal(b.purchaseOrderId, po.id);
+    assert.equal(b.source, 'email');
+    assert.equal(b.invoiceDate, '2026-11-04');
+    assert.equal(b.dueDate, '2026-11-18');
+    assert.deepEqual([b.amountUntaxed, b.amountTotal, b.documentTotal], ['170.00', '202.30', '202.30']);
+    const full = (await admin.get(`/models/vendor_bill/${b.id}`)).data;
+    assert.match(full.intakeNotes, /E-Rechnung \(XRechnung\)/);
+    assert.match(full.intakeNotes, /erkannt über USt-IdNr\./);
+    assert.equal(full.matchState, 'deviation');
+    assert.match(full.matchNotes, /„Frachtpauschale“ steht nicht in der Bestellung/);
+    assert.doesNotMatch(full.matchNotes, /Summe laut Beleg/);
+    const lines = (await admin.get(`/models/vendor_bill_line?f.billId=${b.id}`)).data.items;
+    assert.equal(lines.find((l) => l.description === 'PE-Rohr da32 gelb').purchaseLineId, poLine.id);
+    const files = (await admin.get(`/models/vendor_bill/${b.id}/attachments`)).data;
+    assert.equal(files[0].name, 'xrechnung-cii.xml');
+    // Original-E-Mail bleibt als .eml am Posteingang
+    assert.equal((await admin.get(`/models/inbox_message/${msg.id}/attachments`)).data[0].name, 'original.eml');
+  });
+
+  test('Gescanntes PDF: Texterkennung findet Nummer, Datum, Summen und Lieferant', async () => {
+    await smtpSend({ raw: mime('Scan 4799', [file('rechnung-scan.pdf', 'application/pdf')]) });
+    const msg = await processed('Scan 4799');
+    assert.equal(msg.state, 'done', msg.note);
+    const b = await billOf('WRA-2026-4799');
+    assert.ok(b, msg.note);
+    const full = (await admin.get(`/models/vendor_bill/${b.id}`)).data;
+    assert.match(full.intakeNotes, /Texterkennung \(Scan\/Foto\), Sicherheit \d+ %/);
+    assert.equal(full.partnerId, westfalen.id);
+    assert.equal(full.invoiceDate, '2026-11-04');
+    assert.equal(full.dueDate, '2026-11-18', 'zahlbar innerhalb von 14 Tagen');
+    assert.deepEqual([full.amountUntaxed, full.amountTotal, full.documentTotal], ['100.00', '119.00', '119.00']);
+    assert.equal(full.matchState, 'none');
+  });
+
+  test('Doppelt: gleiche E-Mail, gleicher Beleg, schon erfasste Rechnungsnummer', async () => {
+    const raw = mime('Doppelt 1', [file('rechnung-text.pdf', 'application/pdf')], { messageId: 'fest-1@westfalen-rohr.example' });
+    await smtpSend({ raw });
+    const first = await processed('Doppelt 1');
+    assert.match(first.note, /ER-\d{5} angelegt/);
+    const again = await smtpSend({ raw });
+    assert.ok(again.some((l) => /^250 Schon erhalten/.test(l)), again.join('\n'));
+    await smtpSend({ raw: mime('Doppelt 2', [file('rechnung-text.pdf', 'application/pdf')]) });
+    assert.match((await processed('Doppelt 2')).note, /derselbe Beleg ist schon erfasst/);
+    assert.equal((await admin.get('/models/vendor_bill?q=WRA-2026-4711')).data.items.length, 1);
+    await smtpSend({ raw: mime('Ohne Anhang', []) });
+    assert.equal((await processed('Ohne Anhang')).state, 'ignored');
+  });
+
+  test('Über die API (z. B. Node-RED/IMAP): UBL mit § 13b, unbekannter Lieferant bis zur Freigabe nachtragen', async () => {
+    const raw = mime('HB 0412', [file('xrechnung-ubl.xml', 'application/xml')]).replace(/\r?\n/g, '\r\n');
+    const r = await admin.post('/inbox/messages?wait=1', { raw: Buffer.from(raw).toString('base64') });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.state, 'done', r.data.note);
+    const b = (await admin.get(`/models/vendor_bill/${(await billOf('HB-2026-0412')).id}`)).data;
+    assert.equal(b.partnerId, null);
+    assert.match(b.intakeNotes, /„HB Bohrtechnik GmbH“ ist nicht als Kontakt angelegt/);
+    assert.equal(b.reverseCharge, true);
+    assert.deepEqual([b.amountTax, b.amountTotal, b.documentTotal], ['0.00', '1824.00', '1824.00']);
+    const no = await act(admin, 'vendor_bill', b.id, 'approve', {});
+    assert.equal(no.status, 400);
+    assert.ok(no.data.fields.partnerId);
+    const hb = (await admin.post('/models/partner', { name: 'HB Bohrtechnik GmbH', isCompany: true, isSupplier: true })).data;
+    assert.equal((await admin.patch(`/models/vendor_bill/${b.id}`, { partnerId: hb.id })).status, 200);
+  });
+
+  test('Beleg einlesen: PDF an eine leere Rechnung hängen, Felder werden gefüllt', async () => {
+    const b = (await admin.post('/models/vendor_bill', {})).data;
+    assert.match(b.number, /^ER-\d{5}$/);
+    const pdf = readFileSync(path.join(FIX, 'zugferd.pdf'));
+    await admin.post(`/models/vendor_bill/${b.id}/attachments`, { name: 'zugferd.pdf', mimeType: 'application/pdf', data: pdf.toString('base64') });
+    const r = await act(admin, 'vendor_bill', b.id, 'read');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const full = (await admin.get(`/models/vendor_bill/${b.id}`)).data;
+    assert.equal(full.vendorRef, 'WRA-2026-5000');
+    assert.equal(full.partnerId, westfalen.id);
+    assert.equal(full.source, 'upload');
+    assert.match(full.intakeNotes, /ZUGFeRD/);
+    assert.equal((await admin.get(`/models/vendor_bill_line?f.billId=${b.id}`)).data.items.length, 2);
+    assert.equal((await admin.get(`/models/vendor_bill/${b.id}/attachments`)).data.length, 1, 'Datei nur einmal');
+  });
+
+  test('Weiterberechnung: Fremdkosten mit Zuschlag in die Kundenrechnung, Storno gibt sie frei', async () => {
+    const b = await billOf('HB-2026-0412');
+    const [line] = (await admin.get(`/models/vendor_bill_line?f.billId=${b.id}`)).data.items;
+    const noProject = await admin.patch(`/models/vendor_bill_line/${line.id}`, { rebill: true });
+    assert.equal(noProject.status, 400);
+    assert.ok(noProject.data.fields.projectId);
+    assert.equal((await admin.patch(`/models/vendor_bill_line/${line.id}`, { rebill: true, projectId: project.id })).status, 200);
+    // noch nicht freigegeben → nicht weiterberechnet
+    let inv = await act(admin, 'sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered', rebill: true });
+    assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    let lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}`)).data.items;
+    assert.equal(lines.length, 1);
+    await admin.del(`/models/invoice/${inv.data.open.id}`);
+    // freigeben (anderer Benutzer als „Posteingang“, § 13b: netto 1824 € → über der Schwelle, Admin ohne Grenze)
+    assert.equal((await act(admin, 'vendor_bill', b.id, 'approve', {})).status, 200);
+    inv = await act(admin, 'sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered', rebill: true });
+    assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}`)).data.items;
+    const rl = lines.find((l) => l.vendorBillLineId === line.id);
+    assert.ok(rl, JSON.stringify(lines));
+    assert.match(rl.description, /^Spülbohrung bis da63, HA Ginsterweg 3–11 \(Fremdleistung\/Material, Beleg vom 28\.10\.2026\)$/);
+    assert.deepEqual([rl.quantity, rl.unitPrice, rl.taxRate], ['48.00', '41.80', '19']);
+    assert.equal((await admin.get(`/models/vendor_bill_line/${line.id}`)).data.rebillInvoiceId, inv.data.open.id);
+    // nicht doppelt: ein weiterer Entwurf enthält die Kosten nicht noch einmal
+    const again = await act(admin, 'sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered', rebill: true });
+    assert.equal(again.status, 200, JSON.stringify(again.data));
+    assert.ok(!(await admin.get(`/models/invoice_line?f.invoiceId=${again.data.open.id}`)).data.items.some((l) => l.vendorBillLineId));
+    await admin.del(`/models/invoice/${again.data.open.id}`);
+    // nach dem Weiterberechnen gesperrt
+    assert.equal((await admin.patch(`/models/vendor_bill_line/${line.id}`, { rebillMarkup: '0' })).status, 409);
+    // buchen, stornieren → Kosten wieder offen
+    assert.equal((await act(admin, 'invoice', inv.data.open.id, 'post')).status, 200);
+    assert.equal((await act(admin, 'invoice', inv.data.open.id, 'reverse')).status, 200);
+    assert.equal((await admin.get(`/models/vendor_bill_line/${line.id}`)).data.rebillInvoiceId, null);
+    // eigener Zuschlag je Position
+    assert.equal((await admin.patch(`/models/vendor_bill_line/${line.id}`, { rebillMarkup: '0' })).status, 200);
+    inv = await act(admin, 'sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}`)).data.items;
+    assert.equal(lines.find((l) => l.vendorBillLineId === line.id).unitPrice, '38.00');
   });
 });

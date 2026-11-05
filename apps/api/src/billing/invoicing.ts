@@ -197,6 +197,8 @@ export interface InvoiceOptions {
   dpValue?: string | number;
   invoiceDate?: string | null;
   extraOrderIds?: number[];
+  /** weiterzuberechnende Fremdkosten der Projekte übernehmen (Standard: ja) */
+  rebill?: boolean;
 }
 
 type NewLine = typeof invoiceLines.$inferInsert;
@@ -302,6 +304,8 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
           });
         }
       }
+      // Fremdkosten aus freigegebenen Eingangsrechnungen des Projekts, mit Zuschlag
+      if (opts.rebill !== false && o.projectId) lines.push(...(await rebillLines(tx, o.projectId, o.companyId, prefix)));
       // Handlingsfee (Odoo-Feld x_studio_handling_fee) auf die Positionen dieses Auftrags
       const fee = num(o.handlingFeePercent);
       if (fee > 0 && lines.length > before) {
@@ -376,6 +380,43 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     changes: { aus: orders.map((o) => o.number).join(', '), art: opts.invoiceType, grundlage: opts.basis ?? null, gliederung: opts.layout ?? null },
   });
   return inv.id;
+}
+
+/**
+ * Offene weiterzuberechnende Kosten eines Projekts als Rechnungspositionen.
+ * Einzelpreis = Einkaufspreis + Zuschlag (Position, sonst Vorgabe des Unternehmens). „Offen“ pflegt die Datenbank:
+ * steht die Position in einer nicht stornierten Rechnung, ist sie vergeben; ein Storno gibt sie wieder frei.
+ */
+export async function rebillLines(tx: Tx, projectId: number, companyId: number | null, prefix = ''): Promise<NewLine[]> {
+  const rows = await tx
+    .select({ l: vendorBillLines, b: vendorBills, markup: companies.rebillMarkup })
+    .from(vendorBillLines)
+    .innerJoin(vendorBills, eq(vendorBills.id, vendorBillLines.billId))
+    .leftJoin(companies, eq(companies.id, vendorBills.companyId))
+    .where(
+      and(
+        eq(vendorBillLines.projectId, projectId),
+        eq(vendorBillLines.rebill, true),
+        isNull(vendorBillLines.rebillInvoiceId),
+        eq(vendorBillLines.active, true),
+        eq(vendorBills.active, true),
+        inArray(vendorBills.state, ['approved', 'paid']),
+        companyId ? eq(vendorBills.companyId, companyId) : sql`true`,
+      ),
+    )
+    .orderBy(asc(vendorBills.invoiceDate), asc(vendorBillLines.sequence), asc(vendorBillLines.id));
+  return rows.map(({ l, b, markup }) => {
+    const pct = num(l.rebillMarkup ?? markup ?? '0');
+    return {
+      invoiceId: 0,
+      productId: l.productId,
+      description: `${prefix}${l.description} (Fremdleistung/Material, Beleg vom ${formatDate(b.invoiceDate)})`,
+      quantity: String(num(l.quantity)),
+      unitPrice: r2(num(l.unitPrice) * (1 + pct / 100)).toFixed(2),
+      taxRate: l.taxRate === '0' ? '19' : l.taxRate,
+      vendorBillLineId: l.id,
+    };
+  });
 }
 
 const INTRO: Record<string, string> = {
@@ -894,8 +935,8 @@ export async function datevExportBills(tx: Tx, companyId: number, from: string, 
           String(partner.creditorNumber),
           g.account ?? (bill.reverseCharge ? acc.rc : (acc[g.taxRate] ?? acc['19'])),
           '',
-          ddmm(bill.invoiceDate),
-          q(bill.vendorRef.slice(0, 36)),
+          ddmm(bill.invoiceDate!),
+          q((bill.vendorRef ?? "").slice(0, 36)),
           q(bill.dueDate ? bill.dueDate.slice(8, 10) + bill.dueDate.slice(5, 7) + bill.dueDate.slice(2, 4) : ''),
           '',
           q(`${bill.number} ${partner.name}`.slice(0, 60)),

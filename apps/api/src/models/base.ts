@@ -83,6 +83,19 @@ export const companyModel = defineModel({
       group: 'legal',
       help: 'Materialanforderungen und Bestellungen ab diesem Betrag brauchen eine Freigabe (Vier-Augen-Prinzip)',
     },
+    invoiceInbox: {
+      label: 'Rechnungseingang (E-Mail)',
+      type: 'email',
+      maxLength: 200,
+      group: 'legal',
+      help: 'z. B. eingangsrechnungen@firma.de – der Mailserver leitet diese Adresse per SMTP an Kraken weiter; Anhänge werden Eingangsrechnungen',
+    },
+    rebillMarkup: {
+      label: 'Zuschlag beim Weiterberechnen (%)',
+      type: 'decimal',
+      group: 'legal',
+      help: 'Vorgabe für Fremdkosten aus Eingangsrechnungen, die an Kunden weiterberechnet werden; je Position änderbar',
+    },
   },
   hooks: {
     beforeCreate: normalizeIban,
