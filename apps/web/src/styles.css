@@ -2829,3 +2829,15 @@ button.fb-badge {
     min-height: 5.5rem;
   }
 }
+
+/* E-Rechnung (XML): Kachel öffnet die lesbare Ansicht */
+.einvoice-tile .file-ext {
+  background: var(--brand-soft);
+  color: var(--action);
+}
+
+.file-xml {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.78rem;
+}

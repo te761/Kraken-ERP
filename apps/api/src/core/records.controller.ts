@@ -25,6 +25,8 @@ import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
 import { ListParams } from './records.service';
 import { UserError } from './errors';
+import { parseEInvoice } from '../inbox/einvoice';
+import { renderEInvoice } from '../inbox/einvoice-view';
 import { RecordsService } from './records.service';
 import { allModels, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
 
@@ -193,6 +195,27 @@ export class RecordsController {
         'x-content-type-options': 'nosniff',
       })
       .send(a.data);
+  }
+
+  /** Lesbare Ansicht einer angehängten E-Rechnung (XRechnung/ZUGFeRD-XML) als PDF */
+  @Get('attachments/:id/view')
+  async attachmentView(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const [a] = await db.select().from(attachments).where(eq(attachments.id, id));
+    if (!a) throw new NotFoundException({ message: 'Datei nicht gefunden' });
+    const def = this.model(a.model, user, 'read');
+    await this.records.assertVisible(def, user, a.recordId);
+    const einvoice = parseEInvoice(a.data);
+    if (!einvoice) throw new UserError('Die Datei ist keine E-Rechnung (XRechnung oder ZUGFeRD-XML)', 415);
+    const pdf = await renderEInvoice(einvoice, a.name);
+    res
+      .status(200)
+      .set({
+        'content-type': 'application/pdf',
+        'content-disposition': contentDisposition(`${a.name.replace(/\.xml$/i, '')}-Ansicht.pdf`, 'inline'),
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+      })
+      .send(pdf);
   }
 
   @Delete('attachments/:id')

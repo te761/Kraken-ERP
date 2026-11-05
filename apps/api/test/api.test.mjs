@@ -10,6 +10,7 @@ import path from 'node:path';
 import pg from 'pg';
 import net from 'node:net';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 
 const DB = process.env.TEST_DATABASE_URL ?? 'postgres://erp:erp@localhost:5432/erp_test';
 const PORT = 3999;
@@ -1856,6 +1857,17 @@ describe('Eingangsrechnungen', () => {
   });
 });
 
+/** Text eines PDFs (PDFium, wie in der API) */
+async function pdfText(buf) {
+  const { PDFiumLibrary } = createRequire(import.meta.url)('@hyzyla/pdfium');
+  const lib = await PDFiumLibrary.init();
+  const doc = await lib.loadDocument(new Uint8Array(buf));
+  const text = [...Array(doc.getPageCount()).keys()].map((i) => doc.getPage(i).getText()).join('\n');
+  doc.destroy();
+  lib.destroy();
+  return text.replace(/\s+/g, ' ');
+}
+
 describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
   const FIX = path.join(import.meta.dirname, 'fixtures');
   const INBOX = 'eingangsrechnungen@testfirma.example';
@@ -1970,6 +1982,16 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     assert.equal(lines.find((l) => l.description === 'PE-Rohr da32 gelb').purchaseLineId, poLine.id);
     const files = (await admin.get(`/models/vendor_bill/${b.id}/attachments`)).data;
     assert.equal(files[0].name, 'xrechnung-cii.xml');
+    // lesbare Ansicht der XRechnung als PDF
+    const token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const view = await fetch(`${BASE}/attachments/${files[0].id}/view`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(view.status, 200);
+    assert.equal(view.headers.get('content-type'), 'application/pdf');
+    assert.match(view.headers.get('content-disposition'), /xrechnung-cii-Ansicht\.pdf/);
+    const viewText = await pdfText(Buffer.from(await view.arrayBuffer()));
+    for (const want of ['Rechnung WRA-2026-4800', 'Westfalen Rohr & Armatur GmbH', 'Industriestraße 40', 'Sabine Brandt', 'Frachtpauschale', '60 m', '202,30 €', 'DORTDE33XXX', 'Zahlbar innerhalb von 14 Tagen', 'Lieferung frei Baustelle', 'Rechtlich maßgeblich ist die XML-Datei']) {
+      assert.ok(viewText.includes(want), `„${want}“ fehlt in der Ansicht:\n${viewText}`);
+    }
     // Original-E-Mail bleibt als .eml am Posteingang
     assert.equal((await admin.get(`/models/inbox_message/${msg.id}/attachments`)).data[0].name, 'original.eml');
   });
@@ -2034,6 +2056,9 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     assert.match(full.intakeNotes, /ZUGFeRD/);
     assert.equal((await admin.get(`/models/vendor_bill_line?f.billId=${b.id}`)).data.items.length, 2);
     assert.equal((await admin.get(`/models/vendor_bill/${b.id}/attachments`)).data.length, 1, 'Datei nur einmal');
+    // ein PDF ist keine XML-E-Rechnung → keine Ansicht nötig
+    const pdfFile = (await admin.get(`/models/vendor_bill/${b.id}/attachments`)).data[0];
+    assert.equal((await admin.get(`/attachments/${pdfFile.id}/view`)).status, 415);
   });
 
   test('Weiterberechnung: Fremdkosten mit Zuschlag in die Kundenrechnung, Storno gibt sie frei', async () => {

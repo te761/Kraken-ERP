@@ -49,7 +49,7 @@ export function Attachments({ model, id, canWrite }: { model: string; id: number
             <input
               ref={input}
               type="file"
-              accept="image/*,application/pdf"
+              accept="image/*,application/pdf,.xml,application/xml,text/xml"
               multiple
               hidden
               onChange={(e) => upload(e.target.files)}
@@ -91,11 +91,48 @@ function FileTile({ a }: { a: AttachmentMeta }) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [a.id, isImage]);
-  const open = async () => window.open(await fileUrl(`/attachments/${a.id}`), '_blank');
+  // XML (XRechnung/ZUGFeRD): lesbare Ansicht öffnen; ist es keine E-Rechnung, die Datei herunterladen
+  const isXml = /\.xml$/i.test(a.name) || /xml/.test(a.mimeType);
+  const [viewError, setViewError] = useState('');
+  const open = async () => {
+    setViewError('');
+    if (isXml) {
+      try {
+        window.open(await fileUrl(`/attachments/${a.id}/view`), '_blank');
+        return;
+      } catch {
+        setViewError('Keine E-Rechnung – Datei wird heruntergeladen');
+      }
+    }
+    window.open(await fileUrl(`/attachments/${a.id}`), '_blank');
+  };
+  const download = async () => {
+    const link = document.createElement('a');
+    link.href = await fileUrl(`/attachments/${a.id}`);
+    link.download = a.name;
+    link.click();
+  };
   return (
-    <button type="button" className={`file-tile${a.purpose === 'signature' ? ' sig-tile' : ''}`} onClick={open} title={a.name}>
-      {isImage ? src ? <img src={src} alt={a.name} /> : <span className="file-ph" /> : <span className="file-ext">{a.name.split('.').pop()?.toUpperCase()}</span>}
-      <span className="file-name">{a.purpose === 'signature' ? 'Unterschrift' : a.name}</span>
-    </button>
+    <>
+      <button
+        type="button"
+        className={`file-tile${a.purpose === 'signature' ? ' sig-tile' : ''}${isXml ? ' einvoice-tile' : ''}`}
+        onClick={open}
+        title={isXml ? `${a.name} – Ansicht öffnen` : a.name}
+      >
+        {isImage ? (
+          src ? <img src={src} alt={a.name} /> : <span className="file-ph" />
+        ) : (
+          <span className="file-ext">{isXml ? 'E-Rechnung' : a.name.split('.').pop()?.toUpperCase()}</span>
+        )}
+        <span className="file-name">{a.purpose === 'signature' ? 'Unterschrift' : a.name}</span>
+      </button>
+      {isXml && (
+        <button type="button" className="link-btn file-xml" onClick={download}>
+          XML herunterladen
+        </button>
+      )}
+      {viewError && <span className="field-error">{viewError}</span>}
+    </>
   );
 }

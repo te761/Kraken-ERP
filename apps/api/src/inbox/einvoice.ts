@@ -5,6 +5,8 @@
 import { XMLParser } from 'fast-xml-parser';
 
 export interface EInvoiceLine {
+  id: string | null;
+  note: string | null;
   description: string;
   sellerCode: string | null;
   quantity: number;
@@ -14,9 +16,41 @@ export interface EInvoiceLine {
   taxRate: number;
 }
 
+export interface EParty {
+  name: string | null;
+  street: string | null;
+  street2: string | null;
+  zip: string | null;
+  city: string | null;
+  country: string | null;
+  vatId: string | null;
+  taxNumber: string | null;
+  contactName: string | null;
+  phone: string | null;
+  email: string | null;
+}
+
+export interface ETax {
+  category: string | null;
+  rate: number | null;
+  basis: number | null;
+  amount: number | null;
+  reason: string | null;
+}
+
+export interface ECharge {
+  /** true = Zuschlag, false = Nachlass */
+  charge: boolean;
+  amount: number;
+  reason: string | null;
+  percent: number | null;
+  taxRate: number | null;
+}
+
 export interface EInvoice {
   format: 'CII' | 'UBL';
   isCreditNote: boolean;
+  typeCode: string | null;
   number: string | null;
   issueDate: string | null;
   dueDate: string | null;
@@ -29,6 +63,24 @@ export interface EInvoice {
   tax: number | null;
   gross: number | null;
   lines: EInvoiceLine[];
+  /** für die Ansicht */
+  details: {
+    seller: EParty;
+    buyer: EParty;
+    notes: string[];
+    paymentTerms: string | null;
+    bic: string | null;
+    accountName: string | null;
+    deliveryDate: string | null;
+    periodStart: string | null;
+    periodEnd: string | null;
+    taxes: ETax[];
+    charges: ECharge[];
+    lineTotal: number | null;
+    prepaid: number | null;
+    payable: number | null;
+    specification: string | null;
+  };
 }
 
 const parser = new XMLParser({
@@ -38,7 +90,11 @@ const parser = new XMLParser({
   parseTagValue: false,
   processEntities: false,
   isArray: (name) =>
-    ['IncludedSupplyChainTradeLineItem', 'ApplicableTradeTax', 'SpecifiedTaxRegistration', 'InvoiceLine', 'CreditNoteLine', 'TaxSubtotal', 'PaymentMeans', 'SpecifiedTradeSettlementPaymentMeans', 'TaxTotal', 'TaxTotalAmount'].includes(name),
+    [
+      'IncludedSupplyChainTradeLineItem', 'ApplicableTradeTax', 'SpecifiedTaxRegistration', 'InvoiceLine', 'CreditNoteLine', 'TaxSubtotal',
+      'PaymentMeans', 'SpecifiedTradeSettlementPaymentMeans', 'TaxTotal', 'TaxTotalAmount', 'IncludedNote', 'Note', 'AllowanceCharge',
+      'SpecifiedTradeAllowanceCharge', 'PartyTaxScheme', 'SpecifiedTradePaymentTerms', 'PaymentTerms',
+    ].includes(name),
 });
 
 type Node = Record<string, unknown> | string | undefined;
@@ -53,11 +109,21 @@ function at(node: unknown, path: string): Node {
   }
   return Array.isArray(cur) ? cur[0] : (cur as Node);
 }
+/** die fünf vordefinierten XML-Entitäten und Zeichenreferenzen – ohne DTD-Auflösung (kein XXE) */
+function decode(s: string) {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e: string) => {
+    if (e[0] === '#') {
+      const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
+    }
+    return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" } as Record<string, string>)[e.toLowerCase()];
+  });
+}
 function text(node: unknown, path?: string): string | null {
   const n = path ? at(node, path) : node;
   if (n === undefined || n === null) return null;
   const v = typeof n === 'object' ? (n as Record<string, unknown>)['#text'] : n;
-  const s = v === undefined || v === null ? '' : String(v).trim();
+  const s = v === undefined || v === null ? '' : decode(String(v)).trim();
   return s || null;
 }
 function attr(node: unknown, path: string, name: string): string | null {
@@ -108,10 +174,14 @@ function cii(d: Record<string, unknown>): EInvoice {
   const taxTotal = taxTotals.find((t) => !currency || attr({ x: t }, 'x', 'currencyID') === currency || attr({ x: t }, 'x', 'currencyID') === null) ?? taxTotals[0];
   const lines: EInvoiceLine[] = arr(tx?.IncludedSupplyChainTradeLineItem).map((li) => {
     const qty = num(text(li, 'SpecifiedLineTradeDelivery.BilledQuantity')) ?? 1;
+    const lineDoc = at(li, 'AssociatedDocumentLineDocument');
+    const lineNotes = arr((lineDoc as Record<string, unknown>)?.IncludedNote).map((n) => text(n, 'Content')).filter(Boolean);
     const net = num(text(li, 'SpecifiedLineTradeSettlement.SpecifiedTradeSettlementLineMonetarySummation.LineTotalAmount')) ?? 0;
     const price = num(text(li, 'SpecifiedLineTradeAgreement.NetPriceProductTradePrice.ChargeAmount'));
     const basis = num(text(li, 'SpecifiedLineTradeAgreement.NetPriceProductTradePrice.BasisQuantity')) || 1;
     return {
+      id: text(lineDoc, 'LineID'),
+      note: [text(li, 'SpecifiedTradeProduct.Description'), ...lineNotes].filter(Boolean).join('\n') || null,
       description: text(li, 'SpecifiedTradeProduct.Name') ?? 'Position',
       sellerCode: text(li, 'SpecifiedTradeProduct.SellerAssignedID'),
       quantity: qty,
@@ -121,8 +191,56 @@ function cii(d: Record<string, unknown>): EInvoice {
       taxRate: num(text(li, 'SpecifiedLineTradeSettlement.ApplicableTradeTax.RateApplicablePercent')) ?? 0,
     };
   });
+  const ciiParty = (p: unknown): EParty => {
+    const regs = arr((p as Record<string, unknown>)?.SpecifiedTaxRegistration).map((r) => ({ id: text(r, 'ID'), scheme: attr(r, 'ID', 'schemeID') }));
+    return {
+      name: text(p, 'Name'),
+      street: text(p, 'PostalTradeAddress.LineOne'),
+      street2: text(p, 'PostalTradeAddress.LineTwo'),
+      zip: text(p, 'PostalTradeAddress.PostcodeCode'),
+      city: text(p, 'PostalTradeAddress.CityName'),
+      country: text(p, 'PostalTradeAddress.CountryID'),
+      vatId: regs.find((r) => r.scheme === 'VA')?.id ?? null,
+      taxNumber: regs.find((r) => r.scheme === 'FC')?.id ?? null,
+      contactName: text(p, 'DefinedTradeContact.PersonName') ?? text(p, 'DefinedTradeContact.DepartmentName'),
+      phone: text(p, 'DefinedTradeContact.TelephoneUniversalCommunication.CompleteNumber'),
+      email: text(p, 'DefinedTradeContact.EmailURIUniversalCommunication.URIID') ?? text(p, 'URIUniversalCommunication.URIID'),
+    };
+  };
+  const means = at(settlement, 'SpecifiedTradeSettlementPaymentMeans');
+  const details: EInvoice['details'] = {
+    seller: ciiParty(seller),
+    buyer: ciiParty(at(agreement, 'BuyerTradeParty')),
+    notes: arr((at(d, 'ExchangedDocument') as Record<string, unknown>)?.IncludedNote).map((n) => text(n, 'Content')).filter((x): x is string => !!x),
+    paymentTerms: arr(settlement?.SpecifiedTradePaymentTerms).map((t) => text(t, 'Description')).filter(Boolean).join('\n') || null,
+    bic: text(means, 'PayeeSpecifiedCreditorFinancialInstitution.BICID'),
+    accountName: text(means, 'PayeePartyCreditorFinancialAccount.AccountName'),
+    deliveryDate: ciiDate(text(tx, 'ApplicableHeaderTradeDelivery.ActualDeliverySupplyChainEvent.OccurrenceDateTime.DateTimeString')),
+    periodStart: ciiDate(text(settlement, 'BillingSpecifiedPeriod.StartDateTime.DateTimeString')),
+    periodEnd: ciiDate(text(settlement, 'BillingSpecifiedPeriod.EndDateTime.DateTimeString')),
+    taxes: taxes.map((t) => ({
+      category: text(t, 'CategoryCode'),
+      rate: num(text(t, 'RateApplicablePercent')),
+      basis: num(text(t, 'BasisAmount')),
+      amount: num(text(t, 'CalculatedAmount')),
+      reason: text(t, 'ExemptionReason'),
+    })),
+    charges: arr(settlement?.SpecifiedTradeAllowanceCharge).map((c) => ({
+      charge: text(c, 'ChargeIndicator.Indicator') === 'true',
+      amount: num(text(c, 'ActualAmount')) ?? 0,
+      reason: text(c, 'Reason'),
+      percent: num(text(c, 'CalculationPercent')),
+      taxRate: num(text(c, 'CategoryTradeTax.RateApplicablePercent')),
+    })),
+    lineTotal: num(text(sums, 'LineTotalAmount')),
+    prepaid: num(text(sums, 'TotalPrepaidAmount')),
+    payable: num(text(sums, 'DuePayableAmount')),
+    specification: text(d, 'ExchangedDocumentContext.GuidelineSpecifiedDocumentContextParameter.ID'),
+  };
   return {
     format: 'CII',
+    typeCode,
+    details,
     isCreditNote: typeCode === '381',
     number: text(d, 'ExchangedDocument.ID'),
     issueDate: ciiDate(text(d, 'ExchangedDocument.IssueDateTime.DateTimeString')),
@@ -155,6 +273,8 @@ function ubl(d: Record<string, unknown>, credit: boolean): EInvoice {
     const price = num(text(li, 'Price.PriceAmount'));
     const basis = num(text(li, 'Price.BaseQuantity')) || 1;
     return {
+      id: text(li, 'ID'),
+      note: [text(li, 'Item.Description'), ...arr((li as Record<string, unknown>)?.Note).map((n) => text(n))].filter(Boolean).join('\n') || null,
       description: text(li, 'Item.Name') ?? text(li, 'Item.Description') ?? 'Position',
       sellerCode: text(li, 'Item.SellersItemIdentification.ID'),
       quantity: qty,
@@ -164,9 +284,57 @@ function ubl(d: Record<string, unknown>, credit: boolean): EInvoice {
       taxRate: num(text(li, 'Item.ClassifiedTaxCategory.Percent')) ?? 0,
     };
   });
-  const vatId = [text(party, 'PartyTaxScheme.CompanyID')].find((v) => v && /^[A-Z]{2}/.test(v)) ?? null;
+  const ublParty = (p: unknown): EParty => {
+    const schemes = arr((p as Record<string, unknown>)?.PartyTaxScheme).map((t) => ({ id: text(t, 'CompanyID'), scheme: text(t, 'TaxScheme.ID') }));
+    return {
+      name: text(p, 'PartyLegalEntity.RegistrationName') ?? text(p, 'PartyName.Name'),
+      street: text(p, 'PostalAddress.StreetName'),
+      street2: text(p, 'PostalAddress.AdditionalStreetName'),
+      zip: text(p, 'PostalAddress.PostalZone'),
+      city: text(p, 'PostalAddress.CityName'),
+      country: text(p, 'PostalAddress.Country.IdentificationCode'),
+      vatId: schemes.find((x) => x.scheme === 'VAT')?.id ?? null,
+      taxNumber: schemes.find((x) => x.scheme !== 'VAT')?.id ?? null,
+      contactName: text(p, 'Contact.Name'),
+      phone: text(p, 'Contact.Telephone'),
+      email: text(p, 'Contact.ElectronicMail') ?? (attr(p, 'EndpointID', 'schemeID') === 'EM' ? text(p, 'EndpointID') : null),
+    };
+  };
+  const vatId = ublParty(party).vatId ?? null;
+  const account = at(d, 'PaymentMeans.PayeeFinancialAccount');
+  const details: EInvoice['details'] = {
+    seller: ublParty(party),
+    buyer: ublParty(at(d, 'AccountingCustomerParty.Party')),
+    notes: arr(d.Note).map((n) => text(n)).filter((x): x is string => !!x),
+    paymentTerms: arr(d.PaymentTerms).map((t) => text(t, 'Note')).filter(Boolean).join('\n') || null,
+    bic: text(account, 'FinancialInstitutionBranch.ID'),
+    accountName: text(account, 'Name'),
+    deliveryDate: isoDate(text(d, 'Delivery.ActualDeliveryDate')),
+    periodStart: isoDate(text(d, 'InvoicePeriod.StartDate')),
+    periodEnd: isoDate(text(d, 'InvoicePeriod.EndDate')),
+    taxes: subtotals.map((t) => ({
+      category: text(t, 'TaxCategory.ID'),
+      rate: num(text(t, 'TaxCategory.Percent')),
+      basis: num(text(t, 'TaxableAmount')),
+      amount: num(text(t, 'TaxAmount')),
+      reason: text(t, 'TaxCategory.TaxExemptionReason'),
+    })),
+    charges: arr(d.AllowanceCharge).map((c) => ({
+      charge: text(c, 'ChargeIndicator') === 'true',
+      amount: num(text(c, 'Amount')) ?? 0,
+      reason: text(c, 'AllowanceChargeReason'),
+      percent: num(text(c, 'MultiplierFactorNumeric')),
+      taxRate: num(text(c, 'TaxCategory.Percent')),
+    })),
+    lineTotal: num(text(sums, 'LineExtensionAmount')),
+    prepaid: num(text(sums, 'PrepaidAmount')),
+    payable: num(text(sums, 'PayableAmount')),
+    specification: text(d, 'CustomizationID'),
+  };
   return {
     format: 'UBL',
+    typeCode: text(d, credit ? 'CreditNoteTypeCode' : 'InvoiceTypeCode'),
+    details,
     isCreditNote: credit,
     number: text(d, 'ID'),
     issueDate: isoDate(text(d, 'IssueDate')),
