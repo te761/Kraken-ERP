@@ -43,7 +43,8 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['purchase_order.read', 'purchase_order_line.read', 'stock_quant.read', 'stock_location.read', 'cable_piece.read', 'product.read', 'uom.read'])
           .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ])
-          .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self']),
+          .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self'])
+          .concat(['business_area.read', 'project_template.read', 'project_template_step.read', 'device.read', 'device.create', 'device.write', 'device.delete']),
       },
       {
         name: 'Monteur',
@@ -51,7 +52,8 @@ export async function seed() {
         permissions: ['work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...MONTEUR_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['attendance.self', 'leave.self', 'cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
-          .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read']),
+          .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read'])
+          .concat(['business_area.read', 'device.read', 'device.create', 'device.write']),
       },
       {
         name: 'Faktura',
@@ -59,6 +61,7 @@ export async function seed() {
         permissions: ['sale_order', 'sale_order_line', 'measurement', 'measurement_line', 'invoice', 'invoice_line', 'vendor_bill', 'vendor_bill_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
           .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete'])
+          .concat(['business_area.read', 'project_template.read', 'device.read'])
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read']),
       },
@@ -72,14 +75,14 @@ export async function seed() {
         description: 'Bestellungen anlegen, freigeben (bis zur eigenen Freigabegrenze) und Wareneingänge buchen; Lieferanten und Produkte pflegen',
         permissions: [...PURCHASE, 'product', 'partner', 'partner_bank']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.delete', 'purchase_order_line.delete', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'project.read', 'task.read', 'uom.read', 'product_category.read', 'company.read', 'user.read']),
+          .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.delete', 'purchase_order_line.delete', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'project.read', 'task.read', 'uom.read', 'product_category.read', 'company.read', 'user.read', 'business_area.read', 'project_template.read', 'device.read']),
       },
       {
         name: 'Lager',
         description: 'Bestand, Lagerbewegungen, Kabelstücke, Kommissionieren und Ausgeben, Wareneingang',
         permissions: [...STOCK, 'material_request', 'material_request_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['stock_quant.read', 'cable_cut.read', 'purchase_order.read', 'purchase_order.write', 'purchase_order_line.read', 'purchase_order_line.write', 'product.read', 'product.write', 'uom.read', 'vehicle.read', 'project.read', 'task.read', 'partner.read']),
+          .concat(['stock_quant.read', 'cable_cut.read', 'purchase_order.read', 'purchase_order.write', 'purchase_order_line.read', 'purchase_order_line.write', 'product.read', 'product.write', 'uom.read', 'vehicle.read', 'project.read', 'task.read', 'partner.read', 'business_area.read', 'project_template.read', 'device.read']),
       },
       {
         name: 'Personal',

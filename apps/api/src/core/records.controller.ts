@@ -92,6 +92,7 @@ export class RecordsController {
           hidden: !!f.hidden,
           widget: f.widget,
           domain: f.domain ? domainMeta(m, f.domain) : undefined,
+          digits: f.digits,
           default: staticDefault(m, key),
         })),
       }));

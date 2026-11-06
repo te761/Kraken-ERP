@@ -4150,3 +4150,68 @@ button.fb-badge {
     justify-items: start;
   }
 }
+
+/* ───────────── Geschäftsbereiche (Auswertung) und Scan-Feld ───────────── */
+
+.year-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.area-table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.area-table td,
+.area-table th {
+  vertical-align: middle;
+}
+.area-table tfoot td {
+  font-weight: 700;
+  border-top: 2px solid var(--line-strong);
+}
+.area-table .strong {
+  font-weight: 700;
+}
+.area-overdue {
+  display: block;
+  color: var(--danger);
+  font-size: 0.75rem;
+}
+.area-bars {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  align-items: end;
+  gap: 2px;
+  width: 9.5rem;
+  height: 2rem;
+}
+.area-bars span {
+  display: block;
+  background: var(--action);
+  border-radius: 2px 2px 0 0;
+}
+.area-bars span.neg {
+  background: var(--danger);
+}
+.area-note {
+  max-width: 60rem;
+  font-size: 0.85rem;
+}
+.scan-input-field {
+  display: grid;
+  gap: 0.4rem;
+}
+.scan-input-row {
+  display: flex;
+  gap: 0.4rem;
+}
+.scan-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+.scan-cam.small {
+  max-width: 22rem;
+}

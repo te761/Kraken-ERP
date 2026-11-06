@@ -1,7 +1,8 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import { partners, projects, taskAssignees, tasks, taskStages } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, HookContext } from '../core/model';
+import { applyTemplate } from './areas';
 
 export const projectModel = defineModel({
   name: 'project',
@@ -17,7 +18,8 @@ export const projectModel = defineModel({
   groups: [
     { key: 'main', label: 'Allgemein' },
     { key: 'org', label: 'Organisation' },
-    { key: 'tasks', label: 'Aufgaben' },
+    { key: 'tasks', label: 'Schritte und Aufgaben' },
+    { key: 'devices', label: 'Geräte beim Kunden' },
     { key: 'notes', label: 'Beschreibung' },
   ],
   fields: {
@@ -32,6 +34,14 @@ export const projectModel = defineModel({
       help: 'Erscheint auf der Plantafel, z. B. „RRN Los 3“. Leer = Projektname.',
     },
     partnerId: { label: 'Auftraggeber', type: 'many2one', relation: 'partner', list: true, group: 'main' },
+    businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', list: true, group: 'main', help: 'Leer = aus der Vorlage' },
+    templateId: {
+      label: 'Vorlage',
+      type: 'many2one',
+      relation: 'project_template',
+      group: 'main',
+      help: 'Legt beim Speichern die Schritte mit Fristen als Aufgaben an (z. B. PV privat: Netzanmeldung, Marktstammdatenregister …)',
+    },
     state: {
       label: 'Status',
       type: 'selection',
@@ -53,7 +63,12 @@ export const projectModel = defineModel({
     costCenter: { label: 'Kostenstelle', type: 'char', maxLength: 30, search: true, group: 'org' },
     digitalMeasurements: { label: 'Digitale Aufmaße', type: 'bool', group: 'org' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'org' },
+    stepsDone: { label: 'Schritte erledigt', type: 'int', readonly: true, list: true, group: 'tasks' },
+    stepsTotal: { label: 'Schritte gesamt', type: 'int', readonly: true, group: 'tasks' },
+    nextDeadline: { label: 'Nächste Frist', type: 'date', readonly: true, list: true, group: 'tasks' },
     taskIds: { label: 'Aufgaben', type: 'one2many', relation: 'task', inverse: 'projectId', group: 'tasks' },
+    installedKwp: { label: 'Installierte PV-Leistung (kWp)', type: 'decimal', digits: 3, readonly: true, group: 'devices', help: 'Summe der erfassten PV-Module' },
+    deviceIds: { label: 'Geräte', type: 'one2many', relation: 'device', inverse: 'projectId', group: 'devices' },
     description: { label: 'Beschreibung', type: 'text', group: 'notes' },
   },
   hooks: {
@@ -63,7 +78,24 @@ export const projectModel = defineModel({
     beforeWrite(data, old) {
       checkDates(data, old);
     },
+    async afterCreate(record, ctx) {
+      if (record.templateId) await applyTemplate(ctx.tx, ctx.user, record.id as number, record.templateId as number);
+    },
   },
+  actions: [
+    {
+      key: 'apply_template',
+      label: 'Schritte aus Vorlage anlegen',
+      input: { templateId: { label: 'Vorlage', type: 'many2one', relation: 'project_template', required: true } },
+      defaults: (record) => ({ templateId: record.templateId ?? null }),
+      async run(record, input, ctx) {
+        const added = await applyTemplate(ctx.tx, ctx.user, record.id as number, input.templateId as number);
+        if (!record.templateId) await ctx.set({ templateId: input.templateId });
+        await ctx.note(`${added} Schritte aus der Vorlage angelegt.`);
+        return added ? `${added} Schritte angelegt` : 'Alle Schritte der Vorlage sind schon da';
+      },
+    },
+  ],
 });
 
 function checkDates(data: Record<string, unknown>, old: Record<string, unknown>) {
@@ -190,9 +222,29 @@ export const taskModel = defineModel({
     nvpRequestedAt: { label: 'NVP gestellt am', type: 'date', group: 'ha' },
     childIds: { label: 'Unteraufgaben', type: 'one2many', relation: 'task', inverse: 'parentId', group: 'sub' },
     formIds: { label: 'Formulare', type: 'one2many', relation: 'form_entry', inverse: 'taskId', group: 'forms' },
+    deviceIds: { label: 'Verbaute Geräte', type: 'one2many', relation: 'device', inverse: 'taskId', group: 'forms' },
+    templateStepId: { label: 'Schritt aus Vorlage', type: 'many2one', relation: 'project_template_step', readonly: true, group: 'plan' },
+    doneAt: { label: 'Erledigt am', type: 'datetime', readonly: true, group: 'plan' },
     description: { label: 'Beschreibung', type: 'text', group: 'notes' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
+  actions: [
+    {
+      key: 'done',
+      label: 'Erledigt',
+      visibleIf: { doneAt: [null] },
+      async run(_record, _input, ctx) {
+        // abschließende Phase: „Abgeschlossen“/„Erledigt“, sonst die erste abschließende außer „Storniert“
+        const res = await ctx.tx.execute(sql`
+          SELECT id FROM task_stages WHERE closed AND active AND name !~* 'storn'
+          ORDER BY (name ~* 'abgeschlossen|erledigt') DESC, sequence, id LIMIT 1`);
+        const stage = (res.rows[0] as { id: number } | undefined)?.id;
+        if (!stage) throw new UserError('Es gibt keine abschließende Aufgabenphase', 409);
+        await ctx.set({ stageId: stage });
+        return 'Erledigt';
+      },
+    },
+  ],
   hooks: {
     async beforeCreate(data, ctx) {
       data.number = await ctx.nextSequence('task');

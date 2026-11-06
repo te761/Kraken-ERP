@@ -138,6 +138,8 @@ export interface FieldMeta {
   widget?: string;
   /** Auswahl einschränken: Zielfeld = Wert aus diesem Datensatz (field) bzw. aus dem verknüpften (via) */
   domain?: { target: string; field: string; via?: { model: string; field: string } }[];
+  /** decimal: Nachkommastellen */
+  digits?: number;
   default?: unknown;
 }
 

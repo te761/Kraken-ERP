@@ -70,6 +70,8 @@ export interface FieldDef {
    * Nur Komfort in der Oberfläche – die Regel selbst prüft die Datenbank.
    */
   domain?: Record<string, string>;
+  /** decimal: Nachkommastellen (Standard 2), z. B. 3 für kWp je Modul */
+  digits?: number;
 }
 
 /** Bedingung { feld: wert } bzw. { feld: [wert1, wert2] } gegen einen Datensatz prüfen. */

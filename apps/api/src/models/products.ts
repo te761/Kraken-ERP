@@ -46,6 +46,17 @@ export const productCategoryModel = defineModel({
   },
 });
 
+/** Arten verbauter Geräte (Gerät mit Seriennummer beim Kunden) */
+export const DEVICE_KINDS: [string, string][] = [
+  ['pv_module', 'PV-Modul'],
+  ['inverter', 'Wechselrichter'],
+  ['battery', 'Stromspeicher'],
+  ['wallbox', 'Ladestation / Wallbox'],
+  ['heat_pump', 'Wärmepumpe'],
+  ['meter', 'Zähler'],
+  ['other', 'Sonstiges Gerät'],
+];
+
 export const productModel = defineModel({
   name: 'product',
   label: 'Produkt',
@@ -59,6 +70,7 @@ export const productModel = defineModel({
     { key: 'main', label: 'Allgemein' },
     { key: 'price', label: 'Preise & Steuer' },
     { key: 'stock', label: 'Lager und Einkauf' },
+    { key: 'device', label: 'Gerät beim Kunden' },
     { key: 'desc', label: 'Beschreibung' },
   ],
   fields: {
@@ -97,11 +109,32 @@ export const productModel = defineModel({
       options: [
         ['19', '19 %'],
         ['7', '7 %'],
-        ['0', '0 % (steuerfrei / Reverse Charge)'],
+        ['0', '0 % (steuerfrei, PV-Nullsteuersatz, Reverse Charge)'],
       ],
       group: 'price',
     },
+    pvZeroRate: {
+      label: 'PV-Nullsteuersatz (§ 12 Abs. 3 UStG)',
+      type: 'bool',
+      group: 'price',
+      help: 'Für PV-Module, Wechselrichter, Speicher und deren Montage bei begünstigten Anlagen; gilt für Positionen mit 0 % – auf der Rechnung steht dann der Pflichthinweis',
+    },
+    deviceKind: {
+      label: 'Art des Geräts',
+      type: 'selection',
+      options: DEVICE_KINDS,
+      group: 'device',
+      help: 'Gesetzt = verbaute Geräte werden mit Seriennummer beim Kunden erfasst',
+    },
+    warrantyMonths: { label: 'Garantie (Monate)', type: 'int', group: 'device', showIf: { deviceKind: DEVICE_KINDS.map(([k]) => k) } },
+    powerKw: { label: 'Leistung (kW, bei Modulen kWp)', type: 'decimal', digits: 3, group: 'device', showIf: { deviceKind: DEVICE_KINDS.map(([k]) => k) } },
     description: { label: 'Beschreibung', type: 'text', group: 'desc' },
+  },
+  hooks: {
+    beforeCreate(data) {
+      // PV-Produkt: Nullsteuersatz vorschlagen
+      if (data.pvZeroRate && !data.taxRate) data.taxRate = '0';
+    },
   },
   actions: [
     {

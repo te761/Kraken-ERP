@@ -274,6 +274,20 @@
       "when": 1793916714623,
       "tag": "0038_billing_completion_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1793919486912,
+      "tag": "0039_business_areas",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1793919532371,
+      "tag": "0040_business_areas_logic",
+      "breakpoints": true
     }
   ]
 }

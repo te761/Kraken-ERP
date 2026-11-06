@@ -311,6 +311,14 @@ export const products = pgTable(
     salePrice: numeric('sale_price', { precision: 14, scale: 2 }).notNull().default('0'),
     costPrice: numeric('cost_price', { precision: 14, scale: 2 }).notNull().default('0'),
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    /** Nullsteuersatz für PV-Anlagen (§ 12 Abs. 3 UStG): gilt für Positionen mit 0 % */
+    pvZeroRate: boolean('pv_zero_rate').notNull().default(false),
+    /** Gerät mit Seriennummer beim Kunden: Art (pv_module, inverter, battery, wallbox, heat_pump, meter, other) */
+    deviceKind: varchar('device_kind', { length: 20 }),
+    /** Garantie in Monaten ab Einbau */
+    warrantyMonths: integer('warranty_months'),
+    /** Nennleistung in kW (bei PV-Modulen kWp) */
+    powerKw: numeric('power_kw', { precision: 10, scale: 3 }),
     canBeSold: boolean('can_be_sold').notNull().default(true),
     canBePurchased: boolean('can_be_purchased').notNull().default(true),
     supplierId: integer('supplier_id').references((): AnyPgColumn => partners.id),
@@ -390,6 +398,14 @@ export const projects = pgTable(
     endDate: date('end_date'),
     costCenter: varchar('cost_center', { length: 30 }),
     digitalMeasurements: boolean('digital_measurements').notNull().default(false),
+    businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
+    templateId: integer('template_id').references((): AnyPgColumn => projectTemplates.id),
+    /** Schritte aus der Vorlage: gesamt, erledigt, nächste Frist (Datenbank) */
+    stepsTotal: integer('steps_total').notNull().default(0),
+    stepsDone: integer('steps_done').notNull().default(0),
+    nextDeadline: date('next_deadline'),
+    /** installierte PV-Leistung aus den erfassten Modulen (kWp, Datenbank) */
+    installedKwp: numeric('installed_kwp', { precision: 10, scale: 3 }).notNull().default('0'),
     description: text('description'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
@@ -445,6 +461,11 @@ export const tasks = pgTable(
     nvpRequestedAt: date('nvp_requested_at'),
     visitMinutes: integer('visit_minutes'),
     arrivalWindowHours: integer('arrival_window_hours'),
+    /** Schritt aus der Projektvorlage; Frist und Erledigt-Zeitpunkt pflegt die Datenbank */
+    templateStepId: integer('template_step_id').references((): AnyPgColumn => projectTemplateSteps.id),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+    /** Erinnerung: 1 = Frist morgen gemeldet, 2 = überfällig gemeldet */
+    reminded: integer('reminded').notNull().default(0),
     description: text('description'),
     sequence: integer('sequence').notNull().default(10),
     companyId: integer('company_id').references(() => companies.id),
@@ -608,6 +629,7 @@ export const saleOrders = pgTable(
       .notNull()
       .references(() => partners.id),
     projectId: integer('project_id').references(() => projects.id),
+    businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
     date: date('date').notNull().default(sql`current_date`),
     validUntil: date('valid_until'),
     introText: text('intro_text'),
@@ -643,6 +665,8 @@ export const saleOrderLines = pgTable(
     unitPrice: amount('unit_price'),
     discount: numeric('discount', { precision: 5, scale: 2 }).notNull().default('0'),
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    /** PV-Nullsteuersatz (Datenbank: Produkt mit PV-Kennzeichen und 0 %) */
+    pvZeroRate: boolean('pv_zero_rate').notNull().default(false),
     subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
     qtyMeasured: qty('qty_measured'),
     qtyInvoiced: qty('qty_invoiced'),
@@ -729,6 +753,7 @@ export const invoices = pgTable(
       .references(() => partners.id),
     orderId: integer('order_id').references(() => saleOrders.id),
     projectId: integer('project_id').references(() => projects.id),
+    businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
     invoiceDate: date('invoice_date'),
     serviceStart: date('service_start'),
     serviceEnd: date('service_end'),
@@ -792,6 +817,8 @@ export const invoiceLines = pgTable(
     taskId: integer('task_id').references(() => tasks.id),
     voucherNumber: varchar('voucher_number', { length: 50 }),
     /** Zeile ist selbst ein Abschlag (Abschlagsrechnung) */
+    /** PV-Nullsteuersatz (Datenbank) */
+    pvZeroRate: boolean('pv_zero_rate').notNull().default(false),
     isDownPayment: boolean('is_down_payment').notNull().default(false),
     /** Abzug einer früheren Abschlagsrechnung (Schlussrechnung) */
     deductsInvoiceId: integer('deducts_invoice_id').references(() => invoices.id),
@@ -1883,4 +1910,87 @@ export const measurementSheets = pgTable(
     index('measurement_sheets_state_idx').on(t.companyId, t.state),
     index('measurement_sheets_task_idx').on(t.taskId),
   ],
+);
+
+/* ───────────── Geschäftsbereiche, Projektvorlagen, Geräte beim Kunden ───────────── */
+
+/** Sparte, z. B. Netzbau, PV privat, Ladestationen – für Vorlagen, Auswertung und Kostenstelle */
+export const businessAreas = pgTable(
+  'business_areas',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    code: varchar('code', { length: 20 }),
+    /** DATEV-Kostenstelle (KOST1), wenn das Projekt keine eigene hat */
+    costCenter: varchar('cost_center', { length: 36 }),
+    description: text('description'),
+    sequence: integer('sequence').notNull().default(10),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('business_areas_name_uq').on(t.name)],
+);
+
+export const projectTemplates = pgTable('project_templates', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 150 }).notNull(),
+  businessAreaId: integer('business_area_id').references(() => businessAreas.id),
+  description: text('description'),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const projectTemplateSteps = pgTable(
+  'project_template_steps',
+  {
+    id: serial('id').primaryKey(),
+    templateId: integer('template_id')
+      .notNull()
+      .references(() => projectTemplates.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    name: varchar('name', { length: 250 }).notNull(),
+    description: text('description'),
+    /** office = Büro, field = Außendienst (planbar), milestone = Meilenstein */
+    kind: varchar('kind', { length: 20 }).notNull().default('office'),
+    /** Frist ab: start = Projektbeginn, step = Erledigung eines anderen Schritts, none = keine Frist */
+    dueFrom: varchar('due_from', { length: 10 }).notNull().default('none'),
+    afterStepId: integer('after_step_id').references((): AnyPgColumn => projectTemplateSteps.id, { onDelete: 'set null' }),
+    dueDays: integer('due_days'),
+    formTemplateId: integer('form_template_id').references(() => formTemplates.id),
+    ...tracking,
+  },
+  (t) => [index('project_template_steps_template_idx').on(t.templateId)],
+);
+
+/** Gerät mit Seriennummer beim Kunden (PV-Modul, Wechselrichter, Speicher, Wallbox, Wärmepumpe, Zähler …) */
+export const devices = pgTable(
+  'devices',
+  {
+    id: serial('id').primaryKey(),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id),
+    serialNumber: varchar('serial_number', { length: 100 }).notNull(),
+    kind: varchar('kind', { length: 20 }),
+    powerKw: numeric('power_kw', { precision: 10, scale: 3 }),
+    partnerId: integer('partner_id').references(() => partners.id),
+    projectId: integer('project_id').references(() => projects.id),
+    taskId: integer('task_id').references(() => tasks.id),
+    siteStreet: varchar('site_street', { length: 200 }),
+    siteZip: varchar('site_zip', { length: 20 }),
+    siteCity: varchar('site_city', { length: 100 }),
+    installedOn: date('installed_on'),
+    warrantyUntil: date('warranty_until'),
+    /** installed / removed */
+    state: varchar('state', { length: 20 }).notNull().default('installed'),
+    removedOn: date('removed_on'),
+    replacedById: integer('replaced_by_id').references((): AnyPgColumn => devices.id),
+    note: text('note'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('devices_partner_idx').on(t.partnerId), index('devices_project_idx').on(t.projectId)],
 );

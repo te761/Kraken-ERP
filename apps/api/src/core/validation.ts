@@ -7,6 +7,8 @@ z.config(z.locales.de());
 /** Leere Zeichenketten aus Formularen als "kein Wert" behandeln. */
 const emptyToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
 
+const DIGITS_OF = (f: FieldDef) => f.digits ?? 2;
+
 export function fieldSchema(f: FieldDef): z.ZodType {
   let s: z.ZodType;
   switch (f.type) {
@@ -31,13 +33,16 @@ export function fieldSchema(f: FieldDef): z.ZodType {
         .refine((v) => /^-?\d{1,12}(\.\d{1,2})?$/.test(v), 'Betrag mit höchstens 2 Nachkommastellen erwartet')
         .transform((v) => Number(v).toFixed(2));
       break;
-    case 'decimal':
+    case 'decimal': {
+      const digits = DIGITS_OF(f);
+      const re = new RegExp(`^-?\\d{1,10}(\\.\\d{1,${digits}})?$`);
       s = z
         .union([z.number(), z.string()])
         .transform((v) => String(v).replace(',', '.').trim())
-        .refine((v) => /^-?\d{1,10}(\.\d{1,2})?$/.test(v), 'Zahl mit höchstens 2 Nachkommastellen erwartet')
-        .transform((v) => Number(v).toFixed(2));
+        .refine((v) => re.test(v), `Zahl mit höchstens ${digits} Nachkommastellen erwartet`)
+        .transform((v) => Number(v).toFixed(digits));
       break;
+    }
     case 'minutes':
       // 485, "485", "8:05" oder "8,1" (Stunden) → Minuten
       s = z

@@ -125,6 +125,11 @@ export function Layout() {
                     <NavLink to="/bank"><AppIcon icon="bank" app="Faktura" size={22} />Bankabgleich</NavLink>
                   </li>
                 )}
+                {app === 'Faktura' && list.some((m) => m.name === 'invoice') && (
+                  <li>
+                    <NavLink to="/geschaeftsbereiche"><AppIcon icon="sitemap" app="Faktura" size={22} />Geschäftsbereiche</NavLink>
+                  </li>
+                )}
               </ul>
             </div>
           ))}

@@ -108,6 +108,14 @@ export function Home() {
                   </li>
                 )}
                 {list.map((m) => tile(m))}
+                {app === 'Faktura' && list.some((m) => m.name === 'invoice') && (
+                  <li>
+                    <Link className="launcher-tile" to="/geschaeftsbereiche">
+                      <AppIcon icon="sitemap" app="Faktura" size={64} />
+                      <span>Geschäftsbereiche</span>
+                    </Link>
+                  </li>
+                )}
                 {app === 'Faktura' && list.some((m) => m.name === 'bank_statement') && (
                   <li>
                     <Link className="launcher-tile" to="/bank">

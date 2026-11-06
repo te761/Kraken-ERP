@@ -23,6 +23,10 @@ export async function runAttendanceJobs() {
       await tx.execute(sql`SELECT leave_refresh_all()`);
       lastLeaveRefresh = day;
     }
+    // Fristen der Projektschritte: Erinnerung ab 6 Uhr (meldet jede Stufe nur einmal)
+    if (new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }) >= '06') {
+      await tx.execute(sql`SELECT task_deadline_reminders()`);
+    }
     return { closed: closed.n, checked: missing.n };
   });
 }

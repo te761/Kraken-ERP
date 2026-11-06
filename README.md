@@ -158,6 +158,29 @@ Welche Bibliotheken unter welchen Lizenzen verwendet werden: [BIBLIOTHEKEN.md](B
 - **Fahrzeuge** als Grundlage; Wartung, Karten und Übergaben folgen in Stufe 7.
 - Rolle **Disposition**: plant Projekte, Aufgaben und Einsätze, sieht Stammdaten nur lesend.
 
+### Geschäftsbereiche, Projektvorlagen und Geräte beim Kunden
+
+Neben dem Netzbau für Netzbetreiber gibt es PV privat und Gewerbe, Ladestationen, Wärmepumpen, Zählerwechsel und Marktraumumstellung.
+- **Geschäftsbereiche** (Einstellungen): sieben Bereiche sind angelegt und frei änderbar. Der Bereich geht von der Vorlage auf das Projekt über, von dort auf den Auftrag und weiter auf die Rechnung (Trigger). Jeder Bereich kann eine **DATEV-Kostenstelle** haben, sie steht im Buchungsstapel als KOST1, wenn das Projekt keine eigene hat.
+- **Auswertung** (Faktura › Geschäftsbereiche): je Sparte aktive Projekte (mit überschrittenen Fristen), offene Angebote, Beauftragtes und noch nicht Berechnetes, Umsatz je Monat und Jahr sowie offene Posten.
+- **Projektvorlagen mit Schritten** (Einstellungen › Projektvorlagen), angelegt sind PV privat, PV Gewerbe, Ladestation (Wallbox) und Wärmepumpe:
+  - Ein Projekt mit Vorlage bekommt jeden Schritt als Aufgabe (Büro, Außendienst oder Meilenstein).
+  - Fristen gibt es „x Tage ab Projektbeginn“ oder „x Tage nach Erledigung von Schritt …“, z. B. Marktstammdatenregister 30 Tage nach der Inbetriebnahme.
+  - Die Datenbank setzt Folgefristen, sobald ein Schritt erledigt ist, und verschiebt Fristen mit dem Projektbeginn (außer von Hand geänderte).
+  - Sie führt Fortschritt und nächste Frist am Projekt.
+  - Erinnerung geht an Projektleitung und Zugewiesene: einmal am Vortag bzw. Fälligkeitstag, einmal wenn die Frist überschritten ist (täglicher Job, über die Benachrichtigungen).
+  - Knopf „Erledigt“ an der Aufgabe.
+- **Geräte beim Kunden** (Projekte › Geräte beim Kunden): PV-Module, Wechselrichter, Speicher, Wallboxen, Wärmepumpen und Zähler mit Seriennummer.
+  - Seriennummer eintippen, mit dem Handscanner oder mit der Kamera erfassen.
+  - Kunde, Projekt und Standort kommen aus der Aufgabe. Art, Leistung und Garantie (ab Einbau) kommen aus dem Produkt.
+  - Dieselbe Seriennummer gibt es je Produkt nur einmal.
+  - „Tauschen“ baut das alte Gerät aus und das neue ein.
+  - Die installierte PV-Leistung (kWp) steht am Projekt. Geräte stehen außerdem am Kunden und an der Aufgabe.
+- **PV-Nullsteuersatz:** Produkte mit „PV-Nullsteuersatz (§ 12 Abs. 3 UStG)“ bekommen 0 % vorgeschlagen.
+  - Positionen mit diesem Produkt und 0 % sind PV-begünstigt, ebenso Abschläge auf solche Aufträge (Datenbank).
+  - Die Rechnung trägt dann den Pflichthinweis; die XRechnung führt die Positionen als Kategorie Z.
+  - Ob die Anlage begünstigt ist (Betreiber, Größe, Gebäude), entscheidet das Büro mit dem Steuersatz der Position.
+
 ### Außendienst (Stufe 4, erster Teil)
 
 - **Mein Tag** (mobil zuerst): eigene Einsätze des Tages mit Kolonne, Fahrzeug, Baustellen, Route und direktem Weg zum Bautagesbericht. Disposition kann jeden Mitarbeiter auswählen.
@@ -308,7 +331,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | --- | --- | --- |
 | 1 ✔ | Fundament, Stammdaten, Export, DIN-5008-PDF | Kontakte, Mitarbeiter-Stamm, Produkte, Benutzer |
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
-| 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel mit Abwesenheiten), Fahrzeuge · offen: Kartenansicht | Projekt, Planung, Einsatzplanung (Studio) |
+| 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel mit Abwesenheiten), Fahrzeuge, Geschäftsbereiche, Projektvorlagen mit Fristen und Erinnerung, Geräte beim Kunden · offen: Kartenansicht, Zählerwechsel/Marktraumumstellung als Massenaufträge (Ablauf noch offen) | Projekt, Planung, Einsatzplanung (Studio), Eigenentwicklung ZW/MRU |
 | 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline, Leistungen aus Formularen ins Aufmaß | Studio-Worksheets |
 | 5 ✔ | Angebot, Auftrag, Aufmaß mit Prüfung/Freigabe, Aufmaßblätter hochladen mit Texterkennung und Zuordnung, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Pflichtangaben-Prüfung, Storno, XRechnung/ZUGFeRD (gegen die offiziellen Regeln geprüft), Skonto, Zahlungen und Teilzahlungen, Bankabgleich (camt), Mahnwesen, Versand per E-Mail · offen: Lastschrift (SEPA-Einzug), PDF/A-Prüfung mit veraPDF | Verkauf, LHInvoice |
 | 6 ◐ | ✔ Materialanforderung mit Freigabe ab Betrag und Lieferstatus, Bestellung mit Freigabe und Wareneingang, Lager mit Fahrzeuglagern, Lagerplätze mit QR-Etiketten, Scannen am Handy, Inventur, Kabelstücke, Eingangsrechnungen mit Abgleich, Freigabe und DATEV-Export, Rechnungseingang per E-Mail mit E-Rechnung und Texterkennung, Weiterberechnung an Kunden, Odoo-Import von Lagerorten, Beständen und Kabelstücken · offen: Nachbestellregeln (Großhändler-Schnittstelle entfällt) | Einkauf, Lager, Approvals, cable_roll, Lieferstatus |

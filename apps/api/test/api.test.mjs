@@ -2238,7 +2238,10 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     await pgc.query(`UPDATE attendances SET check_in = now() - interval '2 hours' WHERE employee_id = $1 AND check_out IS NULL`, [kioskEmp.id]);
     const out = await terminal.post('/attendance/badge', { badge: '4718345' });
     assert.equal(out.data.status, 'out');
-    assert.ok(out.data.todayMinutes >= 119 && out.data.todayMinutes <= 121, JSON.stringify(out.data));
+    // die Anwesenheit zählt zum Tag des Kommens – kurz nach Mitternacht war das gestern
+    const [hh, mm] = new Date().toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour12: false }).split(':').map(Number);
+    const expected = hh * 60 + mm >= 121 ? 120 : 0;
+    assert.ok(Math.abs(out.data.todayMinutes - expected) <= 1, JSON.stringify(out.data));
     const a = (await admin.get(`/models/attendance?f.employeeId=${kioskEmp.id}`)).data.items[0];
     assert.deepEqual([a.source, a.checkOutSource], ['kiosk', 'kiosk']);
     assert.equal((await terminal.get('/attendance/kiosk')).data.company, 'Testfirma GmbH');
@@ -3032,6 +3035,186 @@ ${entries.lines.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>
     await cdb.connect();
     await assert.rejects(cdb.query('UPDATE measurement_lines SET order_line_id = $1 WHERE id = $2', [other.id, ml[0].id]), /gehört nicht zum Auftrag/);
     await cdb.end();
+  });
+});
+
+describe('Geschäftsbereiche, Projektvorlagen mit Fristen, Geräte beim Kunden, PV-Nullsteuersatz', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const TODAY = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const plus = (d, n) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  let pvArea, pvTpl, kunde, projectId, steps, token, emp;
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    pvArea = (await admin.get('/models/business_area?q=PV privat')).data.items[0];
+    pvTpl = (await admin.get('/models/project_template?q=PV privat')).data.items[0];
+    kunde = (await admin.post('/models/partner', { name: 'Familie Sonnenschein', isCustomer: true, street: 'Lindenallee 4', zip: '59425', city: 'Unna', email: 'sonne@privat.example' })).data;
+    const me = (await admin.get('/auth/me')).data;
+    emp = (await admin.post('/models/employee', { firstName: 'Paula', lastName: 'Projektleitung', userId: me.id })).data;
+    assert.ok(emp.id, JSON.stringify(emp));
+  });
+
+  test('Startdaten: sieben Geschäftsbereiche, vier Vorlagen mit Schritten und Fristen', async () => {
+    const areas = (await admin.get('/models/business_area?limit=50')).data.items.map((a) => a.name);
+    for (const n of ['Netzbau / Hausanschlüsse', 'PV privat', 'PV Gewerbe', 'Ladestationen', 'Wärmepumpen', 'Zählerwechsel', 'Marktraumumstellung']) assert.ok(areas.includes(n), n);
+    assert.equal(pvTpl.businessAreaId, pvArea.id);
+    steps = (await admin.get(`/models/project_template_step?f.templateId=${pvTpl.id}&limit=50&sort=sequence`)).data.items;
+    assert.equal(steps.length, 14);
+    const mastr = steps.find((s) => /Marktstammdatenregister/.test(s.name));
+    assert.equal(mastr.dueFrom, 'step');
+    assert.equal(mastr.dueDays, 30);
+    assert.match(mastr._display.afterStepId, /Inbetriebnahme/);
+    // „nach Schritt“ nur aus derselben Vorlage
+    const other = (await admin.get('/models/project_template_step?q=Wallbox')).data.items[0] ?? (await admin.get('/models/project_template_step?limit=100')).data.items.find((s) => s.templateId !== pvTpl.id);
+    const bad = await admin.patch(`/models/project_template_step/${mastr.id}`, { afterStepId: other.id });
+    assert.equal(bad.status, 400);
+    const meta = (await admin.get('/meta')).data.find((m) => m.name === 'project_template_step');
+    assert.deepEqual(meta.fields.find((f) => f.key === 'afterStepId').domain, [{ target: 'templateId', field: 'templateId' }]);
+  });
+
+  test('Projekt aus Vorlage: Schritte mit Fristen ab Beginn, Folgefristen nach Erledigung, Fortschritt', async () => {
+    const r = await admin.post('/models/project', { name: 'PV Sonnenschein 9,8 kWp', partnerId: kunde.id, templateId: pvTpl.id, startDate: '2026-11-10', managerId: emp.id });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    projectId = r.data.id;
+    let p = (await admin.get(`/models/project/${projectId}`)).data;
+    assert.equal(p.businessAreaId, pvArea.id, 'Geschäftsbereich aus der Vorlage');
+    assert.equal(p.stepsTotal, 14);
+    assert.equal(p.stepsDone, 0);
+    assert.equal(p.nextDeadline, '2026-11-17');
+    const tasks = (await admin.get(`/models/task?f.projectId=${projectId}&limit=50&sort=sequence`)).data.items;
+    assert.equal(tasks.length, 14);
+    assert.equal(tasks[0].deadline, '2026-11-17');
+    assert.equal(tasks[0].siteCity, 'Unna');
+    assert.ok(tasks.slice(1).every((t) => t.deadline === null));
+    // Beginn verschieben → Frist wandert mit
+    await admin.patch(`/models/project/${projectId}`, { startDate: '2026-11-12' });
+    assert.equal((await admin.get(`/models/task/${tasks[0].id}`)).data.deadline, '2026-11-19');
+    // Inbetriebnahme erledigt → Fertigmeldung +5, Marktstammdatenregister +30, Übergabe +7
+    const stages = (await admin.get('/models/task_stage?limit=50')).data.items;
+    const closed = stages.find((s) => s.closed);
+    const ibn = tasks.find((t) => /Inbetriebnahme mit Prüfprotokoll/.test(t.name));
+    const done = await admin.patch(`/models/task/${ibn.id}`, { stageId: closed.id });
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    assert.ok(done.data.doneAt);
+    const after = (await admin.get(`/models/task?f.projectId=${projectId}&limit=50`)).data.items;
+    const dl = (re) => after.find((t) => re.test(t.name)).deadline;
+    assert.equal(dl(/Netzbetreiber melden/), plus(TODAY, 5));
+    assert.equal(dl(/Marktstammdatenregister/), plus(TODAY, 30));
+    assert.equal(dl(/Übergabe/), plus(TODAY, 7));
+    assert.equal(dl(/Schlussrechnung/), null, 'kommt erst nach der Übergabe');
+    // „Erledigt“ am Schritt setzt die abschließende Phase → Frist der Schlussrechnung
+    const handover = after.find((t) => /Übergabe/.test(t.name));
+    const d = await act('task', handover.id, 'done');
+    assert.equal(d.status, 200, JSON.stringify(d.data));
+    assert.ok(d.data.record.doneAt);
+    assert.equal((await admin.get(`/models/task/${after.find((t) => /Schlussrechnung/.test(t.name)).id}`)).data.deadline, plus(TODAY, 3));
+    assert.equal((await act('task', handover.id, 'done')).status, 409, 'nur einmal');
+    p = (await admin.get(`/models/project/${projectId}`)).data;
+    assert.equal(p.stepsDone, 2);
+    // nochmal anwenden: nichts doppelt
+    const again = await act('project', projectId, 'apply_template', { templateId: pvTpl.id });
+    assert.equal(again.data.message, 'Alle Schritte der Vorlage sind schon da');
+  });
+
+  test('Erinnerung an Fristen: einmal vorab, einmal wenn überfällig – an die Projektleitung', async () => {
+    const t = (await admin.get(`/models/task?f.projectId=${projectId}&limit=1&sort=sequence`)).data.items[0];
+    await admin.patch(`/models/task/${t.id}`, { deadline: plus(TODAY, 1) });
+    let n = (await sql('SELECT task_deadline_reminders() AS n'))[0].n;
+    assert.ok(n >= 1);
+    assert.equal((await sql('SELECT task_deadline_reminders() AS n'))[0].n, 0, 'nicht doppelt');
+    await admin.patch(`/models/task/${t.id}`, { deadline: plus(TODAY, -2) });
+    n = (await sql('SELECT task_deadline_reminders() AS n'))[0].n;
+    assert.ok(n >= 1);
+    const notes = (await admin.get('/notifications?limit=50')).data.items.filter((x) => x.url === `/m/task/${t.id}`);
+    assert.deepEqual(notes.map((x) => x.title.split(':')[0]).sort(), ['Frist morgen', 'Frist überschritten']);
+    assert.equal((await admin.get(`/models/project/${projectId}`)).data.nextDeadline, plus(TODAY, -2));
+  });
+
+  test('Geräte mit Seriennummer: Daten aus Aufgabe und Produkt, Garantie, kWp am Projekt, Tausch, keine Dubletten', async () => {
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    const stk = uoms.find((u) => u.symbol === 'Stk').id;
+    const modul = (await admin.post('/models/product', { name: 'PV-Modul 430 Wp Glas-Glas', type: 'storable', uomId: stk, salePrice: '120', pvZeroRate: true, deviceKind: 'pv_module', warrantyMonths: 300, powerKw: '0.43' })).data;
+    assert.equal(modul.taxRate, '0', 'PV-Produkt schlägt 0 % vor');
+    const task = (await admin.get(`/models/task?f.projectId=${projectId}&q=Montage DC`)).data.items[0];
+    const mk = (serial) => admin.post('/models/device', { productId: modul.id, serialNumber: serial, taskId: task.id, installedOn: '2026-11-20' });
+    const d1 = await mk('SN-430-0001');
+    assert.equal(d1.status, 201, JSON.stringify(d1.data));
+    assert.equal(d1.data.projectId, projectId);
+    assert.equal(d1.data.partnerId, kunde.id);
+    assert.equal(d1.data.siteCity, 'Unna');
+    assert.equal(d1.data.kind, 'pv_module');
+    assert.equal(d1.data.warrantyUntil, '2051-11-20');
+    await mk('SN-430-0002');
+    assert.equal((await admin.get(`/models/project/${projectId}`)).data.installedKwp, '0.860');
+    const dup = await mk(' sn-430-0001 ');
+    assert.ok([400, 409].includes(dup.status), JSON.stringify(dup.data));
+    // Tausch: alt ausgebaut, neu eingebaut, Leistung bleibt
+    const sw = await act('device', d1.data.id, 'replace', { serialNumber: 'SN-430-0099', date: '2026-12-01', reason: 'Glasbruch' });
+    assert.equal(sw.status, 200, JSON.stringify(sw.data));
+    const old = (await admin.get(`/models/device/${d1.data.id}`)).data;
+    assert.equal(old.state, 'removed');
+    assert.equal(old.replacedById, sw.data.open.id);
+    assert.equal((await admin.get(`/models/project/${projectId}`)).data.installedKwp, '0.860');
+    assert.equal((await admin.get(`/models/device?f.partnerId=${kunde.id}&f.state=installed`)).data.total, 2);
+  });
+
+  test('PV-Nullsteuersatz: Position aus PV-Produkt mit 0 %, Hinweis auf der Rechnung, Abschlag, Geschäftsbereich und Kostenstelle', async () => {
+    await admin.patch(`/models/business_area/${pvArea.id}`, { costCenter: '4200' });
+    const modul = (await admin.get('/models/product?q=PV-Modul 430')).data.items[0];
+    const o = (await admin.post('/models/sale_order', { partnerId: kunde.id, projectId, billingMethod: 'ordered' })).data;
+    assert.equal(o.businessAreaId, pvArea.id, 'aus dem Projekt');
+    const l1 = (await admin.post('/models/sale_order_line', { orderId: o.id, productId: modul.id, quantity: '23' })).data;
+    assert.equal(l1.pvZeroRate, true);
+    const l2 = (await admin.post('/models/sale_order_line', { orderId: o.id, description: 'Wallbox 11 kW inkl. Montage', quantity: '1', unitPrice: '1400', taxRate: '19' })).data;
+    assert.equal(l2.pvZeroRate, false);
+    await act('sale_order', o.id, 'confirm');
+    // Abschlag: Teil mit 0 % gilt als PV
+    const dp = (await act('sale_order', o.id, 'invoice', { invoiceType: 'down_payment', dpMode: 'percent', dpValue: '30' })).data.open.id;
+    const dpl = (await admin.get(`/models/invoice_line?f.invoiceId=${dp}`)).data.items;
+    assert.deepEqual(dpl.map((l) => [l.taxRate, l.pvZeroRate]).sort(), [['0', true], ['19', false]]);
+    const posted = await act('invoice', dp, 'post');
+    assert.equal(posted.status, 200, JSON.stringify(posted.data));
+    assert.equal(posted.data.record.businessAreaId, pvArea.id);
+    const pdf = await fetch(`${BASE}/models/invoice/${dp}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    const { readDocument } = createRequire(import.meta.url)('../dist/inbox/reader.js');
+    const text = (await readDocument({ name: 'r.pdf', mimeType: 'application/pdf', data: Buffer.from(await pdf.arrayBuffer()) })).text;
+    assert.match(text, /Nullsteuersatz nach § 12 Abs\. 3 UStG/);
+    // Rechnung ohne PV-Position: kein Hinweis
+    const files = (await admin.get(`/models/invoice/${dp}/attachments`)).data;
+    const xml = await (await fetch(`${BASE}/attachments/${files.find((f) => f.purpose === 'xrechnung').id}`, { headers: { authorization: `Bearer ${token}` } })).text();
+    assert.match(xml, /<ram:CategoryCode>Z<\/ram:CategoryCode>/);
+    // DATEV: KOST1 aus dem Geschäftsbereich (Feld 37)
+    const ex = await admin.post('/models/invoice/list-actions/datev', { from: '2026-01-01', to: '2026-12-31' });
+    const rows = Buffer.from(ex.data.file.base64, 'base64').toString('latin1').split('\r\n');
+    assert.match(rows[1], /;"KOST1 - Kostenstelle"$/);
+    const mine = rows.filter((r) => r.includes(`"${posted.data.record.number}"`));
+    assert.equal(mine.length, 2);
+    assert.ok(mine.every((r) => r.split(';')[36] === '"4200"'), mine.join('\n'));
+  });
+
+  test('Auswertung je Geschäftsbereich', async () => {
+    const r = await admin.get(`/business-areas/report?year=${new Date().getFullYear()}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const pv = r.data.areas.find((a) => a.name === 'PV privat');
+    assert.ok(pv.revenue > 0);
+    assert.equal(pv.months.length, 12);
+    assert.ok(pv.receivables > 0);
+    assert.equal(pv.projects, 1);
+    assert.equal(pv.overdue, 1);
+    assert.ok(pv.backlog > 0);
+    const max = await login('max@example.com', 'monteur123');
+    assert.equal((await max.get('/business-areas/report')).status, 403);
+    // Monteur erfasst Geräte
+    assert.equal((await max.get('/models/device?limit=1')).status, 200);
   });
 });
 

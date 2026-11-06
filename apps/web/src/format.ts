@@ -29,7 +29,7 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
     case 'money':
       return money.format(Number(value));
     case 'decimal':
-      return Number(value).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+      return Number(value).toLocaleString('de-DE', { maximumFractionDigits: f.digits ?? 2 });
     case 'minutes':
       return formatMinutes(Number(value));
     case 'date':

@@ -10,6 +10,7 @@ import { MyLeave } from './pages/MyLeave';
 import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
 import { BankReconcile } from './pages/BankReconcile';
+import { AreaReport } from './pages/AreaReport';
 import { MeasurementSheets } from './pages/MeasurementSheets';
 import { useSession } from './session';
 
@@ -28,6 +29,7 @@ export function App() {
         <Route path="benachrichtigungen" element={<Notifications />} />
         <Route path="scan" element={<Scan />} />
         <Route path="bank" element={<BankReconcile />} />
+        <Route path="geschaeftsbereiche" element={<AreaReport />} />
         <Route path="aufmassblaetter" element={<MeasurementSheets />} />
         <Route path="aufmassblaetter/:id" element={<MeasurementSheets />} />
         <Route path="m/:model" element={<ListView />} />

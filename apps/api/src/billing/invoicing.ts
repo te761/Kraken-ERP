@@ -566,6 +566,9 @@ export function invoiceDocument(d: Loaded) {
 
   const notes: string[] = [];
   if (inv.reverseCharge) notes.push('Steuerschuldnerschaft des Leistungsempfängers gemäß § 13b UStG. Die Umsatzsteuer schuldet der Leistungsempfänger.');
+  else if (lines.some(({ l }) => l.pvZeroRate)) {
+    notes.push('Nullsteuersatz nach § 12 Abs. 3 UStG für die Lieferung und Installation einer Photovoltaikanlage einschließlich Stromspeicher.');
+  }
   if (!period) notes.push('Das Leistungsdatum entspricht dem Rechnungsdatum.');
   if (inv.kind === 'invoice') {
     const iban = d.company?.iban ? ` auf das Konto IBAN ${formatIban(d.company.iban)}${d.company.bic ? ` (BIC ${d.company.bic})` : ''}` : '';
@@ -850,7 +853,12 @@ const ACCOUNTS: Record<string, Record<string, string>> = {
 export async function datevExport(tx: Tx, companyId: number, from: string, to: string) {
   const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
   const rows = await tx
-    .select({ inv: invoices, partner: partners })
+    .select({
+      inv: invoices,
+      partner: partners,
+      // Kostenstelle: eigene des Projekts, sonst die des Geschäftsbereichs
+      kost1: sql<string | null>`coalesce(nullif(btrim((SELECT cost_center FROM projects WHERE id = ${invoices.projectId})), ''), (SELECT cost_center FROM business_areas WHERE id = coalesce(${invoices.businessAreaId}, (SELECT business_area_id FROM sale_orders WHERE id = ${invoices.orderId}), (SELECT business_area_id FROM projects WHERE id = ${invoices.projectId}))))`,
+    })
     .from(invoices)
     .innerJoin(partners, eq(partners.id, invoices.partnerId))
     .where(and(eq(invoices.companyId, companyId), inArray(invoices.state, ['posted', 'paid', 'cancelled']), gte(invoices.invoiceDate, from), lte(invoices.invoiceDate, to)))
@@ -862,7 +870,7 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
   const ddmm = (iso: string) => iso.slice(8, 10) + iso.slice(5, 7);
   const lines: string[] = [];
   let count = 0;
-  for (const { inv, partner } of rows) {
+  for (const { inv, partner, kost1 } of rows) {
     const groups = await tx
       .select({ taxRate: invoiceLines.taxRate, net: sql<string>`sum(${invoiceLines.subtotal})` })
       .from(invoiceLines)
@@ -890,6 +898,8 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
           q(inv.dueDate ? inv.dueDate.slice(8, 10) + inv.dueDate.slice(5, 7) + inv.dueDate.slice(2, 4) : ''),
           '',
           q(`${inv.kind === 'credit_note' ? 'Gutschrift' : 'Rechnung'} ${partner.name}`.slice(0, 60)),
+          // Felder 15–36 (Postensperre … Beleginfo) leer, Feld 37 = KOST1
+          ...(kost1 ? [...Array(22).fill(''), q(kost1.slice(0, 36))] : []),
         ].join(';'),
       );
       count++;
@@ -910,7 +920,7 @@ function extfFile(company: typeof companies.$inferSelect, from: string, to: stri
     `${from.slice(0, 4)}0101`, '4', from.replace(/-/g, ''), to.replace(/-/g, ''),
     q(`${title} ${formatDate(from)}–${formatDate(to)}`), q(''), '1', '0', '0', q('EUR'), '', q(''), '', '', q(company.datevChart), '', '', q(''), q(''),
   ].join(';');
-  const columns = ['Umsatz (ohne Soll/Haben-Kz)', 'Soll/Haben-Kennzeichen', 'WKZ Umsatz', 'Kurs', 'Basis-Umsatz', 'WKZ Basis-Umsatz', 'Konto', 'Gegenkonto (ohne BU-Schlüssel)', 'BU-Schlüssel', 'Belegdatum', 'Belegfeld 1', 'Belegfeld 2', 'Skonto', 'Buchungstext']
+  const columns = ['Umsatz (ohne Soll/Haben-Kz)', 'Soll/Haben-Kennzeichen', 'WKZ Umsatz', 'Kurs', 'Basis-Umsatz', 'WKZ Basis-Umsatz', 'Konto', 'Gegenkonto (ohne BU-Schlüssel)', 'BU-Schlüssel', 'Belegdatum', 'Belegfeld 1', 'Belegfeld 2', 'Skonto', 'Buchungstext', 'Postensperre', 'Diverse Adressnummer', 'Geschäftspartnerbank', 'Sachverhalt', 'Zinssperre', 'Beleglink', 'Beleginfo - Art 1', 'Beleginfo - Inhalt 1', 'Beleginfo - Art 2', 'Beleginfo - Inhalt 2', 'Beleginfo - Art 3', 'Beleginfo - Inhalt 3', 'Beleginfo - Art 4', 'Beleginfo - Inhalt 4', 'Beleginfo - Art 5', 'Beleginfo - Inhalt 5', 'Beleginfo - Art 6', 'Beleginfo - Inhalt 6', 'Beleginfo - Art 7', 'Beleginfo - Inhalt 7', 'Beleginfo - Art 8', 'Beleginfo - Inhalt 8', 'KOST1 - Kostenstelle']
     .map(q)
     .join(';');
   // DATEV erwartet Windows-1252

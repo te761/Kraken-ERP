@@ -82,6 +82,7 @@ export const saleOrderModel = defineModel({
     name: { label: 'Bezeichnung', type: 'char', maxLength: 200, list: true, search: true, group: 'main' },
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', required: true, list: true, group: 'main' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', list: true, group: 'main', help: 'Bautagesberichte des Projekts werden ins Aufmaß übernommen' },
+    businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', list: true, group: 'main', help: 'Leer = aus dem Projekt' },
     date: { label: 'Datum', type: 'date', list: true, group: 'main' },
     validUntil: { label: 'Angebot gültig bis', type: 'date', group: 'main', showIf: { state: ['draft', 'sent'] } },
     state: {
@@ -292,6 +293,7 @@ export const saleOrderLineModel = defineModel({
   fields: lineFields(
     { orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', required: true, list: true } },
     {
+      pvZeroRate: { label: 'PV-Nullsteuersatz', type: 'bool', readonly: true, help: 'Produkt mit PV-Kennzeichen und 0 % (§ 12 Abs. 3 UStG)' },
       qtyMeasured: { label: 'Aufgemessen', type: 'decimal', readonly: true, list: true },
       qtyInvoiced: { label: 'Berechnet', type: 'decimal', readonly: true, list: true },
     },
@@ -558,6 +560,7 @@ export const invoiceModel = defineModel({
     amountTotal: { label: 'Brutto', type: 'money', readonly: true, list: true, group: 'main' },
     orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', list: true, group: 'refs' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', group: 'refs' },
+    businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', group: 'refs', help: 'Leer = aus Auftrag oder Projekt' },
     customerRef: { label: 'Bestellnummer des Kunden', type: 'char', maxLength: 100, search: true, group: 'refs' },
     frameOrderRef: { label: 'Rahmenbestellnummer', type: 'char', maxLength: 100, group: 'refs' },
     reverseCharge: { label: 'Steuerschuldnerschaft § 13b UStG', type: 'bool', group: 'refs' },
@@ -768,6 +771,7 @@ export const invoiceLineModel = defineModel({
     orderLineId: { label: 'Auftragsposition', type: 'many2one', relation: 'sale_order_line', readonly: true },
     measurementId: { label: 'Aufmaß', type: 'many2one', relation: 'measurement', readonly: true },
     deductsInvoiceId: { label: 'Verrechneter Abschlag', type: 'many2one', relation: 'invoice', readonly: true },
+    pvZeroRate: { label: 'PV-Nullsteuersatz', type: 'bool', readonly: true },
     vendorBillLineId: { label: 'Weiterberechnet aus', type: 'many2one', relation: 'vendor_bill_line', readonly: true },
     locked: { label: 'Gesperrt', type: 'bool', readonly: true, hidden: true },
     },

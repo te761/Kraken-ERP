@@ -17,6 +17,7 @@ import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
 import { measurementSheetModel } from './sheets';
+import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
 
 /** Reihenfolge = Reihenfolge im Menü. Neue Module hier eintragen. */
@@ -27,6 +28,7 @@ export function registerAllModels() {
     projectModel,
     taskModel,
     taskStageModel,
+    deviceModel,
     assignmentModel,
     workReportModel,
     workReportLineModel,
@@ -78,6 +80,9 @@ export function registerAllModels() {
     userModel,
     roleModel,
     sequenceModel,
+    businessAreaModel,
+    projectTemplateModel,
+    projectTemplateStepModel,
     formTemplateModel,
     findingStageModel,
     injuryStageModel,

@@ -5,6 +5,7 @@ import { api, FieldMeta, ListResult } from '../api';
 import { formatMinutes, formatValue, fromLocalInput, toLocalInput } from '../format';
 import { SignatureInput } from './Signature';
 import { useModel } from '../session';
+import { useCameraScanner } from '../scanner';
 
 export interface FieldProps {
   field: FieldMeta;
@@ -105,10 +106,51 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
     case 'password':
       return <input id={id} type="password" autoComplete="new-password" value={str} onChange={(e) => onChange(e.target.value)} />;
     default: {
+      if (field.widget === 'scan') return <ScanInput id={id} value={str} maxLength={field.maxLength} onChange={(v) => onChange(v)} />;
       const type = field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : field.type === 'url' ? 'url' : 'text';
       return <input id={id} type={type} maxLength={field.maxLength} value={str} onChange={(e) => onChange(e.target.value)} />;
     }
   }
+}
+
+/* ───────────── Textfeld mit Kamera-Scan (z. B. Seriennummer) ───────────── */
+
+function ScanInput(props: { id: string; value: string; maxLength?: number; onChange: (v: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const camera = useCameraScanner((code) => {
+    props.onChange(code);
+    camera.stop();
+    setOpen(false);
+  });
+  return (
+    <div className="scan-input-field">
+      <div className="scan-input-row">
+        <input id={props.id} value={props.value} maxLength={props.maxLength} autoComplete="off" onChange={(e) => props.onChange(e.target.value)} />
+        <button
+          type="button"
+          className="btn small"
+          onClick={() => {
+            if (open) {
+              camera.stop();
+              setOpen(false);
+            } else {
+              setOpen(true);
+              void camera.start();
+            }
+          }}
+        >
+          {open ? 'Kamera aus' : 'Scannen'}
+        </button>
+      </div>
+      {open && (
+        <div className={`scan-cam small ${camera.state}`}>
+          <video ref={camera.videoRef} playsInline muted aria-label="Kamerabild" />
+          {camera.state === 'on' && <span className="scan-frame" aria-hidden />}
+          {camera.error && <p className="field-error">{camera.error}</p>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /* ───────────── Verknüpfung (many2one) mit Suche ───────────── */
