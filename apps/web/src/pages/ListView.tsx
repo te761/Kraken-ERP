@@ -22,6 +22,7 @@ const PAGE = 80;
 
 const PlanningView = lazy(() => import('./PlanningView'));
 const CalendarView = lazy(() => import('./CalendarView'));
+const OrgChartView = lazy(() => import('./OrgChartView'));
 
 export function ListView() {
   const { model = '' } = useParams();
@@ -42,6 +43,13 @@ export function ListView() {
     return (
       <Suspense fallback={<div className="page"><p className="muted">Kalender wird geladen …</p></div>}>
         <CalendarView key={model} def={def} />
+      </Suspense>
+    );
+  }
+  if (view === 'org' && def.orgChart) {
+    return (
+      <Suspense fallback={<div className="page"><p className="muted">Organigramm wird geladen …</p></div>}>
+        <OrgChartView key={model} def={def} />
       </Suspense>
     );
   }

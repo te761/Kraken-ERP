@@ -70,6 +70,7 @@ export class RecordsController {
             input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf })),
           })),
         kanban: m.kanban,
+        orgChart: m.orgChart,
         calendar: m.calendar,
         archivable: !!columns(m).active,
         groups: m.groups ?? [],

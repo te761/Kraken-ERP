@@ -1,8 +1,9 @@
 import { useQueries } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, getCompanySelection, ListResult, ModelMeta } from '../api';
+import { AppDef, AppEntry, modelLink, useApps } from '../apps';
 import { AppIcon } from '../components/AppIcon';
-import { groupByApp, modelLink } from '../components/Layout';
 import { useMeta, useSession } from '../session';
 
 /** Was auf der Kachel als „zu erledigen“ zählt (roter Punkt) */
@@ -36,6 +37,9 @@ function greeting() {
 export function Home() {
   const { me } = useSession();
   const { data: models = [] } = useMeta();
+  const apps = useApps();
+  const navigate = useNavigate();
+  const [q, setQ] = useState('');
   const visible = models.filter((m) => !m.hideInMenu);
   const todo = visible.filter((m) => TODO[m.name]);
   const counts = useQueries({
@@ -45,29 +49,19 @@ export function Home() {
     })),
   });
   const todoOf = (name: string) => counts[todo.findIndex((m) => m.name === name)]?.data?.total ?? 0;
-  const hasField = models.some((m) => m.name === 'assignment');
-  const mayLeave = !!me && (me.permissions.includes('*') || me.permissions.includes('leave.self'));
   const sel = getCompanySelection();
   const company = sel === 'all' ? null : me?.companies.find((c) => c.id === sel);
   const companyLabel = company?.name ?? ((me?.companies.length ?? 0) > 1 ? 'Alle Unternehmen' : me?.companies.find((c) => c.id === me.companyId)?.name);
   const dock = DOCK.map((n) => visible.find((m) => m.name === n)).filter((m): m is ModelMeta => !!m);
+  const open = (e: AppEntry) => (e.external ? window.open(e.to, '_blank', 'noopener') : navigate(e.to));
+  const appTodo = (a: AppDef) => a.models.reduce((n, m) => n + (TODO[m.name] ? todoOf(m.name) : 0), 0);
+  const tasks = todo.map((m) => ({ m, n: todoOf(m.name) })).filter((x) => x.n > 0);
 
-  const tile = (m: ModelMeta, size = 64) => {
-    const n = TODO[m.name] ? todoOf(m.name) : 0;
-    return (
-      <li key={m.name}>
-        <Link className="launcher-tile" to={modelLink(m.name)} title={n ? `${n} ${TODO[m.name].label}` : undefined}>
-          <AppIcon icon={m.icon} app={m.app} size={size} />
-          {n > 0 && (
-            <span className="launcher-badge" aria-label={`${n} ${TODO[m.name].label}`}>
-              {n > 99 ? '99+' : n}
-            </span>
-          )}
-          <span>{m.labelPlural}</span>
-        </Link>
-      </li>
-    );
-  };
+  // Menü durchsuchen wie in Odoo: Tippen findet jeden Menüpunkt aller Apps
+  const term = q.trim().toLowerCase();
+  const hits = term
+    ? apps.flatMap((a) => a.entries.filter((e) => e.label.toLowerCase().includes(term) || a.name.toLowerCase().includes(term)).map((e) => ({ a, e })))
+    : [];
 
   return (
     <div className="launcher">
@@ -78,67 +72,78 @@ export function Home() {
           </h1>
           <p>{companyLabel}</p>
         </header>
-        <div className="launcher-groups">
-          {groupByApp(models).map(([app, list]) => (
-            <section className="launcher-group" key={app} aria-label={app}>
-              <h2>{app}</h2>
-              <ul className="launcher-grid">
-                {app === 'Außendienst' && hasField && (
-                  <li>
-                    <Link className="launcher-tile" to="/heute">
-                      <AppIcon icon="sun" app="Außendienst" size={64} />
-                      <span>Mein Tag</span>
+        <form
+          className="launcher-search"
+          role="search"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            if (hits[0]) open(hits[0].e);
+          }}
+        >
+          <input type="search" value={q} onChange={(ev) => setQ(ev.target.value)} placeholder="Menü durchsuchen …" aria-label="Menü durchsuchen" autoFocus={window.innerWidth > 860} />
+        </form>
+        {term ? (
+          <ul className="launcher-hits">
+            {hits.map(({ a, e }) => (
+              <li key={`${a.name}${e.to}`}>
+                <button type="button" onClick={() => open(e)}>
+                  <AppIcon icon={e.icon} app={a.name} size={28} />
+                  <span>
+                    <small>{a.name}</small> {e.label}
+                  </span>
+                </button>
+              </li>
+            ))}
+            {!hits.length && <li className="muted">Kein Menüpunkt gefunden.</li>}
+          </ul>
+        ) : (
+          <>
+            <ul className="launcher-apps" aria-label="Apps">
+              {apps.map((a) => {
+                const n = appTodo(a);
+                const first = a.entries.find((e) => !e.external) ?? a.entries[0];
+                return (
+                  <li key={a.name}>
+                    <Link className="launcher-tile" to={first.to}>
+                      <AppIcon icon={a.icon} app={a.name} size={72} />
+                      {n > 0 && (
+                        <span className="launcher-badge" aria-label={`${n} zu erledigen`}>
+                          {n > 99 ? '99+' : n}
+                        </span>
+                      )}
+                      <span>{a.name}</span>
                     </Link>
                   </li>
-                )}
-                {((app === 'Außendienst' && hasField) || (app === 'Zeiterfassung' && !hasField)) && mayLeave && (
-                  <li>
-                    <Link className="launcher-tile" to="/urlaub">
-                      <AppIcon icon="calendar" app="Zeiterfassung" size={64} />
-                      <span>Mein Urlaub</span>
-                    </Link>
-                  </li>
-                )}
-                {app === 'Lager' && list.some((m) => m.name === 'stock_location') && (
-                  <li>
-                    <Link className="launcher-tile" to="/scan">
-                      <AppIcon icon="scan" app="Lager" size={64} />
-                      <span>Scannen</span>
-                    </Link>
-                  </li>
-                )}
-                {list.map((m) => tile(m))}
-                {app === 'Faktura' && list.some((m) => m.name === 'invoice') && (
-                  <li>
-                    <Link className="launcher-tile" to="/geschaeftsbereiche">
-                      <AppIcon icon="sitemap" app="Faktura" size={64} />
-                      <span>Geschäftsbereiche</span>
-                    </Link>
-                  </li>
-                )}
-                {app === 'Faktura' && list.some((m) => m.name === 'bank_statement') && (
-                  <li>
-                    <Link className="launcher-tile" to="/bank">
-                      <AppIcon icon="bank" app="Faktura" size={64} />
-                      <span>Bankabgleich</span>
-                    </Link>
-                  </li>
-                )}
-                {app === 'Einstellungen' && me?.permissions.includes('*') && (
-                  <li>
-                    <a className="launcher-tile" href="/prozesse/" target="_blank" rel="noopener">
-                      <AppIcon icon="flow" app="Einstellungen" size={64} />
-                      <span>Prozesse (Node-RED)</span>
-                    </a>
-                  </li>
-                )}
-              </ul>
-            </section>
-          ))}
-        </div>
+                );
+              })}
+            </ul>
+            {tasks.length > 0 && (
+              <section className="launcher-todo" aria-label="Zu erledigen">
+                <h2>Zu erledigen</h2>
+                <ul>
+                  {tasks.map(({ m, n }) => (
+                    <li key={m.name}>
+                      <Link to={`${modelLink(m.name)}${modelLink(m.name).startsWith('/m/') ? `?${TODO[m.name].filter()}` : ''}`}>
+                        <AppIcon icon={m.icon} app={m.app} size={22} />
+                        <strong className="num">{n}</strong> {m.labelPlural} {TODO[m.name].label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
         {dock.length > 2 && (
           <ul className="dock" aria-label="Schnellzugriff">
-            {dock.map((m) => tile(m, 52))}
+            {dock.map((m) => (
+              <li key={m.name}>
+                <Link className="launcher-tile" to={modelLink(m.name)}>
+                  <AppIcon icon={m.icon} app={m.app} size={52} />
+                  <span>{m.labelPlural}</span>
+                </Link>
+              </li>
+            ))}
           </ul>
         )}
       </div>

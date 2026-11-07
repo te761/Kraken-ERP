@@ -1,9 +1,9 @@
 import { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AppIcon } from './AppIcon';
 
 /**
- * Einheitlicher Seitenkopf für alle Ansichten: App-Kachel, Pfad (Bereich › Liste), Titel, Unterzeile, Werkzeugleiste.
+ * Einheitlicher Seitenkopf für alle Ansichten: Zurück, App-Kachel, Pfad (Bereich › Liste), Titel, Unterzeile, Werkzeugleiste.
  */
 export function PageHead(props: {
   icon?: string;
@@ -13,10 +13,13 @@ export function PageHead(props: {
   crumbs?: { label: string; to?: string }[];
   sub?: ReactNode;
   children?: ReactNode;
+  /** Ziel für „Zurück“, wenn es keine vorige Seite gibt (Standard: letzter Pfad-Eintrag mit Link, sonst Hauptmenü) */
+  back?: string;
 }) {
   return (
     <header className="page-head">
       <div className="page-title">
+        <BackButton fallback={props.back ?? [...(props.crumbs ?? [])].reverse().find((c) => c.to)?.to ?? '/'} />
         <AppIcon icon={props.icon} app={props.app} size={44} />
         <div>
           <nav className="crumbs" aria-label="Pfad">
@@ -33,5 +36,18 @@ export function PageHead(props: {
       </div>
       {props.children && <div className="toolbar">{props.children}</div>}
     </header>
+  );
+}
+
+/** Zurück zur vorigen Seite in Kraken; kam man direkt (Link, Lesezeichen), dann eine Ebene nach oben */
+export function BackButton({ fallback }: { fallback: string }) {
+  const navigate = useNavigate();
+  const inApp = ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
+  return (
+    <button type="button" className="back-btn" onClick={() => (inApp ? navigate(-1) : navigate(fallback))} title="Zurück" aria-label="Zurück">
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M12.5 4 6.5 10l6 6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
   );
 }

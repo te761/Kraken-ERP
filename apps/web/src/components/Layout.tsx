@@ -1,35 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, CompanySelection, getCompanySelection, setCompanySelection } from '../api';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import type { ModelMeta } from '../api';
+import { api, CompanySelection, getCompanySelection, setCompanySelection } from '../api';
+import { AppDef, appOfPath, useApps } from '../apps';
 import { useMeta, useSession } from '../session';
 import { AppIcon } from './AppIcon';
 import { OfflineBar } from './OfflineBar';
 
-/** Modelle nach App gruppieren, Reihenfolge wie vom Server geliefert. */
-/** Modelle mit eigener Arbeitsseite statt der Liste */
-const MODEL_PAGES: Record<string, string> = { measurement_sheet: '/aufmassblaetter' };
-export const modelLink = (name: string) => MODEL_PAGES[name] ?? `/m/${name}`;
+export { modelLink } from '../apps';
 
-export function groupByApp(models: ModelMeta[]) {
-  const apps = new Map<string, ModelMeta[]>();
-  for (const m of models) {
-    if (m.hideInMenu) continue;
-    if (!apps.has(m.app)) apps.set(m.app, []);
-    apps.get(m.app)!.push(m);
-  }
-  return [...apps.entries()];
-}
+/** Menüleiste wie in Odoo: links Hauptmenü und die Einträge der offenen App, rechts Unternehmen, Glocke, Benutzer. */
+const VISIBLE = 7;
 
 export function Layout() {
   const { me, logout } = useSession();
-  // eigener Urlaub (Recht leave.self) – Vorgesetzte entscheiden ebenfalls dort
-  const mayLeave = !!me && (me.permissions.includes('*') || me.permissions.includes('leave.self'));
-  const { data: models, error } = useMeta();
-  const [open, setOpen] = useState(false);
+  const { error } = useMeta();
+  const apps = useApps();
   const location = useLocation();
-  useEffect(() => setOpen(false), [location.pathname]);
+  const current = appOfPath(apps, location.pathname);
+  // Seiten ohne eigene App (z. B. Benachrichtigungen) behalten die zuletzt benutzte App in der Leiste
+  const [last, setLast] = useState<string | null>(null);
+  useEffect(() => {
+    if (current) setLast(current.name);
+    else if (location.pathname === '/') setLast(null);
+  }, [current, location.pathname]);
+  const app = current ?? apps.find((a) => a.name === last);
 
   const qc = useQueryClient();
   const [selection, setSelection] = useState<CompanySelection>(() => {
@@ -37,13 +32,14 @@ export function Layout() {
     return s !== 'all' && !me?.companies.some((c) => c.id === s) ? 'all' : s;
   });
   // ungelesene Benachrichtigungen (Glocke) – jede Minute und beim Zurückkehren ins Fenster
-  const unread = useQuery({
-    queryKey: ['notifications', 'count'],
-    queryFn: () => api<{ unread: number }>('/notifications/count'),
-    refetchInterval: 60_000,
-    refetchOnWindowFocus: true,
-    enabled: !!me,
-  }).data?.unread ?? 0;
+  const unread =
+    useQuery({
+      queryKey: ['notifications', 'count'],
+      queryFn: () => api<{ unread: number }>('/notifications/count'),
+      refetchInterval: 60_000,
+      refetchOnWindowFocus: true,
+      enabled: !!me,
+    }).data?.unread ?? 0;
   const multi = (me?.companies.length ?? 0) > 1;
   const company = me?.companies.find((c) => c.id === (selection === 'all' ? me.companyId : selection));
   const switchCompany = (v: string) => {
@@ -55,104 +51,141 @@ export function Layout() {
   };
 
   return (
-    <div className={`shell${open ? ' nav-open' : ''}`}>
-      <aside className="rail" aria-label="Hauptnavigation">
-        <Link to="/" className="rail-brand">
-          <AppIcon icon="kraken" app="Kraken" size={38} />
-          <span>
-            <strong>Kraken</strong>
-            {!multi && <small>{company?.name}</small>}
-          </span>
+    <div className="shell">
+      <header className="topbar">
+        <Link to="/" className="apps-btn" title="Hauptmenü" aria-label="Hauptmenü">
+          <GridIcon />
         </Link>
-        {multi && (
-          <label className="rail-company">
-            <span className="sr-only">Unternehmen</span>
-            <select value={String(selection)} onChange={(e) => switchCompany(e.target.value)} title="Unternehmen wechseln">
-              {me!.companies.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-              <option value="all">Alle Unternehmen</option>
-            </select>
-          </label>
-        )}
-        <NavLink to="/benachrichtigungen" className="rail-bell">
-          <Bell />
-          <span>Benachrichtigungen</span>
-          {unread > 0 && <span className="bell-count" aria-label={`${unread} ungelesen`}>{unread > 99 ? '99+' : unread}</span>}
-        </NavLink>
-        <nav className="rail-nav">
-          {models?.some((m) => m.name === 'assignment') && (
-            <div className="rail-app">
-              <div className="rail-app-name">Außendienst</div>
-              <ul>
-                <li>
-                  <NavLink to="/heute"><AppIcon icon="sun" app="Außendienst" size={22} />Mein Tag</NavLink>
-                </li>
-                {mayLeave && (
-                  <li>
-                    <NavLink to="/urlaub"><AppIcon icon="calendar" app="Zeiterfassung" size={22} />Mein Urlaub</NavLink>
-                  </li>
-                )}
-                {models.filter((m) => m.app === 'Außendienst' && !m.hideInMenu).map((m) => (
-                  <li key={m.name}>
-                    <NavLink to={`/m/${m.name}`}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>
-                  </li>
+        {app ? <AppMenu app={app} /> : <span className="topbar-brand">Kraken</span>}
+        <div className="topbar-right">
+          {multi ? (
+            <label className="topbar-company">
+              <span className="sr-only">Unternehmen</span>
+              <select value={String(selection)} onChange={(e) => switchCompany(e.target.value)} title="Unternehmen wechseln">
+                {me!.companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
                 ))}
-              </ul>
-            </div>
+                <option value="all">Alle Unternehmen</option>
+              </select>
+            </label>
+          ) : (
+            <span className="topbar-company-name">{company?.name}</span>
           )}
-          {groupByApp((models ?? []).filter((m) => !(m.app === 'Außendienst' && models?.some((x) => x.name === 'assignment')))).map(([app, list]) => (
-            <div className="rail-app" key={app}>
-              <div className="rail-app-name">{app}</div>
-              <ul>
-                {app === 'Zeiterfassung' && mayLeave && !models?.some((m) => m.name === 'assignment') && (
-                  <li>
-                    <NavLink to="/urlaub"><AppIcon icon="calendar" app="Zeiterfassung" size={22} />Mein Urlaub</NavLink>
-                  </li>
-                )}
-                {app === 'Lager' && list.some((m) => m.name === 'stock_location') && (
-                  <li>
-                    <NavLink to="/scan"><AppIcon icon="scan" app="Lager" size={22} />Scannen</NavLink>
-                  </li>
-                )}
-                {list.map((m) => (
-                  <li key={m.name}>
-                    <NavLink to={modelLink(m.name)}><AppIcon icon={m.icon} app={m.app} size={22} />{m.labelPlural}</NavLink>
-                  </li>
-                ))}
-                {app === 'Faktura' && list.some((m) => m.name === 'bank_statement') && (
-                  <li>
-                    <NavLink to="/bank"><AppIcon icon="bank" app="Faktura" size={22} />Bankabgleich</NavLink>
-                  </li>
-                )}
-                {app === 'Faktura' && list.some((m) => m.name === 'invoice') && (
-                  <li>
-                    <NavLink to="/geschaeftsbereiche"><AppIcon icon="sitemap" app="Faktura" size={22} />Geschäftsbereiche</NavLink>
-                  </li>
-                )}
-              </ul>
-            </div>
-          ))}
-        </nav>
-        <div className="rail-user">
-          <span title={me?.login}>{me?.name}</span>
-          <button type="button" className="link-btn" onClick={logout}>
-            Abmelden
-          </button>
+          <NavLink to="/benachrichtigungen" className="topbar-bell" aria-label={unread ? `Benachrichtigungen, ${unread} ungelesen` : 'Benachrichtigungen'} title="Benachrichtigungen">
+            <Bell />
+            {unread > 0 && <span className="bell-count">{unread > 99 ? '99+' : unread}</span>}
+          </NavLink>
+          <Dropdown
+            className="topbar-user"
+            label={
+              <>
+                <span className="user-avatar" aria-hidden>
+                  {initials(me?.name ?? '')}
+                </span>
+                <span className="topbar-user-name">{me?.name}</span>
+              </>
+            }
+            title={me?.login}
+          >
+            <p className="menu-note">{me?.login}</p>
+            <Link to="/benachrichtigungen">Benachrichtigungen einstellen</Link>
+            <button type="button" onClick={logout}>
+              Abmelden
+            </button>
+          </Dropdown>
         </div>
-      </aside>
-      <button type="button" className="nav-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>
-        {open ? 'Menü schließen' : 'Menü'}
-      </button>
-      <Link to="/benachrichtigungen" className="bell-mobile" aria-label={unread ? `Benachrichtigungen, ${unread} ungelesen` : 'Benachrichtigungen'}>
-        <Bell />
-        {unread > 0 && <span className="bell-count">{unread > 99 ? '99+' : unread}</span>}
-      </Link>
+      </header>
       <main className="main">
         <OfflineBar />
         {error ? <p className="banner error">Menü konnte nicht geladen werden: {String((error as Error).message)}</p> : <Outlet />}
       </main>
     </div>
+  );
+}
+
+/** App-Name und ihre Menüpunkte; auf dem Handy als aufklappbare Liste, bei vielen Punkten mit „Mehr“ */
+function AppMenu({ app }: { app: AppDef }) {
+  const first = app.entries.find((e) => !e.external) ?? app.entries[0];
+  const shown = app.entries.length > VISIBLE ? app.entries.slice(0, VISIBLE - 1) : app.entries;
+  const more = app.entries.length > VISIBLE ? app.entries.slice(VISIBLE - 1) : [];
+  const item = (e: AppDef['entries'][number]) =>
+    e.external ? (
+      <a key={e.to} href={e.to} target="_blank" rel="noopener">
+        {e.label}
+      </a>
+    ) : (
+      <NavLink key={e.to} to={e.to}>
+        {e.label}
+      </NavLink>
+    );
+  return (
+    <>
+      <Link to={first.to} className="topbar-app">
+        <AppIcon icon={app.icon} app={app.name} size={26} />
+        <span>{app.name}</span>
+      </Link>
+      <nav className="topbar-menu" aria-label={`Menü ${app.name}`}>
+        {shown.map(item)}
+        {more.length > 0 && (
+          <Dropdown className="topbar-more" label="Mehr" title="Weitere Menüpunkte">
+            {more.map(item)}
+          </Dropdown>
+        )}
+      </nav>
+      {/* Handy: alle Punkte in einer Liste */}
+      <Dropdown className="topbar-menu-mobile" label="Menü" title={`Menü ${app.name}`}>
+        {app.entries.map(item)}
+      </Dropdown>
+    </>
+  );
+}
+
+/** Aufklappmenü: schließt bei Klick daneben, Escape und Seitenwechsel */
+function Dropdown(props: { className?: string; label: React.ReactNode; title?: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const location = useLocation();
+  useEffect(() => setOpen(false), [location.pathname, location.search]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+  return (
+    <div className={`dropdown ${props.className ?? ''}${open ? ' is-open' : ''}`} ref={ref}>
+      <button type="button" className="dropdown-btn" aria-expanded={open} aria-haspopup="menu" title={props.title} onClick={() => setOpen(!open)}>
+        {props.label}
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      </button>
+      {open && <div className="dropdown-panel">{props.children}</div>}
+    </div>
+  );
+}
+
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join('');
+
+function GridIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      {[0, 7, 14].flatMap((y) => [0, 7, 14].map((x) => <rect key={`${x}${y}`} x={x + 1} y={y + 1} width="4.5" height="4.5" rx="1.2" fill="currentColor" />))}
+    </svg>
   );
 }
 

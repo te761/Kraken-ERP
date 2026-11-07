@@ -12,6 +12,7 @@ export const departmentModel = defineModel({
   table: departments,
   displayField: 'name',
   companyField: 'companyId',
+  orgChart: { parent: 'parentId', subtitle: 'managerId', members: { relation: 'employee', inverse: 'departmentId', subtitle: 'jobTitle' } },
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true },
     parentId: { label: 'Übergeordnete Abteilung', type: 'many2one', relation: 'department', list: true },
@@ -39,6 +40,7 @@ export const employeeModel = defineModel({
   displayField: 'fullName',
   order: 'lastName',
   companyField: 'companyId',
+  orgChart: { parent: 'managerId', subtitle: 'jobTitle' },
   pdfAddress: (r) => [
     r.fullName as string,
     [r.privateStreet, r.privateHouseNumber].filter(Boolean).join(' '),

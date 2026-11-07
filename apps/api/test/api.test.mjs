@@ -2544,7 +2544,9 @@ describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es 
     await boss.put('/notifications/settings', { channel: 'both', email: '' });
     const before = outbox.length;
     const today = new Date().toLocaleDateString('sv-SE');
-    const r = await staff.post('/leave/self', { typeId: types.sick, dateFrom: today, dateTo: today });
+    // bis einschließlich der nächsten Tage, damit auch am Wochenende ein Arbeitstag darin liegt
+    const until = new Date(Date.now() + 4 * 86_400_000).toLocaleDateString('sv-SE');
+    const r = await staff.post('/leave/self', { typeId: types.sick, dateFrom: today, dateTo: until });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     const mail = await waitFor(() => outbox.slice(before).find((m) => m.to.includes('bodo@example.com')));
     assert.ok(mail, 'E-Mail an das Login, weil keine eigene Adresse');

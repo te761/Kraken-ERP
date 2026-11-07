@@ -1,7 +1,7 @@
 import { Link, useSearchParams } from 'react-router-dom';
 import type { ModelMeta } from '../api';
 
-type View = 'list' | 'kanban' | 'planning' | 'calendar';
+type View = 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
 
 /** Umschalter zwischen den Ansichten eines Modells; Filter bleiben erhalten. */
 export function ViewSwitch({ def, current }: { def: ModelMeta; current: View }) {
@@ -11,6 +11,7 @@ export function ViewSwitch({ def, current }: { def: ModelMeta; current: View }) 
   if (def.kanban) views.push(['kanban', 'Board']);
   if (def.calendar) views.push(['calendar', 'Kalender']);
   views.push(['list', 'Liste']);
+  if (def.orgChart) views.push(['org', 'Organigramm']);
   if (views.length < 2) return null;
   const href = (v: View) => {
     const next = new URLSearchParams();

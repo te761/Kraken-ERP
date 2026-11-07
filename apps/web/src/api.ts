@@ -151,8 +151,9 @@ export interface ModelMeta {
   icon?: string;
   displayField: string;
   hideInMenu: boolean;
-  defaultView: 'list' | 'kanban' | 'planning' | 'calendar';
+  defaultView: 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
   kanban?: { groupBy: string; fields: string[] };
+  orgChart?: { parent: string; subtitle?: string; members?: { relation: string; inverse: string; subtitle?: string } };
   calendar?: {
     start: string;
     end?: string;

@@ -173,7 +173,7 @@ export interface ModelDef {
   /** Zusätzlicher Inhalt am Ende des PDFs (z. B. Unterschrift, Fotos). */
   pdfAppend?: (record: Record<string, unknown>, ctx: { tx: Tx }) => Promise<import('pdfmake/interfaces').Content[]>;
   /** Ansicht beim Öffnen aus dem Menü. */
-  defaultView?: 'list' | 'kanban' | 'planning' | 'calendar';
+  defaultView?: 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
   /**
    * Kalender: Einträge ab Feld `start` (Datum oder Zeitpunkt), optional bis `end`.
    * `title` = Felder für die Beschriftung, `color` = gleichbleibende Farbe je Wert (z. B. Mitarbeiter),
@@ -195,6 +195,12 @@ export interface ModelDef {
   };
   /** Kanban-Board: Spalten nach einer Verknüpfung (z. B. Phase), Karten zeigen die genannten Felder. */
   kanban?: { groupBy: string; fields: string[] };
+  /**
+   * Organigramm: Baum über die Verknüpfung `parent` auf dasselbe Modell (z. B. übergeordnete Abteilung).
+   * `subtitle` = Feld unter dem Namen (z. B. Leitung), `members` = zugeordnete Datensätze je Knoten
+   * (z. B. Mitarbeiter über `departmentId`, mit `subtitle` Stellenbezeichnung).
+   */
+  orgChart?: { parent: string; subtitle?: string; members?: { relation: string; inverse: string; subtitle?: string } };
   /** Anschrift für das Anschriftfeld im PDF (DIN 5008), z. B. Name, Straße, PLZ Ort. */
   pdfAddress?: (record: Record<string, unknown>) => (string | null | undefined)[];
   hooks?: {
