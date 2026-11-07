@@ -1,0 +1,1525 @@
+{
+  "code": "energie-netzbau",
+  "name": "Energie & Netzbau",
+  "version": 1,
+  "description": "Für Betriebe im Netz- und Hausanschlussbau sowie Energietechnik: Geschäftsbereiche (Netzbau, PV, Ladestationen, Wärmepumpen, Zählerwechsel, Marktraumumstellung), Projektvorlagen mit Fristen (Netzanmeldung, Marktstammdatenregister, Förderung), Felder für den Netzanschluss an Aufgaben, Formulare für Hausanschlusskontrolle und Netzanschluss-Beleg, Geräte-Arten und den Nullsteuersatz für Photovoltaik.",
+  "requires": [
+    "aussendienst-basis"
+  ],
+  "customFields": [
+    {
+      "model": "task",
+      "code": "netzbetreiber",
+      "label": "Netzbetreiber",
+      "type": "char",
+      "section": "Netzanschluss",
+      "sequence": 10,
+      "searchable": true,
+      "importKey": "x_studio_grid_operator"
+    },
+    {
+      "model": "task",
+      "code": "objekt_id",
+      "label": "Objekt-ID (EQ_NA)",
+      "type": "char",
+      "section": "Netzanschluss",
+      "sequence": 20,
+      "searchable": true,
+      "reference": true,
+      "importKey": "x_studio_object_ref",
+      "help": "Steht sie auf einem Aufmaßblatt, wird es dieser Aufgabe zugeordnet"
+    },
+    {
+      "model": "task",
+      "code": "anschlusszusage_bis",
+      "label": "Anschlusszusage gültig bis",
+      "type": "date",
+      "section": "Netzanschluss",
+      "sequence": 30,
+      "importKey": "x_studio_connection_commitment_until"
+    },
+    {
+      "model": "task",
+      "code": "angebot_an_ag_am",
+      "label": "Angebot an AG gesendet am",
+      "type": "date",
+      "section": "Netzanschluss",
+      "sequence": 40,
+      "importKey": "x_studio_offer_sent_on"
+    },
+    {
+      "model": "task",
+      "code": "angebot_angenommen_am",
+      "label": "Angebot angenommen am",
+      "type": "date",
+      "section": "Netzanschluss",
+      "sequence": 50,
+      "importKey": "x_studio_offer_accepted_on"
+    },
+    {
+      "model": "task",
+      "code": "nvp_gestellt_am",
+      "label": "NVP gestellt am",
+      "type": "date",
+      "section": "Netzanschluss",
+      "sequence": 60,
+      "importKey": "x_studio_nvp_requested_on"
+    },
+    {
+      "model": "task",
+      "code": "nvp_genehmigt",
+      "label": "NVP genehmigt",
+      "type": "bool",
+      "section": "Netzanschluss",
+      "sequence": 70,
+      "importKey": "x_studio_nvp_approved"
+    },
+    {
+      "model": "task",
+      "code": "nvp_abgelehnt",
+      "label": "NVP abgelehnt",
+      "type": "bool",
+      "section": "Netzanschluss",
+      "sequence": 80,
+      "importKey": "x_studio_nvp_rejected"
+    }
+  ],
+  "deviceKinds": [
+    {
+      "name": "PV-Modul",
+      "sumPower": true,
+      "sequence": 10
+    },
+    {
+      "name": "Wechselrichter",
+      "sequence": 20
+    },
+    {
+      "name": "Stromspeicher",
+      "sequence": 30
+    },
+    {
+      "name": "Ladestation",
+      "sequence": 40
+    },
+    {
+      "name": "Wärmepumpe",
+      "sequence": 50
+    },
+    {
+      "name": "Zähler",
+      "sequence": 60
+    },
+    {
+      "name": "Sonstiges",
+      "sequence": 90
+    }
+  ],
+  "taxNotes": [
+    {
+      "name": "Nullsteuersatz Photovoltaik (§ 12 Abs. 3 UStG)",
+      "rate": "0",
+      "invoiceNote": "Nullsteuersatz nach § 12 Abs. 3 UStG für die Lieferung und Installation einer Photovoltaikanlage einschließlich Stromspeicher."
+    }
+  ],
+  "businessAreas": [
+    {
+      "code": "NB",
+      "name": "Netzbau / Hausanschlüsse",
+      "sequence": 10
+    },
+    {
+      "code": "PVP",
+      "name": "PV privat",
+      "sequence": 20
+    },
+    {
+      "code": "PVG",
+      "name": "PV Gewerbe",
+      "sequence": 30
+    },
+    {
+      "code": "LS",
+      "name": "Ladestationen",
+      "sequence": 40
+    },
+    {
+      "code": "WP",
+      "name": "Wärmepumpen",
+      "sequence": 50
+    },
+    {
+      "code": "ZW",
+      "name": "Zählerwechsel",
+      "sequence": 60
+    },
+    {
+      "code": "MRU",
+      "name": "Marktraumumstellung",
+      "sequence": 70
+    }
+  ],
+  "formTemplates": [
+    {
+      "code": "hausanschlusskontrolle",
+      "name": "Hausanschlusskontrolle",
+      "appliesTo": "task",
+      "sequence": 10,
+      "description": "Kontrolle des Gas-Hausanschlusses mit Druckregler, Messwerten und Mängeln.",
+      "schema": {
+        "sections": [
+          {
+            "key": "anlage",
+            "title": "Anlage und Kunde",
+            "fields": [
+              {
+                "key": "datumAufnahme",
+                "label": "Datum der Aufnahme",
+                "type": "date",
+                "required": true
+              },
+              {
+                "key": "anschlussnehmer",
+                "label": "Anschlussnehmer, Anschlussnutzer oder Bevollmächtigter",
+                "type": "text"
+              },
+              {
+                "key": "strasse",
+                "label": "Straße",
+                "type": "text",
+                "prefill": "siteStreet"
+              },
+              {
+                "key": "ort",
+                "label": "Ort",
+                "type": "text",
+                "prefill": "siteZip siteCity"
+              },
+              {
+                "key": "telefon",
+                "label": "Telefon",
+                "type": "text"
+              },
+              {
+                "key": "eqNa",
+                "label": "EQ-NA",
+                "type": "text",
+                "prefill": "x_objekt_id"
+              },
+              {
+                "key": "ao",
+                "label": "AO",
+                "type": "text"
+              },
+              {
+                "key": "geraeteplatz",
+                "label": "Geräteplatz",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "key": "zugang",
+            "title": "Zugänglichkeit und Anfahrten",
+            "fields": [
+              {
+                "key": "zugaenglichkeit",
+                "label": "Zugänglichkeit",
+                "type": "select",
+                "options": [
+                  "zugänglich",
+                  "eingeschränkt zugänglich",
+                  "nicht zugänglich"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "nicht zugänglich"
+                ]
+              },
+              {
+                "key": "durchfuehrbarkeit",
+                "label": "Durchführbarkeit der Arbeit",
+                "type": "select",
+                "options": [
+                  "durchführbar",
+                  "nicht durchführbar"
+                ],
+                "required": true
+              },
+              {
+                "key": "anfahrt1",
+                "label": "1. Anfahrt",
+                "type": "date"
+              },
+              {
+                "key": "anfahrt2",
+                "label": "2. Anfahrt",
+                "type": "date"
+              },
+              {
+                "key": "anfahrt3",
+                "label": "3. Anfahrt",
+                "type": "date"
+              },
+              {
+                "key": "erschwert",
+                "label": "Erschwerte Bedingungen",
+                "type": "bool"
+              }
+            ]
+          },
+          {
+            "key": "sicht",
+            "title": "Sichtprüfung Hausanschluss",
+            "fields": [
+              {
+                "key": "keineSichtkontrolle",
+                "label": "Keine Sichtkontrolle möglich",
+                "type": "bool"
+              },
+              {
+                "key": "sichtpruefung",
+                "label": "Sichtprüfung",
+                "type": "check",
+                "required": true
+              },
+              {
+                "key": "hauseinfuehrung",
+                "label": "Hauseinführung",
+                "type": "check"
+              },
+              {
+                "key": "ausziehsicherung",
+                "label": "Ausziehsicherung Hauseinführung",
+                "type": "check"
+              },
+              {
+                "key": "markierung",
+                "label": "Markierung Anschlussstelle",
+                "type": "check"
+              },
+              {
+                "key": "hae",
+                "label": "Hauptabsperreinrichtung HAE",
+                "type": "check"
+              },
+              {
+                "key": "dichtheitHalHae",
+                "label": "Äußere Dichtheit der innenliegenden HAL und HAE",
+                "type": "check"
+              },
+              {
+                "key": "potentialausgleich",
+                "label": "Gasinnenleitung, Potentialausgleich angeschlossen",
+                "type": "check"
+              },
+              {
+                "key": "kdn",
+                "label": "KDN-Anlage gesamt",
+                "type": "check"
+              },
+              {
+                "key": "armaturenKunde",
+                "label": "Armaturen (Kunde)",
+                "type": "check"
+              },
+              {
+                "key": "verkehrssicherheit",
+                "label": "Verkehrssicherheit",
+                "type": "select",
+                "options": [
+                  "gegeben",
+                  "nicht gegeben"
+                ],
+                "issueOptions": [
+                  "nicht gegeben"
+                ]
+              },
+              {
+                "key": "innenleitung",
+                "label": "Zustand der Innenleitung",
+                "type": "select",
+                "options": [
+                  "gut",
+                  "mittel",
+                  "schlecht"
+                ]
+              },
+              {
+                "key": "gesamtzustand",
+                "label": "Subjektiver Gesamtzustand",
+                "type": "select",
+                "options": [
+                  "gut",
+                  "mittel",
+                  "schlecht"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "regler",
+            "title": "Gasdruckregler",
+            "fields": [
+              {
+                "key": "reglerHersteller",
+                "label": "Hersteller Gasdruckregler",
+                "type": "text"
+              },
+              {
+                "key": "reglerTyp",
+                "label": "Typ Gasdruckregler",
+                "type": "text"
+              },
+              {
+                "key": "reglerFabriknummer",
+                "label": "Fabriknummer",
+                "type": "text"
+              },
+              {
+                "key": "reglerBaujahr",
+                "label": "Baujahr",
+                "type": "int"
+              },
+              {
+                "key": "reglerVerbindung",
+                "label": "Verbindungsart Regler",
+                "type": "select",
+                "options": [
+                  "Schraubverbindung",
+                  "Flanschverbindung"
+                ]
+              },
+              {
+                "key": "reglerAeusserer",
+                "label": "Äußerer Zustand",
+                "type": "check"
+              },
+              {
+                "key": "reglerDichtheit",
+                "label": "Dichtheit Regler",
+                "type": "check"
+              },
+              {
+                "key": "regelgeraet",
+                "label": "Regelgerät",
+                "type": "check"
+              },
+              {
+                "key": "regelverhalten",
+                "label": "Regelverhalten (Arbeitsweise)",
+                "type": "check"
+              },
+              {
+                "key": "stellgeraetSav",
+                "label": "Stellgerät SAV",
+                "type": "check"
+              },
+              {
+                "key": "messwertSoll",
+                "label": "Messwert Soll",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "messung1",
+                "label": "Messaufnahme Ist Pso – 1. Messung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "messung2",
+                "label": "Messaufnahme Ist Pso – 2. Messung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "messung3",
+                "label": "Messaufnahme Ist Pso – 3. Messung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "fliessdruck",
+                "label": "Fließdruck",
+                "type": "check"
+              },
+              {
+                "key": "schliessdruck",
+                "label": "Schließdruck",
+                "type": "check"
+              },
+              {
+                "key": "obererAnsprechdruck",
+                "label": "Oberer Ansprechdruck Pso (SAV)",
+                "type": "check"
+              },
+              {
+                "key": "toleranz",
+                "label": "Messwert Soll-Ist außerhalb der Toleranz",
+                "type": "bool"
+              },
+              {
+                "key": "verteilungsleitung",
+                "label": "Verteilungsleitung",
+                "type": "number",
+                "unit": "l/h"
+              },
+              {
+                "key": "verbrauchsleitung",
+                "label": "Verbrauchsleitung",
+                "type": "number",
+                "unit": "l/h"
+              }
+            ]
+          },
+          {
+            "key": "tausch",
+            "title": "Tausch oder Nachregelung",
+            "fields": [
+              {
+                "key": "tausch",
+                "label": "Erfassung neuer Gasdruckregler",
+                "type": "select",
+                "options": [
+                  "kein Tausch",
+                  "Tausch",
+                  "Nachregelung"
+                ]
+              },
+              {
+                "key": "neuHersteller",
+                "label": "Hersteller neuer Regler",
+                "type": "text"
+              },
+              {
+                "key": "neuTyp",
+                "label": "Typ neuer Regler",
+                "type": "text"
+              },
+              {
+                "key": "neuFabriknummer",
+                "label": "Fabriknummer neuer Regler",
+                "type": "text"
+              },
+              {
+                "key": "neuBaujahr",
+                "label": "Baujahr neuer Regler",
+                "type": "int"
+              },
+              {
+                "key": "neuFliessdruck",
+                "label": "Fließdruck bei Tausch o. Nachregelung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "neuSchliessdruck",
+                "label": "Schließdruck bei Tausch o. Nachregelung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "neuAnsprechdruck",
+                "label": "Oberer Ansprechdruck bei Tausch o. NR",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "neuRegelgeraetOk",
+                "label": "Regelgerät in Ordnung",
+                "type": "bool"
+              },
+              {
+                "key": "neuSavOk",
+                "label": "SAV in Ordnung",
+                "type": "bool"
+              }
+            ]
+          },
+          {
+            "key": "maengel",
+            "title": "Mängel",
+            "fields": [
+              {
+                "key": "mangel",
+                "label": "Mangel (TRGI)",
+                "type": "select",
+                "options": [
+                  "ohne Mangel",
+                  "geringer Mangel",
+                  "erheblicher Mangel",
+                  "gefährlicher Mangel"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "erheblicher Mangel",
+                  "gefährlicher Mangel"
+                ]
+              },
+              {
+                "key": "gefahrInVerzug",
+                "label": "Gefährdet oder Gefahr in Verzug",
+                "type": "bool"
+              },
+              {
+                "key": "maengel",
+                "label": "Festgestellte Mängel",
+                "type": "textarea"
+              },
+              {
+                "key": "gebrauchsfaehigkeit",
+                "label": "Grad der Gebrauchsfähigkeit gem. TRGI 2018 Ziff. 5.6.4.3.1",
+                "type": "text"
+              },
+              {
+                "key": "behobenAm",
+                "label": "Behoben am",
+                "type": "date"
+              },
+              {
+                "key": "ausserBetrieb",
+                "label": "Anlage außer Betrieb genommen am",
+                "type": "datetime"
+              }
+            ]
+          },
+          {
+            "key": "abnahme",
+            "title": "Fotos und Unterschriften",
+            "fields": [
+              {
+                "key": "fotos",
+                "label": "Fotos der Anlage",
+                "type": "photo"
+              },
+              {
+                "key": "bemerkungen",
+                "label": "Bemerkungen",
+                "type": "textarea"
+              },
+              {
+                "key": "monteur",
+                "label": "Monteur",
+                "type": "text",
+                "required": true
+              },
+              {
+                "key": "unterschriftKunde",
+                "label": "Unterschrift Anschlussnehmer / Bevollmächtigter",
+                "type": "signature"
+              },
+              {
+                "key": "unterschriftMonteur",
+                "label": "Unterschrift Monteur",
+                "type": "signature",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "code": "netzbetreiber-beleg",
+      "name": "Gas-Netzanschluss-Beleg (Vordruck Netzbetreiber)",
+      "appliesTo": "task",
+      "sequence": 20,
+      "description": "Beleg für den Netzbetreiber mit Leistungspositionen, Prüfungen und Unterschrift. Positionsnummern an den eigenen Auftraggeber anpassen (Einstellungen › Formularvorlagen).",
+      "schema": {
+        "sections": [
+          {
+            "key": "beleg",
+            "title": "Beleg",
+            "fields": [
+              {
+                "key": "belegnummer",
+                "label": "Belegnummer",
+                "type": "text",
+                "required": true,
+                "voucher": true,
+                "prefill": "voucherNumber"
+              },
+              {
+                "key": "serviceregion",
+                "label": "Serviceregion",
+                "type": "text"
+              },
+              {
+                "key": "endkunde",
+                "label": "Endkunde",
+                "type": "text"
+              },
+              {
+                "key": "strasse",
+                "label": "Straße",
+                "type": "text",
+                "prefill": "siteStreet"
+              },
+              {
+                "key": "ort",
+                "label": "Ort",
+                "type": "text",
+                "prefill": "siteZip siteCity"
+              },
+              {
+                "key": "telefon",
+                "label": "Telefon",
+                "type": "text"
+              },
+              {
+                "key": "eqNa",
+                "label": "EQ-NA",
+                "type": "text",
+                "prefill": "x_objekt_id"
+              },
+              {
+                "key": "datumAufnahme",
+                "label": "Datum der Aufnahme",
+                "type": "date",
+                "required": true
+              },
+              {
+                "key": "anfahrt1",
+                "label": "1. Anfahrt",
+                "type": "date"
+              },
+              {
+                "key": "anfahrt2",
+                "label": "2. Anfahrt",
+                "type": "date"
+              },
+              {
+                "key": "anfahrt3",
+                "label": "3. Anfahrt",
+                "type": "date"
+              }
+            ]
+          },
+          {
+            "key": "leistungen",
+            "title": "Leistungen (Positionen des Netzbetreibers)",
+            "fields": [
+              {
+                "key": "p99000010",
+                "label": "99000010 Hausanschlussprüfung",
+                "type": "bool",
+                "productCode": "99000010"
+              },
+              {
+                "key": "p99000020",
+                "label": "99000020 Gasdruckregler DN 25 prüfen",
+                "type": "bool",
+                "productCode": "99000020"
+              },
+              {
+                "key": "p99000030",
+                "label": "99000030 Gasdruckregelg. DN 40/50 prüfen",
+                "type": "bool",
+                "productCode": "99000030"
+              },
+              {
+                "key": "p99000040",
+                "label": "99000040 Gasdruckreg. Schraubverb. DN 25",
+                "type": "bool",
+                "productCode": "99000040"
+              },
+              {
+                "key": "p99000050",
+                "label": "99000050 Gasdruckr. Flanschverb. DN 25",
+                "type": "bool",
+                "productCode": "99000050"
+              },
+              {
+                "key": "p99000060",
+                "label": "99000060 Gasdruckr. Flanschverb. DN 40/50",
+                "type": "bool",
+                "productCode": "99000060"
+              },
+              {
+                "key": "p99000070",
+                "label": "99000070 Montage Blindfl./Stecksch./Stopf.",
+                "type": "bool",
+                "productCode": "99000070"
+              },
+              {
+                "key": "p99000100",
+                "label": "99000100 Hauseinführung nachstreichen",
+                "type": "bool",
+                "productCode": "99000100"
+              },
+              {
+                "key": "p99000110",
+                "label": "99000110 Ausziehsicherung anpassen",
+                "type": "bool",
+                "productCode": "99000110"
+              },
+              {
+                "key": "p99000120",
+                "label": "99000120 Plakette ankleben",
+                "type": "bool",
+                "productCode": "99000120"
+              },
+              {
+                "key": "p99000200",
+                "label": "99000200 Gasgerät in Betrieb nehmen",
+                "type": "bool",
+                "productCode": "99000200"
+              },
+              {
+                "key": "p99000210",
+                "label": "99000210 Gebrauchsfähigkeitsprüfung 100 mbar",
+                "type": "bool",
+                "productCode": "99000210"
+              },
+              {
+                "key": "p99000300",
+                "label": "99000300 Fehlfahrt",
+                "type": "bool",
+                "productCode": "99000300"
+              },
+              {
+                "key": "p99100200",
+                "label": "99100200 Monteur NStd. mit PKW",
+                "type": "bool",
+                "productCode": "99100200"
+              }
+            ]
+          },
+          {
+            "key": "pruefung",
+            "title": "Prüfung",
+            "fields": [
+              {
+                "key": "zugaenglichkeit",
+                "label": "Zugänglichkeit",
+                "type": "select",
+                "options": [
+                  "zugänglich",
+                  "eingeschränkt zugänglich",
+                  "nicht zugänglich"
+                ],
+                "issueOptions": [
+                  "nicht zugänglich"
+                ]
+              },
+              {
+                "key": "durchfuehrbarkeit",
+                "label": "Durchführbarkeit der Arbeit",
+                "type": "select",
+                "options": [
+                  "durchführbar",
+                  "nicht durchführbar"
+                ]
+              },
+              {
+                "key": "sichtpruefung",
+                "label": "Sichtprüfung",
+                "type": "check"
+              },
+              {
+                "key": "hauseinfuehrung",
+                "label": "Hauseinführung",
+                "type": "check"
+              },
+              {
+                "key": "hae",
+                "label": "Hauptabsperreinrichtung HAE",
+                "type": "check"
+              },
+              {
+                "key": "dichtheitHalHae",
+                "label": "Prüfung äußere Dichtheit HAL/HAE",
+                "type": "check"
+              },
+              {
+                "key": "potentialausgleich",
+                "label": "Gasinnenleitung, Potentialausgleich angeschlossen",
+                "type": "check"
+              },
+              {
+                "key": "innenleitung",
+                "label": "Zustand der Innenleitung",
+                "type": "select",
+                "options": [
+                  "gut",
+                  "mittel",
+                  "schlecht"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "regler",
+            "title": "Gasdruckregler",
+            "fields": [
+              {
+                "key": "reglerHersteller",
+                "label": "Hersteller Gasdruckregler",
+                "type": "text"
+              },
+              {
+                "key": "reglerTyp",
+                "label": "Typ Gasdruckregler",
+                "type": "text"
+              },
+              {
+                "key": "reglerFabriknummer",
+                "label": "Fabriknummer",
+                "type": "text"
+              },
+              {
+                "key": "reglerBaujahr",
+                "label": "Baujahr",
+                "type": "int"
+              },
+              {
+                "key": "reglerVerbindung",
+                "label": "Verbindungsart Regler",
+                "type": "select",
+                "options": [
+                  "Schraubverbindung",
+                  "Flanschverbindung"
+                ]
+              },
+              {
+                "key": "reglerAeusserer",
+                "label": "Äußerer Zustand",
+                "type": "check"
+              },
+              {
+                "key": "reglerDichtheit",
+                "label": "Dichtheit Regler",
+                "type": "check"
+              },
+              {
+                "key": "regelgeraet",
+                "label": "Regelgerät",
+                "type": "check"
+              },
+              {
+                "key": "regelverhalten",
+                "label": "Regelverhalten (Arbeitsweise)",
+                "type": "check"
+              },
+              {
+                "key": "stellgeraetSav",
+                "label": "Stellgerät SAV",
+                "type": "check"
+              },
+              {
+                "key": "messwertSoll",
+                "label": "Messwert Soll",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "messung1",
+                "label": "Messaufnahme Ist Pso – 1. Messung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "messung2",
+                "label": "Messaufnahme Ist Pso – 2. Messung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "messung3",
+                "label": "Messaufnahme Ist Pso – 3. Messung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "fliessdruck",
+                "label": "Fließdruck",
+                "type": "check"
+              },
+              {
+                "key": "schliessdruck",
+                "label": "Schließdruck",
+                "type": "check"
+              },
+              {
+                "key": "obererAnsprechdruck",
+                "label": "Oberer Ansprechdruck Pso (SAV)",
+                "type": "check"
+              },
+              {
+                "key": "toleranz",
+                "label": "Messwert Soll-Ist außerhalb der Toleranz",
+                "type": "bool"
+              },
+              {
+                "key": "verteilungsleitung",
+                "label": "Verteilungsleitung",
+                "type": "number",
+                "unit": "l/h"
+              },
+              {
+                "key": "verbrauchsleitung",
+                "label": "Verbrauchsleitung",
+                "type": "number",
+                "unit": "l/h"
+              }
+            ]
+          },
+          {
+            "key": "tausch",
+            "title": "Tausch oder Nachregelung",
+            "fields": [
+              {
+                "key": "tausch",
+                "label": "Erfassung neuer Gasdruckregler",
+                "type": "select",
+                "options": [
+                  "kein Tausch",
+                  "Tausch",
+                  "Nachregelung"
+                ]
+              },
+              {
+                "key": "neuHersteller",
+                "label": "Hersteller neuer Regler",
+                "type": "text"
+              },
+              {
+                "key": "neuTyp",
+                "label": "Typ neuer Regler",
+                "type": "text"
+              },
+              {
+                "key": "neuFabriknummer",
+                "label": "Fabriknummer neuer Regler",
+                "type": "text"
+              },
+              {
+                "key": "neuBaujahr",
+                "label": "Baujahr neuer Regler",
+                "type": "int"
+              },
+              {
+                "key": "neuFliessdruck",
+                "label": "Fließdruck bei Tausch o. Nachregelung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "neuSchliessdruck",
+                "label": "Schließdruck bei Tausch o. Nachregelung",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "neuAnsprechdruck",
+                "label": "Oberer Ansprechdruck bei Tausch o. NR",
+                "type": "number",
+                "unit": "mbar"
+              },
+              {
+                "key": "neuRegelgeraetOk",
+                "label": "Regelgerät in Ordnung",
+                "type": "bool"
+              },
+              {
+                "key": "neuSavOk",
+                "label": "SAV in Ordnung",
+                "type": "bool"
+              }
+            ]
+          },
+          {
+            "key": "maengel",
+            "title": "Mängel",
+            "fields": [
+              {
+                "key": "mangel",
+                "label": "Mangel (TRGI)",
+                "type": "select",
+                "options": [
+                  "ohne Mangel",
+                  "geringer Mangel",
+                  "erheblicher Mangel",
+                  "gefährlicher Mangel"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "erheblicher Mangel",
+                  "gefährlicher Mangel"
+                ]
+              },
+              {
+                "key": "gefahrInVerzug",
+                "label": "Gefährdet oder Gefahr in Verzug",
+                "type": "bool"
+              },
+              {
+                "key": "maengel",
+                "label": "Festgestellte Mängel",
+                "type": "textarea"
+              },
+              {
+                "key": "gebrauchsfaehigkeit",
+                "label": "Grad der Gebrauchsfähigkeit gem. TRGI 2018 Ziff. 5.6.4.3.1",
+                "type": "text"
+              },
+              {
+                "key": "behobenAm",
+                "label": "Behoben am",
+                "type": "date"
+              },
+              {
+                "key": "ausserBetrieb",
+                "label": "Anlage außer Betrieb genommen am",
+                "type": "datetime"
+              }
+            ]
+          },
+          {
+            "key": "abnahme",
+            "title": "Unterschriften",
+            "fields": [
+              {
+                "key": "fotos",
+                "label": "Fotos",
+                "type": "photo"
+              },
+              {
+                "key": "monteur",
+                "label": "Monteur",
+                "type": "text",
+                "required": true
+              },
+              {
+                "key": "unterschriftKunde",
+                "label": "Anschlussnehmer / Anschlussnutzer oder Bevollmächtigter",
+                "type": "signature"
+              },
+              {
+                "key": "unterschriftVnb",
+                "label": "Unterschrift VNB",
+                "type": "signature"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "projectTemplates": [
+    {
+      "name": "PV privat",
+      "businessArea": "PV privat",
+      "sequence": 10,
+      "steps": [
+        {
+          "sequence": 10,
+          "name": "Vor-Ort-Termin: Dach, Zählerschrank, Leitungsweg",
+          "kind": "field",
+          "dueFrom": "start",
+          "dueDays": 7
+        },
+        {
+          "sequence": 20,
+          "name": "Angebot erstellen und senden",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Vor-Ort-Termin: Dach, Zählerschrank, Leitungsweg"
+        },
+        {
+          "sequence": 30,
+          "name": "Auftrag erteilt, Anzahlung angefordert",
+          "kind": "milestone",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 40,
+          "name": "Netzanschluss beim Netzbetreiber anmelden",
+          "description": "Über das Portal des Netzbetreibers mit Datenblättern (VDE-AR-N 4105), vor Baubeginn.",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Auftrag erteilt, Anzahlung angefordert"
+        },
+        {
+          "sequence": 50,
+          "name": "Material bestellen (Module, Wechselrichter, Speicher, Unterkonstruktion)",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Auftrag erteilt, Anzahlung angefordert"
+        },
+        {
+          "sequence": 60,
+          "name": "Gerüst stellen",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 70,
+          "name": "Montage DC: Unterkonstruktion und Module",
+          "description": "Seriennummern der Module und des Wechselrichters als Geräte erfassen.",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 80,
+          "name": "Montage AC: Wechselrichter, Speicher, Zählerschrank",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 90,
+          "name": "Inbetriebnahme mit Prüfprotokoll (VDE 0100-600)",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 100,
+          "name": "Inbetriebsetzung dem Netzbetreiber melden",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Inbetriebnahme mit Prüfprotokoll (VDE 0100-600)"
+        },
+        {
+          "sequence": 110,
+          "name": "Marktstammdatenregister: Anlage und Speicher eintragen",
+          "description": "Pflicht des Betreibers innerhalb eines Monats nach Inbetriebnahme (MaStRV) – mit Vollmacht erledigen oder den Kunden erinnern.",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 30,
+          "after": "Inbetriebnahme mit Prüfprotokoll (VDE 0100-600)"
+        },
+        {
+          "sequence": 120,
+          "name": "Zweirichtungszähler durch den Messstellenbetreiber gesetzt",
+          "kind": "milestone",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 130,
+          "name": "Übergabe, Einweisung, Unterlagen an den Kunden",
+          "kind": "field",
+          "dueFrom": "step",
+          "dueDays": 7,
+          "after": "Inbetriebnahme mit Prüfprotokoll (VDE 0100-600)"
+        },
+        {
+          "sequence": 140,
+          "name": "Schlussrechnung (0 % USt nach § 12 Abs. 3 UStG)",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Übergabe, Einweisung, Unterlagen an den Kunden"
+        }
+      ]
+    },
+    {
+      "name": "PV Gewerbe",
+      "businessArea": "PV Gewerbe",
+      "sequence": 20,
+      "steps": [
+        {
+          "sequence": 10,
+          "name": "Vor-Ort-Termin und Lastgang/Verbrauch aufnehmen",
+          "kind": "field",
+          "dueFrom": "start",
+          "dueDays": 10
+        },
+        {
+          "sequence": 20,
+          "name": "Planung, Ertragsprognose, Angebot",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 10,
+          "after": "Vor-Ort-Termin und Lastgang/Verbrauch aufnehmen"
+        },
+        {
+          "sequence": 30,
+          "name": "Auftrag erteilt",
+          "kind": "milestone",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 40,
+          "name": "Netzanschlussbegehren und Netzverträglichkeitsprüfung",
+          "description": "Anschlusszusage des Netzbetreibers abwarten.",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Auftrag erteilt"
+        },
+        {
+          "sequence": 50,
+          "name": "Anschlusszusage liegt vor",
+          "kind": "milestone",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 60,
+          "name": "Anlagenzertifikat bzw. Einheitenzertifikate klären",
+          "description": "Je nach Größe und Spannungsebene (VDE-AR-N 4105/4110).",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 14,
+          "after": "Auftrag erteilt"
+        },
+        {
+          "sequence": 70,
+          "name": "Material bestellen",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Anschlusszusage liegt vor"
+        },
+        {
+          "sequence": 80,
+          "name": "Montage DC",
+          "description": "Seriennummern als Geräte erfassen.",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 90,
+          "name": "Montage AC und Netzanschluss",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 100,
+          "name": "Inbetriebnahme mit Prüfprotokoll",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 110,
+          "name": "Inbetriebsetzung dem Netzbetreiber melden",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Inbetriebnahme mit Prüfprotokoll"
+        },
+        {
+          "sequence": 120,
+          "name": "Marktstammdatenregister: Anlage eintragen",
+          "description": "Innerhalb eines Monats nach Inbetriebnahme (MaStRV).",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 30,
+          "after": "Inbetriebnahme mit Prüfprotokoll"
+        },
+        {
+          "sequence": 130,
+          "name": "Übergabe, Dokumentation, Monitoring einrichten",
+          "kind": "field",
+          "dueFrom": "step",
+          "dueDays": 7,
+          "after": "Inbetriebnahme mit Prüfprotokoll"
+        },
+        {
+          "sequence": 140,
+          "name": "Schlussrechnung",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Übergabe, Dokumentation, Monitoring einrichten"
+        }
+      ]
+    },
+    {
+      "name": "Ladestation (Wallbox)",
+      "businessArea": "Ladestationen",
+      "sequence": 30,
+      "steps": [
+        {
+          "sequence": 10,
+          "name": "Vor-Ort-Check: Hausanschluss, Zählerschrank, Leitungsweg",
+          "kind": "field",
+          "dueFrom": "start",
+          "dueDays": 7
+        },
+        {
+          "sequence": 20,
+          "name": "Angebot erstellen und senden",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Vor-Ort-Check: Hausanschluss, Zählerschrank, Leitungsweg"
+        },
+        {
+          "sequence": 30,
+          "name": "Auftrag erteilt",
+          "kind": "milestone",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 40,
+          "name": "Beim Netzbetreiber anmelden (§ 14a EnWG)",
+          "description": "Bis 11 kW anmelden, über 11 kW vorher die Zustimmung des Netzbetreibers einholen.",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Auftrag erteilt"
+        },
+        {
+          "sequence": 50,
+          "name": "Material bestellen",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Auftrag erteilt"
+        },
+        {
+          "sequence": 60,
+          "name": "Installation und Anschluss",
+          "description": "Seriennummer der Wallbox als Gerät erfassen.",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 70,
+          "name": "Inbetriebnahme mit Prüfprotokoll (VDE 0100-600)",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 80,
+          "name": "Inbetriebnahme dem Netzbetreiber melden",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Inbetriebnahme mit Prüfprotokoll (VDE 0100-600)"
+        },
+        {
+          "sequence": 90,
+          "name": "Übergabe, Einweisung, App und Lastmanagement einrichten",
+          "kind": "field",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Inbetriebnahme mit Prüfprotokoll (VDE 0100-600)"
+        },
+        {
+          "sequence": 100,
+          "name": "Rechnung",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Übergabe, Einweisung, App und Lastmanagement einrichten"
+        }
+      ]
+    },
+    {
+      "name": "Wärmepumpe",
+      "businessArea": "Wärmepumpen",
+      "sequence": 40,
+      "steps": [
+        {
+          "sequence": 10,
+          "name": "Vor-Ort-Termin, Heizlast und Aufstellort",
+          "kind": "field",
+          "dueFrom": "start",
+          "dueDays": 10
+        },
+        {
+          "sequence": 20,
+          "name": "Angebot erstellen und senden",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Vor-Ort-Termin, Heizlast und Aufstellort"
+        },
+        {
+          "sequence": 30,
+          "name": "Förderung: Bestätigung zum Antrag für den Kunden",
+          "description": "Der Förderantrag muss vor Beginn der Arbeiten gestellt sein.",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Angebot erstellen und senden"
+        },
+        {
+          "sequence": 40,
+          "name": "Auftrag erteilt",
+          "kind": "milestone",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 50,
+          "name": "Beim Netzbetreiber anmelden (§ 14a EnWG)",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Auftrag erteilt"
+        },
+        {
+          "sequence": 60,
+          "name": "Material bestellen",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Auftrag erteilt"
+        },
+        {
+          "sequence": 70,
+          "name": "Demontage der Altanlage",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 80,
+          "name": "Montage Wärmepumpe und Hydraulik",
+          "description": "Seriennummern als Geräte erfassen.",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 90,
+          "name": "Elektroanschluss",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 100,
+          "name": "Inbetriebnahme und hydraulischer Abgleich, Protokoll",
+          "kind": "field",
+          "dueFrom": "none"
+        },
+        {
+          "sequence": 110,
+          "name": "Fertigmeldung an den Netzbetreiber",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 5,
+          "after": "Inbetriebnahme und hydraulischer Abgleich, Protokoll"
+        },
+        {
+          "sequence": 120,
+          "name": "Förderung: Bestätigung nach Durchführung",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 14,
+          "after": "Inbetriebnahme und hydraulischer Abgleich, Protokoll"
+        },
+        {
+          "sequence": 130,
+          "name": "Übergabe und Einweisung",
+          "kind": "field",
+          "dueFrom": "step",
+          "dueDays": 7,
+          "after": "Inbetriebnahme und hydraulischer Abgleich, Protokoll"
+        },
+        {
+          "sequence": 140,
+          "name": "Rechnung",
+          "kind": "office",
+          "dueFrom": "step",
+          "dueDays": 3,
+          "after": "Übergabe und Einweisung"
+        }
+      ]
+    }
+  ]
+}

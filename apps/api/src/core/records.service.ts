@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- generischer Zugriff auf beliebige Tabellen */
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { and, arrayOverlaps, asc, desc, eq, gt, gte, ilike, inArray, is, isNull, lt, lte, or, SQL } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gt, gte, ilike, inArray, is, isNull, lt, lte, or, sql, SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db, Tx } from '../db/client';
 import { attachments, auditLog, messages, users } from '../db/schema';
@@ -9,6 +9,7 @@ import { UserError } from './errors';
 import { ActionContext, ActionResult, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
 import { columns, getModel } from './registry';
 import { nextSequence } from './sequences';
+import { isModuleOn } from './modules';
 import { actionSchema, createSchema, updateSchema } from './validation';
 
 export interface ListParams {
@@ -46,7 +47,7 @@ export class RecordsService {
       const term = `%${p.q.trim().replace(/[\\%_]/g, (c) => '\\' + c)}%`;
       const searchCols = Object.entries(def.fields)
         .filter(([k, f]) => f.search && cols[k])
-        .map(([k]) => ilike(cols[k], term));
+        .map(([k, f]) => (f.custom ? ilike(sql`(${cols[k]})::text`, term) : ilike(cols[k], term)));
       if (searchCols.length) where.push(or(...searchCols)!);
     }
 
@@ -155,7 +156,7 @@ export class RecordsService {
       .orderBy(desc(messages.createdAt))
       .limit(200);
 
-    // Für geänderte Verknüpfungen die Namen mitliefern: names.feld["5"] = "Netzbetreiber GmbH"
+    // Für geänderte Verknüpfungen die Namen mitliefern: names.feld["5"] = "Muster GmbH"
     const audit = await Promise.all(
       entries.map(async (e) => {
         const names: Record<string, Record<string, string>> = {};
@@ -230,11 +231,11 @@ export class RecordsService {
 
   /** Vorbelegung eines Aktionsdialogs für diesen Datensatz */
   async actionDefaults(def: ModelDef, user: UserContext, id: number, key: string) {
-    const action = def.actions?.find((a) => a.key === key);
+    const action = def.actions?.find((a) => a.key === key && (!a.module || isModuleOn(a.module)));
     if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
     const row = await this.read(def, user, id);
     const values: Row = (await action.defaults?.(row, this.hookContext(db, user))) ?? {};
-    // Anzeigenamen für vorbelegte Verknüpfungen, damit der Dialog „PV privat“ statt „#1“ zeigt
+    // Anzeigenamen für vorbelegte Verknüpfungen, damit der Dialog den Namen statt „#1“ zeigt
     for (const [key, f] of Object.entries(action.input ?? {})) {
       if (f.type !== 'many2one' || typeof values[key] !== 'number') continue;
       const [d] = await this.displayNames(db, getModel(f.relation!)!, [values[key] as number]);
@@ -244,7 +245,7 @@ export class RecordsService {
   }
 
   async runAction(def: ModelDef, user: UserContext, id: number, key: string, input: unknown) {
-    const action = def.actions?.find((a) => a.key === key);
+    const action = def.actions?.find((a) => a.key === key && (!a.module || isModuleOn(a.module)));
     if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
     const data: Row = actionSchema(action.input).parse(input ?? {});
     let result: ActionResult | string | void = undefined;
@@ -380,6 +381,7 @@ export class RecordsService {
         ? (data.active ? 'unarchive' : 'archive')
         : 'write';
       await this.audit(tx, def, id, action, user, changes);
+      await def.hooks?.afterWrite?.({ ...old, ...data, id }, this.hookContext(tx, user));
     });
     opts.onResult?.(changed);
     return this.read(def, user, id);
@@ -391,6 +393,7 @@ export class RecordsService {
       this.assertNotLocked(def, old);
       await tx.delete(def.table).where(eq(columns(def).id, id));
       await this.audit(tx, def, id, 'delete', user, this.loggable(def, old));
+      await def.hooks?.afterDelete?.(old, this.hookContext(tx, user));
     });
   }
 
@@ -495,8 +498,13 @@ export class RecordsService {
     const values: Row = {};
     const m2m: Record<string, number[]> = {};
     const cols = columns(def);
+    const custom: Row = {};
     for (const [key, value] of Object.entries(data)) {
       const f = def.fields[key];
+      if (f?.custom) {
+        custom[f.custom] = value instanceof Date ? value.toISOString() : value;
+        continue;
+      }
       const col = cols[key];
       if (value === null && col?.notNull && col.hasDefault) {
         if (mode === 'create') continue;
@@ -510,6 +518,13 @@ export class RecordsService {
       else if (f.type === 'password') {
         if (value) values[f.hashColumn!] = await hashPassword(value as string);
       } else values[key] = value;
+    }
+    // eigene Felder: ins JSONB mischen, leere Werte entfernen (Prüfung im Trigger kraken_custom_check)
+    if (Object.keys(custom).length) {
+      const set = Object.fromEntries(Object.entries(custom).filter(([, v]) => v !== null && v !== undefined));
+      const drop = Object.keys(custom).filter((k) => custom[k] === null || custom[k] === undefined);
+      values.custom =
+        mode === 'create' ? set : sql`(coalesce(${cols.custom}, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(drop)}::jsonb))) || ${JSON.stringify(set)}::jsonb`;
     }
     return { values, m2m };
   }

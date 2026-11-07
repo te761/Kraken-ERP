@@ -152,6 +152,8 @@ export interface ModelMeta {
   displayField: string;
   hideInMenu: boolean;
   defaultView: 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
+  /** Speichern ändert die Modellbeschreibung (eigene Felder) */
+  reloadsMeta?: boolean;
   kanban?: { groupBy: string; fields: string[]; date?: string; people?: string; doneIf?: Record<string, unknown> };
   orgChart?: { parent: string; subtitle?: string; members?: { relation: string; inverse: string; subtitle?: string } };
   calendar?: {
@@ -215,6 +217,8 @@ export interface Me {
   companyId: number;
   companies: { id: number; name: string }[];
   permissions: string[];
+  /** eingeschaltete optionale Module */
+  modules: string[];
 }
 
 export type Rec = Record<string, unknown> & { id: number; active?: boolean; _display?: Record<string, unknown> };

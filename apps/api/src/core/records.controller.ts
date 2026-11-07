@@ -29,6 +29,7 @@ import { parseEInvoice } from '../inbox/einvoice';
 import { renderEInvoice } from '../inbox/einvoice-view';
 import { RecordsService } from './records.service';
 import { allModels, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
+import { isModelOn, isModuleOn } from './modules';
 
 @Controller()
 export class RecordsController {
@@ -38,7 +39,7 @@ export class RecordsController {
   @Get('meta')
   meta(@CurrentUser() user: UserContext) {
     return allModels()
-      .filter((m) => hasPermission(user.permissions, m.name, 'read'))
+      .filter((m) => hasPermission(user.permissions, m.name, 'read') && isModelOn(m.name))
       .map((m) => ({
         name: m.name,
         label: m.label,
@@ -48,9 +49,10 @@ export class RecordsController {
         displayField: m.displayField,
         hideInMenu: !!m.hideInMenu,
         defaultView: m.defaultView ?? 'list',
+        reloadsMeta: m.reloadsMeta ? true : undefined,
         readonlyIf: m.readonlyIf,
         actions: (m.actions ?? [])
-          .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'write') && requiresOk(user, a.requires))
+          .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'write') && requiresOk(user, a.requires) && (!a.module || isModuleOn(a.module)))
           .map((a) => ({
             key: a.key,
             label: a.label,
@@ -75,7 +77,8 @@ export class RecordsController {
         archivable: !!columns(m).active,
         groups: m.groups ?? [],
         access: Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a)])),
-        fields: Object.entries(m.fields).map(([key, f]) => ({
+        // Verweise auf ausgeschaltete Module ausblenden
+        fields: Object.entries(m.fields).filter(([, f]) => !f.relation || isModelOn(f.relation)).map(([key, f]) => ({
           key,
           label: f.label,
           type: f.type,
@@ -94,6 +97,7 @@ export class RecordsController {
           widget: f.widget,
           domain: f.domain ? domainMeta(m, f.domain) : undefined,
           digits: f.digits,
+          custom: f.custom ? true : undefined,
           default: staticDefault(m, key),
         })),
       }));
@@ -366,6 +370,7 @@ export class RecordsController {
   private model(name: string, user: UserContext, action: string): ModelDef {
     const def = getModel(name);
     if (!def) throw new NotFoundException({ message: `Unbekanntes Modell "${name}"` });
+    if (!isModelOn(def.name)) throw new NotFoundException({ message: `${def.labelPlural}: Modul ist ausgeschaltet` });
     if (!hasPermission(user.permissions, def.name, action)) {
       throw new ForbiddenException({ message: 'Dafür fehlen Ihnen die Rechte' });
     }

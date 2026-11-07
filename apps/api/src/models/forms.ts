@@ -1,6 +1,6 @@
 /**
  * Außendienst-Formulare (Stufe 4): Vorlagen aus dem Baukasten und ausgefüllte Formulare.
- * Ersetzt die Odoo-Studio-Arbeitsblätter (Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll).
+ * Ersetzt die Odoo-Studio-Arbeitsblätter; Vorlagen kommen aus Vorlagenpaketen oder werden selbst gebaut.
  */
 import { and, eq } from 'drizzle-orm';
 import type { Content } from 'pdfmake/interfaces';
@@ -49,7 +49,7 @@ export const formTemplateModel = defineModel({
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, maxLength: 150, list: true, search: true, group: 'main' },
-    code: { label: 'Kürzel', type: 'char', required: true, maxLength: 50, list: true, group: 'main', help: 'eindeutig, z. B. „hausanschlusskontrolle“' },
+    code: { label: 'Kürzel', type: 'char', required: true, maxLength: 50, list: true, group: 'main', help: 'eindeutig, z. B. „abnahmeprotokoll“' },
     appliesTo: {
       label: 'Ausfüllen zu',
       type: 'selection',
@@ -57,7 +57,7 @@ export const formTemplateModel = defineModel({
       list: true,
       group: 'main',
       options: [
-        ['task', 'Aufgabe / Baustelle'],
+        ['task', 'Aufgabe / Einsatzort'],
         ['vehicle', 'Fahrzeug'],
         ['none', 'frei'],
       ],
@@ -206,7 +206,7 @@ export const formEntryModel = defineModel({
       data.number = await ctx.nextSequence('form_entry');
       if (data.data === undefined) data.data = {};
       await checkData(data, {}, ctx);
-      // Vorbelegen: Mitarbeiter des Benutzers, Adresse und Belegnummer der Aufgabe
+      // Vorbelegen: Mitarbeiter des Benutzers und Felder der Aufgabe
       if (!data.employeeId) {
         const [e] = await ctx.tx.select({ id: employees.id }).from(employees).where(eq(employees.userId, ctx.user.id)).limit(1);
         if (e) data.employeeId = e.id;
@@ -216,10 +216,19 @@ export const formEntryModel = defineModel({
       if (tpl?.appliesTo === 'vehicle' && !data.vehicleId) throw new UserError('Bitte das Fahrzeug angeben', 400, { vehicleId: 'Pflicht für dieses Formular' });
       if (data.taskId) {
         const [t] = await ctx.tx.select().from(tasks).where(eq(tasks.id, data.taskId as number));
-        const fields = new Set((tpl?.schema as FormSchema).sections.flatMap((s) => s.fields.map((f) => f.key)));
-        const pre: Record<string, unknown> = { strasse: t?.siteStreet, ort: [t?.siteZip, t?.siteCity].filter(Boolean).join(' '), belegnummer: t?.voucherNumber, eqNa: t?.objectId };
+        // Vorbelegen: je Formularfeld „prefill“ = Feld(er) der Aufgabe, auch eigene Felder (x_…)
         const d = data.data as Record<string, unknown>;
-        for (const [k, v] of Object.entries(pre)) if (fields.has(k) && v && d[k] === undefined) d[k] = v;
+        const of = (k: string) => (k.startsWith('x_') ? t?.custom?.[k.slice(2)] : (t as Record<string, unknown> | undefined)?.[k]);
+        for (const f of (tpl?.schema as FormSchema).sections.flatMap((s) => s.fields)) {
+          if (!f.prefill || d[f.key] !== undefined) continue;
+          const v = f.prefill
+            .split(' ')
+            .map(of)
+            .filter((x) => x !== null && x !== undefined && x !== '')
+            .map(String)
+            .join(' ');
+          if (v) d[f.key] = v;
+        }
       }
       if (data.vehicleId) {
         const [v] = await ctx.tx.select().from(vehicles).where(eq(vehicles.id, data.vehicleId as number));

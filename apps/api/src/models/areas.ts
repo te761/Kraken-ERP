@@ -1,7 +1,7 @@
 /**
- * Geschäftsbereiche (Netzbau, PV privat, PV Gewerbe, Ladestationen, Wärmepumpen, Zählerwechsel, Marktraumumstellung …),
+ * Geschäftsbereiche (Sparten, frei anlegbar oder aus Vorlagenpaketen),
  * Projektvorlagen mit Schritten und Fristen sowie Geräte mit Seriennummer beim Kunden.
- * Fristen, Fortschritt, Erinnerungen, Garantie und installierte kWp rechnet die Datenbank (drizzle/0040_business_areas_logic.sql).
+ * Fristen, Fortschritt, Erinnerungen, Garantie und installierte Leistung rechnet die Datenbank (drizzle/0040_business_areas_logic.sql).
  */
 import { and, asc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Tx } from '../db/client';
@@ -9,7 +9,6 @@ import { businessAreas, devices, partners, projects, projectTemplates, projectTe
 import { UserError } from '../core/errors';
 import { defineModel, Options, UserContext } from '../core/model';
 import { nextSequence } from '../core/sequences';
-import { DEVICE_KINDS } from './products';
 
 export const STEP_KINDS: Options = [
   ['office', 'Büro'],
@@ -158,12 +157,12 @@ export const deviceModel = defineModel({
   fields: {
     productId: { label: 'Produkt', type: 'many2one', relation: 'product', required: true, list: true, search: true, group: 'main' },
     serialNumber: { label: 'Seriennummer', type: 'char', required: true, maxLength: 100, list: true, search: true, group: 'main', widget: 'scan', help: 'Eintippen, Handscanner oder Kamera' },
-    kind: { label: 'Art', type: 'selection', options: DEVICE_KINDS, list: true, group: 'main', help: 'Leer = aus dem Produkt' },
-    powerKw: { label: 'Leistung (kW/kWp)', type: 'decimal', digits: 3, list: true, group: 'main', help: 'Leer = aus dem Produkt' },
+    kindId: { label: 'Art', type: 'many2one', relation: 'device_kind', list: true, group: 'main', help: 'Leer = aus dem Produkt' },
+    powerKw: { label: 'Leistung (kW)', type: 'decimal', digits: 3, list: true, group: 'main', help: 'Leer = aus dem Produkt' },
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', list: true, search: true, group: 'site', help: 'Leer = aus Aufgabe/Projekt' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', list: true, group: 'site' },
     taskId: { label: 'Aufgabe', type: 'many2one', relation: 'task', group: 'site', domain: { projectId: 'projectId' } },
-    siteStreet: { label: 'Straße', type: 'char', search: true, group: 'site', help: 'Leer = Baustelle der Aufgabe' },
+    siteStreet: { label: 'Straße', type: 'char', search: true, group: 'site', help: 'Leer = Einsatzort der Aufgabe' },
     siteZip: { label: 'PLZ', type: 'char', maxLength: 20, group: 'site' },
     siteCity: { label: 'Ort', type: 'char', search: true, group: 'site' },
     installedOn: { label: 'Eingebaut am', type: 'date', list: true, group: 'life' },

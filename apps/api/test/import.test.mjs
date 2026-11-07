@@ -52,7 +52,9 @@ describe('Import aus CSV (Demodaten)', () => {
   before(resetDb);
 
   test('erster Lauf legt alles an, meldet nur die fehlerhafte IBAN', async () => {
-    const r = await runImport(['--demo']);
+    // Vorlagenpaket mit eigenen Feldern (Importfeld = Odoo-Studio-Feld) vorher installieren
+    const r = await runImport(['--demo', '--package', 'energie-netzbau']);
+    assert.match(r.out, /Vorlagenpaket energie-netzbau installiert \(aussendienst-basis, energie-netzbau\)/);
     assert.equal(r.code, 0, r.out);
     assert.deepEqual(counts(r.out, 'Kontakte'), [44, 0, 0, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [21, 0, 0, 0]);
@@ -144,12 +146,13 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.equal(t.stage, 'In Ausführung');
     assert.equal(t.owner, 'Familie Özdemir');
     assert.equal(t.site_street, 'Ginsterweg 11', 'Baustelle = Adresse des Anschlussnehmers');
-    assert.equal(t.grid_operator, 'Rheinruhr Netz GmbH');
-    assert.equal(t.nvp_status, 'approved');
+    // Studio-Felder landen in den eigenen Feldern des Pakets
+    assert.equal(t.custom.netzbetreiber, 'Rheinruhr Netz GmbH');
+    assert.equal(t.custom.nvp_genehmigt, true);
     assert.equal(t.allocated_hours, '9.00');
     const people = await q(`select e.full_name from task_assignees a join employees e on e.id = a.employee_id where a.task_id = $1 order by 1`, [t.id]);
     assert.deepEqual(people.map((p) => p.full_name), ['Andreas Kowalski', 'Mehmet Yılmaz', 'Tim Neumann'], 'Odoo-Benutzer → Mitarbeiter');
-    assert.equal((await q(`select nvp_status from tasks where voucher_number = 'GVL-26-021'`))[0].nvp_status, 'rejected');
+    assert.equal((await q(`select custom from tasks where voucher_number = 'GVL-26-021'`))[0].custom.nvp_abgelehnt, true);
 
     // Aufgabe ohne Kunden in Odoo → Auftraggeber des Projekts
     const [noOwner] = await q(`select o.name from tasks t join partners o on o.id = t.partner_id where t.name = 'Rohrgraben DN 150 Abschnitt 2'`);

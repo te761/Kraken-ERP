@@ -8,6 +8,7 @@
  *
  * In Docker:            docker compose exec api node dist/importer/cli.js --demo
  * Der Bericht wird ausgegeben und zusätzlich als JSON gespeichert (--report datei.json).
+ * Vorlagenpaket vorher installieren (z. B. eigene Felder mit Importfeld): --package <paket>
  */
 import 'reflect-metadata';
 import { writeFileSync } from 'node:fs';
@@ -15,6 +16,8 @@ import path from 'node:path';
 import { pool, runMigrations } from '../db/client';
 import { seed } from '../db/seed';
 import { registerAllModels } from '../models';
+import { loadCustomFields } from '../core/customFields';
+import { installPackage } from '../packages/packages';
 import { ImportReport, OdooImport } from './run';
 import { CsvSource, OdooApiSource, Source } from './source';
 
@@ -87,13 +90,18 @@ async function main() {
   else if (arg('odoo') !== undefined) {
     source = new OdooApiSource({ url: need('ODOO_URL'), db: need('ODOO_DB'), user: need('ODOO_USER'), apiKey: need('ODOO_API_KEY') });
   } else {
-    console.log('Aufruf: --demo | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict]');
+    console.log('Aufruf: --demo | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict] [--package <vorlagenpaket>]');
     process.exit(2);
   }
 
   registerAllModels();
   await runMigrations();
   await seed();
+  for (const code of process.argv.flatMap((a, i) => (a === '--package' && process.argv[i + 1] ? [process.argv[i + 1]] : []))) {
+    const r = await installPackage(code, null);
+    console.log(`Vorlagenpaket ${code} installiert (${r.installed.join(', ')})`);
+  }
+  await loadCustomFields();
   const job = new OdooImport(source);
   // Demodaten: Termine in die aktuelle Woche legen, damit Plantafel und Board sofort etwas zeigen
   if (arg('demo') !== undefined) job.setDemoAnchor('2026-11-02');

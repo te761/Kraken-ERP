@@ -157,7 +157,7 @@ export const leadModel = defineModel({
   ],
   fields: {
     number: { label: 'Nummer', type: 'char', readonly: true, list: true, search: true, group: 'main' },
-    name: { label: 'Betreff', type: 'char', maxLength: 200, list: true, search: true, group: 'main', help: 'Leer = Geschäftsbereich und Name, z. B. „PV privat – Familie Hoffmann“' },
+    name: { label: 'Betreff', type: 'char', maxLength: 200, list: true, search: true, group: 'main', help: 'Leer = Geschäftsbereich und Name des Kunden' },
     customerType: { label: 'Kundenart', type: 'selection', required: true, list: true, options: CUSTOMER_TYPES, group: 'main', help: 'Folgt dem Kontakt, wenn einer gewählt ist' },
     businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', list: true, group: 'main' },
     sourceId: { label: 'Quelle', type: 'many2one', relation: 'lead_source', list: true, group: 'main' },

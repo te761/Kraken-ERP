@@ -9,9 +9,11 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
 import { processMessage, queueMessage, storeMail } from './intake';
+import { ModuleOn } from '../core/modules';
 
 const BODY = z.object({ raw: z.string().min(10), from: z.string().max(320).nullish(), to: z.array(z.string().max(320)).max(50).default([]) });
 
+@ModuleOn('vendor_bills')
 @Controller('inbox')
 export class InboxController {
   @Post('messages')

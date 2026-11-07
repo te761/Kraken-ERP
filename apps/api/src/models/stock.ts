@@ -15,7 +15,7 @@ const APP = 'Lager';
 export const LOCATION_KINDS: Options = [
   ['internal', 'Lager'],
   ['vehicle', 'Fahrzeug'],
-  ['site', 'Baustelle / Verbrauch'],
+  ['site', 'Einsatzort / Verbrauch'],
   ['supplier', 'Lieferant'],
   ['scrap', 'Ausschuss'],
   ['inventory', 'Inventurdifferenz'],
@@ -238,7 +238,7 @@ export const cablePieceModel = defineModel({
       visibleIf: { state: 'available' },
       input: {
         length: { label: 'Länge (m)', type: 'decimal', required: true },
-        taskId: { label: 'Für Aufgabe / Hausanschluss', type: 'many2one', relation: 'task' },
+        taskId: { label: 'Für Aufgabe', type: 'many2one', relation: 'task' },
         reference: { label: 'Bezug', type: 'char', maxLength: 100, help: 'z. B. Belegnummer' },
       },
       async run(record, input, ctx) {

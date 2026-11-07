@@ -7,8 +7,10 @@ import { db } from '../db/client';
 import { formTemplates } from '../db/schema';
 import { schemaOf } from '../models/forms';
 import { FORM_FIELD_TYPES } from './schema';
+import { ModuleOn } from '../core/modules';
 
 /** Aufbau einer Formularvorlage (in der Version, mit der ein Eintrag ausgefüllt wurde) */
+@ModuleOn('forms')
 @Controller('forms')
 export class FormsController {
   private allowed(user: UserContext) {

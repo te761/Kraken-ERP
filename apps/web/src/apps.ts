@@ -26,14 +26,14 @@ const MODEL_PAGES: Record<string, string> = { measurement_sheet: '/aufmassblaett
 export const modelLink = (name: string) => MODEL_PAGES[name] ?? `/m/${name}`;
 
 /** Kachel der App im Hauptmenü, wo die erste Liste nicht passt */
-const APP_ICON: Record<string, string> = { Vertrieb: 'funnel', Außendienst: 'sun', Faktura: 'receipt', Einkauf: 'cart', Einstellungen: 'settings', Zeiterfassung: 'calendar' };
+const APP_ICON: Record<string, string> = { Vertrieb: 'funnel', Außendienst: 'sun', Faktura: 'receipt', Einkauf: 'cart', Einstellungen: 'wrench', Zeiterfassung: 'calendar' };
 
 export function useApps(): AppDef[] {
   const { data: models } = useMeta();
   const { me } = useSession();
   return useMemo(() => {
     if (!models) return [];
-    const mayLeave = !!me && (me.permissions.includes('*') || me.permissions.includes('leave.self'));
+    const mayLeave = !!me && !!me.modules?.includes('leave') && (me.permissions.includes('*') || me.permissions.includes('leave.self'));
     const admin = !!me?.permissions.includes('*');
     const field = models.some((m) => m.name === 'assignment');
     const has = (n: string) => models.some((m) => m.name === n);
@@ -58,8 +58,12 @@ export function useApps(): AppDef[] {
     }
     if (has('lead')) app('Vertrieb').entries.push({ to: '/vertrieb/auswertung', label: 'Auswertung', icon: 'funnel' });
     if (has('bank_statement')) app('Faktura').entries.push({ to: '/bank', label: 'Bankabgleich', icon: 'bank' });
-    if (has('invoice')) app('Faktura').entries.push({ to: '/geschaeftsbereiche', label: 'Geschäftsbereiche', icon: 'sitemap' });
-    if (admin && apps.has('Einstellungen')) app('Einstellungen').entries.push({ to: '/prozesse/', label: 'Prozesse (Node-RED)', icon: 'flow', external: true });
+    if (has('invoice') && has('business_area')) app('Faktura').entries.push({ to: '/geschaeftsbereiche', label: 'Geschäftsbereiche', icon: 'sitemap' });
+    if (admin && apps.has('Einstellungen')) {
+      app('Einstellungen').entries.push({ to: '/einstellungen/module', label: 'Module', icon: 'columns' });
+      app('Einstellungen').entries.push({ to: '/einstellungen/pakete', label: 'Vorlagenpakete', icon: 'box' });
+      app('Einstellungen').entries.push({ to: '/prozesse/', label: 'Prozesse (Node-RED)', icon: 'flow', external: true });
+    }
     for (const a of apps.values()) if (!a.icon) a.icon = a.entries.find((e) => e.model)?.icon ?? a.entries[0]?.icon ?? 'kraken';
     return [...apps.values()].filter((a) => a.entries.length);
   }, [models, me]);

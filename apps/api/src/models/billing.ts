@@ -141,6 +141,7 @@ export const saleOrderModel = defineModel({
     },
     {
       key: 'measure',
+      module: 'measurement',
       label: 'Aufmaß erstellen',
       visibleIf: { state: 'confirmed', billingMethod: 'measured' },
       input: {
@@ -196,7 +197,7 @@ export const saleOrderModel = defineModel({
           type: 'selection',
           options: [
             ['position', 'Je Auftragsposition (Mengen zusammengefasst)'],
-            ['voucher', 'Je Beleg / Hausanschluss einzeln'],
+            ['voucher', 'Je Aufgabe / Kundenreferenz einzeln'],
           ],
           showIf: { basis: 'measured' },
         },
@@ -294,7 +295,7 @@ export const saleOrderLineModel = defineModel({
   fields: lineFields(
     { orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', required: true, list: true } },
     {
-      pvZeroRate: { label: 'PV-Nullsteuersatz', type: 'bool', readonly: true, help: 'Produkt mit PV-Kennzeichen und 0 % (§ 12 Abs. 3 UStG)' },
+      taxNoteId: { label: 'Steuerhinweis', type: 'many2one', relation: 'tax_note', readonly: true, help: 'Aus dem Produkt, wenn der Steuersatz passt – der Hinweis steht dann auf der Rechnung' },
       optional: {
         label: 'Wahlposition',
         type: 'bool',
@@ -778,7 +779,7 @@ export const invoiceLineModel = defineModel({
     orderLineId: { label: 'Auftragsposition', type: 'many2one', relation: 'sale_order_line', readonly: true },
     measurementId: { label: 'Aufmaß', type: 'many2one', relation: 'measurement', readonly: true },
     deductsInvoiceId: { label: 'Verrechneter Abschlag', type: 'many2one', relation: 'invoice', readonly: true },
-    pvZeroRate: { label: 'PV-Nullsteuersatz', type: 'bool', readonly: true },
+    taxNoteId: { label: 'Steuerhinweis', type: 'many2one', relation: 'tax_note', readonly: true },
     vendorBillLineId: { label: 'Weiterberechnet aus', type: 'many2one', relation: 'vendor_bill_line', readonly: true },
     locked: { label: 'Gesperrt', type: 'bool', readonly: true, hidden: true },
     },

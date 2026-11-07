@@ -7,6 +7,8 @@ import { config } from './config';
 import { runMigrations } from './db/client';
 import { seed } from './db/seed';
 import { registerAllModels } from './models';
+import { listenCustomFields, loadCustomFields } from './core/customFields';
+import { listenModules, loadModules } from './core/modules';
 import { startSmtp } from './inbox/smtp';
 import { stopOcr } from './inbox/reader';
 import { startAttendanceJobs } from './attendance/jobs';
@@ -21,6 +23,10 @@ async function bootstrap() {
     await seed();
     log.log('Datenbank aktuell');
   }
+  await loadCustomFields();
+  listenCustomFields();
+  await loadModules();
+  listenModules();
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
   // Fotos und Unterschriften kommen als Base64 – größere Anfragen erlauben
   app.useBodyParser('json', { limit: '25mb' });

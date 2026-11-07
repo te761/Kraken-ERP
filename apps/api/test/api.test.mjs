@@ -83,6 +83,9 @@ before(async () => {
     await new Promise((r) => setTimeout(r, 100));
   }
   admin = await login('admin@example.com', 'test-admin-1');
+  // eine neue Installation ist branchenneutral – die Tests arbeiten mit den Vorlagenpaketen
+  const pk = await admin.post('/packages/energie-netzbau/install');
+  if (pk.status !== 201 && pk.status !== 200) throw new Error('Vorlagenpaket: ' + JSON.stringify(pk.data));
 });
 
 after(() => {
@@ -2997,7 +3000,7 @@ ${entries.lines.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>
     assert.equal(rv.sheet.taskId, task);
     assert.equal(rv.sheet.orderId, order);
     assert.equal(rv.sheet.voucherNumber, '2026-98765');
-    assert.match(rv.sheet.matchNote, /Belegnummer 2026-98765/);
+    assert.match(rv.sheet.matchNote, /Kundenreferenz 2026-98765/);
     assert.equal(rv.sheet.recognized.date, '2026-10-12');
     assert.deepEqual(rv.sheet.recognized.quantities.map((q) => [q.orderLineId, q.quantity]).sort(), [[l1, 1], [l2, 7.5]].sort());
     assert.equal(rv.lines.length, 2);
@@ -3141,11 +3144,13 @@ describe('Geschäftsbereiche, Projektvorlagen mit Fristen, Geräte beim Kunden, 
     assert.equal((await admin.get(`/models/project/${projectId}`)).data.nextDeadline, plus(TODAY, -2));
   });
 
-  test('Geräte mit Seriennummer: Daten aus Aufgabe und Produkt, Garantie, kWp am Projekt, Tausch, keine Dubletten', async () => {
+  test('Geräte mit Seriennummer: Daten aus Aufgabe und Produkt, Garantie, installierte Leistung am Projekt, Tausch, keine Dubletten', async () => {
     const uoms = (await admin.get('/models/uom?limit=50')).data.items;
     const stk = uoms.find((u) => u.symbol === 'Stk').id;
-    const modul = (await admin.post('/models/product', { name: 'PV-Modul 430 Wp Glas-Glas', type: 'storable', uomId: stk, salePrice: '120', pvZeroRate: true, deviceKind: 'pv_module', warrantyMonths: 300, powerKw: '0.43' })).data;
-    assert.equal(modul.taxRate, '0', 'PV-Produkt schlägt 0 % vor');
+    const kinds = Object.fromEntries((await admin.get('/models/device_kind?limit=50')).data.items.map((k) => [k.name, k.id]));
+    const note = (await admin.get('/models/tax_note?q=Photovoltaik')).data.items[0];
+    const modul = (await admin.post('/models/product', { name: 'PV-Modul 430 Wp Glas-Glas', type: 'storable', uomId: stk, salePrice: '120', taxNoteId: note.id, deviceKindId: kinds['PV-Modul'], warrantyMonths: 300, powerKw: '0.43' })).data;
+    assert.equal(modul.taxRate, '0', 'Steuerhinweis schlägt seinen Satz vor');
     const task = (await admin.get(`/models/task?f.projectId=${projectId}&q=Montage DC`)).data.items[0];
     const mk = (serial) => admin.post('/models/device', { productId: modul.id, serialNumber: serial, taskId: task.id, installedOn: '2026-11-20' });
     const d1 = await mk('SN-430-0001');
@@ -3153,10 +3158,10 @@ describe('Geschäftsbereiche, Projektvorlagen mit Fristen, Geräte beim Kunden, 
     assert.equal(d1.data.projectId, projectId);
     assert.equal(d1.data.partnerId, kunde.id);
     assert.equal(d1.data.siteCity, 'Unna');
-    assert.equal(d1.data.kind, 'pv_module');
+    assert.equal(d1.data.kindId, kinds['PV-Modul']);
     assert.equal(d1.data.warrantyUntil, '2051-11-20');
     await mk('SN-430-0002');
-    assert.equal((await admin.get(`/models/project/${projectId}`)).data.installedKwp, '0.860');
+    assert.equal((await admin.get(`/models/project/${projectId}`)).data.installedPower, '0.860');
     const dup = await mk(' sn-430-0001 ');
     assert.ok([400, 409].includes(dup.status), JSON.stringify(dup.data));
     // Tausch: alt ausgebaut, neu eingebaut, Leistung bleibt
@@ -3165,24 +3170,25 @@ describe('Geschäftsbereiche, Projektvorlagen mit Fristen, Geräte beim Kunden, 
     const old = (await admin.get(`/models/device/${d1.data.id}`)).data;
     assert.equal(old.state, 'removed');
     assert.equal(old.replacedById, sw.data.open.id);
-    assert.equal((await admin.get(`/models/project/${projectId}`)).data.installedKwp, '0.860');
+    assert.equal((await admin.get(`/models/project/${projectId}`)).data.installedPower, '0.860');
     assert.equal((await admin.get(`/models/device?f.partnerId=${kunde.id}&f.state=installed`)).data.total, 2);
   });
 
-  test('PV-Nullsteuersatz: Position aus PV-Produkt mit 0 %, Hinweis auf der Rechnung, Abschlag, Geschäftsbereich und Kostenstelle', async () => {
+  test('Steuerhinweis: Position aus Produkt mit passendem Satz, Pflichttext auf der Rechnung, Abschlag, Geschäftsbereich und Kostenstelle', async () => {
     await admin.patch(`/models/business_area/${pvArea.id}`, { costCenter: '4200' });
     const modul = (await admin.get('/models/product?q=PV-Modul 430')).data.items[0];
     const o = (await admin.post('/models/sale_order', { partnerId: kunde.id, projectId, billingMethod: 'ordered' })).data;
     assert.equal(o.businessAreaId, pvArea.id, 'aus dem Projekt');
     const l1 = (await admin.post('/models/sale_order_line', { orderId: o.id, productId: modul.id, quantity: '23' })).data;
-    assert.equal(l1.pvZeroRate, true);
+    const note = (await admin.get('/models/tax_note?q=Photovoltaik')).data.items[0];
+    assert.equal(l1.taxNoteId, note.id);
     const l2 = (await admin.post('/models/sale_order_line', { orderId: o.id, description: 'Wallbox 11 kW inkl. Montage', quantity: '1', unitPrice: '1400', taxRate: '19' })).data;
-    assert.equal(l2.pvZeroRate, false);
+    assert.equal(l2.taxNoteId, null);
     await act('sale_order', o.id, 'confirm');
     // Abschlag: Teil mit 0 % gilt als PV
     const dp = (await act('sale_order', o.id, 'invoice', { invoiceType: 'down_payment', dpMode: 'percent', dpValue: '30' })).data.open.id;
     const dpl = (await admin.get(`/models/invoice_line?f.invoiceId=${dp}`)).data.items;
-    assert.deepEqual(dpl.map((l) => [l.taxRate, l.pvZeroRate]).sort(), [['0', true], ['19', false]]);
+    assert.deepEqual(dpl.map((l) => [l.taxRate, l.taxNoteId]).sort(), [['0', note.id], ['19', null]]);
     const posted = await act('invoice', dp, 'post');
     assert.equal(posted.status, 200, JSON.stringify(posted.data));
     assert.equal(posted.data.record.businessAreaId, pvArea.id);
@@ -3520,5 +3526,183 @@ describe('Vertrieb: Leads von Privat- und Geschäftskunden bis zum Auftrag', () 
     assert.equal(ls.wonAmount, 15600);
     assert.ok(r.data.sources.find((s) => s.name === 'Website').won === 1);
     assert.deepEqual(r.data.lostReasons.find((x) => x.name === 'Preis zu hoch'), { name: 'Preis zu hoch', n: 1 });
+  });
+});
+
+describe('Branchenneutral: eigene Felder, Vorlagenpakete, Nachschlagetabellen', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const meta = async (model) => (await admin.get('/meta')).data.find((m) => m.name === model);
+  let field, partner;
+
+  test('Kein Branchen-Inhalt im Code: Pakete liefern Geschäftsbereiche, Vorlagen, Formulare, Felder', async () => {
+    const list = (await admin.get('/packages')).data;
+    const energy = list.find((p) => p.code === 'energie-netzbau');
+    assert.equal(energy.installed, true);
+    assert.deepEqual(energy.requires, ['aussendienst-basis']);
+    assert.equal(list.find((p) => p.code === 'aussendienst-basis').installed, true, 'Voraussetzung mit installiert');
+    assert.ok(energy.contents.projectTemplates >= 4 && energy.contents.customFields >= 8);
+    // nochmal installieren ändert nichts
+    const again = await admin.post('/packages/energie-netzbau/install');
+    assert.equal(again.data.message, 'Installiert – alles war schon vorhanden');
+    // Felder des Pakets erscheinen an Aufgaben im eigenen Abschnitt
+    const task = await meta('task');
+    const f = task.fields.find((x) => x.key === 'x_netzbetreiber');
+    assert.equal(f.custom, true);
+    assert.ok(task.groups.some((g) => g.key === f.group && g.label === 'Netzanschluss'));
+    // nur Administratoren
+    const monteur = await login('max@example.com', 'monteur123').catch(() => null);
+    if (monteur) assert.equal((await monteur.post('/packages/energie-netzbau/install')).status, 403);
+    assert.equal((await admin.post('/packages/gibt-es-nicht/install')).status, 404);
+  });
+
+  test('Eigenes Feld anlegen: erscheint in Meta, wird gespeichert, gefiltert, gesucht und sortiert', async () => {
+    const r = await admin.post('/models/custom_field', {
+      model: 'partner',
+      label: 'Kundenklasse',
+      type: 'selection',
+      optionsText: 'A-Kunde\nB-Kunde\nc=Gelegenheitskunde',
+      section: 'Vertrieb intern',
+      inList: true,
+      searchable: true,
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    field = r.data;
+    assert.equal(field.code, 'kundenklasse');
+    assert.deepEqual(field.options, [['a_kunde', 'A-Kunde'], ['b_kunde', 'B-Kunde'], ['c', 'Gelegenheitskunde']]);
+    const m = await meta('partner');
+    const f = m.fields.find((x) => x.key === 'x_kundenklasse');
+    assert.equal(f.type, 'selection');
+    assert.equal(f.list, true);
+    partner = (await admin.post('/models/partner', { name: 'Feldtest GmbH', x_kundenklasse: 'a_kunde' })).data;
+    assert.equal(partner.x_kundenklasse, 'a_kunde');
+    await admin.post('/models/partner', { name: 'Feldtest Zwei GmbH', x_kundenklasse: 'c' });
+    const hit = (await admin.get('/models/partner?f.x_kundenklasse=a_kunde')).data;
+    assert.deepEqual(hit.items.map((p) => p.name), ['Feldtest GmbH']);
+    const sorted = (await admin.get('/models/partner?q=Feldtest&sort=-x_kundenklasse')).data.items.map((p) => p.x_kundenklasse);
+    assert.deepEqual(sorted, ['c', 'a_kunde']);
+    assert.equal((await admin.get('/models/partner?q=b_kunde')).data.total, 0);
+    const bad = await admin.patch(`/models/partner/${partner.id}`, { x_kundenklasse: 'z' });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields.x_kundenklasse);
+    // leeren entfernt den Wert
+    await admin.patch(`/models/partner/${partner.id}`, { x_kundenklasse: null });
+    assert.deepEqual((await sql('SELECT custom FROM partners WHERE id = $1', [partner.id]))[0].custom, {});
+    // Verlauf zeigt die Änderung
+    const hist = (await admin.get(`/models/partner/${partner.id}/history`)).data;
+    assert.ok(hist.some((h) => h.changes && 'x_kundenklasse' in h.changes));
+  });
+
+  test('Die Datenbank prüft eigene Felder: Typ, Pflicht, Verweis, unbekannte Schlüssel', async () => {
+    const num = (await admin.post('/models/custom_field', { model: 'vehicle', label: 'Tankkarte Limit', type: 'money' })).data;
+    const emp = (await admin.post('/models/custom_field', { model: 'vehicle', label: 'Fahrzeugpate', type: 'many2one', relation: 'employee' })).data;
+    assert.equal(emp.relationTable, 'employees');
+    const pate = (await admin.post('/models/employee', { firstName: 'Paula', lastName: 'Pate' })).data;
+    const vr = await admin.post('/models/vehicle', { name: 'Feldtest Transporter', x_tankkarte_limit: '250,5', x_fahrzeugpate: pate.id });
+    assert.equal(vr.status, 201, JSON.stringify(vr.data));
+    const v = vr.data;
+    assert.equal(v.x_tankkarte_limit, '250.50');
+    assert.equal(v._display.x_fahrzeugpate, 'Paula Pate', 'Anzeigename des Verweises');
+    const wrong = await admin.patch(`/models/vehicle/${v.id}`, { x_fahrzeugpate: 99999 });
+    assert.equal(wrong.status, 400);
+    assert.ok(wrong.data.fields.x_fahrzeugpate, JSON.stringify(wrong.data));
+    await assert.rejects(sql(`UPDATE vehicles SET custom = '{"gibt_es_nicht": 1}' WHERE id = $1`, [v.id]), /Unbekanntes eigenes Feld/);
+    await assert.rejects(sql(`UPDATE vehicles SET custom = '{"tankkarte_limit": "viel"}' WHERE id = $1`, [v.id]), /Ungültiger Wert/);
+    // Pflichtfeld
+    const req = (await admin.post('/models/custom_field', { model: 'vehicle', label: 'Kostenstelle Fahrzeug', type: 'char', required: true })).data;
+    const missing = await admin.post('/models/vehicle', { name: 'Ohne Kostenstelle' });
+    assert.equal(missing.status, 400);
+    assert.ok(missing.data.fields.x_kostenstelle_fahrzeug);
+    await admin.patch(`/models/custom_field/${req.id}`, { active: false });
+    assert.equal((await admin.post('/models/vehicle', { name: 'Ohne Kostenstelle' })).status, 201, 'archiviertes Feld gilt nicht mehr');
+    // Kürzel und Typ bleiben
+    assert.equal((await admin.patch(`/models/custom_field/${num.id}`, { type: 'int' })).status, 409);
+    assert.equal((await admin.patch(`/models/custom_field/${num.id}`, { code: 'neu' })).status, 409);
+    // Löschen entfernt die Werte
+    assert.equal((await admin.del(`/models/custom_field/${num.id}`)).status, 204);
+    assert.equal((await sql('SELECT custom ? $2 AS has FROM vehicles WHERE id = $1', [v.id, 'tankkarte_limit']))[0].has, false);
+    assert.equal((await meta('vehicle')).fields.some((f) => f.key === 'x_tankkarte_limit'), false);
+    // Bereiche ohne eigene Felder werden abgelehnt
+    assert.equal((await admin.post('/models/custom_field', { model: 'uom', label: 'X', type: 'char' })).status, 400);
+  });
+
+  test('Formularfelder werden aus Feldern der Aufgabe vorbelegt – auch aus eigenen Feldern', async () => {
+    const tpl = (await admin.get('/forms/templates')).data.find((x) => x.code === 'hausanschlusskontrolle');
+    const p = (await admin.get('/models/project?limit=1')).data.items[0];
+    const t = (await admin.post('/models/task', { name: 'Vorbelegung', projectId: p.id, siteStreet: 'Lindenallee 4', siteZip: '45127', siteCity: 'Essen', x_objekt_id: 'EQ-778899' })).data;
+    assert.equal(t.x_objekt_id, 'EQ-778899');
+    const e = (await admin.post('/models/form_entry', { templateId: tpl.id, taskId: t.id })).data;
+    assert.equal(e.data.strasse, 'Lindenallee 4');
+    assert.equal(e.data.ort, '45127 Essen');
+    assert.equal(e.data.eqNa, 'EQ-778899');
+  });
+
+  test('„Erledigt“ wählt die abschließende Phase, die nicht als storniert gekennzeichnet ist – egal wie sie heißt', async () => {
+    const stages = (await admin.get('/models/task_stage?limit=50')).data.items;
+    const done = stages.find((s) => s.closed && !s.cancelled);
+    await admin.patch(`/models/task_stage/${done.id}`, { name: 'Fertig und abgerechnet' });
+    const p = (await admin.get('/models/project?limit=1')).data.items[0];
+    const t = (await admin.post('/models/task', { name: 'Phase egal', projectId: p.id })).data;
+    const r = await admin.post(`/models/task/${t.id}/actions/done`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.stageId, done.id);
+  });
+
+  test('Module ausschalten: aus Menü, Formularen und API verschwunden, Daten bleiben; Abhängigkeiten geprüft', async () => {
+    const list = (await admin.get('/modules')).data;
+    assert.ok(list.find((m) => m.code === 'measurement').active);
+    const sheets = (await admin.get('/measurement-sheets/summary')).status;
+    const before = (await admin.get('/models/measurement?limit=1')).data.total;
+    const off = await admin.put('/modules/measurement', { active: false });
+    assert.equal(off.status, 200, JSON.stringify(off.data));
+    try {
+      const meta = (await admin.get('/meta')).data;
+      assert.ok(!meta.some((m) => m.name === 'measurement' || m.name === 'measurement_sheet'));
+      const order = meta.find((m) => m.name === 'sale_order');
+      assert.ok(!order.actions.some((a) => a.key === 'measure'), 'Aktion „Aufmaß anlegen“ ausgeblendet');
+      assert.ok(!order.fields.some((f) => f.key === 'measurementIds'), 'Verweise ausgeblendet');
+      assert.equal((await admin.get('/models/measurement')).status, 404);
+      assert.equal((await admin.get('/measurement-sheets/summary')).status, 404);
+      assert.ok(!(await admin.get('/auth/me')).data.modules.includes('measurement'));
+      const so = (await admin.get('/models/sale_order?limit=1')).data.items[0];
+      assert.equal((await admin.post(`/models/sale_order/${so.id}/actions/measure`, {})).status, 404);
+    } finally {
+      await admin.put('/modules/measurement', { active: true });
+    }
+    assert.equal((await admin.get('/models/measurement?limit=1')).data.total, before, 'Daten unverändert');
+    assert.equal((await admin.get('/measurement-sheets/summary')).status, sheets);
+    // Abhängigkeiten
+    const dep = await admin.put('/modules/stock', { active: false });
+    assert.equal(dep.status, 409);
+    assert.match(dep.data.message, /Reststücke|Einkauf/);
+    const monteur = await login('max@example.com', 'monteur123').catch(() => null);
+    if (monteur) assert.equal((await monteur.put('/modules/sales', { active: false })).status, 403);
+  });
+
+  test('Im Code stehen keine Branchenbegriffe (nur in Vorlagenpaketen)', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = path.join(import.meta.dirname, '..', '..');
+    const words = /hausanschl|netzbetreiber|netzbau|photovolt|\bpv[- ]|wallbox|wärmepumpe|zählerwechsel|marktraum|netzbetreiber|\bnvp\b|\bkwp\b|eq_na/i;
+    const hits = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(ts|tsx)$/.test(e.name)) {
+          fs.readFileSync(p, 'utf8').split('\n').forEach((line, i) => words.test(line) && hits.push(`${path.relative(root, p)}:${i + 1}: ${line.trim().slice(0, 100)}`));
+        }
+      }
+    };
+    walk(path.join(root, 'api', 'src'));
+    walk(path.join(root, 'web', 'src'));
+    assert.deepEqual(hits, []);
   });
 });

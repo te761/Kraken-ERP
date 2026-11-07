@@ -2,8 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
 import { db } from './client';
-import { bodyParts, stockLocations, companies, findingStages, formTemplates, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
-import { START_TEMPLATES } from '../forms/templates';
+import { bodyParts, stockLocations, companies, findingStages, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
 
 /** Rechte für Fuhrpark-Wartung und Arbeitssicherheit (auch in Migration 0014 für bestehende Rollen nachgetragen) */
 const DISPO_SAFETY = ['vehicle_maintenance', 'vehicle_accident', 'inspection', 'finding'];
@@ -171,14 +170,6 @@ export async function seed() {
     ];
     for (const [name, symbol] of uomDefs) await tx.insert(uoms).values({ name, symbol }).onConflictDoNothing({ target: uoms.symbol });
 
-    // Startvorlagen der Außendienst-Formulare: nur fehlende anlegen, nie Änderungen überschreiben
-    for (const t of START_TEMPLATES) {
-      await tx
-        .insert(formTemplates)
-        .values({ code: t.code, name: t.name, appliesTo: t.appliesTo, sequence: t.sequence, description: t.description, schema: t.schema })
-        .onConflictDoNothing({ target: formTemplates.code });
-    }
-
     // Aufgabenphasen nur beim allerersten Start anlegen – danach gehören sie der Firma
     const [{ stages }] = await tx.select({ stages: sql<number>`count(*)::int` }).from(taskStages);
     if (stages === 0) {
@@ -189,7 +180,7 @@ export async function seed() {
         { name: 'In Ausführung', sequence: 40 },
         { name: 'Fertig gemeldet', sequence: 50 },
         { name: 'Abgeschlossen', sequence: 60, folded: true, closed: true },
-        { name: 'Storniert', sequence: 70, folded: true, closed: true },
+        { name: 'Storniert', sequence: 70, folded: true, closed: true, cancelled: true },
       ]);
     }
 
@@ -199,7 +190,7 @@ export async function seed() {
       await tx.insert(stockLocations).values([
         { name: 'Hauptlager', code: 'LAGER', kind: 'internal', companyId: company.id },
         { name: 'Lieferanten', kind: 'supplier' },
-        { name: 'Baustellen (Verbrauch)', kind: 'site' },
+        { name: 'Verbrauch (Einsatzorte)', kind: 'site' },
         { name: 'Ausschuss', kind: 'scrap' },
         { name: 'Inventurdifferenz', kind: 'inventory' },
       ]);

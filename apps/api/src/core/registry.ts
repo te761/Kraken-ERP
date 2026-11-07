@@ -1,6 +1,6 @@
-import { getTableColumns } from 'drizzle-orm';
+import { getTableColumns, getTableName, sql, SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
-import { isColumnField, ModelDef } from './model';
+import { FieldDef, isColumnField, ModelDef } from './model';
 
 const models = new Map<string, ModelDef>();
 
@@ -31,8 +31,106 @@ export function allModels(): ModelDef[] {
   return [...models.values()];
 }
 
+/**
+ * Spalten eines Modells; eigene Felder erscheinen als Ausdruck auf das JSONB (custom->>'kürzel'),
+ * damit Lesen, Filtern, Suchen und Sortieren wie bei echten Spalten funktionieren.
+ */
 export function columns(def: ModelDef): Record<string, PgColumn> {
-  return getTableColumns(def.table) as Record<string, PgColumn>;
+  const cols = getTableColumns(def.table) as Record<string, PgColumn>;
+  if (!cols.custom) return cols;
+  const out: Record<string, PgColumn | SQL> = { ...cols };
+  for (const [key, f] of Object.entries(def.fields)) if (f.custom) out[key] = customExpr(cols.custom, f);
+  return out as Record<string, PgColumn>;
+}
+
+function customExpr(col: PgColumn, f: FieldDef): SQL {
+  const v = sql`(${col} ->> ${sql.raw(`'${f.custom}'`)})`;
+  switch (f.type) {
+    case 'int':
+    case 'many2one':
+      return sql`${v}::int`;
+    case 'decimal':
+    case 'money':
+      return sql`${v}::numeric`;
+    case 'bool':
+      return sql`${v}::boolean`;
+    case 'datetime':
+      return sql`${v}::timestamptz`;
+    default:
+      return v; // Text, Datum (JJJJ-MM-TT sortiert als Text richtig), Auswahl
+  }
+}
+
+/* ───────────── Eigene Felder (custom_fields) ───────────── */
+
+/** Kann dieses Modell eigene Felder haben? (Tabelle mit Spalte custom) */
+export const supportsCustomFields = (def: ModelDef) => !!getTableColumns(def.table).custom;
+export const tableOf = (def: ModelDef) => getTableName(def.table);
+
+export interface CustomFieldRow {
+  model: string;
+  code: string;
+  label: string;
+  type: string;
+  options: [string, string][] | null;
+  relation: string | null;
+  digits: number | null;
+  required: boolean;
+  inList: boolean;
+  searchable: boolean;
+  section: string | null;
+  sequence: number;
+  help: string | null;
+  active: boolean;
+  id: number;
+}
+
+const base = new Map<string, Pick<ModelDef, 'fields' | 'groups'>>();
+const slug = (t: string) =>
+  t
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
+
+/** Eigene Felder in die Modelle einhängen (beim Start und nach jeder Änderung an custom_fields) */
+export function applyCustomFields(rows: CustomFieldRow[]) {
+  for (const def of models.values()) {
+    if (!supportsCustomFields(def)) continue;
+    if (!base.has(def.name)) base.set(def.name, { fields: def.fields, groups: def.groups });
+    const b = base.get(def.name)!;
+    const mine = rows.filter((r) => r.model === def.name && r.active && models.has(r.relation ?? def.name)).sort((x, y) => x.sequence - y.sequence || x.id - y.id);
+    if (!mine.length) {
+      def.fields = b.fields;
+      def.groups = b.groups;
+      continue;
+    }
+    const fields: Record<string, FieldDef> = { ...b.fields };
+    // ohne Abschnitte: die festen Felder bleiben vorn ohne Überschrift
+    const groups = [...(b.groups?.length ? b.groups : [{ key: 'main', label: '' }])];
+    for (const r of mine) {
+      const group = r.section ? `x_${slug(r.section)}` : 'x_more';
+      if (!groups.some((g) => g.key === group)) groups.push({ key: group, label: r.section ?? 'Weitere Angaben' });
+      fields[`x_${r.code}`] = {
+        label: r.label,
+        type: r.type as FieldDef['type'],
+        required: r.required,
+        list: r.inList,
+        search: r.searchable,
+        help: r.help ?? undefined,
+        options: r.options ?? undefined,
+        relation: r.relation ?? undefined,
+        digits: r.digits ?? undefined,
+        group,
+        custom: r.code,
+      };
+    }
+    def.fields = fields;
+    def.groups = groups;
+  }
 }
 
 export const PERMISSION_ACTIONS = [

@@ -512,7 +512,7 @@ function TaskField(props: { task: Ref | null; onChange: (t: Ref | null) => void 
         relation="task"
         displayField={taskDef.displayField}
         text={props.task?.name ?? ''}
-        placeholder="Hausanschluss suchen …"
+        placeholder="Aufgabe suchen …"
         onPick={(id, name) => props.onChange({ id, name })}
         onClear={props.task ? () => props.onChange(null) : undefined}
       />

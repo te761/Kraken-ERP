@@ -17,6 +17,7 @@ import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import { companies, employees } from '../db/schema';
+import { ModuleOn } from '../core/modules';
 
 const BADGE = z.object({
   badge: z.string().trim().min(1).max(100),
@@ -30,6 +31,7 @@ function need(user: UserContext, perm: string) {
 
 @Controller('attendance')
 export class AttendanceController {
+  @ModuleOn('attendance')
   @Post('badge')
   @HttpCode(200)
   async badge(@CurrentUser() user: UserContext, @Body() body: unknown) {
@@ -60,6 +62,7 @@ export class AttendanceController {
   }
 
   /** Name des Unternehmens für den Kiosk-Bildschirm */
+  @ModuleOn('attendance')
   @Get('kiosk')
   async kiosk(@CurrentUser() user: UserContext) {
     need(user, 'attendance.kiosk');
@@ -67,6 +70,7 @@ export class AttendanceController {
     return { company: c?.name ?? '', now: new Date().toISOString() };
   }
 
+  @ModuleOn('attendance')
   @Get('self')
   async status(@CurrentUser() user: UserContext) {
     need(user, 'attendance.self');
@@ -90,6 +94,7 @@ export class AttendanceController {
     return { employeeId: emp.id, name: emp.fullName, ...(res.rows[0] as object) };
   }
 
+  @ModuleOn('attendance')
   @Post('self')
   @HttpCode(200)
   async toggle(@CurrentUser() user: UserContext) {
@@ -104,6 +109,7 @@ export class AttendanceController {
    * GET /api/attendance/self/timesheet?month=JJJJ-MM – eigener (Recht attendance.self oder leave.self)
    * GET /api/attendance/timesheet?month=JJJJ-MM&employees=1,2 – andere (Recht attendance_day.read); ohne employees: alle mit Zeiten
    */
+  @ModuleOn('attendance')
   @Get('self/timesheet')
   async ownTimesheet(@CurrentUser() user: UserContext, @Query('month') month: string, @Res() res: Response) {
     if (!['*', 'attendance.self', 'leave.self', 'attendance_day.read'].some((p) => user.permissions.has(p))) throw new ForbiddenException('Keine Berechtigung');
@@ -111,6 +117,7 @@ export class AttendanceController {
     await this.sendTimesheet(res, [emp.id], monthOf(month), emp.fullName ?? undefined);
   }
 
+  @ModuleOn('attendance')
   @Get('timesheet')
   async timesheet(@CurrentUser() user: UserContext, @Query('month') month: string, @Query('employees') employeesQ: string | undefined, @Res() res: Response) {
     if (!hasPermission(user.permissions, 'attendance_day', 'read')) throw new ForbiddenException('Keine Berechtigung');

@@ -21,6 +21,7 @@ import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
 import { verifyPassword } from './password';
 import { issueToken, verifyToken } from './token';
+import { isModuleOn, moduleCodes } from '../core/modules';
 
 export const PUBLIC = 'isPublic';
 /** Route ohne Anmeldung erreichbar. */
@@ -153,6 +154,8 @@ export class AuthController {
       companyId: ctx.companyId,
       companies: comps,
       permissions: [...ctx.permissions],
+      // eingeschaltete optionale Module (für Seiten ohne eigenes Modell, z. B. Kommen/Gehen in „Mein Tag“)
+      modules: moduleCodes().filter(isModuleOn),
     };
   }
 }

@@ -4,7 +4,7 @@
  *  1. Hochladen – ein Sammelscan (PDF mit vielen Seiten) oder Fotos; jede Seite wird ein Blatt (AB-00001 …),
  *     dieselbe Seite zweimal wird erkannt (Prüfsumme).
  *  2. Lesen – Text aus dem PDF oder per Texterkennung (Tesseract, lokal).
- *  3. Zuordnen – Kraken sucht bekannte Belegnummern, Objekt-IDs, Bestellnummern und Baustellenadressen im Text;
+ *  3. Zuordnen – Kraken sucht bekannte Kundenreferenzen, Nummern aus eigenen Feldern (zum Zuordnen markiert), Bestellnummern und Adressen der Einsatzorte im Text;
  *     eindeutige Treffer ordnen das Blatt Aufgabe → Projekt → Auftrag zu, sonst entscheidet das Büro.
  *  4. Übernehmen – Mengen je Auftragsposition (Vorschläge aus dem Text, handschriftliche Zahlen sind unsicher)
  *     ins Aufmaß des Auftrags; das Blatt hängt danach als Beleg am Aufmaß.
@@ -14,7 +14,7 @@ import { Logger } from '@nestjs/common';
 import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db, type Tx } from '../db/client';
-import { attachments, measurementLines, measurements, measurementSheets, messages, products, saleOrderLines, saleOrders, tasks, uoms } from '../db/schema';
+import { attachments, customFields, measurementLines, measurements, measurementSheets, messages, products, saleOrderLines, saleOrders, tasks, uoms } from '../db/schema';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { nextSequence } from '../core/sequences';
@@ -215,20 +215,29 @@ const streetKey = (street: string) => {
 export async function recognizeSheet(tx: Tx, companyId: number | null, text: string): Promise<SheetRecognition> {
   const tokens = tokenSet(text);
   const flat = text.toLowerCase().replace(/ß/g, 'ss').replace(/[^a-z0-9äöü]/g, '');
-  const labels = [...text.matchAll(/(Beleg|Auftrags?|Bestell|Vorgangs|SAP|Netzanschluss|Hausanschluss|Objekt|Projekt)[\s-]*(?:nr|nummer|no|id)\.?\s*[:#]?\s*([A-Z0-9][A-Z0-9\-/.]{2,24})/gi)].map(
-    (m) => `${m[1]}-Nr. ${m[2]}`,
-  );
+  // eigene Felder der Aufgaben, die als Nummer zum Zuordnen markiert sind (z. B. Objekt-ID des Auftraggebers)
+  const refFields = await tx
+    .select({ code: customFields.code, label: customFields.label })
+    .from(customFields)
+    .where(and(eq(customFields.model, 'task'), eq(customFields.reference, true), eq(customFields.active, true)));
+  const words = new Set(['Beleg', 'Auftrags?', 'Bestell', 'Vorgangs', 'Referenz', 'Kunden', 'Objekt', 'Projekt']);
+  for (const r of refFields) {
+    const w = r.label.split(/[\s(\-/]/)[0].replace(/[^\p{L}\p{N}]/gu, '');
+    if (w.length >= 3) words.add(w);
+  }
+  const labelRe = new RegExp(`(${[...words].join('|')})[\\s-]*(?:nr|nummer|no|id)\\.?\\s*[:#]?\\s*([A-Z0-9][A-Z0-9\\-/.]{2,24})`, 'gi');
+  const labels = [...text.matchAll(labelRe)].map((m) => `${m[1]}-Nr. ${m[2]}`);
   const dm = /\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})\b/.exec(text);
   const date = dm ? `${dm[3].length === 2 ? `20${dm[3]}` : dm[3]}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}` : null;
 
   const taskRows = await tx
-    .select({ id: tasks.id, name: tasks.name, voucher: tasks.voucherNumber, objectId: tasks.objectId, street: tasks.siteStreet, zip: tasks.siteZip })
+    .select({ id: tasks.id, name: tasks.name, voucher: tasks.voucherNumber, custom: tasks.custom, street: tasks.siteStreet, zip: tasks.siteZip })
     .from(tasks)
     .where(
       and(
         eq(tasks.active, true),
         companyId == null ? sql`true` : or(eq(tasks.companyId, companyId), sql`${tasks.companyId} IS NULL`),
-        or(isNotNull(tasks.voucherNumber), isNotNull(tasks.objectId), isNotNull(tasks.siteStreet)),
+        or(isNotNull(tasks.voucherNumber), isNotNull(tasks.siteStreet), sql`${tasks.custom} <> '{}'::jsonb`),
       ),
     );
   const candidates: SheetRecognition['candidates'] = [];
@@ -238,12 +247,15 @@ export async function recognizeSheet(tx: Tx, companyId: number | null, text: str
     const v = norm(t.voucher);
     if (v.length >= 4 && tokens.has(v)) {
       score += 10;
-      reasons.push(`Belegnummer ${t.voucher}`);
+      reasons.push(`Kundenreferenz ${t.voucher}`);
     }
-    const o = norm(t.objectId);
-    if (o.length >= 4 && tokens.has(o)) {
-      score += 6;
-      reasons.push(`Objekt-ID ${t.objectId}`);
+    for (const r of refFields) {
+      const raw = (t.custom as Record<string, unknown>)?.[r.code];
+      const o = norm(raw == null ? null : String(raw));
+      if (o.length >= 4 && tokens.has(o)) {
+        score += 6;
+        reasons.push(`${r.label} ${String(raw)}`);
+      }
     }
     if (t.street) {
       const s = streetKey(t.street);

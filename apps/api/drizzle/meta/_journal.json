@@ -302,6 +302,76 @@
       "when": 1794068240184,
       "tag": "0042_leads_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1794086718043,
+      "tag": "0043_custom_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1794086861243,
+      "tag": "0044_custom_fields_logic",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1794087179496,
+      "tag": "0045_task_fields_to_custom",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1794087180664,
+      "tag": "0046_drop_task_trade_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1794087321154,
+      "tag": "0047_form_prefill",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1794087379132,
+      "tag": "0048_lookup_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1794087420165,
+      "tag": "0049_lookup_tables_logic",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1794087431629,
+      "tag": "0050_drop_fixed_lists",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1794087574501,
+      "tag": "0051_installed_packages",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1794088091853,
+      "tag": "0052_modules",
+      "breakpoints": true
     }
   ]
 }

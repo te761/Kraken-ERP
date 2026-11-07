@@ -35,6 +35,8 @@ export type FieldType =
 export type Options = [value: string, label: string][];
 
 export interface FieldDef {
+  /** Eigenes Feld (custom_fields): Schlüssel im JSONB <tabelle>.custom – Spalte gibt es nicht */
+  custom?: string;
   label: string;
   type: FieldType;
   required?: boolean;
@@ -70,7 +72,7 @@ export interface FieldDef {
    * Nur Komfort in der Oberfläche – die Regel selbst prüft die Datenbank.
    */
   domain?: Record<string, string>;
-  /** decimal: Nachkommastellen (Standard 2), z. B. 3 für kWp je Modul */
+  /** decimal: Nachkommastellen (Standard 2), z. B. 3 für Leistung in kW */
   digits?: number;
 }
 
@@ -116,6 +118,8 @@ export interface ActionDef {
   permission?: 'read' | 'write' | 'create' | 'delete';
   /** zusätzlich benötigtes Recht an einem anderen Modell, z. B. „vendor_bill.create“ für „Rechnung erfassen“ an der Bestellung */
   requires?: string;
+  /** nur, wenn dieses Modul eingeschaltet ist (z. B. „Aufmaß anlegen“ am Auftrag) */
+  module?: string;
   primary?: boolean;
   /** Vorbelegung des Dialogs aus dem Datensatz (z. B. Abrechnungsart des Auftrags) */
   defaults?: (record: Record<string, unknown>, ctx: HookContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
@@ -207,6 +211,8 @@ export interface ModelDef {
   orgChart?: { parent: string; subtitle?: string; members?: { relation: string; inverse: string; subtitle?: string } };
   /** Anschrift für das Anschriftfeld im PDF (DIN 5008), z. B. Name, Straße, PLZ Ort. */
   pdfAddress?: (record: Record<string, unknown>) => (string | null | undefined)[];
+  /** Speichern/Löschen ändert die Modellbeschreibung (z. B. eigene Felder) – die Oberfläche lädt sie dann neu */
+  reloadsMeta?: boolean;
   hooks?: {
     beforeCreate?: (data: Record<string, unknown>, ctx: HookContext) => Promise<void> | void;
     beforeWrite?: (
@@ -215,6 +221,10 @@ export interface ModelDef {
       ctx: HookContext,
     ) => Promise<void> | void;
     afterCreate?: (record: Record<string, unknown>, ctx: HookContext) => Promise<void> | void;
+    /** nach dem Speichern einer Änderung (gleiche Transaktion) */
+    afterWrite?: (record: Record<string, unknown>, ctx: HookContext) => Promise<void> | void;
+    /** nach dem Löschen (gleiche Transaktion) */
+    afterDelete?: (old: Record<string, unknown>, ctx: HookContext) => Promise<void> | void;
   };
 }
 

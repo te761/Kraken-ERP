@@ -4,6 +4,7 @@ import { api, fileToUpload, fileUrl } from '../api';
 import { toLocalInput, fromLocalInput } from '../format';
 import { SignatureInput } from './Signature';
 import { Combobox } from './Fields';
+import { useModel } from '../session';
 
 /* ───────────── Aufbau einer Vorlage (wie im Server: forms/schema.ts) ───────────── */
 
@@ -20,8 +21,10 @@ export interface FormField {
   help?: string;
   /** Leistung fürs Aufmaß: Interne Referenz des Produkts */
   productCode?: string;
-  /** liefert die Belegnummer fürs Aufmaß */
+  /** liefert die Kundenreferenz (Belegnummer) fürs Aufmaß */
   voucher?: boolean;
+  /** Vorbelegen aus der Aufgabe (Feldnamen mit Leerzeichen) */
+  prefill?: string;
 }
 
 const SERVICE_TYPES: FormFieldType[] = ['bool', 'number', 'int'];
@@ -334,7 +337,7 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
                   <span className="muted">
                     – {TYPES.find(([t]) => t === f.type)?.[1]}
                     {f.required ? ', Pflicht' : ''}
-                    {f.voucher ? ', Belegnummer' : ''}
+                    {f.voucher ? ', Kundenreferenz' : ''}
                   </span>
                   {f.productCode && <span className="fb-badge">Leistung {f.productCode}</span>}
                 </li>
@@ -396,7 +399,7 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
                         Leistung {f.productCode}
                       </button>
                     )}
-                    {f.type === 'text' && f.voucher && <span className="fb-badge">Belegnummer</span>}
+                    {f.type === 'text' && f.voucher && <span className="fb-badge">Kundenreferenz</span>}
                     <span className="fb-tools">
                       <button type="button" className="btn small" aria-label="Feld nach oben" onClick={() => setSections(schema.sections.map((x, i) => (i === si ? { ...x, fields: move(x.fields, fi, -1) } : x)))}>↑</button>
                       <button type="button" className="btn small" aria-label="Feld nach unten" onClick={() => setSections(schema.sections.map((x, i) => (i === si ? { ...x, fields: move(x.fields, fi, 1) } : x)))}>↓</button>
@@ -432,9 +435,10 @@ export function FormSchemaEditor(props: { value: FormSchema | undefined; readOnl
                               )
                             }
                           />{' '}
-                          Liefert die Belegnummer fürs Aufmaß
+                          Liefert die Kundenreferenz fürs Aufmaß
                         </label>
                       )}
+                      {['text', 'textarea', 'date', 'number', 'int'].includes(f.type) && <PrefillPicker value={f.prefill} onChange={(prefill) => setField({ prefill })} />}
                       <span className="muted">Kürzel: {f.key}</span>
                     </div>
                   )}
@@ -503,5 +507,30 @@ function ServicePicker(props: { field: FormField; onChange: (code: string | unde
         <p className="field-help">{props.field.type === 'bool' ? 'Angekreuzt = Menge 1.' : 'Die eingetragene Zahl ist die Menge.'} Abgeschlossene Formulare kommen mit „Leistungen übernehmen“ ins Aufmaß.</p>
       )}
     </div>
+  );
+}
+
+/** Vorbelegen aus der Aufgabe: Feld der Aufgabe (auch eigene Felder) oder Kombination wie „PLZ und Ort“ */
+function PrefillPicker({ value, onChange }: { value?: string; onChange: (v: string | undefined) => void }) {
+  const task = useModel('task');
+  const options: [string, string][] = [
+    ['siteZip siteCity', 'PLZ und Ort des Einsatzorts'],
+    ...((task?.fields ?? [])
+      .filter((f) => ['char', 'text', 'date', 'int', 'decimal', 'email', 'phone'].includes(f.type))
+      .map((f) => [f.key, f.label] as [string, string])),
+  ];
+  return (
+    <label>
+      Vorbelegen aus der Aufgabe
+      <select value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
+        <option value="">– nicht vorbelegen –</option>
+        {options.map(([k, l]) => (
+          <option key={k} value={k}>
+            {l}
+          </option>
+        ))}
+        {value && !options.some(([k]) => k === value) && <option value={value}>{value}</option>}
+      </select>
+    </label>
   );
 }

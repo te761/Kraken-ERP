@@ -1,4 +1,5 @@
-import { productCategories, products, uoms } from '../db/schema';
+import { eq } from 'drizzle-orm';
+import { productCategories, products, taxNotes, uoms } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
 import { renderLabels } from '../core/pdf';
@@ -45,17 +46,6 @@ export const productCategoryModel = defineModel({
     },
   },
 });
-
-/** Arten verbauter Geräte (Gerät mit Seriennummer beim Kunden) */
-export const DEVICE_KINDS: [string, string][] = [
-  ['pv_module', 'PV-Modul'],
-  ['inverter', 'Wechselrichter'],
-  ['battery', 'Stromspeicher'],
-  ['wallbox', 'Ladestation / Wallbox'],
-  ['heat_pump', 'Wärmepumpe'],
-  ['meter', 'Zähler'],
-  ['other', 'Sonstiges Gerät'],
-];
 
 export const productModel = defineModel({
   name: 'product',
@@ -109,31 +99,35 @@ export const productModel = defineModel({
       options: [
         ['19', '19 %'],
         ['7', '7 %'],
-        ['0', '0 % (steuerfrei, PV-Nullsteuersatz, Reverse Charge)'],
+        ['0', '0 % (steuerfrei, Nullsteuersatz, Reverse Charge)'],
       ],
       group: 'price',
     },
-    pvZeroRate: {
-      label: 'PV-Nullsteuersatz (§ 12 Abs. 3 UStG)',
-      type: 'bool',
+    taxNoteId: {
+      label: 'Steuerhinweis',
+      type: 'many2one',
+      relation: 'tax_note',
       group: 'price',
-      help: 'Für PV-Module, Wechselrichter, Speicher und deren Montage bei begünstigten Anlagen; gilt für Positionen mit 0 % – auf der Rechnung steht dann der Pflichthinweis',
+      help: 'Pflichttext auf der Rechnung (z. B. für eine Steuerbefreiung); gilt für Positionen mit dem Steuersatz des Hinweises',
     },
-    deviceKind: {
+    deviceKindId: {
       label: 'Art des Geräts',
-      type: 'selection',
-      options: DEVICE_KINDS,
+      type: 'many2one',
+      relation: 'device_kind',
       group: 'device',
       help: 'Gesetzt = verbaute Geräte werden mit Seriennummer beim Kunden erfasst',
     },
-    warrantyMonths: { label: 'Garantie (Monate)', type: 'int', group: 'device', showIf: { deviceKind: DEVICE_KINDS.map(([k]) => k) } },
-    powerKw: { label: 'Leistung (kW, bei Modulen kWp)', type: 'decimal', digits: 3, group: 'device', showIf: { deviceKind: DEVICE_KINDS.map(([k]) => k) } },
+    warrantyMonths: { label: 'Garantie (Monate)', type: 'int', group: 'device' },
+    powerKw: { label: 'Nennleistung (kW)', type: 'decimal', digits: 3, group: 'device' },
     description: { label: 'Beschreibung', type: 'text', group: 'desc' },
   },
   hooks: {
-    beforeCreate(data) {
-      // PV-Produkt: Nullsteuersatz vorschlagen
-      if (data.pvZeroRate && !data.taxRate) data.taxRate = '0';
+    async beforeCreate(data, ctx) {
+      // Steuerhinweis gewählt: dessen Satz vorschlagen
+      if (data.taxNoteId && !data.taxRate) {
+        const [n] = await ctx.tx.select({ rate: taxNotes.rate }).from(taxNotes).where(eq(taxNotes.id, data.taxNoteId as number));
+        if (n) data.taxRate = n.rate;
+      }
     },
   },
   actions: [

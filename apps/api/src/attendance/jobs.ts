@@ -4,6 +4,7 @@
  *  - Arbeitstage ohne Anwesenheit (gestern) in der Tagesübersicht anlegen („keine Anwesenheit“, Urlaub/Krankheit angerechnet)
  *  - einmal am Tag: Resturlaub aller Mitarbeiter neu (Jahreswechsel, Verfall des Übertrags am Stichtag)
  */
+import { isModuleOn } from '../core/modules';
 import { Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/client';
@@ -16,17 +17,19 @@ export async function runAttendanceJobs() {
   return db.transaction(async (tx) => {
     const lock = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(${LOCK}) AS ok`);
     if (!(lock.rows[0] as { ok: boolean }).ok) return null;
-    const closed = (await tx.execute(sql`SELECT attendance_auto_close() AS n`)).rows[0] as { n: number };
-    const missing = (await tx.execute(sql`SELECT attendance_mark_missing(kraken_local_day(now()) - 1) AS n`)).rows[0] as { n: number };
+    // Zeiterfassung ausgeschaltet: keine Tage als „fehlt“ markieren
+    const timeOn = isModuleOn('attendance');
+    const closed = timeOn ? ((await tx.execute(sql`SELECT attendance_auto_close() AS n`)).rows[0] as { n: number }) : { n: 0 };
+    const missing = timeOn ? ((await tx.execute(sql`SELECT attendance_mark_missing(kraken_local_day(now()) - 1) AS n`)).rows[0] as { n: number }) : { n: 0 };
     const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
-    if (day !== lastLeaveRefresh) {
+    if (day !== lastLeaveRefresh && isModuleOn('leave')) {
       await tx.execute(sql`SELECT leave_refresh_all()`);
       lastLeaveRefresh = day;
     }
     // Fristen der Projektschritte: Erinnerung ab 6 Uhr (meldet jede Stufe nur einmal)
     if (new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }) >= '06') {
       await tx.execute(sql`SELECT task_deadline_reminders()`);
-      await tx.execute(sql`SELECT lead_followup_reminders()`);
+      if (isModuleOn('sales')) await tx.execute(sql`SELECT lead_followup_reminders()`);
     }
     return { closed: closed.n, checked: missing.n };
   });

@@ -160,7 +160,7 @@ Welche Bibliotheken unter welchen Lizenzen verwendet werden: [BIBLIOTHEKEN.md](B
 
 ### Geschäftsbereiche, Projektvorlagen und Geräte beim Kunden
 
-Neben dem Netzbau für Netzbetreiber gibt es PV privat und Gewerbe, Ladestationen, Wärmepumpen, Zählerwechsel und Marktraumumstellung.
+Geschäftsbereiche, Projektvorlagen, Geräte-Arten und Steuerhinweise sind Daten. Das Vorlagenpaket „Energie & Netzbau“ bringt z. B. Netzbau, PV privat und Gewerbe, Ladestationen, Wärmepumpen, Zählerwechsel und Marktraumumstellung mit.
 - **Geschäftsbereiche** (Einstellungen): sieben Bereiche sind angelegt und frei änderbar. Der Bereich geht von der Vorlage auf das Projekt über, von dort auf den Auftrag und weiter auf die Rechnung (Trigger). Jeder Bereich kann eine **DATEV-Kostenstelle** haben, sie steht im Buchungsstapel als KOST1, wenn das Projekt keine eigene hat.
 - **Auswertung** (Faktura › Geschäftsbereiche): je Sparte aktive Projekte (mit überschrittenen Fristen), offene Angebote, Beauftragtes und noch nicht Berechnetes, Umsatz je Monat und Jahr sowie offene Posten.
 - **Projektvorlagen mit Schritten** (Einstellungen › Projektvorlagen), angelegt sind PV privat, PV Gewerbe, Ladestation (Wallbox) und Wärmepumpe:
@@ -326,6 +326,26 @@ Unter `http://server:8080/prozesse/` läuft **Node-RED** mit eigenen Kraken-Baus
 - **Wer bearbeiten darf:** Anmeldung am Editor mit dem **Kraken-Konto**. Administratoren und die Rolle **Prozessverantwortliche** (Recht `prozesse.edit`) bearbeiten und übernehmen Abläufe, `prozesse.view` erlaubt nur Ansehen. Nach 8 Stunden ist eine neue Anmeldung nötig, entzogene Rechte wirken spätestens dann. Die Abläufe selbst arbeiten mit dem Dienstzugang, nicht mit dem Konto der Person, die sie gebaut hat.
 - **Betrieb:** eigener Container (`apps/nodered`), optionaler Notzugang `NODERED_ADMIN_USER/PASSWORD` für den Fall, dass Kraken nicht läuft, Zugangsdaten verschlüsselt (`NODERED_CREDENTIAL_SECRET`), Abläufe im Volume `nodered` (mit sichern). Nachinstallieren aus der Palette ist abgeschaltet: was läuft, steht im Image.
 - Ereignisse lassen sich auch ohne Node-RED abrufen: `GET /api/events?after=<cursor>&wait=25&models=measurement` (Long-Polling).
+
+### Branchenneutral: eigene Felder, Vorlagenpakete, Module
+
+Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt als Daten dazu:
+- **Eigene Felder** (Einstellungen › Eigene Felder, wie Odoo Studio): Feld an einem Bereich anlegen (Text, Zahl, Betrag, Datum, Ja/Nein, Auswahl, Verweis …), mit Abschnitt im Formular, Liste, Suche und Pflicht.
+  - Die Werte stehen als JSONB in der Spalte `custom` der Tabelle, mit GIN-Index.
+  - Die Datenbank prüft Typ, Pflicht, Auswahlwerte und Verweise (Trigger `kraken_custom_check`) und räumt beim Löschen eines Feldes auf.
+  - In API, Export und Node-RED heißt ein Feld `x_<kürzel>`. Filtern, Sortieren und Suchen funktionieren wie bei festen Feldern.
+  - Ein Feld kann als „Nummer zum Zuordnen von Belegen“ markiert sein (Aufmaßblätter), und es kann ein Feld aus Odoo übernehmen („Feld beim Import“).
+- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, Geräte-Arten und Steuerhinweise.
+  - Installieren legt nur Fehlendes an und lässt sich wiederholen; Voraussetzungen werden mit installiert.
+  - Mitgeliefert: „Außendienst: Grundformulare“ und „Energie & Netzbau“.
+  - Kommandozeile: `node dist/packages/cli.js install <paket>`; beim Odoo-Import: `--package <paket>`.
+- **Module** (Einstellungen › Module): Vertrieb, Geschäftsbereiche/Vorlagen, Einsatzplanung, Tagesberichte, Formulare, Aufmaß, Bankabgleich, Geräte, Lager, Reststücke, Einkauf, Eingangsrechnungen, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Abwesenheiten und Lohnexport lassen sich ausschalten.
+  - Ausgeschaltet heißt: nicht im Menü, Verweise ausgeblendet, API antwortet 404. Die Daten bleiben erhalten.
+  - Abhängigkeiten werden geprüft (z. B. Einkauf braucht Lager).
+- **Nachschlagetabellen statt fester Listen:** Geräte-Arten (mit „Leistung zusammenzählen“ für die installierte Leistung am Projekt) und Steuerhinweise (Pflichttext auf der Rechnung für Positionen mit passendem Satz).
+  - Die Phase „storniert“ ist ein Kennzeichen, kein Name.
+  - Formularfelder sagen selbst, aus welchem Feld der Aufgabe sie vorbelegt werden.
+- Ein Test schlägt fehl, sobald Branchenbegriffe im Code auftauchen; sie gehören in Vorlagenpakete.
 
 ### Für alle Bereiche
 

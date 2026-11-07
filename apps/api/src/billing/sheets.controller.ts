@@ -19,6 +19,7 @@ import { db } from '../db/client';
 import { attachments, measurements, measurementSheets, partners, products, saleOrderLines, saleOrders, tasks, uoms } from '../db/schema';
 import { isPdf, renderPdfPages } from '../inbox/reader';
 import { queueSheet, SheetRecognition, suggestQuantities, takeOver, uploadSheets } from './sheets';
+import { ModuleOn } from '../core/modules';
 
 const UPLOAD = z.object({
   files: z.array(z.object({ name: z.string().max(200), mimeType: z.string().max(100).default(''), data: z.string() })).min(1).max(50),
@@ -38,6 +39,7 @@ function need(user: UserContext, action: string) {
 /** kleine Vorschau-Ablage, damit das Blättern nicht jedes Mal neu rendert */
 const previews = new Map<number, Buffer>();
 
+@ModuleOn('measurement')
 @Controller('measurement-sheets')
 export class SheetsController {
   @Post('upload')

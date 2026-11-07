@@ -9,7 +9,9 @@ import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import { areaReport } from '../models/areas';
+import { ModuleOn } from '../core/modules';
 
+@ModuleOn('areas')
 @Controller('business-areas')
 export class AreasController {
   @Get('report')

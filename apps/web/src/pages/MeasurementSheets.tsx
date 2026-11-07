@@ -146,7 +146,7 @@ function SheetList() {
       {list.data && !list.data.items.length && (
         <div className="empty sheet-drop" onClick={() => input.current?.click()}>
           <p>{tab === 'todo' ? 'Sammelscan (PDF) oder Fotos der Aufmaßblätter hierher ziehen.' : 'Keine Blätter.'}</p>
-          {tab === 'todo' && <p className="muted">Jede Seite wird ein Blatt. Kraken liest Belegnummer, Objekt-ID, Bestellnummer und Baustellenadresse und ordnet das Blatt dem Beleg zu.</p>}
+          {tab === 'todo' && <p className="muted">Jede Seite wird ein Blatt. Kraken liest Kundenreferenz, Nummern aus eigenen Feldern, Bestellnummer und Adresse und ordnet das Blatt dem Beleg zu.</p>}
         </div>
       )}
       {!!list.data?.items.length && (

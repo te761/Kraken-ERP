@@ -22,11 +22,12 @@ import {
   saleOrderLines,
   saleOrders,
   tasks,
+  taxNotes,
   uoms,
+  vendorBillLines,
+  vendorBills,
   workReportLines,
   workReports,
-  vendorBills,
-  vendorBillLines,
 } from '../db/schema';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
@@ -451,7 +452,12 @@ export async function loadInvoice(tx: Tx, id: number) {
   const [order] = inv.orderId ? await tx.select({ number: saleOrders.number }).from(saleOrders).where(eq(saleOrders.id, inv.orderId)) : [];
   const [project] = inv.projectId ? await tx.select({ name: projects.name }).from(projects).where(eq(projects.id, inv.projectId)) : [];
   const [reversed] = inv.reversalOfId ? await tx.select({ number: invoices.number, invoiceDate: invoices.invoiceDate }).from(invoices).where(eq(invoices.id, inv.reversalOfId)) : [];
-  return { inv, lines, partner, company, order, project, reversed };
+  // Pflichttexte der Steuerhinweise an den Positionen (z. B. Steuerbefreiung)
+  const noteIds = [...new Set(lines.map(({ l }) => l.taxNoteId).filter((x): x is number => !!x))];
+  const taxNoteTexts = noteIds.length
+    ? (await tx.select({ text: taxNotes.invoiceNote }).from(taxNotes).where(inArray(taxNotes.id, noteIds)).orderBy(asc(taxNotes.id))).map((n) => n.text)
+    : [];
+  return { inv, lines, partner, company, order, project, reversed, taxNoteTexts };
 }
 
 type Loaded = Awaited<ReturnType<typeof loadInvoice>>;
@@ -566,9 +572,7 @@ export function invoiceDocument(d: Loaded) {
 
   const notes: string[] = [];
   if (inv.reverseCharge) notes.push('Steuerschuldnerschaft des Leistungsempfängers gemäß § 13b UStG. Die Umsatzsteuer schuldet der Leistungsempfänger.');
-  else if (lines.some(({ l }) => l.pvZeroRate)) {
-    notes.push('Nullsteuersatz nach § 12 Abs. 3 UStG für die Lieferung und Installation einer Photovoltaikanlage einschließlich Stromspeicher.');
-  }
+  else notes.push(...d.taxNoteTexts);
   if (!period) notes.push('Das Leistungsdatum entspricht dem Rechnungsdatum.');
   if (inv.kind === 'invoice') {
     const iban = d.company?.iban ? ` auf das Konto IBAN ${formatIban(d.company.iban)}${d.company.bic ? ` (BIC ${d.company.bic})` : ''}` : '';

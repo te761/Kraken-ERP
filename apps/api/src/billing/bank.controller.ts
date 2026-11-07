@@ -19,6 +19,7 @@ import { hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import { bankStatementLines, bankStatements, invoicePayments, invoices, partners, vendorBills } from '../db/schema';
 import { assignLine, autoMatch, importStatement, suggestionsFor, unassignLine } from './payments';
+import { ModuleOn } from '../core/modules';
 
 const UPLOAD = z.object({ name: z.string().max(200), data: z.string().max(30_000_000) });
 const ASSIGN = z.object({
@@ -41,6 +42,7 @@ function need(user: UserContext, model: string, action: string) {
   if (!hasPermission(user.permissions, model, action)) throw new ForbiddenException('Keine Berechtigung für den Bankabgleich');
 }
 
+@ModuleOn('bank')
 @Controller('bank')
 export class BankController {
   @Post('statements')

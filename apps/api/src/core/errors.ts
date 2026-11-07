@@ -51,7 +51,7 @@ export class ErrorFilter implements ExceptionFilter {
       const msg = (pg as { message?: string }).message ?? (err as Error).message;
       // HINT = betroffenes Feld, damit die Oberfläche es markiert
       const hint = (pg as { hint?: string }).hint;
-      res.status(code === 'KR409' ? 409 : 400).json({ message: msg, ...(hint && /^[a-zA-Z.]+$/.test(hint) ? { fields: { [hint]: msg } } : {}) });
+      res.status(code === 'KR409' ? 409 : 400).json({ message: msg, ...(hint && /^([a-zA-Z.]+|x_[a-z0-9_]+)$/.test(hint) ? { fields: { [hint]: msg } } : {}) });
       return;
     }
     const constraint = (pg as { constraint?: string }).constraint;

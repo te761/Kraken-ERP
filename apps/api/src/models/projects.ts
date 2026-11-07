@@ -40,7 +40,7 @@ export const projectModel = defineModel({
       type: 'many2one',
       relation: 'project_template',
       group: 'main',
-      help: 'Legt beim Speichern die Schritte mit Fristen als Aufgaben an (z. B. PV privat: Netzanmeldung, Marktstammdatenregister …)',
+      help: 'Legt beim Speichern die Schritte mit Fristen als Aufgaben an',
     },
     state: {
       label: 'Status',
@@ -67,7 +67,7 @@ export const projectModel = defineModel({
     stepsTotal: { label: 'Schritte gesamt', type: 'int', readonly: true, group: 'tasks' },
     nextDeadline: { label: 'Nächste Frist', type: 'date', readonly: true, list: true, group: 'tasks' },
     taskIds: { label: 'Aufgaben', type: 'one2many', relation: 'task', inverse: 'projectId', group: 'tasks' },
-    installedKwp: { label: 'Installierte PV-Leistung (kWp)', type: 'decimal', digits: 3, readonly: true, group: 'devices', help: 'Summe der erfassten PV-Module' },
+    installedPower: { label: 'Installierte Leistung (kW)', type: 'decimal', digits: 3, readonly: true, group: 'devices', help: 'Summe der eingebauten Geräte, deren Art „Leistung zusammenzählen“ hat' },
     deviceIds: { label: 'Geräte', type: 'one2many', relation: 'device', inverse: 'projectId', group: 'devices' },
     description: { label: 'Beschreibung', type: 'text', group: 'notes' },
   },
@@ -170,8 +170,7 @@ export const taskModel = defineModel({
   groups: [
     { key: 'main', label: 'Allgemein' },
     { key: 'plan', label: 'Planung' },
-    { key: 'site', label: 'Baustelle' },
-    { key: 'ha', label: 'Hausanschluss' },
+    { key: 'site', label: 'Einsatzort' },
     { key: 'sub', label: 'Unteraufgaben' },
     { key: 'forms', label: 'Formulare' },
     { key: 'notes', label: 'Beschreibung' },
@@ -180,6 +179,14 @@ export const taskModel = defineModel({
     name: { label: 'Titel', type: 'char', required: true, maxLength: 250, list: true, search: true, group: 'main' },
     number: { label: 'Nummer', type: 'char', readonly: true, list: true, search: true, group: 'main' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', list: true, group: 'main' },
+    voucherNumber: {
+      label: 'Kundenreferenz',
+      type: 'char',
+      maxLength: 50,
+      search: true,
+      group: 'main',
+      help: 'Nummer des Kunden für diesen Auftrag (z. B. Beleg- oder Bestellnummer) – steht auf Aufmaß und Rechnung und ordnet hochgeladene Belege zu',
+    },
     stageId: { label: 'Phase', type: 'many2one', relation: 'task_stage', list: true, group: 'main' },
     priority: { label: 'Priorität', type: 'selection', required: true, options: [['0', 'Normal'], ['1', 'Dringend']], group: 'main' },
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', list: true, group: 'main', help: 'Leer = Auftraggeber des Projekts' },
@@ -203,23 +210,6 @@ export const taskModel = defineModel({
     siteCity: { label: 'Ort', type: 'char', list: true, search: true, group: 'site' },
     region: { label: 'Region', type: 'char', search: true, group: 'site' },
     coordinates: { label: 'Koordinaten', type: 'char', maxLength: 60, group: 'site', help: 'Breite, Länge – z. B. 51.4556, 7.0116' },
-    gridOperator: { label: 'Netzbetreiber', type: 'char', search: true, group: 'ha' },
-    voucherNumber: { label: 'Belegnummer', type: 'char', maxLength: 50, search: true, group: 'ha' },
-    objectId: { label: 'EQ_NA (Objekt-ID)', type: 'char', maxLength: 50, search: true, group: 'ha' },
-    connectionCommitmentUntil: { label: 'Anschlusszusage gültig bis', type: 'date', group: 'ha' },
-    offerSentAt: { label: 'Angebot an AG gesendet am', type: 'date', group: 'ha' },
-    offerAcceptedAt: { label: 'Angebot angenommen am', type: 'date', group: 'ha' },
-    nvpStatus: {
-      label: 'Netzverträglichkeitsprüfung',
-      type: 'selection',
-      options: [
-        ['requested', 'Gestellt'],
-        ['approved', 'Genehmigt'],
-        ['rejected', 'Abgelehnt'],
-      ],
-      group: 'ha',
-    },
-    nvpRequestedAt: { label: 'NVP gestellt am', type: 'date', group: 'ha' },
     childIds: { label: 'Unteraufgaben', type: 'one2many', relation: 'task', inverse: 'parentId', group: 'sub' },
     formIds: { label: 'Formulare', type: 'one2many', relation: 'form_entry', inverse: 'taskId', group: 'forms' },
     deviceIds: { label: 'Verbaute Geräte', type: 'one2many', relation: 'device', inverse: 'taskId', group: 'forms' },
@@ -236,8 +226,7 @@ export const taskModel = defineModel({
       async run(_record, _input, ctx) {
         // abschließende Phase: „Abgeschlossen“/„Erledigt“, sonst die erste abschließende außer „Storniert“
         const res = await ctx.tx.execute(sql`
-          SELECT id FROM task_stages WHERE closed AND active AND name !~* 'storn'
-          ORDER BY (name ~* 'abgeschlossen|erledigt') DESC, sequence, id LIMIT 1`);
+          SELECT id FROM task_stages WHERE closed AND NOT cancelled AND active ORDER BY sequence, id LIMIT 1`);
         const stage = (res.rows[0] as { id: number } | undefined)?.id;
         if (!stage) throw new UserError('Es gibt keine abschließende Aufgabenphase', 409);
         await ctx.set({ stageId: stage });

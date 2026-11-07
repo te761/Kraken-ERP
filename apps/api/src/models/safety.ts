@@ -14,7 +14,7 @@ import { formatDate, GREY, mm } from '../core/pdf';
 const APP = 'Arbeitssicherheit';
 
 export const AREAS: Options = [
-  ['site', 'Baustelle'],
+  ['site', 'Einsatzort'],
   ['depot', 'Lager / Bauhof'],
   ['workshop', 'Werkstatt'],
   ['office', 'Büro'],
@@ -104,7 +104,7 @@ export const inspectionModel = defineModel({
     name: { label: 'Anlass / Ort', type: 'char', required: true, maxLength: 200, list: true, search: true, group: 'main' },
     date: { label: 'Datum', type: 'date', required: true, list: true, group: 'main' },
     area: { label: 'Bereich', type: 'selection', options: AREAS, list: true, group: 'main' },
-    projectId: { label: 'Projekt / Baustelle', type: 'many2one', relation: 'project', list: true, group: 'main' },
+    projectId: { label: 'Projekt / Einsatzort', type: 'many2one', relation: 'project', list: true, group: 'main' },
     departmentId: { label: 'Abteilung', type: 'many2one', relation: 'department', group: 'main' },
     userId: { label: 'Verantwortlich', type: 'many2one', relation: 'user', group: 'main' },
     findingCount: { label: 'Feststellungen', type: 'int', readonly: true, list: true, group: 'main' },
@@ -248,7 +248,7 @@ export const injuryModel = defineModel({
     occurredAt: { label: 'Unfallzeitpunkt', type: 'datetime', required: true, list: true, group: 'main' },
     employeeId: { label: 'Betroffener Mitarbeiter', type: 'many2one', relation: 'employee', list: true, group: 'main' },
     departmentId: { label: 'Abteilung', type: 'many2one', relation: 'department', group: 'main' },
-    projectId: { label: 'Projekt / Baustelle', type: 'many2one', relation: 'project', group: 'main' },
+    projectId: { label: 'Projekt / Einsatzort', type: 'many2one', relation: 'project', group: 'main' },
     location: { label: 'Unfallort', type: 'text', group: 'main' },
     course: { label: 'Unfallhergang', type: 'text', group: 'main' },
     witnesses: { label: 'Augenzeuge(n)', type: 'char', maxLength: 300, group: 'main' },

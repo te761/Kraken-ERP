@@ -17,6 +17,8 @@ import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
 import { measurementSheetModel } from './sheets';
+import { customFieldModel } from './customFields';
+import { deviceKindModel, taxNoteModel } from './lookups';
 import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
 import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
@@ -94,5 +96,8 @@ export function registerAllModels() {
     bodyPartModel,
     maintenanceTagModel,
     apiKeyModel,
+    customFieldModel,
+    deviceKindModel,
+    taxNoteModel,
   ]);
 }

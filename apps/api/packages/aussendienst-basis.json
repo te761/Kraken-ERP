@@ -1,0 +1,463 @@
+{
+  "code": "aussendienst-basis",
+  "name": "Außendienst: Grundformulare",
+  "version": 1,
+  "description": "Allgemeine Formulare für Arbeiten vor Ort: Prüfung der persönlichen Schutzausrüstung, Gefährdungsbeurteilung vor Arbeitsbeginn (Last Minute Risk Analysis) und Übergabeprotokoll für Fahrzeuge.",
+  "formTemplates": [
+    {
+      "code": "psa-pruefung",
+      "name": "PSA-Prüfung",
+      "appliesTo": "task",
+      "sequence": 30,
+      "description": "Bestätigung der persönlichen Schutzausrüstung vor Arbeitsbeginn. Die Ausrüstungsliste bitte an eure Vorgaben anpassen.",
+      "schema": {
+        "sections": [
+          {
+            "key": "psa",
+            "title": "Persönliche Schutzausrüstung",
+            "fields": [
+              {
+                "key": "arbeitenUnterSpannung",
+                "label": "Arbeiten unter Spannung",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true
+              },
+              {
+                "key": "informiert",
+                "label": "Ich wurde über Arbeiten unter Spannung informiert",
+                "type": "bool"
+              },
+              {
+                "key": "helm",
+                "label": "Schutzhelm",
+                "type": "bool"
+              },
+              {
+                "key": "brille",
+                "label": "Schutzbrille / Gesichtsschutz",
+                "type": "bool"
+              },
+              {
+                "key": "gehoerschutz",
+                "label": "Gehörschutz",
+                "type": "bool"
+              },
+              {
+                "key": "warnkleidung",
+                "label": "Warnkleidung",
+                "type": "bool"
+              },
+              {
+                "key": "schuhe",
+                "label": "Sicherheitsschuhe",
+                "type": "bool"
+              },
+              {
+                "key": "handschuhe",
+                "label": "Schutzhandschuhe",
+                "type": "bool"
+              },
+              {
+                "key": "psaVollstaendig",
+                "label": "Ich trage vollständige PSA",
+                "type": "bool",
+                "required": true
+              }
+            ]
+          },
+          {
+            "key": "nachweis",
+            "title": "Nachweis",
+            "fields": [
+              {
+                "key": "foto",
+                "label": "Foto der Gesamtanlage",
+                "type": "photo"
+              },
+              {
+                "key": "bemerkungen",
+                "label": "Bemerkungen",
+                "type": "textarea"
+              },
+              {
+                "key": "unterschrift",
+                "label": "Unterschrift",
+                "type": "signature",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "code": "lmra",
+      "name": "Last Minute Risk Analysis",
+      "appliesTo": "task",
+      "sequence": 40,
+      "description": "Kurze Gefährdungsprüfung direkt vor Arbeitsbeginn. Die Fragetexte standen nicht im Export – bitte mit eurer LMRA-Vorlage abgleichen.",
+      "schema": {
+        "sections": [
+          {
+            "key": "fragen",
+            "title": "Vor Arbeitsbeginn",
+            "fields": [
+              {
+                "key": "f1",
+                "label": "Kenne ich meine Aufgabe und den Arbeitsablauf?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "f2",
+                "label": "Habe ich die nötige Qualifikation und Unterweisung?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "f3",
+                "label": "Sind die Gefährdungen erkannt (Verkehr, Leitungen, Graben, Gas/Strom)?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "f4",
+                "label": "Sind die Schutzmaßnahmen getroffen (Absperrung, Verbau, Freischaltung)?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "f5",
+                "label": "Ist die richtige PSA vorhanden und angelegt?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "f6",
+                "label": "Sind Werkzeuge, Geräte und Messgeräte geprüft und in Ordnung?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "f7",
+                "label": "Ist der Arbeitsplatz sicher zugänglich und aufgeräumt?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "f8",
+                "label": "Weiß jeder im Team, was im Notfall zu tun ist?",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "ergebnis",
+            "title": "Ergebnis",
+            "fields": [
+              {
+                "key": "ergebnis",
+                "label": "Ergebnis",
+                "type": "select",
+                "options": [
+                  "Arbeit kann beginnen",
+                  "Erst nach Maßnahmen beginnen",
+                  "STOP – Arbeit nicht beginnen"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "STOP – Arbeit nicht beginnen"
+                ]
+              },
+              {
+                "key": "massnahmen",
+                "label": "Getroffene Maßnahmen",
+                "type": "textarea"
+              },
+              {
+                "key": "unterschrift",
+                "label": "Unterschrift",
+                "type": "signature",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "code": "uebergabe-fahrzeug",
+      "name": "Übergabeprotokoll Fahrzeug",
+      "appliesTo": "vehicle",
+      "sequence": 50,
+      "description": "Ausgabe und Rücknahme eines Fahrzeugs mit Zustand, Ausstattung und beiden Unterschriften (aus Odoo „Übergabeprotokoll“).",
+      "schema": {
+        "sections": [
+          {
+            "key": "vorgang",
+            "title": "Übergabe",
+            "fields": [
+              {
+                "key": "vorgang",
+                "label": "Vorgang",
+                "type": "select",
+                "options": [
+                  "Ausgabe",
+                  "Rücknahme"
+                ],
+                "required": true
+              },
+              {
+                "key": "datum",
+                "label": "Datum der Übergabe",
+                "type": "date",
+                "required": true
+              },
+              {
+                "key": "fahrer",
+                "label": "Name des Fahrers",
+                "type": "text",
+                "required": true
+              },
+              {
+                "key": "fuehrerschein",
+                "label": "Führerschein vorgelegt",
+                "type": "select",
+                "options": [
+                  "Ja",
+                  "Nein"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Nein"
+                ]
+              },
+              {
+                "key": "fuehrerscheinNummer",
+                "label": "Führerscheinnummer",
+                "type": "text"
+              },
+              {
+                "key": "kilometerstand",
+                "label": "Kilometerstand",
+                "type": "int",
+                "required": true,
+                "unit": "km"
+              },
+              {
+                "key": "tank",
+                "label": "Tankfüllung",
+                "type": "select",
+                "options": [
+                  "voll",
+                  "3/4",
+                  "1/2",
+                  "1/4",
+                  "Reserve"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "zustand",
+            "title": "Zustand",
+            "fields": [
+              {
+                "key": "aussen",
+                "label": "Fahrzeug außen",
+                "type": "select",
+                "options": [
+                  "gut",
+                  "leichte Gebrauchsspuren",
+                  "Schäden"
+                ],
+                "issueOptions": [
+                  "Schäden"
+                ]
+              },
+              {
+                "key": "innenraum",
+                "label": "Innenraum",
+                "type": "select",
+                "options": [
+                  "sauber",
+                  "verschmutzt",
+                  "beschädigt"
+                ],
+                "issueOptions": [
+                  "beschädigt"
+                ]
+              },
+              {
+                "key": "reifen",
+                "label": "Reifen / Felgen",
+                "type": "select",
+                "options": [
+                  "in Ordnung",
+                  "verschlissen",
+                  "beschädigt"
+                ],
+                "issueOptions": [
+                  "verschlissen",
+                  "beschädigt"
+                ]
+              },
+              {
+                "key": "beschaedigungen",
+                "label": "Beschädigungen am Fahrzeug",
+                "type": "select",
+                "options": [
+                  "keine",
+                  "vorhanden"
+                ],
+                "issueOptions": [
+                  "vorhanden"
+                ]
+              },
+              {
+                "key": "erlaeuterungen",
+                "label": "Erläuterungen zu Beschädigungen",
+                "type": "textarea"
+              },
+              {
+                "key": "fotos",
+                "label": "Fotos Fahrzeug",
+                "type": "photo"
+              }
+            ]
+          },
+          {
+            "key": "ausstattung",
+            "title": "Ausstattung und Papiere",
+            "fields": [
+              {
+                "key": "schluessel",
+                "label": "Fahrzeugschlüssel (Anzahl)",
+                "type": "int"
+              },
+              {
+                "key": "fahrzeugschein",
+                "label": "Fahrzeugschein vorhanden",
+                "type": "bool"
+              },
+              {
+                "key": "betriebsanleitung",
+                "label": "Betriebsanleitung vorhanden",
+                "type": "bool"
+              },
+              {
+                "key": "verbandskasten",
+                "label": "Verbandskasten vorhanden",
+                "type": "bool"
+              },
+              {
+                "key": "warndreieck",
+                "label": "Warndreieck vorhanden",
+                "type": "bool"
+              },
+              {
+                "key": "warnweste",
+                "label": "Warnweste vorhanden",
+                "type": "bool"
+              },
+              {
+                "key": "tankkarte",
+                "label": "DKV-Kartennummer",
+                "type": "text"
+              },
+              {
+                "key": "hu",
+                "label": "HU / TÜV bis",
+                "type": "date"
+              },
+              {
+                "key": "uvv",
+                "label": "UVV-Prüfung bis",
+                "type": "date"
+              }
+            ]
+          },
+          {
+            "key": "unterschriften",
+            "title": "Unterschriften",
+            "fields": [
+              {
+                "key": "unterschriftUebergebender",
+                "label": "Unterschrift des Übergebenden",
+                "type": "signature",
+                "required": true
+              },
+              {
+                "key": "unterschriftUebernehmender",
+                "label": "Unterschrift des Übernehmenden",
+                "type": "signature",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

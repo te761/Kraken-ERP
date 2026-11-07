@@ -422,7 +422,7 @@ export const materialRequestModel = defineModel({
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', list: true, group: 'main' },
     taskId: { label: 'Aufgabe', type: 'many2one', relation: 'task', group: 'main' },
     neededBy: { label: 'Benötigt bis', type: 'date', list: true, group: 'main' },
-    locationId: { label: 'Liefern an (Fahrzeug / Baustelle)', type: 'many2one', relation: 'stock_location', required: true, group: 'main' },
+    locationId: { label: 'Liefern an (Fahrzeug / Einsatzort)', type: 'many2one', relation: 'stock_location', required: true, group: 'main' },
     sourceLocationId: { label: 'Aus Lager', type: 'many2one', relation: 'stock_location', group: 'main', help: 'Leer = Hauptlager' },
     state: {
       label: 'Status',
@@ -509,7 +509,7 @@ export const materialRequestModel = defineModel({
       key: 'issue',
       label: 'Ausgeben',
       visibleIf: { state: 'approved', readyForPickup: true },
-      confirm: 'Kommissioniertes Material an Fahrzeug bzw. Baustelle ausgeben (Bestand wird gebucht)?',
+      confirm: 'Kommissioniertes Material an Fahrzeug bzw. Einsatzort ausgeben (Bestand wird gebucht)?',
       async run(record, _input, ctx) {
         const moves = await ctx.tx
           .select({ id: stockMoves.id })

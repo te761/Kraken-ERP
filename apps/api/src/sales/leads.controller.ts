@@ -10,7 +10,9 @@ import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import { leadReport } from '../models/leads';
+import { ModuleOn } from '../core/modules';
 
+@ModuleOn('sales')
 @Controller('leads')
 export class LeadsController {
   @Get('report')

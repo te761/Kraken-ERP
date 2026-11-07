@@ -12,6 +12,7 @@ import { RecordsService } from '../core/records.service';
 import { getModel, hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import { stockInventoryLines, stockMoves } from '../db/schema';
+import { ModuleOn } from '../core/modules';
 
 interface Hit {
   model: string;
@@ -30,6 +31,7 @@ const LOOKUPS: { model: string; query: (code: string, plate: string) => ReturnTy
   { model: 'stock_location', query: (_c, p) => sql`SELECT l.id FROM stock_locations l JOIN vehicles v ON v.id = l.vehicle_id WHERE l.active AND regexp_replace(upper(v.license_plate), '[^A-Z0-9]', '', 'g') = ${p}` },
 ];
 
+@ModuleOn('stock')
 @Controller('scan')
 export class ScanController {
   constructor(private readonly records: RecordsService) {}

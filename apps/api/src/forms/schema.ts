@@ -34,8 +34,10 @@ export interface FormField {
   help?: string;
   /** Leistung fürs Aufmaß: Interne Referenz des Produkts. Häkchen = Menge 1, Zahl = eingetragene Menge */
   productCode?: string;
-  /** Dieses Textfeld liefert die Belegnummer fürs Aufmaß */
+  /** Dieses Textfeld liefert die Kundenreferenz (Belegnummer) fürs Aufmaß */
   voucher?: boolean;
+  /** Vorbelegen aus der Aufgabe: Feldname(n), mit Leerzeichen getrennt, z. B. „siteZip siteCity“ oder „x_objekt_id“ */
+  prefill?: string;
 }
 
 /** Feldarten, die als Leistung ins Aufmaß übernommen werden können */
@@ -59,6 +61,7 @@ const fieldDef = z
     help: z.string().trim().max(300).optional(),
     productCode: z.string().trim().min(1).max(50).optional(),
     voucher: z.boolean().optional(),
+    prefill: z.string().trim().regex(/^[a-zA-Z_][a-zA-Z0-9_]*( [a-zA-Z_][a-zA-Z0-9_]*)*$/, 'Feldnamen mit Leerzeichen getrennt').max(200).optional(),
   })
   .strict()
   .refine((f) => f.type !== 'select' || (f.options?.length ?? 0) >= 2, 'Eine Auswahl braucht mindestens zwei Werte')

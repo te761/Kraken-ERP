@@ -118,8 +118,8 @@ export function MyDay() {
           )}
       </PageHead>
 
-      {!empParam && me?.employeeId && (me.permissions.includes('attendance.self') || me.permissions.includes('*')) && iso(day) === iso(new Date()) && <ClockCard />}
-      {!empParam && me?.employeeId && (me.permissions.includes('leave.self') || me.permissions.includes('*')) && <LeaveStrip />}
+      {!empParam && me?.employeeId && me.modules?.includes('attendance') && (me.permissions.includes('attendance.self') || me.permissions.includes('*')) && iso(day) === iso(new Date()) && <ClockCard />}
+      {!empParam && me?.employeeId && me.modules?.includes('leave') && (me.permissions.includes('leave.self') || me.permissions.includes('*')) && <LeaveStrip />}
 
       {!employeeId && <p className="banner">Ihr Benutzer ist keinem Mitarbeiter zugeordnet. Wählen Sie oben, wessen Tag angezeigt werden soll.</p>}
       {employeeId && dayAssignments.data && !mine.length && <p className="empty">Für diesen Tag ist nichts eingeplant.</p>}

@@ -100,6 +100,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       qc.invalidateQueries({ queryKey: ['list'] });
       qc.invalidateQueries({ queryKey: ['count'] });
       qc.invalidateQueries({ queryKey: ['history', def.name, rec.id] });
+      if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['meta'] });
       setDraft({});
       setDraftDisplay({});
       setFieldErrors({});
@@ -119,6 +120,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['list'] });
       qc.invalidateQueries({ queryKey: ['count'] });
+      if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['meta'] });
       navigate(`/m/${def.name}`, { replace: true });
     },
     onError: (err) => setMessage({ kind: 'error', text: (err as Error).message }),

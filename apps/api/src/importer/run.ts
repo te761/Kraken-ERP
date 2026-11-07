@@ -15,6 +15,7 @@ import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../db/client';
 import {
+  customFields,
   companies,
   departments,
   employees,
@@ -167,6 +168,17 @@ function splitName(full: string): [string | null, string] {
   return [parts.slice(0, -1).join(' '), parts[parts.length - 1]];
 }
 
+/** Odoo-Modell → Kraken-Modell (für eigene Felder mit Importfeld) */
+const ODOO_MODELS: Record<string, string> = {
+  'res.partner': 'partner',
+  'hr.department': 'department',
+  'hr.employee': 'employee',
+  'product.template': 'product',
+  'fleet.vehicle': 'vehicle',
+  'project.project': 'project',
+  'project.task': 'task',
+};
+
 /* ───────────── Import ───────────── */
 
 export class OdooImport {
@@ -185,26 +197,26 @@ export class OdooImport {
     await this.prepare();
 
     const banks = new Map(
-      (await this.source.read('res.bank', ['name', 'bic'])).map((b) => [b._key, { name: str(b.name), bic: str(b.bic) }]),
+      (await this.read('res.bank', ['name', 'bic'])).map((b) => [b._key, { name: str(b.name), bic: str(b.bic) }]),
     );
     const [uomRows, categRows, partnerRows, bankRows, deptRows, empRows, productRows] = [
-      await this.source.read('uom.uom', ['name']),
-      await this.source.read('product.category', ['name', 'parent_id']),
-      await this.source.read('res.partner', [
+      await this.read('uom.uom', ['name']),
+      await this.read('product.category', ['name', 'parent_id']),
+      await this.read('res.partner', [
         'name', 'is_company', 'parent_id', 'type', 'function', 'ref', 'street', 'street2', 'zip', 'city', 'country_id',
         'email', 'phone', 'mobile', 'website', 'vat', 'customer_rank', 'supplier_rank', 'l10n_de_datev_identifier',
         'l10n_de_datev_identifier_customer', 'property_payment_term_id', 'comment', 'company_id', 'active',
       ]),
-      await this.source.read('res.partner.bank', ['acc_number', 'acc_holder_name', 'partner_id', 'bank_id', 'active']),
-      await this.source.read('hr.department', ['name', 'parent_id', 'manager_id', 'company_id', 'active']),
-      await this.source.read('hr.employee', [
+      await this.read('res.partner.bank', ['acc_number', 'acc_holder_name', 'partner_id', 'bank_id', 'active']),
+      await this.read('hr.department', ['name', 'parent_id', 'manager_id', 'company_id', 'active']),
+      await this.read('hr.employee', [
         'name', 'job_title', 'department_id', 'parent_id', 'work_email', 'work_phone', 'mobile_phone',
         'x_studio_personnel_number', 'registration_number', 'private_street', 'private_street_name',
         'private_street_number', 'private_zip', 'private_city', 'birthday', 'x_studio_entry_date',
         'x_studio_first_entry_date', 'first_contract_date', 'departure_date', 'employee_type', 'x_studio_weekly_hours',
         'notes', 'company_id', 'user_id', 'active',
       ]),
-      await this.source.read('product.template', [
+      await this.read('product.template', [
         'name', 'default_code', 'barcode', 'type', 'is_storable', 'categ_id', 'uom_id', 'list_price', 'standard_price',
         'taxes_id', 'sale_ok', 'purchase_ok', 'description_sale', 'company_id', 'active', 'is_cable_roll_tracked',
       ]),
@@ -372,7 +384,7 @@ export class OdooImport {
       if (u && id) employeeByUser.set(u.ref, id);
     }
 
-    const vehicleRows = await this.source.read('fleet.vehicle', ['name', 'license_plate', 'model_id', 'category_id', 'company_id', 'active']);
+    const vehicleRows = await this.read('fleet.vehicle', ['name', 'license_plate', 'model_id', 'category_id', 'company_id', 'active']);
     const vehicle = getModel('vehicle')!;
     for (const r of vehicleRows) {
       const plate = str(r.license_plate);
@@ -400,7 +412,7 @@ export class OdooImport {
       });
     }
 
-    const stageRows = await this.source.read('project.task.type', ['name', 'sequence', 'fold', 'active']);
+    const stageRows = await this.read('project.task.type', ['name', 'sequence', 'fold', 'active']);
     const stage = getModel('task_stage')!;
     for (const r of stageRows) {
       const name = str(r.name) ?? 'Phase';
@@ -420,7 +432,7 @@ export class OdooImport {
       );
     }
 
-    const projectRows = await this.source.read('project.project', [
+    const projectRows = await this.read('project.project', [
       'name', 'partner_id', 'date_start', 'date', 'stage_id', 'x_studio_digital_measurements', 'description', 'company_id', 'active',
     ]);
     const project = getModel('project')!;
@@ -447,12 +459,10 @@ export class OdooImport {
       });
     }
 
-    const taskRows = await this.source.read('project.task', [
+    const taskRows = await this.read('project.task', [
       'name', 'project_id', 'stage_id', 'parent_id', 'partner_id', 'user_ids', 'priority', 'date_deadline',
       'planned_date_begin', 'date_end', 'allocated_hours', 'description', 'sequence', 'company_id', 'active',
-      'x_studio_grid_operator', 'x_studio_voucher_number', 'x_studio_object_ref', 'x_studio_region', 'x_studio_coordinates',
-      'x_studio_connection_commitment_until', 'x_studio_offer_sent_on', 'x_studio_offer_accepted_on',
-      'x_studio_nvp_requested_on', 'x_studio_nvp_approved', 'x_studio_nvp_rejected', 'x_studio_visit_minutes',
+      'x_studio_voucher_number', 'x_studio_region', 'x_studio_coordinates', 'x_studio_visit_minutes',
       'x_studio_arrival_window_hours', 'x_studio_department',
     ]);
     const task = getModel('task')!;
@@ -474,22 +484,9 @@ export class OdooImport {
         plannedEnd: this.shiftTime(datetime(r.date_end)),
         allocatedHours: num(r.allocated_hours) ? num(r.allocated_hours)!.toFixed(2) : null,
         description: plain(r.description),
-        gridOperator: str(r.x_studio_grid_operator),
         voucherNumber: str(r.x_studio_voucher_number),
-        objectId: str(r.x_studio_object_ref),
         region: str(r.x_studio_region),
         coordinates: str(r.x_studio_coordinates),
-        connectionCommitmentUntil: this.shift(date(r.x_studio_connection_commitment_until)),
-        offerSentAt: this.shift(date(r.x_studio_offer_sent_on)),
-        offerAcceptedAt: this.shift(date(r.x_studio_offer_accepted_on)),
-        nvpRequestedAt: this.shift(date(r.x_studio_nvp_requested_on)),
-        nvpStatus: bool(r.x_studio_nvp_rejected)
-          ? 'rejected'
-          : bool(r.x_studio_nvp_approved)
-            ? 'approved'
-            : date(r.x_studio_nvp_requested_on)
-              ? 'requested'
-              : null,
         visitMinutes: int(r.x_studio_visit_minutes),
         arrivalWindowHours: int(r.x_studio_arrival_window_hours),
         departmentId: this.idOf(r.x_studio_department),
@@ -500,7 +497,7 @@ export class OdooImport {
     for (const r of taskRows) await this.link(task, r, { parentId: this.idOf(r.parent_id) });
 
     // Einsatzplanung (Studio-Objekt x_assignment)
-    const slotRows = await this.source.read('x_assignment', [
+    const slotRows = await this.read('x_assignment', [
       'x_name', 'x_studio_employee', 'x_studio_project', 'x_studio_vehicle', 'x_studio_date',
       'x_studio_date_start', 'x_studio_date_stop', 'x_studio_slot_label', 'x_active',
     ]);
@@ -573,7 +570,7 @@ export class OdooImport {
 
   /** Phasen aus Odoo; mitgelieferte Standardphasen danach ausblenden, solange nichts sie nutzt. */
   private async importStages(odooModel: string, modelName: string, table: 'finding_stages' | 'injury_stages', users: 'findings' | 'injuries') {
-    const rows = await this.source.read(odooModel, ['x_name', 'x_studio_sequence', 'x_studio_fold', 'x_fold', 'x_active']);
+    const rows = await this.read(odooModel, ['x_name', 'x_studio_sequence', 'x_studio_fold', 'x_fold', 'x_active']);
     const def = getModel(modelName)!;
     for (const r of rows) {
       const name = str(r.x_name) ?? 'Phase';
@@ -595,7 +592,7 @@ export class OdooImport {
 
   private async importSafety() {
     /* Wartung */
-    const tagRows = await this.source.read('x_maintenance_tag', ['x_name', 'x_color']);
+    const tagRows = await this.read('x_maintenance_tag', ['x_name', 'x_color']);
     const tag = getModel('maintenance_tag')!;
     for (const r of tagRows) {
       const name = str(r.x_name)?.slice(0, 100) ?? null;
@@ -603,7 +600,7 @@ export class OdooImport {
       await this.upsert(tag, r, name ?? r._key, { name: name ?? 'Ohne Namen', color: Math.min(11, Math.max(0, int(r.x_color) ?? 0)) });
     }
 
-    const mRows = await this.source.read('x_maintenance', [
+    const mRows = await this.read('x_maintenance', [
       'x_name', 'x_studio_vehicle', 'x_studio_type', 'x_studio_planned_date', 'x_studio_date_start', 'x_studio_done_on',
       'x_studio_interval_days', 'x_studio_state', 'x_studio_partner_id', 'x_studio_tag_ids', 'x_active',
     ]);
@@ -649,7 +646,7 @@ export class OdooImport {
     }
 
     /* Unfallberichte */
-    const aRows = await this.source.read('x_accident', [
+    const aRows = await this.read('x_accident', [
       'x_name', 'x_studio_date', 'x_studio_location', 'x_studio_vehicle', 'x_studio_type', 'x_studio_own_fault',
       'x_studio_third_party_fault', 'x_studio_total_loss', 'x_studio_value', 'x_studio_partner_id', 'x_studio_supervisor',
       'x_studio_state', 'x_studio_notes', 'x_studio_notes_text', 'x_active',
@@ -696,7 +693,7 @@ export class OdooImport {
     }
 
     /* Begehungen und Feststellungen */
-    const iRows = await this.source.read('x_inspection', [
+    const iRows = await this.read('x_inspection', [
       'x_name', 'x_studio_number', 'x_studio_date', 'x_studio_date_start', 'x_studio_area', 'x_studio_department',
       'x_studio_project', 'x_studio_company_id', 'x_active',
     ]);
@@ -734,7 +731,7 @@ export class OdooImport {
     stageRows.sort((a, b) => a.sequence - b.sequence || a.id - b.id);
     const lastOpen = [...stageRows].reverse().find((x) => !x.closed);
 
-    const fRows = await this.source.read('x_finding', [
+    const fRows = await this.read('x_finding', [
       'x_name', 'x_studio_inspection', 'x_studio_inspection_alt', 'x_studio_description', 'x_studio_rating', 'x_studio_action_need',
       'x_studio_recommended_measures', 'x_studio_implemented_measures', 'x_studio_deadline', 'x_studio_priority', 'x_studio_stage_id',
       'x_studio_checked_on', 'x_studio_sequence', 'x_active',
@@ -785,7 +782,7 @@ export class OdooImport {
     }
 
     /* Personenschäden */
-    const bpRows = await this.source.read('x_body_part', ['x_name', 'x_studio_sequence', 'x_active']);
+    const bpRows = await this.read('x_body_part', ['x_name', 'x_studio_sequence', 'x_active']);
     const bp = getModel('body_part')!;
     for (const r of bpRows) {
       const name = str(r.x_name)?.slice(0, 100) ?? null;
@@ -794,7 +791,7 @@ export class OdooImport {
     }
     await this.importStages('x_injury_stage', 'injury_stage', 'injury_stages', 'injuries');
 
-    const pRows = await this.source.read('x_injury', [
+    const pRows = await this.read('x_injury', [
       'x_name', 'x_studio_employee', 'x_studio_department', 'x_studio_project', 'x_studio_company_id', 'x_studio_incident_type',
       'x_studio_occurred_at', 'x_studio_reported_on', 'x_studio_location', 'x_studio_course', 'x_studio_cause',
       'x_studio_injury_description', 'x_studio_body_parts', 'x_studio_first_aid', 'x_studio_first_aider',
@@ -869,7 +866,7 @@ export class OdooImport {
     }
 
     /* Arbeitsmedizinische Vorsorge (Studio-Objekt „Arbeitssicherheit“) */
-    const hRows = await this.source.read('x_health_check', [
+    const hRows = await this.read('x_health_check', [
       'x_name', 'x_studio_employee', 'x_studio_kind', 'x_studio_check_type', 'x_studio_offered_on',
       'x_studio_accepted', 'x_studio_accepted_on', 'x_studio_proof_file', 'x_active',
     ]);
@@ -923,9 +920,9 @@ export class OdooImport {
    * ein erneuter Lauf bucht nur die Differenz. Bis zur Umstellung gilt damit Odoo für die übernommenen Orte.
    */
   private async importStock() {
-    const locRows = await this.source.read('stock.location', ['name', 'complete_name', 'location_id', 'usage', 'barcode', 'company_id', 'active', 'scrap_location']);
+    const locRows = await this.read('stock.location', ['name', 'complete_name', 'location_id', 'usage', 'barcode', 'company_id', 'active', 'scrap_location']);
     if (!locRows.length) return;
-    const whRows = await this.source.read('stock.warehouse', ['name', 'code', 'lot_stock_id', 'company_id', 'active']);
+    const whRows = await this.read('stock.warehouse', ['name', 'code', 'lot_stock_id', 'company_id', 'active']);
     const def = getModel('stock_location')!;
     const stats = this.stats('stock_location');
     const byKey = new Map(locRows.map((r) => [r._key, r]));
@@ -1007,7 +1004,7 @@ export class OdooImport {
 
   /** Odoo-Varianten (product.product) auf unsere Produkte abbilden: über die Vorlage, sonst „[Referenz] Name“. */
   private async productResolver() {
-    const variants = await this.source.read('product.product', ['product_tmpl_id', 'default_code']);
+    const variants = await this.read('product.product', ['product_tmpl_id', 'default_code']);
     const tmplOf = new Map(variants.map((v) => [v._key, ref(v.product_tmpl_id)?.ref]));
     const ours = await db.select({ id: products.id, code: products.defaultCode, name: products.name, type: products.type }).from(products);
     const byCode = new Map(ours.filter((p) => p.code).map((p) => [p.code!.toUpperCase(), p]));
@@ -1025,7 +1022,7 @@ export class OdooImport {
   }
 
   private async importQuants(managed: Set<number>, inventoryLoc: number | null) {
-    const rows = await this.source.read('stock.quant', ['product_id', 'location_id', 'quantity', 'lot_id']);
+    const rows = await this.read('stock.quant', ['product_id', 'location_id', 'quantity', 'lot_id']);
     if (!rows.length || !managed.size) return;
     const stats = this.stats('stock_quant');
     if (!inventoryLoc) {
@@ -1102,11 +1099,11 @@ export class OdooImport {
 
   /** Kabelstücke aus dem Eigenmodul cable_roll – mit Restlänge; das Zuschnittprotokoll kommt als Text in die Notiz. */
   private async importCablePieces() {
-    const rows = await this.source.read('cable.roll', [
+    const rows = await this.read('cable.roll', [
       'name', 'product_id', 'lot_id', 'initial_length', 'remaining_length', 'location_id', 'state', 'note', 'company_id', 'active',
     ]);
     if (!rows.length) return;
-    const cutRows = await this.source.read('cable.roll.cut.log', ['roll_id', 'date', 'length', 'reference']);
+    const cutRows = await this.read('cable.roll.cut.log', ['roll_id', 'date', 'length', 'reference']);
     const cutsOf = new Map<string, OdooRecord[]>();
     for (const c of cutRows) {
       const k = ref(c.roll_id)?.ref;
@@ -1191,7 +1188,62 @@ export class OdooImport {
   /* ───────────── Hilfsfunktionen ───────────── */
 
   /** Systembenutzer "Odoo-Import" – erscheint so im Verlauf; kann sich nicht anmelden. */
+  /** Eigene Felder mit „Feld beim Import“: werden mitgelesen und übernommen (Modell → Felder) */
+  private customImport: (typeof customFields.$inferSelect)[] = [];
+
+  private read(odooModel: string, fields: string[]) {
+    const ours = ODOO_MODELS[odooModel];
+    const extra = ours ? this.customImport.filter((f) => f.model === ours).map((f) => f.importKey!) : [];
+    return this.source.read(odooModel, [...new Set([...fields, ...extra])]);
+  }
+
+  /** Werte der eigenen Felder aus dem Odoo-Datensatz, umgewandelt nach Feldtyp */
+  private customValues(model: string, r: OdooRecord): Values {
+    const out: Values = {};
+    for (const f of this.customImport.filter((x) => x.model === model)) {
+      const v = (r as Record<string, unknown>)[f.importKey!];
+      if (v === undefined) continue;
+      let val: unknown;
+      switch (f.type) {
+        case 'date':
+          val = this.shift(date(v));
+          break;
+        case 'datetime':
+          val = this.shiftTime(datetime(v));
+          break;
+        case 'bool':
+          val = bool(v) || null;
+          break;
+        case 'int':
+          val = int(v);
+          break;
+        case 'decimal':
+        case 'money':
+          val = num(v)?.toFixed(f.digits ?? 2) ?? null;
+          break;
+        case 'many2one':
+          val = this.idOf(v);
+          break;
+        case 'text':
+          val = plain(v);
+          break;
+        case 'selection': {
+          const s = str(v);
+          const hit = (f.options ?? []).find(([k, l]) => k === s || l.toLowerCase() === s?.toLowerCase());
+          if (s && !hit) this.report.warnings.push(`${f.label}: Wert „${s}“ gibt es in der Auswahl nicht – leer gelassen`);
+          val = hit?.[0] ?? null;
+          break;
+        }
+        default:
+          val = str(v);
+      }
+      out[`x_${f.code}`] = val;
+    }
+    return out;
+  }
+
   private async prepare() {
+    this.customImport = await db.select().from(customFields).where(and(isNotNull(customFields.importKey), eq(customFields.active, true)));
     const [main] = await db.select().from(companies).orderBy(companies.id).limit(1);
     if (!main) throw new Error('Kein Unternehmen vorhanden – bitte zuerst die API einmal starten');
     this.mainCompanyId = main.id;
@@ -1322,6 +1374,7 @@ export class OdooImport {
   /** Anlegen oder aktualisieren über den normalen Weg (Prüfung, Geschäftslogik, Verlauf). */
   private async upsert(def: ModelDef, r: OdooRecord, name: string, values: Values, system: Values = {}) {
     const stats = this.stats(def.name);
+    Object.assign(values, this.customValues(def.name, r));
     // Felder, die die Quelle gar nicht liefert, nicht überschreiben
     for (const [k, v] of Object.entries(values)) if (v === undefined) delete values[k];
     try {

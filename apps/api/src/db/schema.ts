@@ -33,6 +33,14 @@ const tracking = {
   updatedBy: integer('updated_by'),
 };
 
+/**
+ * Eigene Felder (in der Oberfläche angelegt, siehe custom_fields): Werte als JSONB je Datensatz,
+ * Schlüssel = Kürzel des Feldes. Prüfung und Normalisierung macht der Trigger kraken_custom_check.
+ */
+const custom = {
+  custom: jsonb('custom').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+};
+
 /* ───────────── Basis: Unternehmen, Benutzer, Rollen ───────────── */
 
 export const companies = pgTable('companies', {
@@ -174,6 +182,7 @@ export const partners = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [
@@ -217,6 +226,7 @@ export const departments = pgTable('departments', {
   companyId: integer('company_id').references(() => companies.id),
   odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
+  ...custom,
   ...tracking,
 });
 
@@ -265,6 +275,7 @@ export const employees = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [
@@ -311,13 +322,13 @@ export const products = pgTable(
     salePrice: numeric('sale_price', { precision: 14, scale: 2 }).notNull().default('0'),
     costPrice: numeric('cost_price', { precision: 14, scale: 2 }).notNull().default('0'),
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
-    /** Nullsteuersatz für PV-Anlagen (§ 12 Abs. 3 UStG): gilt für Positionen mit 0 % */
-    pvZeroRate: boolean('pv_zero_rate').notNull().default(false),
-    /** Gerät mit Seriennummer beim Kunden: Art (pv_module, inverter, battery, wallbox, heat_pump, meter, other) */
-    deviceKind: varchar('device_kind', { length: 20 }),
+    /** Art des Geräts beim Kunden (Nachschlagetabelle device_kinds) */
+    deviceKindId: integer('device_kind_id').references((): AnyPgColumn => deviceKinds.id),
+    /** Steuerhinweis (z. B. Nullsteuersatz mit Pflichttext), gilt für Positionen mit dem Satz des Hinweises */
+    taxNoteId: integer('tax_note_id').references((): AnyPgColumn => taxNotes.id),
     /** Garantie in Monaten ab Einbau */
     warrantyMonths: integer('warranty_months'),
-    /** Nennleistung in kW (bei PV-Modulen kWp) */
+    /** Nennleistung in kW */
     powerKw: numeric('power_kw', { precision: 10, scale: 3 }),
     canBeSold: boolean('can_be_sold').notNull().default(true),
     canBePurchased: boolean('can_be_purchased').notNull().default(true),
@@ -333,6 +344,7 @@ export const products = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [uniqueIndex('products_odoo_ref_uq').on(t.odooRef), uniqueIndex('products_barcode_uq').on(t.barcode), index('products_code_idx').on(t.defaultCode)],
@@ -378,6 +390,7 @@ export const vehicles = pgTable('vehicles', {
   companyId: integer('company_id').references(() => companies.id),
   odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
+  ...custom,
   ...tracking,
 });
 
@@ -404,12 +417,13 @@ export const projects = pgTable(
     stepsTotal: integer('steps_total').notNull().default(0),
     stepsDone: integer('steps_done').notNull().default(0),
     nextDeadline: date('next_deadline'),
-    /** installierte PV-Leistung aus den erfassten Modulen (kWp, Datenbank) */
-    installedKwp: numeric('installed_kwp', { precision: 10, scale: 3 }).notNull().default('0'),
+    /** installierte Leistung aus den erfassten Geräten, deren Art „Leistung zusammenzählen“ hat (kW, Datenbank) */
+    installedPower: numeric('installed_power', { precision: 12, scale: 3 }).notNull().default('0'),
     description: text('description'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [uniqueIndex('projects_code_uq').on(t.code)],
@@ -423,6 +437,8 @@ export const taskStages = pgTable('task_stages', {
   folded: boolean('folded').notNull().default(false),
   /** Aufgaben in dieser Phase gelten als erledigt */
   closed: boolean('closed').notNull().default(false),
+  /** abgeschlossen, aber nicht erledigt (z. B. storniert) – „Erledigt“ wählt nie diese Phase */
+  cancelled: boolean('cancelled').notNull().default(false),
   odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
   ...tracking,
@@ -450,15 +466,8 @@ export const tasks = pgTable(
     siteCity: varchar('site_city', { length: 100 }),
     coordinates: varchar('coordinates', { length: 60 }),
     region: varchar('region', { length: 100 }),
-    // Hausanschluss (aus den Odoo-Studio-Feldern)
-    gridOperator: varchar('grid_operator', { length: 100 }),
+    /** Referenz des Kunden für diesen Auftrag (z. B. Beleg- oder Bestellnummer des Auftraggebers) */
     voucherNumber: varchar('voucher_number', { length: 50 }),
-    objectId: varchar('object_id', { length: 50 }),
-    connectionCommitmentUntil: date('connection_commitment_until'),
-    offerSentAt: date('offer_sent_at'),
-    offerAcceptedAt: date('offer_accepted_at'),
-    nvpStatus: varchar('nvp_status', { length: 20 }),
-    nvpRequestedAt: date('nvp_requested_at'),
     visitMinutes: integer('visit_minutes'),
     arrivalWindowHours: integer('arrival_window_hours'),
     /** Schritt aus der Projektvorlage; Frist und Erledigt-Zeitpunkt pflegt die Datenbank */
@@ -471,6 +480,7 @@ export const tasks = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [
@@ -509,6 +519,7 @@ export const assignments = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [
@@ -647,6 +658,7 @@ export const saleOrders = pgTable(
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [uniqueIndex('sale_orders_number_uq').on(t.number), index('sale_orders_partner_idx').on(t.partnerId), index('sale_orders_project_idx').on(t.projectId)],
@@ -667,8 +679,8 @@ export const saleOrderLines = pgTable(
     unitPrice: amount('unit_price'),
     discount: numeric('discount', { precision: 5, scale: 2 }).notNull().default('0'),
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
-    /** PV-Nullsteuersatz (Datenbank: Produkt mit PV-Kennzeichen und 0 %) */
-    pvZeroRate: boolean('pv_zero_rate').notNull().default(false),
+    /** Steuerhinweis der Position (Datenbank: aus Produkt, Auftrag oder abgerechneten Positionen) */
+    taxNoteId: integer('tax_note_id').references((): AnyPgColumn => taxNotes.id),
     /** Wahlposition: im Angebot gesondert, nicht in der Summe; beim Beauftragen ohne Häkchen entfernt */
     optional: boolean('optional').notNull().default(false),
     subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
@@ -701,6 +713,7 @@ export const measurements = pgTable(
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [uniqueIndex('measurements_number_uq').on(t.number), index('measurements_order_idx').on(t.orderId)],
@@ -791,6 +804,7 @@ export const invoices = pgTable(
     sentTo: varchar('sent_to', { length: 300 }),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [
@@ -821,8 +835,8 @@ export const invoiceLines = pgTable(
     taskId: integer('task_id').references(() => tasks.id),
     voucherNumber: varchar('voucher_number', { length: 50 }),
     /** Zeile ist selbst ein Abschlag (Abschlagsrechnung) */
-    /** PV-Nullsteuersatz (Datenbank) */
-    pvZeroRate: boolean('pv_zero_rate').notNull().default(false),
+    /** Steuerhinweis der Position (Datenbank: aus Produkt, Auftrag oder abgerechneten Positionen) */
+    taxNoteId: integer('tax_note_id').references((): AnyPgColumn => taxNotes.id),
     isDownPayment: boolean('is_down_payment').notNull().default(false),
     /** Abzug einer früheren Abschlagsrechnung (Schlussrechnung) */
     deductsInvoiceId: integer('deducts_invoice_id').references(() => invoices.id),
@@ -1209,6 +1223,7 @@ export const stockLocations = pgTable('stock_locations', {
   companyId: integer('company_id').references(() => companies.id),
   odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
+  ...custom,
   ...tracking,
 });
 
@@ -1296,6 +1311,7 @@ export const purchaseOrders = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [index('purchase_orders_partner_idx').on(t.partnerId), index('purchase_orders_state_idx').on(t.state)],
@@ -1354,6 +1370,7 @@ export const materialRequests = pgTable(
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [index('material_requests_project_idx').on(t.projectId), index('material_requests_state_idx').on(t.state)],
@@ -1518,6 +1535,7 @@ export const vendorBills = pgTable(
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [index('vendor_bills_partner_idx').on(t.partnerId), index('vendor_bills_order_idx').on(t.purchaseOrderId), index('vendor_bills_state_idx').on(t.state)],
@@ -1918,7 +1936,7 @@ export const measurementSheets = pgTable(
 
 /* ───────────── Geschäftsbereiche, Projektvorlagen, Geräte beim Kunden ───────────── */
 
-/** Sparte, z. B. Netzbau, PV privat, Ladestationen – für Vorlagen, Auswertung und Kostenstelle */
+/** Geschäftsbereich (Sparte) – für Vorlagen, Auswertung und Kostenstelle */
 export const businessAreas = pgTable(
   'business_areas',
   {
@@ -1931,6 +1949,7 @@ export const businessAreas = pgTable(
     sequence: integer('sequence').notNull().default(10),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [uniqueIndex('business_areas_name_uq').on(t.name)],
@@ -1968,7 +1987,7 @@ export const projectTemplateSteps = pgTable(
   (t) => [index('project_template_steps_template_idx').on(t.templateId)],
 );
 
-/** Gerät mit Seriennummer beim Kunden (PV-Modul, Wechselrichter, Speicher, Wallbox, Wärmepumpe, Zähler …) */
+/** Gerät mit Seriennummer beim Kunden; Art aus device_kinds */
 export const devices = pgTable(
   'devices',
   {
@@ -1977,7 +1996,7 @@ export const devices = pgTable(
       .notNull()
       .references(() => products.id),
     serialNumber: varchar('serial_number', { length: 100 }).notNull(),
-    kind: varchar('kind', { length: 20 }),
+    kindId: integer('kind_id').references((): AnyPgColumn => deviceKinds.id),
     powerKw: numeric('power_kw', { precision: 10, scale: 3 }),
     partnerId: integer('partner_id').references(() => partners.id),
     projectId: integer('project_id').references(() => projects.id),
@@ -1994,6 +2013,7 @@ export const devices = pgTable(
     note: text('note'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [index('devices_partner_idx').on(t.partnerId), index('devices_project_idx').on(t.projectId)],
@@ -2071,6 +2091,7 @@ export const leads = pgTable(
     description: text('description'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [
@@ -2080,3 +2101,84 @@ export const leads = pgTable(
     index('leads_next_action_idx').on(t.nextActionOn),
   ],
 );
+
+/* ───────────── Eigene Felder (wie Odoo Studio) ───────────── */
+
+/** Feld, das ein Administrator in der Oberfläche an einem Bereich anlegt; Werte stehen in <tabelle>.custom */
+export const customFields = pgTable(
+  'custom_fields',
+  {
+    id: serial('id').primaryKey(),
+    /** Modell, z. B. task */
+    model: varchar('model', { length: 50 }).notNull(),
+    /** Tabelle des Modells (vom Server gesetzt, für Trigger) */
+    tableName: varchar('table_name', { length: 63 }).notNull(),
+    /** Kürzel: Schlüssel im JSON und Feldname x_<kürzel> in der API */
+    code: varchar('code', { length: 40 }).notNull(),
+    label: varchar('label', { length: 100 }).notNull(),
+    /** char, text, int, decimal, money, date, datetime, bool, selection, many2one, email, phone, url */
+    type: varchar('type', { length: 20 }).notNull(),
+    /** Auswahlwerte: [[wert, bezeichnung], …] */
+    options: jsonb('options').$type<[string, string][]>(),
+    /** Auswahl als Text: eine Zeile je Wert, „wert=Bezeichnung“ oder nur die Bezeichnung */
+    optionsText: text('options_text'),
+    relation: varchar('relation', { length: 50 }),
+    relationTable: varchar('relation_table', { length: 63 }),
+    digits: integer('digits'),
+    required: boolean('required').notNull().default(false),
+    inList: boolean('in_list').notNull().default(false),
+    searchable: boolean('searchable').notNull().default(false),
+    /** Abschnitt im Formular, z. B. „Netzanschluss“; leer = „Weitere Angaben“ */
+    section: varchar('section', { length: 100 }),
+    sequence: integer('sequence').notNull().default(10),
+    help: varchar('help', { length: 300 }),
+    /** Nummer, an der Belege (z. B. Aufmaßblätter) dem Datensatz zugeordnet werden */
+    reference: boolean('reference').notNull().default(false),
+    /** Feldname in einer Fremd-Software für den Import (z. B. ein x_studio_…-Feld aus Odoo) */
+    importKey: varchar('import_key', { length: 100 }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('custom_fields_model_code_uq').on(t.model, t.code)],
+);
+
+/* ───────────── Nachschlagetabellen statt fester Listen ───────────── */
+
+/** Art eines Geräts beim Kunden (z. B. Modul, Speicher, Zähler) */
+export const deviceKinds = pgTable('device_kinds', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  /** Leistung dieser Geräte am Projekt als „installierte Leistung“ zusammenzählen */
+  sumPower: boolean('sum_power').notNull().default(false),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Steuerhinweis: Pflichttext auf der Rechnung für Positionen mit einem bestimmten Steuersatz (z. B. Steuerbefreiung) */
+export const taxNotes = pgTable('tax_notes', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  /** Steuersatz, für den der Hinweis gilt (wie an der Position, z. B. '0') */
+  rate: varchar('rate', { length: 5 }).notNull().default('0'),
+  invoiceNote: text('invoice_note').notNull(),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Installierte Vorlagenpakete (Inhalte wie Geschäftsbereiche, Vorlagen, eigene Felder – siehe apps/api/packages) */
+export const installedPackages = pgTable('installed_packages', {
+  code: varchar('code', { length: 50 }).primaryKey(),
+  name: varchar('name', { length: 150 }).notNull(),
+  version: integer('version').notNull().default(1),
+  installedAt: timestamp('installed_at', { withTimezone: true }).notNull().defaultNow(),
+  installedBy: integer('installed_by').references(() => users.id),
+});
+
+/** Ausgeschaltete Module (Bereiche wie Aufmaß, Lager, Arbeitssicherheit); fehlt eine Zeile, ist das Modul an */
+export const modules = pgTable('modules', {
+  code: varchar('code', { length: 40 }).primaryKey(),
+  active: boolean('active').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: integer('updated_by').references(() => users.id),
+});

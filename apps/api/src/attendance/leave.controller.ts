@@ -18,6 +18,7 @@ import { getModel } from '../core/registry';
 import { db } from '../db/client';
 import { employees, leaves, leaveTypes } from '../db/schema';
 import { mayDecide, vacationBalance } from '../models/leave';
+import { ModuleOn } from '../core/modules';
 
 const REQUEST = z.object({
   typeId: z.number().int(),
@@ -30,6 +31,7 @@ const DECISION = z.object({ decision: z.enum(['approve', 'reject']), reason: z.s
 
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
 
+@ModuleOn('leave')
 @Controller('leave')
 export class LeaveController {
   constructor(private readonly records: RecordsService) {}
