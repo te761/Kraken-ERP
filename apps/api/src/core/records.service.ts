@@ -233,7 +233,14 @@ export class RecordsService {
     const action = def.actions?.find((a) => a.key === key);
     if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
     const row = await this.read(def, user, id);
-    return (await action.defaults?.(row, this.hookContext(db, user))) ?? {};
+    const values: Row = (await action.defaults?.(row, this.hookContext(db, user))) ?? {};
+    // Anzeigenamen für vorbelegte Verknüpfungen, damit der Dialog „PV privat“ statt „#1“ zeigt
+    for (const [key, f] of Object.entries(action.input ?? {})) {
+      if (f.type !== 'many2one' || typeof values[key] !== 'number') continue;
+      const [d] = await this.displayNames(db, getModel(f.relation!)!, [values[key] as number]);
+      if (d) values._display = { ...(values._display as object), [key]: d.name };
+    }
+    return values;
   }
 
   async runAction(def: ModelDef, user: UserContext, id: number, key: string, input: unknown) {

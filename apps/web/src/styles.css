@@ -4209,6 +4209,9 @@ button.fb-badge {
 .area-table th {
   vertical-align: middle;
 }
+.area-table th {
+  padding: 0.5rem 0.75rem;
+}
 .area-table tfoot td {
   font-weight: 700;
   border-top: 2px solid var(--line-strong);
@@ -4615,4 +4618,73 @@ button.fb-badge {
 .org-members li.is-lead .org-initials {
   background: var(--action);
   color: #fff;
+}
+
+/* ───────────── Vertriebsauswertung ───────────── */
+.lead-report .area-table-wrap + .area-table-wrap {
+  margin-top: 1.25rem;
+}
+.lead-mix {
+  display: block;
+  font-size: 0.78rem;
+}
+.rate {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+.rate-bar,
+.lost-bar {
+  display: inline-block;
+  width: 6rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.rate-bar > span,
+.lost-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--action);
+}
+.lost-reasons {
+  margin-top: 1.25rem;
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+  max-width: 34rem;
+}
+.lost-reasons h2 {
+  margin: 0 0 0.6rem;
+  font-family: var(--font-cond);
+  font-size: 1.1rem;
+}
+.lost-reasons ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+.lost-reasons li {
+  display: grid;
+  grid-template-columns: 1fr 8rem 2rem;
+  align-items: center;
+  gap: 0.75rem;
+}
+.lost-bar {
+  width: 100%;
+}
+.lost-bar > span {
+  background: var(--danger);
+  opacity: 0.75;
+}
+
+.dlg-title:focus {
+  outline: none;
 }

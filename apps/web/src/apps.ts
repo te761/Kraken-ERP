@@ -26,7 +26,7 @@ const MODEL_PAGES: Record<string, string> = { measurement_sheet: '/aufmassblaett
 export const modelLink = (name: string) => MODEL_PAGES[name] ?? `/m/${name}`;
 
 /** Kachel der App im Hauptmenü, wo die erste Liste nicht passt */
-const APP_ICON: Record<string, string> = { Außendienst: 'sun', Faktura: 'receipt', Einkauf: 'cart', Einstellungen: 'settings', Zeiterfassung: 'calendar' };
+const APP_ICON: Record<string, string> = { Vertrieb: 'funnel', Außendienst: 'sun', Faktura: 'receipt', Einkauf: 'cart', Einstellungen: 'settings', Zeiterfassung: 'calendar' };
 
 export function useApps(): AppDef[] {
   const { data: models } = useMeta();
@@ -56,6 +56,7 @@ export function useApps(): AppDef[] {
       a.models.push(m);
       if (!m.hideInMenu) a.entries.push({ to: modelLink(m.name), label: m.labelPlural, icon: m.icon ?? '', model: m.name });
     }
+    if (has('lead')) app('Vertrieb').entries.push({ to: '/vertrieb/auswertung', label: 'Auswertung', icon: 'funnel' });
     if (has('bank_statement')) app('Faktura').entries.push({ to: '/bank', label: 'Bankabgleich', icon: 'bank' });
     if (has('invoice')) app('Faktura').entries.push({ to: '/geschaeftsbereiche', label: 'Geschäftsbereiche', icon: 'sitemap' });
     if (admin && apps.has('Einstellungen')) app('Einstellungen').entries.push({ to: '/prozesse/', label: 'Prozesse (Node-RED)', icon: 'flow', external: true });

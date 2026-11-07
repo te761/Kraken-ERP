@@ -181,6 +181,18 @@ Neben dem Netzbau für Netzbetreiber gibt es PV privat und Gewerbe, Ladestatione
   - Die Rechnung trägt dann den Pflichthinweis; die XRechnung führt die Positionen als Kategorie Z.
   - Ob die Anlage begünstigt ist (Betreiber, Größe, Gebäude), entscheidet das Büro mit dem Steuersatz der Position.
 
+### Vertrieb: Leads von Privat- und Geschäftskunden
+
+- **Leads** (Vertrieb › Leads) für jede Anfrage, ob Privatkunde oder Geschäftskunde, mit Geschäftsbereich, Quelle (Website, Telefon, Empfehlung, Ausschreibung …) und verantwortlicher Person. Ohne Kontakt reichen Name, Firma, Telefon und Adresse aus der Anfrage. Wählt man einen Kontakt, kommen Kundenart und Angaben von dort.
+- **Board** mit den Phasen Neu → Vor-Ort-Termin → Angebot → Verhandlung → Gewonnen/Verloren (frei änderbar unter Vertriebsphasen, je Phase Art und Wahrscheinlichkeit). Auf der Karte stehen Sparte, Ort, erwarteter Umsatz, Wiedervorlage (rot, wenn überfällig) und Verantwortliche/r. Dazu ein Kalender der Vor-Ort-Termine.
+- Die Datenbank führt den Lead: Status und Wahrscheinlichkeit aus der Phase. Ein Vor-Ort-Termin oder ein Angebot rückt den Lead von selbst vor. Verloren geht nur mit Grund und storniert offene Angebote. Ein gewonnener Lead mit beauftragtem Auftrag lässt sich nicht zurückschieben.
+- **Angebot erstellen** legt beim ersten Mal den Kontakt an (Geschäftskunde: Firma und Ansprechpartner) und öffnet das Angebot. Mehrere Angebote sind **Varianten** (z. B. mit und ohne Speicher). Der Lead zeigt das höchste, nicht die Summe.
+- **Wahlpositionen** im Angebot: stehen im PDF gesondert („W1, W2 …“) und zählen nicht zur Summe. Nimmt der Kunde sie dazu, Haken vor dem Beauftragen entfernen. Sonst entfallen sie beim Beauftragen.
+- **Auftrag erhalten**: angenommenes Angebot wählen, optional Projekt mit Vorlage der Sparte (Schritte und Fristen), Beginn und Leitung. Das Angebot wird beauftragt, die anderen Varianten storniert, der Lead gewonnen. „Beauftragen“ direkt am Angebot gewinnt den Lead ebenso.
+- **Wiedervorlage** mit Datum und „was ist zu tun“: am Tag eine Benachrichtigung an die/den Verantwortliche/n, im Hauptmenü unter „Zu erledigen“.
+- **Auswertung** (Vertrieb › Auswertung): je Geschäftsbereich und je Quelle Leads, offen, gewonnen, verloren, Abschlussquote, gewonnener Auftragswert, gewichtete offene Summe, Tage bis zum Auftrag. Dazu die Verlustgründe.
+- Rolle **Vertrieb**; Leads lösen Ereignisse für Node-RED aus (z. B. Anfragen aus dem Website-Formular anlegen).
+
 ### Außendienst (Stufe 4, erster Teil)
 
 - **Mein Tag** (mobil zuerst): eigene Einsätze des Tages mit Kolonne, Fahrzeug, Baustellen, Route und direktem Weg zum Bautagesbericht. Disposition kann jeden Mitarbeiter auswählen.
@@ -321,6 +333,8 @@ Unter `http://server:8080/prozesse/` läuft **Node-RED** mit eigenen Kraken-Baus
 - **Notizen** im Verlauf jedes Datensatzes (Ersatz für den Odoo-Chatter).
 - **Kalender** (Umschalter „Kalender“ neben Liste/Board/Plantafel) in Zeiterfassung, Wartungsterminen, Unfallberichten, Begehungen, Feststellungen (Maßnahmenfrist), Vorsorge (nächste fällig), Projekten (Beginn–Ende), Aufgaben (Frist), Einsätzen, Bautagesberichten, Bestellungen (Liefertermin), Materialanforderungen (benötigt bis), Rechnungen und Eingangsrechnungen (fällig am), Inventuren. Rote Kante = überfällig bzw. zu prüfen, blass und durchgestrichen = erledigt/storniert, Feiertage an der Tageszahl.
 - Für einen weiteren Bereich reicht ein Eintrag im Modell: `calendar: { start, end?, title, color?, filter?, warn?: { field, values?, unless?, empty?, overdue?, label? }, muted?, holidays? }` (FullCalendar, MIT). Feiertage: `GET /api/attendance/holidays?from=&to=`.
+- **Navigation wie in Odoo**: Hauptmenü mit App-Kacheln und Menüsuche, oben die Menüleiste der offenen App, Zurück-Knopf auf jeder Seite.
+- **Organigramm** (Umschalter neben der Liste) für Abteilungen mit Leitung und Mitarbeitern und für Mitarbeiter nach Vorgesetzten; für weitere Bereiche ein Eintrag `orgChart: { parent, subtitle?, members? }` im Modell.
 - **Aktionen** als Knopf mit Eingabedialog (z. B. „Unterschreiben“), mit Rechteprüfung und Verlaufseintrag; Datensätze können sich nach einer Aktion sperren.
 
 ## Fahrplan zur Odoo-Ablösung
@@ -333,7 +347,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel mit Abwesenheiten), Fahrzeuge, Geschäftsbereiche, Projektvorlagen mit Fristen und Erinnerung, Geräte beim Kunden · offen: Kartenansicht, Zählerwechsel/Marktraumumstellung als Massenaufträge (Ablauf noch offen) | Projekt, Planung, Einsatzplanung (Studio), Eigenentwicklung ZW/MRU |
 | 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline, Leistungen aus Formularen ins Aufmaß | Studio-Worksheets |
-| 5 ✔ | Angebot, Auftrag, Aufmaß mit Prüfung/Freigabe, Aufmaßblätter hochladen mit Texterkennung und Zuordnung, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Pflichtangaben-Prüfung, Storno, XRechnung/ZUGFeRD (gegen die offiziellen Regeln geprüft), Skonto, Zahlungen und Teilzahlungen, Bankabgleich (camt), Mahnwesen, Versand per E-Mail · offen: Lastschrift (SEPA-Einzug), PDF/A-Prüfung mit veraPDF | Verkauf, LHInvoice |
+| 5 ✔ | Leads für Privat- und Geschäftskunden (Board, Wiedervorlagen, Varianten, Wahlpositionen, Auftrag erhalten mit Projekt, Abschlussquote), Angebot, Auftrag, Aufmaß mit Prüfung/Freigabe, Aufmaßblätter hochladen mit Texterkennung und Zuordnung, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Pflichtangaben-Prüfung, Storno, XRechnung/ZUGFeRD (gegen die offiziellen Regeln geprüft), Skonto, Zahlungen und Teilzahlungen, Bankabgleich (camt), Mahnwesen, Versand per E-Mail · offen: Lastschrift (SEPA-Einzug), PDF/A-Prüfung mit veraPDF | CRM, Verkauf, LHInvoice |
 | 6 ◐ | ✔ Materialanforderung mit Freigabe ab Betrag und Lieferstatus, Bestellung mit Freigabe und Wareneingang, Lager mit Fahrzeuglagern, Lagerplätze mit QR-Etiketten, Scannen am Handy, Inventur, Kabelstücke, Eingangsrechnungen mit Abgleich, Freigabe und DATEV-Export, Rechnungseingang per E-Mail mit E-Rechnung und Texterkennung, Weiterberechnung an Kunden, Odoo-Import von Lagerorten, Beständen und Kabelstücken · offen: Nachbestellregeln (Großhändler-Schnittstelle entfällt) | Einkauf, Lager, Approvals, cable_roll, Lieferstatus |
 | 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Dateianhänge (Nachweise, Unfalldokumente) | Fuhrpark, Studio-Objekte |
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen, Ereignisse aus der Datenbank, API-Schlüssel · offen: weitere Odoo-Automatisierungen als Beispiel-Abläufe | Automatisierungsregeln, Serveraktionen |

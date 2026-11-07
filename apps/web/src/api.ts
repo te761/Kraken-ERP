@@ -152,7 +152,7 @@ export interface ModelMeta {
   displayField: string;
   hideInMenu: boolean;
   defaultView: 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
-  kanban?: { groupBy: string; fields: string[] };
+  kanban?: { groupBy: string; fields: string[]; date?: string; people?: string; doneIf?: Record<string, unknown> };
   orgChart?: { parent: string; subtitle?: string; members?: { relation: string; inverse: string; subtitle?: string } };
   calendar?: {
     start: string;

@@ -8,10 +8,13 @@ export function ActionDialog(props: {
   action: ActionMeta;
   /** Adresse der Vorbelegung, z. B. /models/sale_order/4/actions/invoice/defaults */
   defaultsUrl?: string;
+  /** Datensatz, an dem die Aktion läuft – für eingeschränkte Auswahl (z. B. nur Angebote dieses Leads) */
+  record?: Record<string, unknown>;
   onRun: (input: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [shownNames, setShownNames] = useState<Record<string, unknown>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -20,9 +23,14 @@ export function ActionDialog(props: {
 
   useEffect(() => {
     ref.current?.showModal();
+    // Fokus auf den Titel: der Bildschirmleser liest ihn vor, und eine Auswahl als erstes Feld klappt nicht gleich auf
+    title.current?.focus();
     if (props.action.hasDefaults && props.defaultsUrl) {
       api<Record<string, unknown>>(props.defaultsUrl)
-        .then((d) => setValues((v) => ({ ...d, ...v })))
+        .then(({ _display, ...d }) => {
+          setValues((v) => ({ ...d, ...v }));
+          if (_display) setShownNames((s) => ({ ...(_display as Record<string, unknown>), ...s }));
+        })
         .catch(() => undefined);
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -56,7 +64,9 @@ export function ActionDialog(props: {
   return (
     <dialog ref={ref} className="dlg" onClose={props.onClose}>
       <form onSubmit={submit} noValidate>
-        <h2>{props.action.label}</h2>
+        <h2 ref={title} tabIndex={-1} className="dlg-title">
+          {props.action.label}
+        </h2>
         {shown.map((f) => (
           <FieldRow
             key={f.key}
@@ -65,6 +75,7 @@ export function ActionDialog(props: {
             readOnly={false}
             error={errors[f.key]}
             display={shownNames[f.key]}
+            record={props.record}
             onChange={(v, d) => {
               setValues((s) => ({ ...s, [f.key]: v }));
               setShownNames((s) => ({ ...s, [f.key]: d }));

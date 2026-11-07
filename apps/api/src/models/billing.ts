@@ -83,6 +83,7 @@ export const saleOrderModel = defineModel({
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', required: true, list: true, group: 'main' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', list: true, group: 'main', help: 'Bautagesberichte des Projekts werden ins Aufmaß übernommen' },
     businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', list: true, group: 'main', help: 'Leer = aus dem Projekt' },
+    leadId: { label: 'Lead', type: 'many2one', relation: 'lead', group: 'main', help: 'Mehrere Angebote zu einem Lead sind Varianten – wird eines beauftragt, werden die anderen storniert' },
     date: { label: 'Datum', type: 'date', list: true, group: 'main' },
     validUntil: { label: 'Angebot gültig bis', type: 'date', group: 'main', showIf: { state: ['draft', 'sent'] } },
     state: {
@@ -294,6 +295,12 @@ export const saleOrderLineModel = defineModel({
     { orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', required: true, list: true } },
     {
       pvZeroRate: { label: 'PV-Nullsteuersatz', type: 'bool', readonly: true, help: 'Produkt mit PV-Kennzeichen und 0 % (§ 12 Abs. 3 UStG)' },
+      optional: {
+        label: 'Wahlposition',
+        type: 'bool',
+        list: true,
+        help: 'Steht im Angebot gesondert und zählt nicht zur Summe. Nimmt der Kunde sie dazu, Haken vor dem Beauftragen entfernen – sonst entfällt sie.',
+      },
       qtyMeasured: { label: 'Aufgemessen', type: 'decimal', readonly: true, list: true },
       qtyInvoiced: { label: 'Berechnet', type: 'decimal', readonly: true, list: true },
     },

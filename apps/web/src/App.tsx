@@ -11,6 +11,7 @@ import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
 import { BankReconcile } from './pages/BankReconcile';
 import { AreaReport } from './pages/AreaReport';
+import { LeadReport } from './pages/LeadReport';
 import { MeasurementSheets } from './pages/MeasurementSheets';
 import { useSession } from './session';
 
@@ -30,6 +31,7 @@ export function App() {
         <Route path="scan" element={<Scan />} />
         <Route path="bank" element={<BankReconcile />} />
         <Route path="geschaeftsbereiche" element={<AreaReport />} />
+        <Route path="vertrieb/auswertung" element={<LeadReport />} />
         <Route path="aufmassblaetter" element={<MeasurementSheets />} />
         <Route path="aufmassblaetter/:id" element={<MeasurementSheets />} />
         <Route path="m/:model" element={<ListView />} />

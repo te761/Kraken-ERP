@@ -630,6 +630,8 @@ export const saleOrders = pgTable(
       .references(() => partners.id),
     projectId: integer('project_id').references(() => projects.id),
     businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
+    /** Angebot zu einem Lead (mehrere Angebote = Varianten; wird eines beauftragt, verfallen die anderen) */
+    leadId: integer('lead_id').references((): AnyPgColumn => leads.id),
     date: date('date').notNull().default(sql`current_date`),
     validUntil: date('valid_until'),
     introText: text('intro_text'),
@@ -667,6 +669,8 @@ export const saleOrderLines = pgTable(
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
     /** PV-Nullsteuersatz (Datenbank: Produkt mit PV-Kennzeichen und 0 %) */
     pvZeroRate: boolean('pv_zero_rate').notNull().default(false),
+    /** Wahlposition: im Angebot gesondert, nicht in der Summe; beim Beauftragen ohne Häkchen entfernt */
+    optional: boolean('optional').notNull().default(false),
     subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
     qtyMeasured: qty('qty_measured'),
     qtyInvoiced: qty('qty_invoiced'),
@@ -1993,4 +1997,86 @@ export const devices = pgTable(
     ...tracking,
   },
   (t) => [index('devices_partner_idx').on(t.partnerId), index('devices_project_idx').on(t.projectId)],
+);
+
+/* ───────────── Vertrieb: Leads (Anfragen) bis zum Auftrag ───────────── */
+
+/** Phase im Vertriebs-Board; kind: open, visit (Vor-Ort-Termin), quote (Angebot), won, lost */
+export const leadStages = pgTable('lead_stages', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  kind: varchar('kind', { length: 10 }).notNull().default('open'),
+  /** Wahrscheinlichkeit in Prozent, wenn ein Lead in diese Phase kommt */
+  probability: integer('probability').notNull().default(10),
+  folded: boolean('folded').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const leadSources = pgTable('lead_sources', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const leadLostReasons = pgTable('lead_lost_reasons', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const leads = pgTable(
+  'leads',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    name: varchar('name', { length: 200 }).notNull(),
+    /** private / business */
+    customerType: varchar('customer_type', { length: 10 }).notNull().default('private'),
+    partnerId: integer('partner_id').references(() => partners.id),
+    /** Angaben aus der Anfrage, solange es noch keinen Kontakt gibt */
+    contactName: varchar('contact_name', { length: 200 }),
+    companyName: varchar('company_name', { length: 200 }),
+    email: varchar('email', { length: 200 }),
+    phone: varchar('phone', { length: 50 }),
+    street: varchar('street', { length: 200 }),
+    zip: varchar('zip', { length: 20 }),
+    city: varchar('city', { length: 100 }),
+    businessAreaId: integer('business_area_id').references(() => businessAreas.id),
+    sourceId: integer('source_id').references(() => leadSources.id),
+    stageId: integer('stage_id').references(() => leadStages.id),
+    /** open / won / lost (Datenbank, aus der Phase) */
+    state: varchar('state', { length: 10 }).notNull().default('open'),
+    userId: integer('user_id').references(() => users.id),
+    expectedRevenue: numeric('expected_revenue', { precision: 14, scale: 2 }),
+    /** höchster Betrag der gültigen Angebote (Datenbank) */
+    quotedAmount: amount('quoted_amount'),
+    probability: integer('probability').notNull().default(10),
+    expectedClose: date('expected_close'),
+    /** Wiedervorlage */
+    nextActionOn: date('next_action_on'),
+    nextAction: varchar('next_action', { length: 200 }),
+    remindedOn: date('reminded_on'),
+    siteVisitAt: timestamp('site_visit_at', { withTimezone: true }),
+    orderId: integer('order_id').references((): AnyPgColumn => saleOrders.id),
+    projectId: integer('project_id').references(() => projects.id),
+    lostReasonId: integer('lost_reason_id').references(() => leadLostReasons.id),
+    lostNote: varchar('lost_note', { length: 500 }),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    description: text('description'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('leads_number_uq').on(t.number),
+    index('leads_partner_idx').on(t.partnerId),
+    index('leads_stage_idx').on(t.stageId),
+    index('leads_next_action_idx').on(t.nextActionOn),
+  ],
 );

@@ -9,6 +9,7 @@ import { krakenScene } from './krakenArt';
 /** Farbverlauf je Bereich: [hell oben, dunkel unten] */
 const APP_COLORS: Record<string, [string, string]> = {
   Kontakte: ['#62c3ff', '#1f63e0'],
+  Vertrieb: ['#c79bff', '#7a3fe0'],
   Projekte: ['#ffbe55', '#f06a1a'],
   Einsatzplanung: ['#ff8fb1', '#e02a63'],
   Außendienst: ['#6fe08a', '#17994a'],

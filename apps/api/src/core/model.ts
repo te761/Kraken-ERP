@@ -193,8 +193,12 @@ export interface ModelDef {
     muted?: { field: string; values?: string[] };
     holidays?: boolean;
   };
-  /** Kanban-Board: Spalten nach einer Verknüpfung (z. B. Phase), Karten zeigen die genannten Felder. */
-  kanban?: { groupBy: string; fields: string[] };
+  /**
+   * Kanban-Board: Spalten nach einer Verknüpfung (z. B. Phase), Karten zeigen die genannten Felder.
+   * `date` = Datum unten auf der Karte, rot wenn vorbei (Standard deadline), `people` = Personen als Kürzel (Standard assigneeIds),
+   * `doneIf` = Karte gilt als erledigt (dann nie rot), z. B. { state: ['won', 'lost'] }.
+   */
+  kanban?: { groupBy: string; fields: string[]; date?: string; people?: string; doneIf?: Record<string, unknown> };
   /**
    * Organigramm: Baum über die Verknüpfung `parent` auf dasselbe Modell (z. B. übergeordnete Abteilung).
    * `subtitle` = Feld unter dem Namen (z. B. Leitung), `members` = zugeordnete Datensätze je Knoten

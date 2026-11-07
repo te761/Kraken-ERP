@@ -58,7 +58,7 @@ export class RecordsController {
             confirm: a.confirm,
             primary: !!a.primary,
             hasDefaults: !!a.defaults,
-            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf })),
+            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
         listActions: (m.listActions ?? [])
           .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'read'))
@@ -67,7 +67,7 @@ export class RecordsController {
             label: a.label,
             primary: false,
             hasDefaults: !!a.defaults,
-            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf })),
+            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
         kanban: m.kanban,
         orgChart: m.orgChart,

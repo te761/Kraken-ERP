@@ -17,6 +17,7 @@ import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
 import { measurementSheetModel } from './sheets';
+import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
 import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
 
@@ -25,6 +26,10 @@ export function registerAllModels() {
   registerModels([
     partnerModel,
     partnerBankModel,
+    leadModel,
+    leadStageModel,
+    leadSourceModel,
+    leadLostReasonModel,
     projectModel,
     taskModel,
     taskStageModel,

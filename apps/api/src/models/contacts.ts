@@ -38,6 +38,7 @@ export const partnerModel = defineModel({
     { key: 'contacts', label: 'Ansprechpartner' },
     { key: 'banks', label: 'Bankverbindungen' },
     { key: 'devices', label: 'Geräte beim Kunden' },
+    { key: 'leads', label: 'Vertrieb' },
     { key: 'notes', label: 'Notizen' },
   ],
   fields: {
@@ -103,6 +104,7 @@ export const partnerModel = defineModel({
     },
     bankIds: { label: 'Bankkonten', type: 'one2many', relation: 'partner_bank', inverse: 'partnerId', group: 'banks' },
     deviceIds: { label: 'Geräte beim Kunden', type: 'one2many', relation: 'device', inverse: 'partnerId', group: 'devices' },
+    leadIds: { label: 'Leads', type: 'one2many', relation: 'lead', inverse: 'partnerId', group: 'leads' },
     notes: { label: 'Notizen', type: 'text', group: 'notes' },
   },
   hooks: {

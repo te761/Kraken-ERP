@@ -4,7 +4,7 @@ import { DragEvent, KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, FieldMeta, ListResult, ModelMeta, Rec } from '../api';
 import { ViewSwitch } from '../components/ViewSwitch';
-import { formatValue } from '../format';
+import { formatValue, matches } from '../format';
 import { useModel } from '../session';
 
 /**
@@ -247,10 +247,15 @@ function Card(props: {
   const { card, def, fieldOf } = props;
   const kb = def.kanban!;
   const show = (k: string) => kb.fields.includes(k) && card[k] !== null && card[k] !== undefined && card[k] !== '';
-  const deadline = card.deadline as string | undefined;
-  const late = !!deadline && props.overdue && deadline < new Date().toISOString().slice(0, 10);
-  const people = ((card._display?.assigneeIds as { id: number; name: string }[]) ?? []);
-  const meta = kb.fields.filter((k) => !['number', 'priority', 'deadline', 'assigneeIds'].includes(k) && show(k));
+  const dateKey = kb.date ?? 'deadline';
+  const peopleKey = kb.people ?? 'assigneeIds';
+  const date = card[dateKey] as string | undefined;
+  const done = !props.overdue || (!!kb.doneIf && matches(kb.doneIf, card));
+  const late = !!date && !done && date < new Date().toLocaleDateString('sv-SE');
+  // Personen: Mehrfachauswahl liefert [{id, name}], eine Verknüpfung nur den Namen
+  const shown = card._display?.[peopleKey] as { id: number; name: string }[] | string | undefined;
+  const people = !kb.fields.includes(peopleKey) ? [] : Array.isArray(shown) ? shown : shown ? [{ id: card[peopleKey] as number, name: shown }] : [];
+  const meta = kb.fields.filter((k) => !['number', 'priority', dateKey, peopleKey].includes(k) && show(k));
 
   return (
     <article
@@ -274,11 +279,11 @@ function Card(props: {
           {formatValue(fieldOf(k), card[k], card._display?.[k])}
         </p>
       ))}
-      {(show('deadline') || people.length > 0) && (
+      {(show(dateKey) || people.length > 0) && (
         <div className="kb-card-foot">
-          {show('deadline') && (
-            <span className={`kb-date${late ? ' late' : ''}`} title={late ? 'Frist überschritten' : 'Frist'}>
-              {formatValue(fieldOf('deadline'), deadline)}
+          {show(dateKey) && (
+            <span className={`kb-date${late ? ' late' : ''}`} title={`${fieldOf(dateKey)?.label ?? 'Frist'}${late ? ' – überschritten' : ''}`}>
+              {formatValue(fieldOf(dateKey), date)}
             </span>
           )}
           <span className="kb-people">

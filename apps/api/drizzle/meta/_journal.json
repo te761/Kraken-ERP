@@ -288,6 +288,20 @@
       "when": 1793919532371,
       "tag": "0040_business_areas_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1794068149111,
+      "tag": "0041_leads",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1794068240184,
+      "tag": "0042_leads_logic",
+      "breakpoints": true
     }
   ]
 }

@@ -3257,3 +3257,268 @@ describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
     assert.deepEqual(warn, []);
   });
 });
+
+describe('Vertrieb: Leads von Privat- und Geschäftskunden bis zum Auftrag', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const defaults = (model, id, key) => admin.get(`/models/${model}/${id}/actions/${key}/defaults`);
+  const TODAY = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  let pvArea, pvTpl, web, stages, me, token, lead, quoteA, quoteB;
+  const stage = (kind) => stages.find((s) => s.kind === kind);
+  const line = (orderId, description, unitPrice, extra = {}) =>
+    admin.post('/models/sale_order_line', { orderId, description, quantity: '1', unitPrice, taxRate: '0', ...extra });
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    me = (await admin.get('/auth/me')).data;
+    pvArea = (await admin.get('/models/business_area?q=PV privat')).data.items[0];
+    pvTpl = (await admin.get('/models/project_template?q=PV privat')).data.items[0];
+    web = (await admin.get('/models/lead_source?q=Website')).data.items[0];
+    stages = (await admin.get('/models/lead_stage?limit=50&sort=sequence')).data.items;
+  });
+
+  test('Startdaten: Phasen mit Art und Wahrscheinlichkeit, Quellen, Verlustgründe, Rolle Vertrieb, Board als Startansicht', async () => {
+    assert.deepEqual(stages.map((s) => [s.name, s.kind, s.probability]), [
+      ['Neu', 'open', 10],
+      ['Vor-Ort-Termin', 'visit', 30],
+      ['Angebot', 'quote', 50],
+      ['Verhandlung', 'quote', 70],
+      ['Gewonnen', 'won', 100],
+      ['Verloren', 'lost', 0],
+    ]);
+    assert.ok(web);
+    assert.ok((await admin.get('/models/lead_lost_reason?limit=50')).data.items.some((r) => r.name === 'Preis zu hoch'));
+    const role = (await admin.get('/models/role?q=Vertrieb')).data.items[0];
+    assert.ok(role.permissions.includes('lead.create') && role.permissions.includes('project.create'));
+    const meta = (await admin.get('/meta')).data.find((m) => m.name === 'lead');
+    assert.equal(meta.app, 'Vertrieb');
+    assert.equal(meta.defaultView, 'kanban');
+    const won = meta.actions.find((a) => a.key === 'won');
+    assert.deepEqual(won.input.find((f) => f.key === 'orderId').domain, [{ target: 'leadId', field: 'id' }]);
+  });
+
+  test('Privatkunde ohne Kontakt: Nummer, Betreff aus Sparte und Name, erste Phase; Pflichtangaben', async () => {
+    const r = await admin.post('/models/lead', {
+      customerType: 'private',
+      contactName: 'Familie Morgenroth',
+      email: 'morgenroth@privat.example',
+      phone: '0231 555 77',
+      street: 'Am Hang 3',
+      zip: '44227',
+      city: 'Dortmund',
+      businessAreaId: pvArea.id,
+      sourceId: web.id,
+      expectedRevenue: '18000',
+      description: 'Interesse an PV mit Speicher, Dach Süd, ca. 45 m²',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    lead = r.data;
+    assert.match(lead.number, /^LD-\d{5}$/);
+    assert.equal(lead.name, 'PV privat – Familie Morgenroth');
+    assert.equal(lead.stageId, stage('open').id);
+    assert.equal(lead.state, 'open');
+    assert.equal(lead.probability, 10);
+    assert.equal(lead.userId, me.id, 'Wer anlegt, ist verantwortlich');
+    const none = await admin.post('/models/lead', { customerType: 'private' });
+    assert.equal(none.status, 400);
+    assert.ok(none.data.fields.contactName, JSON.stringify(none.data));
+    const firm = await admin.post('/models/lead', { customerType: 'business', contactName: 'Herr Kurz' });
+    assert.equal(firm.status, 400);
+    assert.ok(firm.data.fields.companyName, JSON.stringify(firm.data));
+  });
+
+  test('Vor-Ort-Termin rückt in die Phase vor; Angebot legt den Kontakt an und rückt weiter', async () => {
+    const v = await act('lead', lead.id, 'visit', { siteVisitAt: `${TODAY}T08:30:00.000Z` });
+    assert.equal(v.status, 200, JSON.stringify(v.data));
+    let l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.equal(l.stageId, stage('visit').id);
+    assert.equal(l.probability, 30);
+
+    const d = (await defaults('lead', lead.id, 'quote')).data;
+    assert.equal(d.name, 'PV privat – Familie Morgenroth');
+    assert.equal(d.billingMethod, 'ordered');
+    const q = await act('lead', lead.id, 'quote', { name: 'PV 9,8 kWp mit Speicher', billingMethod: 'ordered' });
+    assert.equal(q.status, 200, JSON.stringify(q.data));
+    assert.equal(q.data.open.model, 'sale_order');
+    quoteA = (await admin.get(`/models/sale_order/${q.data.open.id}`)).data;
+    assert.equal(quoteA.leadId, lead.id);
+    assert.equal(quoteA.businessAreaId, pvArea.id);
+    assert.equal(quoteA.state, 'draft');
+    assert.ok(quoteA.validUntil);
+    const p = (await admin.get(`/models/partner/${quoteA.partnerId}`)).data;
+    assert.equal(p.name, 'Familie Morgenroth');
+    assert.equal(p.isCompany, false);
+    assert.equal(p.isCustomer, true);
+    assert.equal(p.city, 'Dortmund');
+    assert.ok(p.debitorNumber, 'Debitorennummer für DATEV');
+    l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.equal(l.partnerId, p.id);
+    assert.equal(l.stageId, stage('quote').id);
+    assert.equal(l.probability, 50);
+  });
+
+  test('Varianten und Wahlpositionen: Summe ohne Wahlposition, Lead zeigt das höchste Angebot, PDF trennt sie', async () => {
+    await line(quoteA.id, 'PV-Anlage 9,8 kWp schlüsselfertig', '14200');
+    await line(quoteA.id, 'Stromspeicher 10 kWh', '4900');
+    const opt = await line(quoteA.id, 'Wallbox 11 kW inkl. Installation', '1890', { taxRate: '19', optional: true });
+    assert.equal(opt.status, 201, JSON.stringify(opt.data));
+    quoteA = (await admin.get(`/models/sale_order/${quoteA.id}`)).data;
+    assert.equal(quoteA.amountUntaxed, '19100.00', 'Wahlposition zählt nicht');
+
+    const d = (await defaults('lead', lead.id, 'quote')).data;
+    assert.equal(d.name, 'PV privat – Familie Morgenroth – Variante B');
+    const q = await act('lead', lead.id, 'quote', { name: 'PV 9,8 kWp ohne Speicher', billingMethod: 'ordered' });
+    quoteB = (await admin.get(`/models/sale_order/${q.data.open.id}`)).data;
+    assert.equal(quoteB.partnerId, quoteA.partnerId, 'kein zweiter Kontakt');
+    await line(quoteB.id, 'PV-Anlage 9,8 kWp schlüsselfertig', '14200');
+    let l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.equal(l.quotedAmount, '19100.00', 'Varianten nicht addiert');
+    assert.equal(l.expectedRevenue, '19100.00', 'Schätzung folgt dem Angebot');
+
+    const res = await fetch(`${BASE}/models/sale_order/${quoteA.id}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(res.status, 200);
+    const text = await pdfText(Buffer.from(await res.arrayBuffer()));
+    assert.ok(text.includes('Guten Tag Familie Morgenroth,'), 'Privatkunde mit Namen angesprochen');
+    assert.ok(text.includes('Wahlpositionen'), text.slice(0, 400));
+    assert.match(text, /W1 Wallbox 11 kW/);
+    assert.match(text, /Angebotssumme 19\.100,00/);
+  });
+
+  test('Auftrag erhalten: Angebot beauftragt, Projekt aus Vorlage, andere Variante storniert, Wahlposition entfällt, Lead gewonnen', async () => {
+    let d = (await defaults('lead', lead.id, 'won')).data;
+    assert.equal(d.orderId, null, 'zwei Varianten, keine versendet → selbst wählen');
+    assert.equal(d.templateId, pvTpl.id);
+    assert.equal(d.createProject, true);
+    await act('sale_order', quoteA.id, 'send');
+    d = (await defaults('lead', lead.id, 'won')).data;
+    assert.equal(d.orderId, quoteA.id, 'das versendete Angebot');
+
+    // fremdes Angebot geht nicht
+    const other = (await admin.post('/models/sale_order', { partnerId: quoteA.partnerId, billingMethod: 'ordered' })).data;
+    const bad = await act('lead', lead.id, 'won', { orderId: other.id });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields.orderId);
+
+    const r = await act('lead', lead.id, 'won', { orderId: quoteA.id, createProject: true, templateId: pvTpl.id, startDate: TODAY });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.open.model, 'project');
+    const a = (await admin.get(`/models/sale_order/${quoteA.id}`)).data;
+    assert.equal(a.state, 'confirmed');
+    assert.equal(a.projectId, r.data.open.id);
+    assert.equal(a.amountUntaxed, '19100.00');
+    const lines = (await admin.get(`/models/sale_order_line?f.orderId=${quoteA.id}&limit=20`)).data.items;
+    assert.equal(lines.length, 2, 'nicht gewählte Wahlposition entfernt');
+    assert.equal((await admin.get(`/models/sale_order/${quoteB.id}`)).data.state, 'cancel');
+    const p = (await admin.get(`/models/project/${r.data.open.id}`)).data;
+    assert.equal(p.businessAreaId, pvArea.id);
+    assert.equal(p.stepsTotal, 14);
+    assert.equal(p.partnerId, quoteA.partnerId);
+    const l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.equal(l.state, 'won');
+    assert.equal(l.stageId, stage('won').id);
+    assert.equal(l.probability, 100);
+    assert.equal(l.orderId, quoteA.id);
+    assert.equal(l.projectId, p.id);
+    assert.ok(l.closedAt);
+    assert.equal(l.quotedAmount, '19100.00');
+    // gewonnen mit beauftragtem Auftrag lässt sich nicht zurückschieben
+    const back = await admin.patch(`/models/lead/${lead.id}`, { stageId: stage('open').id });
+    assert.equal(back.status, 409);
+  });
+
+  test('Geschäftskunde mit Kontakt: Art und Angaben aus dem Kontakt; „Beauftragen“ am Angebot gewinnt den Lead ebenso', async () => {
+    const firm = (await admin.post('/models/partner', { name: 'Autohaus Westfalia GmbH', isCompany: true, isCustomer: true, street: 'Ring 8', zip: '59174', city: 'Kamen', email: 'info@westfalia.example' })).data;
+    const ls = (await admin.get('/models/business_area?q=Ladestationen')).data.items[0];
+    const r = await admin.post('/models/lead', { customerType: 'private', partnerId: firm.id, businessAreaId: ls.id, name: '8 Ladepunkte Kundenparkplatz', expectedRevenue: '42000' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const l = r.data;
+    assert.equal(l.customerType, 'business', 'folgt dem Kontakt');
+    assert.equal(l.companyName, 'Autohaus Westfalia GmbH');
+    assert.equal(l.city, 'Kamen');
+    const q = await act('lead', l.id, 'quote', { name: '8 Ladepunkte AC 22 kW', billingMethod: 'measured' });
+    const o = (await admin.get(`/models/sale_order/${q.data.open.id}`)).data;
+    assert.equal(o.partnerId, firm.id);
+    await line(o.id, 'Ladesäule AC 2 × 22 kW', '3900', { quantity: '4', taxRate: '19' });
+    const c = await act('sale_order', o.id, 'confirm');
+    assert.equal(c.status, 200, JSON.stringify(c.data));
+    const after = (await admin.get(`/models/lead/${l.id}`)).data;
+    assert.equal(after.state, 'won');
+    assert.equal(after.orderId, o.id);
+    const res = await fetch(`${BASE}/models/sale_order/${o.id}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    assert.ok((await pdfText(Buffer.from(await res.arrayBuffer()))).includes('Sehr geehrte Damen und Herren,'));
+  });
+
+  test('Verloren nur mit Grund; offene Angebote werden storniert; wieder öffnen löscht den Grund', async () => {
+    const wp = (await admin.get('/models/business_area?q=Wärmepumpen')).data.items[0];
+    const l = (await admin.post('/models/lead', { customerType: 'private', contactName: 'Herr Abendstern', city: 'Unna', businessAreaId: wp.id })).data;
+    const q = await act('lead', l.id, 'quote', { name: 'Wärmepumpe 9 kW', billingMethod: 'ordered' });
+    const drag = await admin.patch(`/models/lead/${l.id}`, { stageId: stage('lost').id });
+    assert.equal(drag.status, 400);
+    assert.ok(drag.data.fields.lostReasonId, JSON.stringify(drag.data));
+    const reason = (await admin.get('/models/lead_lost_reason?q=Preis')).data.items[0];
+    const r = await act('lead', l.id, 'lost', { lostReasonId: reason.id, lostNote: 'Mitbewerber 15 % günstiger' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let x = (await admin.get(`/models/lead/${l.id}`)).data;
+    assert.equal(x.state, 'lost');
+    assert.equal(x.probability, 0);
+    assert.ok(x.closedAt);
+    assert.equal((await admin.get(`/models/sale_order/${q.data.open.id}`)).data.state, 'cancel');
+    assert.equal(x.quotedAmount, '0.00');
+    await act('lead', l.id, 'reopen');
+    x = (await admin.get(`/models/lead/${l.id}`)).data;
+    assert.equal(x.state, 'open');
+    assert.equal(x.lostReasonId, null);
+    assert.equal(x.closedAt, null);
+    // für die Auswertung wieder verlieren
+    await act('lead', l.id, 'lost', { lostReasonId: reason.id });
+  });
+
+  test('Wiedervorlage: am Tag einmal Benachrichtigung an die/den Verantwortliche/n, neues Datum erinnert erneut', async () => {
+    const l = (await admin.post('/models/lead', { customerType: 'private', contactName: 'Frau Mittag', businessAreaId: pvArea.id })).data;
+    const r = await act('lead', l.id, 'followup', { nextActionOn: TODAY, nextAction: 'Nachfragen, ob Förderbescheid da ist' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const [{ n }] = await sql('SELECT lead_followup_reminders() AS n');
+    assert.ok(n >= 1);
+    const mine = (await admin.get('/notifications')).data.items.filter((x) => x.url === `/m/lead/${l.id}`);
+    assert.equal(mine.length, 1);
+    assert.match(mine[0].title, /^Wiedervorlage heute: PV privat – Frau Mittag/);
+    assert.match(mine[0].body, /Förderbescheid/);
+    await sql('SELECT lead_followup_reminders()');
+    assert.equal((await admin.get('/notifications')).data.items.filter((x) => x.url === `/m/lead/${l.id}`).length, 1, 'nur einmal');
+    await admin.patch(`/models/lead/${l.id}`, { nextActionOn: '2020-01-01' });
+    assert.equal((await sql('SELECT reminded_on FROM leads WHERE id = $1', [l.id]))[0].reminded_on, null);
+    await sql('SELECT lead_followup_reminders()');
+    const again = (await admin.get('/notifications')).data.items.filter((x) => x.url === `/m/lead/${l.id}`);
+    assert.equal(again.length, 2);
+    assert.match(again[0].title, /^Wiedervorlage überfällig/);
+  });
+
+  test('Auswertung: Abschlussquote und Auftragswert je Geschäftsbereich und Quelle, Verlustgründe', async () => {
+    const year = Number(TODAY.slice(0, 4));
+    const r = await admin.get(`/leads/report?year=${year}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const pv = r.data.areas.find((a) => a.name === 'PV privat');
+    assert.equal(pv.won, 1);
+    assert.equal(pv.lost, 0);
+    assert.equal(pv.winRate, 100);
+    assert.equal(pv.wonAmount, 19100);
+    assert.ok(pv.open >= 1);
+    assert.equal(pv.private, pv.total);
+    const wp = r.data.areas.find((a) => a.name === 'Wärmepumpen');
+    assert.equal(wp.lost, 1);
+    assert.equal(wp.winRate, 0);
+    const ls = r.data.areas.find((a) => a.name === 'Ladestationen');
+    assert.equal(ls.business, 1);
+    assert.equal(ls.wonAmount, 15600);
+    assert.ok(r.data.sources.find((s) => s.name === 'Website').won === 1);
+    assert.deepEqual(r.data.lostReasons.find((x) => x.name === 'Preis zu hoch'), { name: 'Preis zu hoch', n: 1 });
+  });
+});

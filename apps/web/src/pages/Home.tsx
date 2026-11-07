@@ -24,6 +24,7 @@ const TODO: Record<string, { filter: () => string; label: string }> = {
   finding: { filter: () => `f.closedAt=null&f.deadline__lt=${todayIso()}`, label: 'Frist überschritten' },
   measurement_sheet: { filter: () => 'f.state=new,assigned,error', label: 'zu prüfen' },
   bank_statement: { filter: () => 'f.openCount__gte=1', label: 'mit offenen Umsätzen' },
+  lead: { filter: () => `f.state=open&f.nextActionOn__lte=${todayIso()}`, label: 'zur Wiedervorlage' },
 };
 
 /** Schnellzugriff unten im Dock, falls vorhanden */

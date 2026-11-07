@@ -466,7 +466,7 @@ type PdfLine = { description: string; discount: string | null; quantity: string;
 const cell = (text: string, extra: Record<string, unknown> = {}) => ({ text, fontSize: 8.5, ...extra });
 
 /** Positionstabelle für Angebot, Auftragsbestätigung und Rechnung */
-export function positionsTable(lines: PdfLine[]): Content {
+export function positionsTable(lines: PdfLine[], prefix = ''): Content {
   const head = ['Pos.', 'Beschreibung', 'Menge', 'Einheit', 'Einzelpreis', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i >= 2 && i !== 3 ? 'right' : 'left' }));
   return {
     table: {
@@ -475,7 +475,7 @@ export function positionsTable(lines: PdfLine[]): Content {
       body: [
         head,
         ...lines.map((l, i) => [
-          cell(String(i + 1)),
+          cell(`${prefix}${i + 1}`),
           cell(l.description + (num(l.discount) ? `\nabzüglich ${num(l.discount).toLocaleString('de-DE')} % Rabatt` : '')),
           cell(num(l.quantity).toLocaleString('de-DE', { maximumFractionDigits: 2 }), { alignment: 'right' }),
           cell(l.uom ?? ''),
@@ -771,13 +771,22 @@ export async function orderDocument(tx: Tx, id: number) {
     ...(o.frameOrderRef ? [['Rahmenvertrag', o.frameOrderRef] as [string, string]] : []),
     ...(quote && o.validUntil ? [['Gültig bis', formatDate(o.validUntil)] as [string, string]] : []),
   ];
-  const body: Content[] = [{ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] }];
+  // Privatkunden mit Namen ansprechen, Firmen allgemein
+  const salutation = partner.isCompany || partner.parentId ? 'Sehr geehrte Damen und Herren,' : `Guten Tag ${partner.name},`;
+  const body: Content[] = [{ text: salutation, margin: [0, 0, 0, mm(2)] }];
   body.push({
     text: o.introText || (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:'),
     margin: [0, 0, 0, mm(4)],
   });
-  body.push(positionsTable(lines.map(({ l, uom }) => ({ ...l, uom }))));
-  body.push(totalsBlock(lines.map(({ l }) => l), num(o.amountUntaxed), null, !!partner.reverseCharge, quote ? 'Angebotssumme' : 'Auftragssumme'));
+  const fixed = lines.filter(({ l }) => !l.optional);
+  const options = lines.filter(({ l }) => l.optional);
+  body.push(positionsTable(fixed.map(({ l, uom }) => ({ ...l, uom }))));
+  body.push(totalsBlock(fixed.map(({ l }) => l), num(o.amountUntaxed), null, !!partner.reverseCharge, quote ? 'Angebotssumme' : 'Auftragssumme'));
+  if (options.length) {
+    body.push({ text: 'Wahlpositionen', bold: true, margin: [0, mm(2), 0, mm(1)] });
+    body.push({ text: 'Nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
+    body.push({ stack: [positionsTable(options.map(({ l, uom }) => ({ ...l, uom })), 'W')], margin: [0, 0, 0, mm(4)] });
+  }
   const notes: string[] = [];
   if (o.billingMethod === 'measured') notes.push('Abgerechnet wird nach tatsächlichem Aufmaß zu den genannten Einheitspreisen.');
   if (partner.reverseCharge) notes.push('Die Leistungen unterliegen der Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG).');
