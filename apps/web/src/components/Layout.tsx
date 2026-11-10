@@ -6,6 +6,7 @@ import { AppDef, appOfPath, useApps } from '../apps';
 import { useMeta, useSession } from '../session';
 import { AppIcon } from './AppIcon';
 import { OfflineBar } from './OfflineBar';
+import { GlobalSearch } from './GlobalSearch';
 
 export { modelLink } from '../apps';
 
@@ -58,6 +59,7 @@ export function Layout() {
         </Link>
         {app ? <AppMenu app={app} /> : <span className="topbar-brand">Kraken</span>}
         <div className="topbar-right">
+          <GlobalSearch />
           {multi ? (
             <label className="topbar-company">
               <span className="sr-only">Unternehmen</span>

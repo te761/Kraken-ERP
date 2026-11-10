@@ -1,3 +1,4 @@
+import { DuplicateHint } from '../components/DuplicateHint';
 import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
@@ -259,6 +260,16 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
         <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
           {message.text}
         </p>
+      )}
+
+      {def.duplicateCheck && canEdit && (
+        <DuplicateHint
+          model={def.name}
+          id={isNew ? undefined : (id ?? undefined)}
+          values={values}
+          touched={['name', 'companyName', 'contactName', 'email', 'phone', 'mobile'].some((k) => k in draft)}
+          onUseContact={def.fields.some((f) => f.key === 'partnerId') ? (pid, name) => change('partnerId', pid, name) : undefined}
+        />
       )}
 
       <div className="form-layout">

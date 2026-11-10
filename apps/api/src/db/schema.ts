@@ -2283,3 +2283,29 @@ export const serviceContractDevices = pgTable(
   },
   (t) => [primaryKey({ columns: [t.contractId, t.deviceId] })],
 );
+
+/* ───────────── Dashboards (Übersicht je App, eigene und geteilte) ───────────── */
+
+export const dashboards = pgTable(
+  'dashboards',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 120 }).notNull(),
+    description: text('description'),
+    /** Übersicht dieser App (erscheint als erster Menüpunkt der App) */
+    app: varchar('app', { length: 60 }),
+    /** Standard-Übersicht einer App (von Kraken angelegt, änderbar mit dashboard.manage) */
+    appDefault: boolean('app_default').notNull().default(false),
+    ownerId: integer('owner_id').references(() => users.id),
+    /** private = nur Besitzer, roles = Besitzer + Rollen, all = alle */
+    visibility: varchar('visibility', { length: 10 }).notNull().default('private'),
+    roleIds: integer('role_ids').array().notNull().default(sql`'{}'::int[]`),
+    timeRange: varchar('time_range', { length: 10 }).notNull().default('30d'),
+    /** Aufbau wie in Grafana: Panels mit Lage im Raster und Abfrage */
+    panels: jsonb('panels').$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
+    sequence: integer('sequence').notNull().default(100),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('dashboards_app_idx').on(t.app)],
+);

@@ -21,6 +21,7 @@ import { db } from '../db/client';
 import { attachments, companies } from '../db/schema';
 import { exportableFields, toCsv, toXlsx } from './export';
 import { renderRecordPdf } from './recordPdf';
+import { hasDuplicateCheck } from '../search/search';
 import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
 import { ListParams } from './records.service';
@@ -50,6 +51,7 @@ export class RecordsController {
         hideInMenu: !!m.hideInMenu,
         defaultView: m.defaultView ?? 'list',
         reloadsMeta: m.reloadsMeta ? true : undefined,
+        duplicateCheck: hasDuplicateCheck(m.name) || undefined,
         readonlyIf: m.readonlyIf,
         actions: (m.actions ?? [])
           .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'write') && requiresOk(user, a.requires) && (!a.module || isModuleOn(a.module)))

@@ -11,6 +11,7 @@ import { columns, getModel } from './registry';
 import { nextSequence } from './sequences';
 import { isModuleOn } from './modules';
 import { actionSchema, createSchema, updateSchema } from './validation';
+import { docExpression, searchTerms, termsCondition } from '../search/search';
 
 export interface ListParams {
   q?: string;
@@ -37,18 +38,27 @@ const SYSTEM_COLUMNS = ['id', 'active', 'createdAt', 'updatedAt'];
 export class RecordsService {
   /* ───────────── Lesen ───────────── */
 
-  async list(def: ModelDef, user: UserContext, p: ListParams) {
+  /** Bedingungen einer Liste (Rechte/Unternehmen, Archiv, Suche, Filter) – auch für Dashboards */
+  conditions(def: ModelDef, user: UserContext, p: Pick<ListParams, 'q' | 'filters' | 'active'>): SQL[] {
     const cols = columns(def);
     const where: SQL[] = [...this.accessFilter(def, user)];
 
     if (cols.active && p.active !== 'all') where.push(eq(cols.active, p.active === 'true'));
 
     if (p.q?.trim()) {
-      const term = `%${p.q.trim().replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-      const searchCols = Object.entries(def.fields)
-        .filter(([k, f]) => f.search && cols[k])
-        .map(([k, f]) => (f.custom ? ilike(sql`(${cols[k]})::text`, term) : ilike(cols[k], term)));
-      if (searchCols.length) where.push(or(...searchCols)!);
+      // wie die Suche in der Menüleiste: jedes Wort kommt vor oder ist ähnlich (Tippfehler, Umlaute); eigene Felder per Textvergleich
+      const doc = docExpression(def);
+      const custom = Object.entries(def.fields).filter(([k, f]) => f.search && f.custom && cols[k]);
+      const customHit = (t: { like: string }) =>
+        custom.length ? or(...custom.map(([k]) => ilike(sql`(${cols[k]})::text`, `%${t.like}%`))) : undefined;
+      if (doc) where.push(termsCondition(doc, searchTerms(p.q), customHit));
+      else {
+        const term = `%${p.q.trim().replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+        const searchCols = Object.entries(def.fields)
+          .filter(([k, f]) => f.search && cols[k])
+          .map(([k, f]) => (f.custom ? ilike(sql`(${cols[k]})::text`, term) : ilike(cols[k], term)));
+        if (searchCols.length) where.push(or(...searchCols)!);
+      }
     }
 
     for (const [rawKey, raw] of Object.entries(p.filters)) {
@@ -84,6 +94,12 @@ export class RecordsService {
       else where.push(eq(col, raw));
     }
 
+    return where;
+  }
+
+  async list(def: ModelDef, user: UserContext, p: ListParams) {
+    const cols = columns(def);
+    const where = this.conditions(def, user, p);
     const cond = where.length ? and(...where) : undefined;
     const total = await db.$count(def.table, cond);
 
@@ -400,7 +416,7 @@ export class RecordsService {
   /* ───────────── Hilfsfunktionen ───────────── */
 
   /** Zeilen-Sichtbarkeit: Mandantentrennung (entspricht Odoo record rules für company_id). */
-  private accessFilter(def: ModelDef, user: UserContext): SQL[] {
+  accessFilter(def: ModelDef, user: UserContext): SQL[] {
     if (!def.companyField) return [];
     const col = columns(def)[def.companyField];
     if (def.companyField === 'id') return [inArray(col, user.companyIds)];

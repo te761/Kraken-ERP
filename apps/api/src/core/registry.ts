@@ -151,6 +151,9 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['leave.approve', 'Abwesenheiten: alle Anträge genehmigen (sonst nur die eigenen Mitarbeiter)'],
   ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
   ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Node-RED)'],
+  ['dashboard.create', 'Dashboards: eigene anlegen und teilen'],
+  ['dashboard.manage', 'Dashboards: Übersichten der Apps und alle geteilten ändern'],
+  ['dashboard.sql', 'Dashboards: SQL-Abfragen schreiben und Datenmodell ansehen (nur lesend)'],
 ];
 
 export function permissionOptions(): [string, string][] {

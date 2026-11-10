@@ -154,6 +154,8 @@ export interface ModelMeta {
   defaultView: 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
   /** Speichern ändert die Modellbeschreibung (eigene Felder) */
   reloadsMeta?: boolean;
+  /** beim Anlegen auf Dubletten prüfen (Kontakte, Leads) */
+  duplicateCheck?: boolean;
   kanban?: { groupBy: string; fields: string[]; date?: string; people?: string; doneIf?: Record<string, unknown> };
   orgChart?: { parent: string; subtitle?: string; members?: { relation: string; inverse: string; subtitle?: string } };
   calendar?: {

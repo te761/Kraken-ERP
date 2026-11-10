@@ -121,6 +121,16 @@ export async function seed() {
         ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create']),
       },
       {
+        name: 'Dashboards gestalten',
+        description: 'Eigene Dashboards ohne Programmierung anlegen und mit Rollen oder allen teilen (z. B. Geschäftsführung, Bereichsleitung).',
+        permissions: ['dashboard.create'],
+      },
+      {
+        name: 'Dashboards mit SQL (Entwicklung)',
+        description: 'Dashboards mit SQL-Abfragen wie in Grafana, Datenmodell ansehen, Übersichten der Apps ändern. Abfragen laufen nur lesend und ohne sensible Tabellen.',
+        permissions: ['dashboard.create', 'dashboard.sql', 'dashboard.manage'],
+      },
+      {
         name: 'Nur Lesen',
         description: 'Stammdaten ansehen',
         permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle', 'form_entry', 'form_template', ...READONLY_SAFETY].map(

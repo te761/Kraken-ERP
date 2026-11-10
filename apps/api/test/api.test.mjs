@@ -4029,3 +4029,61 @@ describe('Vertretung: während einer Abwesenheit entscheidet und erfährt die Ve
     assert.ok((await chef.get('/leave/approvals')).data.some((a) => a.id === next.id));
   });
 });
+
+describe('Suche über alles und Dubletten-Hinweis', () => {
+  let baecker, archived;
+  before(async () => {
+    baecker = (await admin.post('/models/partner', { name: 'Bäckerei Müller GmbH', isCompany: true, email: 'info@mueller-backt.example', phone: '+49 231 9876543', city: 'Dortmund' })).data;
+    archived = (await admin.post('/models/partner', { name: 'Bäckerei Müller Altbestand', isCompany: true })).data;
+    await admin.patch(`/models/partner/${archived.id}`, { active: false });
+  });
+
+  test('Treffer je Bereich; Umlaute, ae/oe/ue und Tippfehler egal; Archiviertes nicht', async () => {
+    for (const q of ['Müller', 'Mueller', 'muller', 'Muler Backerei', 'baeckerei']) {
+      const r = await admin.get(`/search?q=${encodeURIComponent(q)}`);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const contacts = r.data.find((g) => g.model === 'partner');
+      assert.ok(contacts?.items.some((i) => i.id === baecker.id), `${q} findet die Bäckerei`);
+      assert.ok(!contacts.items.some((i) => i.id === archived.id), 'Archiviertes nicht');
+      assert.equal(contacts.label, 'Kontakte');
+      assert.equal(contacts.app, 'Kontakte');
+    }
+    const top = (await admin.get('/search?q=Bäckerei Müller')).data[0];
+    assert.equal(top.items[0].id, baecker.id, 'genauester Treffer zuerst');
+    assert.match(top.items[0].subtitle, /Dortmund/);
+    assert.equal((await admin.get('/search?q=x')).status, 400);
+    assert.ok(!(await admin.get('/search?q=Bäckerei')).data.some((g) => ['mail_outbox', 'uom', 'role'].includes(g.model)), 'Nachschlagetabellen nicht');
+  });
+
+  test('Rechte gelten: ohne Leserecht kein Bereich', async () => {
+    const role = (await admin.post('/models/role', { name: 'Nur Aufgaben', permissions: ['task.read'] })).data;
+    await admin.post('/models/user', { name: 'Nils Nurtask', login: 'nils@example.com', password: 'nurtask-1234', companyId: 1, roleIds: [role.id] });
+    const nils = await login('nils@example.com', 'nurtask-1234');
+    const r = await nils.get('/search?q=Bäckerei');
+    assert.equal(r.status, 200);
+    assert.ok(!r.data.some((g) => g.model === 'partner'));
+  });
+
+  test('Suchfeld der Listen ist ebenso tolerant', async () => {
+    const r = (await admin.get('/models/partner?q=Mueller%20Dortmund')).data;
+    assert.ok(r.items.some((i) => i.id === baecker.id));
+  });
+
+  test('Dubletten: gleiche E-Mail, gleiche Telefonnummer (anders geschrieben), ähnlicher Name; sich selbst nicht', async () => {
+    let r = await admin.post('/search/duplicates', { model: 'partner', values: { name: 'Baeckerei Mueller', email: 'INFO@mueller-backt.example' } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const hit = r.data.find((h) => h.id === baecker.id);
+    assert.deepEqual(hit.reasons, ['gleiche E-Mail', 'ähnlicher Name']);
+    r = await admin.post('/search/duplicates', { model: 'partner', values: { name: 'Ganz anders', phone: '0231/987 65 43' } });
+    assert.deepEqual(r.data.find((h) => h.id === baecker.id).reasons, ['gleiche Telefonnummer']);
+    r = await admin.post('/search/duplicates', { model: 'partner', id: baecker.id, values: { name: 'Bäckerei Müller GmbH' } });
+    assert.ok(!r.data.some((h) => h.id === baecker.id));
+    // Lead: findet den bestehenden Kontakt
+    r = await admin.post('/search/duplicates', { model: 'lead', values: { companyName: 'Bäckerei Müller', contactName: 'Frau Müller' } });
+    assert.ok(r.data.some((h) => h.model === 'partner' && h.id === baecker.id));
+    assert.deepEqual((await admin.post('/search/duplicates', { model: 'task', values: { name: 'x' } })).data, []);
+    const meta = (await admin.get('/meta')).data;
+    assert.equal(meta.find((m) => m.name === 'partner').duplicateCheck, true);
+    assert.equal(meta.find((m) => m.name === 'task').duplicateCheck, undefined);
+  });
+});
