@@ -112,7 +112,8 @@
   "y": 180,
   "wires": [
    []
-  ]
+  ],
+  "deputy": true
  },
  {
   "id": "kraken-server",

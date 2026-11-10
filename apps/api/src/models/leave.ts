@@ -7,6 +7,7 @@ import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel, Options, UserContext } from '../core/model';
 import { leaveAdjustments, leaves, leaveTypes } from '../db/schema';
+import type { Tx } from '../db/client';
 
 const APP = 'Zeiterfassung';
 
@@ -41,8 +42,13 @@ const EFFECTS: Options = [
 ];
 
 /** Darf diese Person über den Antrag entscheiden? Eingetragene/r Genehmiger/in, Rolle Personal (leave.approve) oder Admin. */
-export function mayDecide(user: UserContext, record: Record<string, unknown>) {
-  return user.permissions.has('*') || user.permissions.has('leave.approve') || (record.approverId != null && record.approverId === user.id);
+/** Entscheiden darf: Personal/Admin, die eingetragene Person – und während ihrer Abwesenheit ihre Vertretung */
+export async function mayDecide(tx: Tx, user: UserContext, record: Record<string, unknown>) {
+  if (user.permissions.has('*') || user.permissions.has('leave.approve')) return true;
+  if (record.approverId == null) return false;
+  if (record.approverId === user.id) return true;
+  const r = await tx.execute(sql`SELECT kraken_stand_in(${record.approverId as number}) AS who`);
+  return (r.rows[0] as { who: number | null }).who === user.id;
 }
 
 export const leaveTypeModel = defineModel({
@@ -142,7 +148,7 @@ export const leaveModel = defineModel({
       permission: 'read',
       visibleIf: { state: 'requested' },
       async run(record, _input, ctx) {
-        if (!mayDecide(ctx.user, record)) throw new UserError('Diesen Antrag genehmigt jemand anderes', 403);
+        if (!(await mayDecide(ctx.tx, ctx.user, record))) throw new UserError('Diesen Antrag genehmigt jemand anderes', 403);
         await ctx.set({ state: 'approved', decidedBy: ctx.user.id });
         await ctx.note(`Genehmigt von ${ctx.user.name}.`);
         return 'Genehmigt';
@@ -155,7 +161,7 @@ export const leaveModel = defineModel({
       visibleIf: { state: 'requested' },
       input: { reason: { label: 'Grund', type: 'char', required: true, maxLength: 500 } },
       async run(record, input, ctx) {
-        if (!mayDecide(ctx.user, record)) throw new UserError('Über diesen Antrag entscheidet jemand anderes', 403);
+        if (!(await mayDecide(ctx.tx, ctx.user, record))) throw new UserError('Über diesen Antrag entscheidet jemand anderes', 403);
         await ctx.set({ state: 'rejected', decidedBy: ctx.user.id, rejectReason: input.reason });
         await ctx.note(`Abgelehnt von ${ctx.user.name}: ${input.reason}`);
         return 'Abgelehnt';

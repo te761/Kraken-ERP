@@ -118,6 +118,7 @@
   "title": "{{total}} Lieferung(en) überfällig",
   "text": "",
   "url": "/m/purchase_order?f.state=sent&view=calendar",
+  "deputy": true,
   "wires": [
    []
   ],

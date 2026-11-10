@@ -115,6 +115,7 @@
   "title": "{{record._display.employeeId}} fehlt {{record.dateFrom|datum}}–{{record.dateTo|datum}}: {{total}} Einsatz/Einsätze betroffen",
   "text": "",
   "url": "/m/assignment?f.employeeId={{record.employeeId}}",
+  "deputy": true,
   "wires": [
    []
   ],

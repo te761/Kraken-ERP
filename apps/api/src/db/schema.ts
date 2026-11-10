@@ -267,6 +267,8 @@ export const employees = pgTable(
     vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }),
     /** genehmigt Abwesenheiten (leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal) */
     leaveApproverId: integer('leave_approver_id').references(() => users.id),
+    /** Vertretung während Abwesenheiten: bekommt Genehmigungen und Arbeits-Erinnerungen */
+    deputyId: integer('deputy_id').references((): AnyPgColumn => employees.id),
     /** Resturlaub im laufenden Jahr (von der Datenbank gepflegt) */
     vacationDaysLeft: numeric('vacation_days_left', { precision: 5, scale: 1 }).notNull().default('0'),
     /** Entlohnung: hourly = Stundenlohn (Stunden gehen an die Lohnabrechnung), salary = Gehalt (nur Abwesenheiten) */

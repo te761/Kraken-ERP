@@ -115,6 +115,7 @@ export const employeeModel = defineModel({
     vacationDays: { label: 'Urlaubstage im Jahr', type: 'decimal', group: 'leave', help: 'Leer = Wert des Unternehmens, anteilig nach Arbeitstagen' },
     vacationDaysLeft: { label: 'Resturlaub (dieses Jahr)', type: 'decimal', readonly: true, list: true, group: 'leave', help: 'Anspruch + Übertrag + Korrekturen − genommen (genehmigt)' },
     leaveApproverId: { label: 'Abwesenheiten genehmigt durch', type: 'many2one', relation: 'user', group: 'leave', help: 'Leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal' },
+    deputyId: { label: 'Vertretung', type: 'many2one', relation: 'employee', group: 'leave', help: 'Entscheidet während einer Abwesenheit über Anträge und bekommt Fristen und Wiedervorlagen – private Nachrichten nicht' },
     leaveIds: { label: 'Abwesenheiten', type: 'one2many', relation: 'leave', inverse: 'employeeId', group: 'leave' },
     leaveAdjustmentIds: { label: 'Urlaubskorrekturen', type: 'one2many', relation: 'leave_adjustment', inverse: 'employeeId', group: 'leave' },
     // Straße und Hausnummer getrennt – so verlangt es der Lohn-Export (DATEV LODAS).

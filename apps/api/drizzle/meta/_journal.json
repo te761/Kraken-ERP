@@ -400,6 +400,20 @@
       "when": 1794346566102,
       "tag": "0056_nodered_flows",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1794347993944,
+      "tag": "0057_employee_deputy",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1794347995303,
+      "tag": "0058_deputy_logic",
+      "breakpoints": true
     }
   ]
 }

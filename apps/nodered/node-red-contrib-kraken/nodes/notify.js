@@ -16,6 +16,8 @@ module.exports = function (RED) {
     node.title = n.title;
     node.text = n.text;
     node.url = n.url;
+    // Arbeitsauftrag: bei Abwesenheit auch an die Vertretung (nichts Privates wie ein persönlicher Wochenplan)
+    node.deputy = !!n.deputy;
     const list = (v) =>
       String(v || '')
         .split(/[,;\n]/)
@@ -42,7 +44,7 @@ module.exports = function (RED) {
           logins: logins.length ? logins : undefined,
           users: users.length ? users : undefined,
           employees: employees.length ? employees : undefined,
-          topic: 'nodered',
+          topic: node.deputy ? 'nodered.work' : 'nodered',
           model: msg.kraken && msg.kraken.model,
           recordId: msg.kraken && Number.isInteger(Number(msg.kraken.id)) ? Number(msg.kraken.id) : undefined,
         });

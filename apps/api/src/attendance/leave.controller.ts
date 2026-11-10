@@ -123,7 +123,7 @@ export class LeaveController {
 
   @Get('approvals')
   async approvals(@CurrentUser() user: UserContext) {
-    const rows = (await this.pendingFor(user, false)) as (typeof leaves.$inferSelect & { employeeName: string; typeName: string; deductsVacation: boolean })[];
+    const rows = (await this.pendingFor(user, false)) as (typeof leaves.$inferSelect & { employeeName: string; typeName: string; deductsVacation: boolean; standInFor: string | null })[];
     const out = [];
     for (const l of rows) {
       const balance = l.deductsVacation ? await vacationBalance(db, l.employeeId, Number(String(l.dateFrom).slice(0, 4))) : null;
@@ -147,6 +147,7 @@ export class LeaveController {
         requestedAt: l.createdAt,
         remainingAfter: balance ? balance.remaining - balance.planned : null,
         alsoAbsent: overlap.rows,
+        standInFor: l.standInFor ?? null,
       });
     }
     return out;
@@ -159,7 +160,7 @@ export class LeaveController {
     if (!r.success) throw new UserError('Entscheidung fehlt', 400);
     const [l] = await db.select().from(leaves).where(eq(leaves.id, id));
     if (!l || !user.companyIds.includes(l.companyId ?? user.companyId)) throw new UserError('Nicht gefunden', 404);
-    if (!mayDecide(user, l)) throw new ForbiddenException('Über diesen Antrag entscheidet jemand anderes');
+    if (!(await mayDecide(db, user, l))) throw new ForbiddenException('Über diesen Antrag entscheidet jemand anderes');
     if (r.data.decision === 'reject' && !r.data.reason) throw new UserError('Bitte einen Grund angeben', 400, { reason: 'Pflicht bei Ablehnung' });
     const res = await this.records.runAction(getModel('leave')!, user, id, r.data.decision, r.data.decision === 'reject' ? { reason: r.data.reason } : {});
     return { message: res.message };
@@ -168,11 +169,19 @@ export class LeaveController {
   /** offene Anträge, über die diese Person entscheidet (count = nur Anzahl) */
   private async pendingFor(user: UserContext, count: boolean) {
     const all = user.permissions.has('*') || user.permissions.has('leave.approve');
-    const mine = or(eq(leaves.approverId, user.id), all ? isNull(leaves.approverId) : sql`false`);
+    // auch Anträge, deren Genehmiger heute abwesend ist und die diese Person vertritt
+    const mine = or(eq(leaves.approverId, user.id), sql`kraken_stand_in(${leaves.approverId}) = ${user.id}`, all ? isNull(leaves.approverId) : sql`false`);
     const where = and(eq(leaves.state, 'requested'), eq(leaves.active, true), inArray(leaves.companyId, user.companyIds), all ? undefined : mine);
     if (count) return db.$count(leaves, where);
     return db
-      .select({ ...leaveColumns(), employeeName: employees.fullName, typeName: leaveTypes.name, deductsVacation: leaveTypes.deductsVacation })
+      .select({
+        ...leaveColumns(),
+        employeeName: employees.fullName,
+        typeName: leaveTypes.name,
+        deductsVacation: leaveTypes.deductsVacation,
+        standInFor: sql<string | null>`CASE WHEN ${leaves.approverId} IS NOT NULL AND ${leaves.approverId} <> ${user.id} AND kraken_stand_in(${leaves.approverId}) = ${user.id}
+          THEN (SELECT name FROM users WHERE id = ${leaves.approverId}) END`,
+      })
       .from(leaves)
       .innerJoin(employees, eq(employees.id, leaves.employeeId))
       .innerJoin(leaveTypes, eq(leaveTypes.id, leaves.typeId))

@@ -93,6 +93,7 @@
   "title": "Dein Wochenplan ab {{heute+3|datum}} ({{total}} Einsätze)",
   "text": "",
   "url": "/heute",
+  "deputy": false,
   "wires": [
    []
   ],

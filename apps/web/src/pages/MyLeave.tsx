@@ -57,6 +57,8 @@ interface Approval {
   note: string | null;
   remainingAfter: number | null;
   alsoAbsent: { name: string; type: string; state: string }[];
+  /** Antrag liegt bei jemandem, der heute fehlt – diese Person vertritt */
+  standInFor: string | null;
 }
 
 const STATE_LABEL: Record<MyLeaveRow['state'], string> = { requested: 'Beantragt', approved: 'Genehmigt', rejected: 'Abgelehnt', cancelled: 'Zurückgezogen' };
@@ -289,6 +291,7 @@ function Approvals({ items, onDone }: { items: Approval[]; onDone: (text: string
               <span>
                 {a.typeName}: {a.dateFrom === a.dateTo ? de(a.dateFrom) : `${de(a.dateFrom)} – ${de(a.dateTo)}`} <span className="muted num">({days(a.days)})</span>
               </span>
+              {a.standInFor && <span className="pill tone-info">in Vertretung für {a.standInFor}</span>}
               {a.note && <span className="muted">„{a.note}“</span>}
               {a.remainingAfter !== null && (
                 <span className={a.remainingAfter < 0 ? 'leave-reason' : 'muted'}>Resturlaub danach: {days(a.remainingAfter)}</span>

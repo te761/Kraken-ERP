@@ -25,6 +25,7 @@ const known_ = (code?: string) => !!code && code in PG_MESSAGES;
 const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
   leaves_no_overlap: ['In diesem Zeitraum ist schon eine Abwesenheit beantragt oder genehmigt', 'dateFrom'],
   attendances_no_overlap: ['Die Zeiten überschneiden sich mit einer anderen Anwesenheit', 'checkIn'],
+  employees_deputy_not_self_ck: ['Niemand kann sich selbst vertreten', 'deputyId'],
 };
 
 /** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */

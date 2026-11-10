@@ -54,9 +54,9 @@ def change(id, name, rules, wires):
 def setr(p, to, tot="str"):
     return {"t": "set", "p": p, "pt": "msg", "to": to, "tot": tot}
 
-def notify(id, name, title, text="", roles="", logins="", employees="", url="", wires=None):
+def notify(id, name, title, text="", roles="", logins="", employees="", url="", wires=None, deputy=True):
     return {"id": id, "type": "kraken-notify", "name": name, "server": "", "roles": roles, "logins": logins, "employees": employees,
-            "title": title, "text": text, "url": url, "wires": [wires or []]}
+            "title": title, "text": text, "url": url, "deputy": deputy, "wires": [wires or []]}
 
 def mail(id, name, subject, text, toContact=True, to="", attachPdf=True, model="", recordId="", wires=None):
     return {"id": id, "type": "kraken-mail", "name": name, "server": "", "model": model, "recordId": recordId, "toContact": toContact,
@@ -179,7 +179,7 @@ flow("Wochenplan – jede Person bekommt ihre Einsätze der nächsten Woche", "t
       inject("i-wk", "freitags 12:00", "00 12 * * 5", ["g-wk"]),
       get("g-wk", "Einsätze nächste Woche", "assignment", "f.start__gte={{heute+3}}&f.start__lt={{heute+10}}&sort=start", ["t-wk"], limit=1000, groupBy="employeeId"),
       template("t-wk", "Liste", "{{#payload}}- {{start}}–{{end}}  {{label}} {{_display.projectId}}{{#_display.vehicleId}} · Fahrzeug {{_display.vehicleId}}{{/_display.vehicleId}}\n{{/payload}}", ["n-wk"]),
-      notify("n-wk", "an die Person", "Dein Wochenplan ab {{heute+3|datum}} ({{total}} Einsätze)", employees="{{group.value}}", url="/heute")])
+      notify("n-wk", "an die Person", "Dein Wochenplan ab {{heute+3|datum}} ({{total}} Einsätze)", employees="{{group.value}}", url="/heute", deputy=False)])
 
 # 8 ─ Vertragsrechnungen automatisch buchen und versenden (aus)
 flow("Vertragsrechnungen automatisch buchen und versenden", "tab-sc-invoice", "Vertragsrechnungen versenden",

@@ -3922,3 +3922,110 @@ describe('Serviceverträge: Laufzeit, Kündigung, wiederkehrende Rechnungen, Ter
     assert.equal((await admin.get(`/models/service_contract/${a.id}`)).status, 200);
   });
 });
+
+describe('Vertretung: während einer Abwesenheit entscheidet und erfährt die Vertretung', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const day = (d) => new Date(Date.now() + d * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  // erster Werktag (Mo–Fr) ab d Tagen
+  const workday = (d) => {
+    for (let i = d; ; i++) if (![0, 6].includes(new Date(`${day(i)}T12:00:00Z`).getUTCDay())) return day(i);
+  };
+  let chef, vertretung, fremd, chefUser, vertretungUser, chefEmp, vertretungEmp, staffEmp, types, sickLeave, request;
+
+  before(async () => {
+    const role = (await admin.get('/models/role?q=Monteur')).data.items[0];
+    const mk = async (first, last, login) => {
+      const u = (await admin.post('/models/user', { name: `${first} ${last}`, login, password: 'vertretung-1234', companyId: 1, roleIds: [role.id] })).data;
+      const e = (await admin.post('/models/employee', { firstName: first, lastName: last, userId: u.id })).data;
+      assert.ok(e.id, JSON.stringify(e));
+      return [u, e];
+    };
+    [chefUser, chefEmp] = await mk('Clara', 'Chefin', 'clara@example.com');
+    [vertretungUser, vertretungEmp] = await mk('Viktor', 'Vertreter', 'viktor@example.com');
+    await mk('Frida', 'Fremd', 'frida@example.com');
+    staffEmp = (await admin.post('/models/employee', { firstName: 'Sven', lastName: 'Sachbearbeiter', leaveApproverId: chefUser.id })).data;
+    const r = await admin.patch(`/models/employee/${chefEmp.id}`, { deputyId: vertretungEmp.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    chef = await login('clara@example.com', 'vertretung-1234');
+    vertretung = await login('viktor@example.com', 'vertretung-1234');
+    fremd = await login('frida@example.com', 'vertretung-1234');
+    types = (await admin.get('/models/leave_type?limit=50')).data.items;
+  });
+
+  test('Vertretung eintragen: nicht sich selbst', async () => {
+    const meta = (await admin.get('/meta')).data.find((m) => m.name === 'employee');
+    assert.ok(meta.fields.some((f) => f.key === 'deputyId'));
+    const self = await admin.patch(`/models/employee/${vertretungEmp.id}`, { deputyId: vertretungEmp.id });
+    assert.equal(self.status, 400);
+    assert.equal(self.data.fields.deputyId, 'Niemand kann sich selbst vertreten');
+  });
+
+  test('Genehmigerin fehlt: Antrag geht auch an die Vertretung, die ihn in ihrer Liste sieht und entscheiden darf', async () => {
+    // die Chefin ist krank (gilt sofort)
+    const sick = types.find((t) => t.kind === 'sick');
+    sickLeave = (await admin.post('/models/leave', { employeeId: chefEmp.id, typeId: sick.id, dateFrom: day(-1), dateTo: day(1) })).data;
+    assert.equal(sickLeave.state, 'approved');
+    assert.equal((await sql('SELECT kraken_stand_in($1) AS who', [chefUser.id]))[0].who, vertretungUser.id);
+
+    const vacation = types.find((t) => t.kind === 'vacation');
+    request = (await admin.post('/models/leave', { employeeId: staffEmp.id, typeId: vacation.id, dateFrom: workday(20), dateTo: workday(20) })).data;
+    assert.equal(request.state, 'requested');
+    assert.equal(request.approverId, chefUser.id);
+
+    const own = (await chef.get('/notifications')).data.items.find((n) => n.title === 'Urlaub-Antrag von Sven Sachbearbeiter');
+    assert.ok(own, 'die Chefin bekommt ihn trotzdem (für später)');
+    assert.doesNotMatch(own.body, /Vertretung/);
+    const copy = (await vertretung.get('/notifications')).data.items.find((n) => n.title === 'Urlaub-Antrag von Sven Sachbearbeiter');
+    assert.ok(copy, 'Kopie an die Vertretung');
+    assert.match(copy.body, /^In Vertretung für Clara Chefin\./);
+    assert.ok(!(await fremd.get('/notifications')).data.items.some((n) => n.title.startsWith('Urlaub-Antrag')));
+
+    const list = (await vertretung.get('/leave/approvals')).data;
+    const item = list.find((a) => a.id === request.id);
+    assert.ok(item, 'in der Liste der Vertretung');
+    assert.equal(item.standInFor, 'Clara Chefin');
+    assert.ok(!(await fremd.get('/leave/approvals')).data.some((a) => a.id === request.id));
+    assert.equal((await fremd.post(`/leave/approvals/${request.id}`, { decision: 'approve' })).status, 403);
+  });
+
+  test('Nur Arbeit geht an die Vertretung, Privates nicht; ohne Vertretung oder selbst abwesend niemand', async () => {
+    const count = async (title) => (await sql('SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND title = $2', [vertretungUser.id, title]))[0].n;
+    await sql(`SELECT kraken_notify(ARRAY[$1::int], 'Frist heute: Angebot Müller', 'Projekt X', '/m/task/1', 'deadline', 'task', 1)`, [chefUser.id]);
+    await sql(`SELECT kraken_notify(ARRAY[$1::int], 'Urlaub genehmigt', 'privat', '/urlaub', 'leave.approved', 'leave', 1)`, [chefUser.id]);
+    assert.equal(await count('Frist heute: Angebot Müller'), 1);
+    assert.equal(await count('Urlaub genehmigt'), 0);
+    // halber Tag zählt nicht als abwesend
+    assert.equal((await sql('SELECT kraken_stand_in($1, $2::date) AS who', [chefUser.id, day(5)]))[0].who, null);
+    // Vertretung selbst abwesend und ohne eigene Vertretung → niemand
+    const sick = types.find((t) => t.kind === 'sick');
+    const v = (await admin.post('/models/leave', { employeeId: vertretungEmp.id, typeId: sick.id, dateFrom: day(0), dateTo: day(0) })).data;
+    assert.equal((await sql('SELECT kraken_stand_in($1) AS who', [chefUser.id]))[0].who, null);
+    assert.ok(!(await vertretung.get('/leave/approvals')).data.some((a) => a.id === request.id));
+    assert.equal((await admin.post(`/models/leave/${v.id}/actions/cancel`, {})).status, 200);
+    assert.equal((await sql('SELECT kraken_stand_in($1) AS who', [chefUser.id]))[0].who, vertretungUser.id);
+  });
+
+  test('Vertretung entscheidet; ist die Genehmigerin zurück, liegt alles wieder bei ihr', async () => {
+    const r = await vertretung.post(`/leave/approvals/${request.id}`, { decision: 'approve' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const l = (await admin.get(`/models/leave/${request.id}`)).data;
+    assert.equal(l.state, 'approved');
+    assert.equal(l.decidedBy, vertretungUser.id);
+    // zweiter Antrag, Chefin wieder da
+    assert.equal((await admin.post(`/models/leave/${sickLeave.id}/actions/cancel`, {})).status, 200);
+    const vacation = types.find((t) => t.kind === 'vacation');
+    const next = (await admin.post('/models/leave', { employeeId: staffEmp.id, typeId: vacation.id, dateFrom: workday(40), dateTo: workday(40) })).data;
+    assert.equal(next.state, 'requested', JSON.stringify(next));
+    assert.ok(!(await vertretung.get('/leave/approvals')).data.some((a) => a.id === next.id));
+    assert.equal((await vertretung.post(`/leave/approvals/${next.id}`, { decision: 'approve' })).status, 403);
+    assert.ok((await chef.get('/leave/approvals')).data.some((a) => a.id === next.id));
+  });
+});
