@@ -891,7 +891,7 @@ describe('Außendienst-Formulare (Baukasten)', () => {
 
   test('Startvorlagen sind angelegt, Aufbau abrufbar', async () => {
     const t = (await admin.get('/forms/templates')).data;
-    assert.deepEqual(t.map((x) => x.code), ['hausanschlusskontrolle', 'netzbetreiber-beleg', 'psa-pruefung', 'lmra', 'uebergabe-fahrzeug']);
+    assert.deepEqual(t.map((x) => x.code), ['hausanschlusskontrolle', 'netzbetreiber-beleg', 'psa-pruefung', 'lmra', 'uebergabe-fahrzeug', 'wartungsprotokoll']);
     lmra = t.find((x) => x.code === 'lmra');
     const s = (await admin.get(`/forms/schema/${lmra.id}`)).data;
     assert.equal(s.schema.sections[0].fields.length, 8);
@@ -3704,5 +3704,221 @@ describe('Branchenneutral: eigene Felder, Vorlagenpakete, Nachschlagetabellen', 
     walk(path.join(root, 'api', 'src'));
     walk(path.join(root, 'web', 'src'));
     assert.deepEqual(hits, []);
+  });
+});
+
+describe('Serviceverträge: Laufzeit, Kündigung, wiederkehrende Rechnungen, Termine vor Ort', () => {
+  const act = (id, key, body = {}) => admin.post(`/models/service_contract/${id}/actions/${key}`, body);
+  const get = async (id) => (await admin.get(`/models/service_contract/${id}`)).data;
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const monthsAgo = (m) => {
+    const d = new Date();
+    return iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - m, 1)));
+  };
+  let customer, product, form, device, a, b;
+  const contract = (extra) =>
+    admin.post('/models/service_contract', {
+      name: 'Wartung Anlage',
+      partnerId: customer.id,
+      startDate: '2026-01-01',
+      minTermMonths: 12,
+      renewMonths: 12,
+      noticeDays: 90,
+      billingMonths: '3',
+      billingMode: 'advance',
+      serviceMonths: '12',
+      ...extra,
+    });
+
+  before(async () => {
+    customer = (await admin.post('/models/partner', { name: 'Vertragskunde KG', isCompany: true, street: 'Am Markt 3', zip: '50667', city: 'Köln', paymentTermDays: 21 })).data;
+    const uom = (await admin.get('/models/uom?limit=1')).data.items[0];
+    const pr = await admin.post('/models/product', { name: 'Wartungspauschale', type: 'service', uomId: uom.id, salePrice: '300', taxRate: '19' });
+    assert.equal(pr.status, 201, JSON.stringify(pr.data));
+    product = pr.data;
+    form = (await admin.get('/models/form_template?q=Wartungsprotokoll')).data.items[0];
+    const proj = (await admin.post('/models/project', { name: 'Montage Vertragskunde', partnerId: customer.id })).data;
+    const task = (await admin.post('/models/task', { name: 'Montage', projectId: proj.id })).data;
+    const d = await admin.post('/models/device', { productId: product.id, serialNumber: 'SN-4711', taskId: task.id, partnerId: customer.id });
+    assert.equal(d.status, 201, JSON.stringify(d.data));
+    device = d.data;
+  });
+
+  test('Anlegen und aktivieren: Einsatzort und Zahlungsziel vom Kunden, Betrag aus Positionen, Laufzeitende und erste Termine', async () => {
+    assert.ok(form, 'Paket liefert das Formular „Wartungsprotokoll“');
+    const r = await contract({ formTemplateId: form.id, serviceHours: '2,5', deviceIds: [device.id] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    a = r.data;
+    assert.match(a.number, /^SV-\d{5}$/);
+    assert.equal(a.state, 'draft');
+    assert.equal(a.siteCity, 'Köln');
+    assert.equal(a.paymentTermDays, 21);
+    assert.equal(a.endDate, null);
+    // ohne Positionen keine leeren Rechnungen
+    const empty = await act(a.id, 'activate');
+    assert.equal(empty.status, 400);
+    assert.ok(empty.data.fields?.lineIds);
+    assert.equal((await admin.post('/models/service_contract_line', { contractId: a.id, productId: product.id, quantity: '1' })).status, 201);
+    assert.equal((await admin.post('/models/service_contract_line', { contractId: a.id, description: 'Verschleißteile pauschal', quantity: '2', unitPrice: '25', taxRate: '19' })).status, 201);
+    let c = await get(a.id);
+    assert.equal(Number(c.amountPerPeriod), 350);
+    assert.equal(Number(c.amountPerYear), 1400);
+    const on = await act(a.id, 'activate');
+    assert.equal(on.status, 200, JSON.stringify(on.data));
+    assert.match(on.data.message, /bis 31\.12\.2026.*erste Rechnung am 01\.01\.2026.*erster Termin am 01\.01\.2027/);
+    c = await get(a.id);
+    assert.equal(c.state, 'active');
+    assert.equal(c.endDate, '2026-12-31');
+    assert.equal(c.nextInvoiceOn, '2026-01-01');
+    assert.equal(c.nextServiceOn, '2027-01-01');
+    assert.ok(c.projectId, 'Projekt für die Termine');
+    // Beginn steht fest, Status nur über Aktionen
+    const move = await admin.patch(`/models/service_contract/${a.id}`, { startDate: '2026-02-01' });
+    assert.equal(move.status, 409);
+    await assert.rejects(sql(`UPDATE service_contracts SET state = 'draft' WHERE id = $1`, [a.id]), /Statuswechsel/);
+  });
+
+  test('Rechnungen im Voraus: fällige Zeiträume werden nachgeholt, als Entwurf mit Zeitraum, Vertragsnummer und Zahlungsziel', async () => {
+    const r = await act(a.id, 'invoice_now', { upTo: '2026-11-10' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^4 Rechnungen/);
+    const inv = (await admin.get(`/models/invoice?f.serviceContractId=${a.id}&sort=id&limit=10`)).data.items;
+    assert.equal(inv.length, 4);
+    assert.deepEqual(inv.map((i) => [i.serviceStart, i.serviceEnd]), [
+      ['2026-01-01', '2026-03-31'],
+      ['2026-04-01', '2026-06-30'],
+      ['2026-07-01', '2026-09-30'],
+      ['2026-10-01', '2026-12-31'],
+    ]);
+    const last = (await admin.get(`/models/invoice/${inv[3].id}`)).data;
+    assert.equal(last.state, 'draft');
+    assert.equal(last.customerRef, a.number);
+    assert.equal(last.paymentTermDays, 21);
+    assert.equal(Number(last.amountUntaxed), 350);
+    assert.match(last.introText, /gemäß Vertrag SV-\d+ .* 01\.10\.2026 bis 31\.12\.2026/);
+    assert.equal((await get(a.id)).nextInvoiceOn, '2027-01-01');
+    const again = await act(a.id, 'invoice_now', { upTo: '2026-11-10' });
+    assert.match(again.data.message, /Nichts fällig – nächste Rechnung am 01\.01\.2027/);
+  });
+
+  test('Termin vor Ort: Aufgabe mit Frist, Einsatzort, Stunden, Geräten und vorgesehenem Formular', async () => {
+    const r = await act(a.id, 'schedule_now');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const t = (await admin.get(`/models/task/${r.data.open.id}`)).data;
+    assert.equal(t.name, 'Wartung Anlage', 'Bezeichnung nicht doppelt');
+    assert.equal(t.deadline, '2027-01-01');
+    assert.equal(t.siteCity, 'Köln');
+    assert.equal(Number(t.allocatedHours), 2.5);
+    assert.equal(t.formTemplateId, form.id);
+    assert.equal(t.serviceContractId, a.id);
+    assert.equal(t.voucherNumber, a.number);
+    assert.match(t.description, /Wartungspauschale, Seriennummer SN-4711/);
+    assert.equal((await get(a.id)).nextServiceOn, '2028-01-01');
+    // das vorgesehene Formular übernimmt die Vertragsnummer
+    const e = (await admin.post('/models/form_entry', { templateId: form.id, taskId: t.id })).data;
+    assert.ok(Object.values(e.data).includes(a.number), JSON.stringify(e.data));
+  });
+
+  test('Kündigung: rechtzeitig zum Laufzeitende, verspätet zum Ende der Verlängerung; Rücknahme; danach keine Termine und Rechnungen mehr', async () => {
+    let r = await act(a.id, 'notice', {});
+    assert.equal(r.status, 400, 'Eingangsdatum ist Pflicht');
+    r = await act(a.id, 'notice', { noticeReceivedOn: '2026-09-15' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /31\.12\.2026/);
+    r = await act(a.id, 'withdraw_notice');
+    let c = await get(a.id);
+    assert.equal(c.state, 'active');
+    assert.equal(c.noticeReceivedOn, null);
+    // 90 Tage vor dem 31.12. verpasst → ein weiteres Jahr
+    r = await act(a.id, 'notice', { noticeReceivedOn: '2026-11-10' });
+    assert.match(r.data.message, /31\.12\.2027/);
+    c = await get(a.id);
+    assert.equal(c.state, 'notice');
+    assert.equal(c.endDate, '2027-12-31');
+    const s = await act(a.id, 'schedule_now');
+    assert.match(s.data.message, /Kein Termin mehr fällig/);
+    assert.equal((await get(a.id)).nextServiceOn, null);
+    r = await act(a.id, 'invoice_now', { upTo: '2028-06-30' });
+    assert.match(r.data.message, /^4 Rechnungen/);
+    c = await get(a.id);
+    assert.equal(c.nextInvoiceOn, null);
+    assert.match((await act(a.id, 'invoice_now', { upTo: '2029-01-01' })).data.message, /Keine weitere Rechnung/);
+  });
+
+  test('Unbefristet, monatlich nachträglich: Kündigung zum Monatsende, letzter Monat anteilig nach Tagen', async () => {
+    b = (await contract({ name: 'Service Druckerflotte', startDate: '2026-01-15', minTermMonths: 0, noticeDays: 30, billingMonths: '1', billingMode: 'arrears', serviceMonths: '0' })).data;
+    await admin.post('/models/service_contract_line', { contractId: b.id, description: 'Servicepauschale', quantity: '1', unitPrice: '50', taxRate: '19' });
+    await act(b.id, 'activate');
+    let c = await get(b.id);
+    assert.equal(c.endDate, null);
+    assert.equal(c.nextInvoiceOn, '2026-02-15', 'nachträglich: nach dem ersten Monat');
+    assert.equal(c.nextServiceOn, null);
+    assert.equal(c.projectId, null, 'ohne Termine kein Projekt');
+    assert.match((await act(b.id, 'notice', { noticeReceivedOn: '2026-11-10' })).data.message, /31\.12\.2026/);
+    const r = await act(b.id, 'invoice_now', { upTo: '2027-03-01' });
+    assert.match(r.data.message, /^12 Rechnungen/);
+    const inv = (await admin.get(`/models/invoice?f.serviceContractId=${b.id}&sort=id&limit=20`)).data.items;
+    assert.deepEqual([inv[0].serviceStart, inv[0].serviceEnd], ['2026-01-15', '2026-02-14']);
+    const last = (await admin.get(`/models/invoice/${inv[11].id}`)).data;
+    assert.deepEqual([last.serviceStart, last.serviceEnd], ['2026-12-15', '2026-12-31']);
+    const lines = (await admin.get(`/models/invoice_line?f.invoiceId=${last.id}`)).data.items;
+    assert.match(lines[0].description, /anteilig 17 von 31 Tagen/);
+    assert.equal(Number(last.amountUntaxed), 27.42);
+    assert.equal((await get(b.id)).nextInvoiceOn, null);
+  });
+
+  test('Tageslauf: Verträge verlängern sich, enden ohne Verlängerung, Erinnerung vor dem Ende, Faktura erfährt von Entwürfen', async () => {
+    const mk = async (extra) => {
+      const c = (await contract({ billingMonths: '0', serviceMonths: '0', ...extra })).data;
+      assert.equal((await act(c.id, 'activate')).status, 200);
+      return c;
+    };
+    const role = (await admin.get('/models/role?q=Faktura')).data.items[0];
+    assert.ok(role.permissions.includes('service_contract.write'), 'Faktura pflegt Verträge');
+    await admin.post('/models/user', { name: 'Fiona Faktura', login: 'fiona@example.com', password: 'faktura123', companyId: 1, roleIds: [role.id] });
+    const fiona = await login('fiona@example.com', 'faktura123');
+    const renew = await mk({ name: 'verlängert sich', startDate: monthsAgo(13) });
+    const stop = await mk({ name: 'endet', startDate: monthsAgo(13), renewMonths: 0 });
+    const soon = await mk({ name: 'endet bald', startDate: monthsAgo(11), renewMonths: 0 });
+    const due = (await contract({ name: 'fällig', startDate: monthsAgo(3), billingMonths: '3', serviceMonths: '3', serviceLeadDays: 30 })).data;
+    await admin.post('/models/service_contract_line', { contractId: due.id, description: 'Quartalspauschale', quantity: '1', unitPrice: '30', taxRate: '19' });
+    await act(due.id, 'activate');
+    const r = await admin.post('/models/service_contract/list-actions/run_due', {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /2 Rechnungen als Entwurf, 1 Termin angelegt, 1 verlängert, 1 beendet/);
+    const x = await get(renew.id);
+    assert.equal(x.state, 'active');
+    assert.ok(x.endDate > iso(new Date()), 'Laufzeit reicht in die Zukunft');
+    assert.equal((await get(stop.id)).state, 'ended');
+    const n = (await admin.get('/notifications')).data.items;
+    assert.ok(n.some((i) => i.title.startsWith('Vertrag endet am') && i.title.includes(soon.number)), 'Erinnerung an den Verantwortlichen');
+    assert.ok((await fiona.get('/notifications')).data.items.some((i) => /2 Vertragsrechnungen als Entwurf/.test(i.title)), 'Faktura bekommt Bescheid');
+    // ein zweiter Lauf am selben Tag ändert nichts
+    assert.match((await admin.post('/models/service_contract/list-actions/run_due', {})).data.message, /^0 Rechnungen als Entwurf, 0 Termine angelegt$/);
+    // beendet = nur noch lesen
+    assert.equal((await admin.patch(`/models/service_contract/${stop.id}`, { name: 'neu' })).status, 409);
+  });
+
+  test('Modul ausschalten: Verträge verschwinden aus Menü und API, Verweise an Aufgaben und Rechnungen ebenfalls', async () => {
+    assert.equal((await admin.put('/modules/contracts', { active: false })).status, 200);
+    try {
+      const meta = (await admin.get('/meta')).data;
+      assert.ok(!meta.some((m) => m.name === 'service_contract'));
+      assert.ok(!meta.find((m) => m.name === 'task').fields.some((f) => f.key === 'serviceContractId'));
+      assert.ok(!meta.find((m) => m.name === 'invoice').fields.some((f) => f.key === 'serviceContractId'));
+      assert.equal((await admin.get('/models/service_contract')).status, 404);
+    } finally {
+      await admin.put('/modules/contracts', { active: true });
+    }
+    assert.equal((await admin.get(`/models/service_contract/${a.id}`)).status, 200);
   });
 });

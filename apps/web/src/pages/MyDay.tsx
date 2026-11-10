@@ -173,13 +173,17 @@ export function MyDay() {
                             <div className="day-forms" aria-label="Formulare">
                               {(templates.data ?? [])
                                 .filter((x) => x.appliesTo === 'task')
+                                // vorgesehenes Formular (aus Vorlage oder Vertrag) zuerst
+                                .sort((a, b) => Number(b.id === t.formTemplateId) - Number(a.id === t.formTemplateId))
                                 .map((tpl) => {
                                   const entry = forms.data?.items.find((f) => f.taskId === t.id && f.templateId === tpl.id);
+                                  const planned = tpl.id === t.formTemplateId;
                                   return (
                                     <button
                                       key={tpl.id}
                                       type="button"
-                                      className={`btn small${entry?.state === 'done' ? ' done' : ''}`}
+                                      title={planned ? 'Für diese Aufgabe vorgesehen' : undefined}
+                                      className={`btn small${planned && !entry ? ' primary' : ''}${entry?.state === 'done' ? ' done' : ''}`}
                                       onClick={() => openForm(t, tpl.id).catch((e) => alert((e as Error).message))}
                                     >
                                       {tpl.name}

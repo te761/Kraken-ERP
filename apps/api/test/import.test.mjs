@@ -14,6 +14,15 @@ import pg from 'pg';
 const DB = process.env.TEST_DATABASE_URL ?? 'postgres://erp:erp@localhost:5432/erp_test';
 const CLI = path.join(import.meta.dirname, '..', 'dist', 'importer', 'cli.js');
 const DEMO = path.join(import.meta.dirname, '..', 'demo', 'odoo-export');
+// --demo verschiebt die Daten in die aktuelle Woche (Anker: Montag, 2. November 2026) – Erwartungen ebenso
+const demoDay = (iso) => {
+  const now = new Date();
+  const monday = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+  const shift = Math.round((monday - Date.UTC(2026, 10, 2)) / (7 * 86_400_000)) * 7;
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + shift)).toISOString().slice(0, 10);
+};
+const deDay = (iso) => iso.split('-').reverse().join('.');
 let client;
 
 async function resetDb() {
@@ -111,7 +120,7 @@ describe('Import aus CSV (Demodaten)', () => {
     const pieces = await q(`select number, remaining_length, state, lot, note from cable_pieces order by number`);
     assert.deepEqual(pieces.map((x) => [x.number, x.remaining_length, x.state]), [['KP-00038', '0.00', 'used'], ['KP-00041', '853.00', 'available'], ['KP-00042', '250.00', 'available']]);
     assert.equal(pieces[1].lot, 'Trommel 2026-118');
-    assert.match(pieces[1].note, /Zuschnitte in Odoo:\n- 28\.10\.2026: 85 m \(HA Ginsterweg 3\)/);
+    assert.ok(pieces[1].note.includes(`Zuschnitte in Odoo:\n- ${deDay(demoDay('2026-10-28'))}: 85 m (HA Ginsterweg 3)`), pieces[1].note);
     assert.equal((await q(`select count(*)::int n from cable_cuts`))[0].n, 0, 'Odoo-Zuschnitte buchen keinen Verbrauch nach');
     assert.equal((await q(`select next_number from sequences where code = 'cable_piece'`))[0].next_number, 43);
   });
@@ -189,7 +198,7 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.deepEqual(insp[0], { number: 'BEG-2026-014', finding_count: 4, open_findings: 3 });
     const f = await q(`select f.name, s.name stage, f.closed_at::text, f.rating from findings f join finding_stages s on s.id = f.stage_id order by f.id`);
     assert.equal(f[0].rating, 'danger');
-    assert.equal(f[0].closed_at, '2026-10-30');
+    assert.equal(f[0].closed_at, demoDay('2026-10-30'));
     // in Odoo erledigt, aber ohne Maßnahme → letzte offene Phase, mit Hinweis
     assert.equal(f[2].stage, 'Kontrolle');
     assert.equal(f[2].closed_at, null);

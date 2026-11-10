@@ -19,6 +19,7 @@ import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOu
 import { measurementSheetModel } from './sheets';
 import { customFieldModel } from './customFields';
 import { deviceKindModel, taxNoteModel } from './lookups';
+import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
 import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
@@ -32,6 +33,8 @@ export function registerAllModels() {
     leadStageModel,
     leadSourceModel,
     leadLostReasonModel,
+    serviceContractModel,
+    serviceContractLineModel,
     projectModel,
     taskModel,
     taskStageModel,

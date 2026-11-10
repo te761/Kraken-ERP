@@ -110,8 +110,8 @@ ${link ? `<p style="margin:0 0 24px"><a href="${esc(link)}" style="background:#1
       const attempts = n.attempts + 1;
       const final = attempts >= BACKOFF_MIN.length;
       await pool.query(
-        `UPDATE notifications SET email_attempts = $2, email_error = left($3, 500), email_state = $4,
-           email_next_at = CASE WHEN $4 = 'pending' THEN now() + make_interval(mins => $5) ELSE NULL END WHERE id = $1`,
+        `UPDATE notifications SET email_attempts = $2, email_error = left($3, 500), email_state = $4::text,
+           email_next_at = CASE WHEN $4::text = 'pending' THEN now() + make_interval(mins => $5) ELSE NULL END WHERE id = $1`,
         [n.id, attempts, String((err as Error).message ?? err), final ? 'failed' : 'pending', BACKOFF_MIN[Math.min(attempts, BACKOFF_MIN.length - 1)]],
       );
       res.failed++;
@@ -188,8 +188,8 @@ export async function processOutbox(): Promise<{ sent: number; failed: number }>
       const final = attempts >= BACKOFF_MIN.length;
       const msg = String((err as Error).message ?? err);
       await pool.query(
-        `UPDATE mail_outbox SET attempts = $2, last_error = left($3, 500), state = $4,
-           next_attempt_at = CASE WHEN $4 = 'pending' THEN now() + make_interval(mins => $5) ELSE next_attempt_at END WHERE id = $1`,
+        `UPDATE mail_outbox SET attempts = $2, last_error = left($3, 500), state = $4::text,
+           next_attempt_at = CASE WHEN $4::text = 'pending' THEN now() + make_interval(mins => $5) ELSE next_attempt_at END WHERE id = $1`,
         [m.id, attempts, msg, final ? 'failed' : 'pending', BACKOFF_MIN[Math.min(attempts, BACKOFF_MIN.length - 1)]],
       );
       res.failed++;

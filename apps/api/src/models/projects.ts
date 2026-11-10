@@ -213,6 +213,8 @@ export const taskModel = defineModel({
     childIds: { label: 'Unteraufgaben', type: 'one2many', relation: 'task', inverse: 'parentId', group: 'sub' },
     formIds: { label: 'Formulare', type: 'one2many', relation: 'form_entry', inverse: 'taskId', group: 'forms' },
     deviceIds: { label: 'Verbaute Geräte', type: 'one2many', relation: 'device', inverse: 'taskId', group: 'forms' },
+    formTemplateId: { label: 'Vorgesehenes Formular', type: 'many2one', relation: 'form_template', group: 'plan', help: '„Mein Tag“ bietet es zuerst an' },
+    serviceContractId: { label: 'Aus Vertrag', type: 'many2one', relation: 'service_contract', readonly: true, group: 'plan' },
     templateStepId: { label: 'Schritt aus Vorlage', type: 'many2one', relation: 'project_template_step', readonly: true, group: 'plan' },
     doneAt: { label: 'Erledigt am', type: 'datetime', readonly: true, group: 'plan' },
     description: { label: 'Beschreibung', type: 'text', group: 'notes' },

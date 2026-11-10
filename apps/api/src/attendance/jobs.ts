@@ -5,6 +5,7 @@
  *  - einmal am Tag: Resturlaub aller Mitarbeiter neu (Jahreswechsel, Verfall des Übertrags am Stichtag)
  */
 import { isModuleOn } from '../core/modules';
+import { runContractJobs } from '../contracts/contracts';
 import { Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/client';
@@ -12,6 +13,7 @@ import { db } from '../db/client';
 const log = new Logger('Zeiterfassung');
 const LOCK = 7_310_001;
 let lastLeaveRefresh = '';
+let lastContractRun = '';
 
 export async function runAttendanceJobs() {
   return db.transaction(async (tx) => {
@@ -30,6 +32,11 @@ export async function runAttendanceJobs() {
     if (new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }) >= '06') {
       await tx.execute(sql`SELECT task_deadline_reminders()`);
       if (isModuleOn('sales')) await tx.execute(sql`SELECT lead_followup_reminders()`);
+      // Serviceverträge einmal am Tag: Laufzeiten, fällige Rechnungen (Entwürfe), Termine als Aufgaben
+      if (isModuleOn('contracts') && day !== lastContractRun) {
+        await runContractJobs(tx);
+        lastContractRun = day;
+      }
     }
     return { closed: closed.n, checked: missing.n };
   });

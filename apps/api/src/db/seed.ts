@@ -61,15 +61,16 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
           .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete'])
           .concat(['business_area.read', 'project_template.read', 'device.read', 'lead.read', 'lead_stage.read', 'lead_source.read', 'lead_lost_reason.read'])
+          .concat(['service_contract', 'service_contract_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]).concat(['service_contract_line.delete']))
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read']),
       },
       {
         name: 'Vertrieb',
         description: 'Leads von Privat- und Geschäftskunden, Vor-Ort-Termine, Angebote mit Varianten und Wahlpositionen, Auftrag erhalten (mit Projekt aus Vorlage)',
-        permissions: ['lead', 'partner', 'sale_order', 'sale_order_line']
+        permissions: ['lead', 'partner', 'sale_order', 'sale_order_line', 'service_contract', 'service_contract_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'partner_bank.read'])
+          .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'service_contract_line.delete', 'partner_bank.read', 'form_template.read'])
           .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read']),
       },
       {
@@ -116,7 +117,7 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason',
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract',
         ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send']),
       },
       {
@@ -139,6 +140,7 @@ export async function seed() {
       { code: 'work_report', name: 'Bautagesbericht', prefix: 'BTB-', padding: 5, nextNumber: 1 },
       { code: 'sale_order', name: 'Auftrag', prefix: 'AU-', padding: 5, nextNumber: 1 },
       { code: 'lead', name: 'Lead', prefix: 'LD-', padding: 5, nextNumber: 1 },
+      { code: 'service_contract', name: 'Servicevertrag', prefix: 'SV-', padding: 5, nextNumber: 1 },
       { code: 'form_entry', name: 'Außendienst-Formular', prefix: 'FB-', padding: 5, nextNumber: 1 },
       { code: 'measurement', name: 'Aufmaß', prefix: 'AM-', padding: 5, nextNumber: 1 },
       { code: 'measurement_sheet', name: 'Aufmaßblatt', prefix: 'AB-', padding: 5, nextNumber: 1 },

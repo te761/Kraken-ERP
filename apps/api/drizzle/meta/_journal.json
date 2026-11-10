@@ -372,6 +372,27 @@
       "when": 1794088091853,
       "tag": "0052_modules",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1794345093625,
+      "tag": "0053_service_contracts",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1794345146665,
+      "tag": "0054_service_contracts_logic",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1794345185077,
+      "tag": "0055_task_form_template",
+      "breakpoints": true
     }
   ]
 }

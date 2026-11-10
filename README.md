@@ -193,6 +193,15 @@ Geschäftsbereiche, Projektvorlagen, Geräte-Arten und Steuerhinweise sind Daten
 - **Auswertung** (Vertrieb › Auswertung): je Geschäftsbereich und je Quelle Leads, offen, gewonnen, verloren, Abschlussquote, gewonnener Auftragswert, gewichtete offene Summe, Tage bis zum Auftrag. Dazu die Verlustgründe.
 - Rolle **Vertrieb**; Leads lösen Ereignisse für Node-RED aus (z. B. Anfragen aus dem Website-Formular anlegen).
 
+### Serviceverträge (Wartung, Service, Miete, Bereitschaft …)
+
+- **Verträge** (Verträge › Serviceverträge) mit Kunde, Geschäftsbereich und verantwortlicher Person. Was der Vertrag abdeckt, sagen Positionen (Preis je Abrechnungszeitraum), Geräte beim Kunden und das vorgesehene Formular – der Code kennt keine Branche.
+- **Laufzeit**: Beginn, Mindestlaufzeit, automatische Verlängerung (z. B. um 12 Monate) und Kündigungsfrist. „Kündigung erfassen“ rechnet aus dem Eingangsdatum das frühestmögliche Ende aus (Frist verpasst → Ende der nächsten Verlängerung; unbefristet → zum Monatsende). Kündigung lässt sich zurücknehmen. Die Regeln stehen in der Datenbank (`service_contract_notice_end`, Statusfolge Entwurf → Läuft → Gekündigt → Beendet).
+- **Wiederkehrende Rechnungen**: monatlich bis alle 2 Jahre, im Voraus oder nachträglich. Fällige Zeiträume werden als Rechnungsentwürfe angelegt (auch nachgeholt), mit Leistungszeitraum, Vertragsnummer als Kundenreferenz und Zahlungsziel. Endet der Vertrag mitten im Zeitraum, wird anteilig nach Tagen berechnet. Faktura wird benachrichtigt und bucht wie gewohnt.
+- **Termine vor Ort**: Intervall (monatlich bis alle 5 Jahre), Vorlaufzeit, geplante Stunden. Rechtzeitig vor dem Termin entsteht eine Aufgabe mit Frist, Einsatzort, Geräteliste und dem **vorgesehenen Formular**, das „Mein Tag“ zuerst anbietet (Vorlagenpaket „Außendienst Basis“ liefert ein allgemeines Wartungsprotokoll). Nach Vertragsende keine Termine mehr.
+- **Tageslauf** (auch per Knopf „Fällige abrechnen und Termine anlegen“): verlängert, beendet, erinnert 60 Tage vor einem endgültigen Ende, legt Rechnungen und Termine an. Kalenderansicht der nächsten Termine; Verträge lösen Ereignisse für Node-RED aus.
+- Modul **Serviceverträge** lässt sich ausschalten; Rollen Faktura und Vertrieb pflegen Verträge.
+
 ### Außendienst (Stufe 4, erster Teil)
 
 - **Mein Tag** (mobil zuerst): eigene Einsätze des Tages mit Kolonne, Fahrzeug, Baustellen, Route und direktem Weg zum Bautagesbericht. Disposition kann jeden Mitarbeiter auswählen.
@@ -339,7 +348,7 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - Installieren legt nur Fehlendes an und lässt sich wiederholen; Voraussetzungen werden mit installiert.
   - Mitgeliefert: „Außendienst: Grundformulare“ und „Energie & Netzbau“.
   - Kommandozeile: `node dist/packages/cli.js install <paket>`; beim Odoo-Import: `--package <paket>`.
-- **Module** (Einstellungen › Module): Vertrieb, Geschäftsbereiche/Vorlagen, Einsatzplanung, Tagesberichte, Formulare, Aufmaß, Bankabgleich, Geräte, Lager, Reststücke, Einkauf, Eingangsrechnungen, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Abwesenheiten und Lohnexport lassen sich ausschalten.
+- **Module** (Einstellungen › Module): Vertrieb, Geschäftsbereiche/Vorlagen, Einsatzplanung, Tagesberichte, Formulare, Aufmaß, Bankabgleich, Geräte, Lager, Reststücke, Einkauf, Eingangsrechnungen, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Abwesenheiten, Serviceverträge und Lohnexport lassen sich ausschalten.
   - Ausgeschaltet heißt: nicht im Menü, Verweise ausgeblendet, API antwortet 404. Die Daten bleiben erhalten.
   - Abhängigkeiten werden geprüft (z. B. Einkauf braucht Lager).
 - **Nachschlagetabellen statt fester Listen:** Geräte-Arten (mit „Leistung zusammenzählen“ für die installierte Leistung am Projekt) und Steuerhinweise (Pflichttext auf der Rechnung für Positionen mit passendem Satz).
@@ -370,6 +379,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 5 ✔ | Leads für Privat- und Geschäftskunden (Board, Wiedervorlagen, Varianten, Wahlpositionen, Auftrag erhalten mit Projekt, Abschlussquote), Angebot, Auftrag, Aufmaß mit Prüfung/Freigabe, Aufmaßblätter hochladen mit Texterkennung und Zuordnung, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Pflichtangaben-Prüfung, Storno, XRechnung/ZUGFeRD (gegen die offiziellen Regeln geprüft), Skonto, Zahlungen und Teilzahlungen, Bankabgleich (camt), Mahnwesen, Versand per E-Mail · offen: Lastschrift (SEPA-Einzug), PDF/A-Prüfung mit veraPDF | CRM, Verkauf, LHInvoice |
 | 6 ◐ | ✔ Materialanforderung mit Freigabe ab Betrag und Lieferstatus, Bestellung mit Freigabe und Wareneingang, Lager mit Fahrzeuglagern, Lagerplätze mit QR-Etiketten, Scannen am Handy, Inventur, Kabelstücke, Eingangsrechnungen mit Abgleich, Freigabe und DATEV-Export, Rechnungseingang per E-Mail mit E-Rechnung und Texterkennung, Weiterberechnung an Kunden, Odoo-Import von Lagerorten, Beständen und Kabelstücken · offen: Nachbestellregeln (Großhändler-Schnittstelle entfällt) | Einkauf, Lager, Approvals, cable_roll, Lieferstatus |
 | 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Dateianhänge (Nachweise, Unfalldokumente) | Fuhrpark, Studio-Objekte |
+| ✚ | ✔ Serviceverträge mit Laufzeit, Verlängerung, Kündigungsfrist, wiederkehrenden Rechnungen (im Voraus/nachträglich, anteilig) und Terminen vor Ort mit Formular | Abonnements, Field-Service-Wartung |
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen, Ereignisse aus der Datenbank, API-Schlüssel · offen: weitere Odoo-Automatisierungen als Beispiel-Abläufe | Automatisierungsregeln, Serveraktionen |
 | 8 ◐ | ✔ Kommen/Gehen mit RFID-Ausweis (Kiosk, Terminal, App), Tagesübersicht mit Pausen nach ArbZG, Hinweisen, Feiertagen je Bundesland und Zeitkonto, Urlaub/Krankheit mit Freigabe, Urlaubskonto und Übertrag, Abwesenheiten auf Plantafel und Kalender · offen: Spesen/Verpflegungspauschalen | Anwesenheit (hr_attendance), Urlaub (hr_holidays), Spesen |
 | 9 ◐ | ✔ Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen, Offene Posten mit Bankabgleich · offen: Zahlungen an DATEV übergeben (bisher bucht DATEV die Bank selbst) | Buchhaltung (Belegseite) |

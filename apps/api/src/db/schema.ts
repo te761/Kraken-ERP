@@ -471,6 +471,10 @@ export const tasks = pgTable(
     visitMinutes: integer('visit_minutes'),
     arrivalWindowHours: integer('arrival_window_hours'),
     /** Schritt aus der Projektvorlage; Frist und Erledigt-Zeitpunkt pflegt die Datenbank */
+    /** vorgesehenes Formular (aus Vorlagenschritt oder Vertrag) – „Mein Tag“ bietet es zuerst an */
+    formTemplateId: integer('form_template_id').references((): AnyPgColumn => formTemplates.id),
+    /** Termin aus einem Servicevertrag (Wartung o. Ä.) */
+    serviceContractId: integer('service_contract_id').references((): AnyPgColumn => serviceContracts.id),
     templateStepId: integer('template_step_id').references((): AnyPgColumn => projectTemplateSteps.id),
     doneAt: timestamp('done_at', { withTimezone: true }),
     /** Erinnerung: 1 = Frist morgen gemeldet, 2 = überfällig gemeldet */
@@ -770,6 +774,8 @@ export const invoices = pgTable(
       .references(() => partners.id),
     orderId: integer('order_id').references(() => saleOrders.id),
     projectId: integer('project_id').references(() => projects.id),
+    /** Rechnung aus einem Servicevertrag (wiederkehrend) */
+    serviceContractId: integer('service_contract_id').references((): AnyPgColumn => serviceContracts.id),
     businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
     invoiceDate: date('invoice_date'),
     serviceStart: date('service_start'),
@@ -834,9 +840,9 @@ export const invoiceLines = pgTable(
     measurementId: integer('measurement_id').references(() => measurements.id),
     taskId: integer('task_id').references(() => tasks.id),
     voucherNumber: varchar('voucher_number', { length: 50 }),
-    /** Zeile ist selbst ein Abschlag (Abschlagsrechnung) */
     /** Steuerhinweis der Position (Datenbank: aus Produkt, Auftrag oder abgerechneten Positionen) */
     taxNoteId: integer('tax_note_id').references((): AnyPgColumn => taxNotes.id),
+    /** Zeile ist selbst ein Abschlag (Abschlagsrechnung) */
     isDownPayment: boolean('is_down_payment').notNull().default(false),
     /** Abzug einer früheren Abschlagsrechnung (Schlussrechnung) */
     deductsInvoiceId: integer('deducts_invoice_id').references(() => invoices.id),
@@ -2182,3 +2188,96 @@ export const modules = pgTable('modules', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   updatedBy: integer('updated_by').references(() => users.id),
 });
+
+/* ───────────── Serviceverträge (Wartung, Service, Miete …) ───────────── */
+
+export const serviceContracts = pgTable(
+  'service_contracts',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    name: varchar('name', { length: 200 }).notNull(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    businessAreaId: integer('business_area_id').references(() => businessAreas.id),
+    /** Projekt, in dem die Termine als Aufgaben entstehen (wird beim Aktivieren angelegt, wenn leer) */
+    projectId: integer('project_id').references(() => projects.id),
+    userId: integer('user_id').references(() => users.id),
+    /** draft, active, notice (gekündigt, läuft bis end_date), ended, cancelled */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    startDate: date('start_date').notNull(),
+    /** Mindestlaufzeit in Monaten; 0 = unbefristet */
+    minTermMonths: integer('min_term_months').notNull().default(12),
+    /** stillschweigende Verlängerung um … Monate; 0 = endet nach der Laufzeit */
+    renewMonths: integer('renew_months').notNull().default(12),
+    noticeDays: integer('notice_days').notNull().default(90),
+    /** Ende der laufenden Vertragsperiode (Datenbank) */
+    endDate: date('end_date'),
+    noticeReceivedOn: date('notice_received_on'),
+    endReminded: boolean('end_reminded').notNull().default(false),
+    /** Abrechnung alle … Monate (0 = keine wiederkehrende Rechnung) */
+    billingMonths: integer('billing_months').notNull().default(12),
+    /** advance = im Voraus, arrears = nachträglich */
+    billingMode: varchar('billing_mode', { length: 10 }).notNull().default('advance'),
+    nextInvoiceOn: date('next_invoice_on'),
+    /** Summe der Positionen je Abrechnungszeitraum und aufs Jahr (Datenbank) */
+    amountPerPeriod: amount('amount_per_period'),
+    amountPerYear: amount('amount_per_year'),
+    /** Termin vor Ort alle … Monate (0 = keine Termine) */
+    serviceMonths: integer('service_months').notNull().default(12),
+    nextServiceOn: date('next_service_on'),
+    /** Aufgabe so viele Tage vor dem Termin anlegen */
+    serviceLeadDays: integer('service_lead_days').notNull().default(30),
+    serviceTitle: varchar('service_title', { length: 100 }).notNull().default('Wartung'),
+    serviceHours: numeric('service_hours', { precision: 6, scale: 2 }),
+    formTemplateId: integer('form_template_id').references(() => formTemplates.id),
+    siteStreet: varchar('site_street', { length: 200 }),
+    siteZip: varchar('site_zip', { length: 20 }),
+    siteCity: varchar('site_city', { length: 100 }),
+    paymentTermDays: integer('payment_term_days'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('service_contracts_number_uq').on(t.number),
+    index('service_contracts_partner_idx').on(t.partnerId),
+    index('service_contracts_next_invoice_idx').on(t.nextInvoiceOn),
+    index('service_contracts_next_service_idx').on(t.nextServiceOn),
+  ],
+);
+
+/** Position eines Servicevertrags – Preis je Abrechnungszeitraum */
+export const serviceContractLines = pgTable('service_contract_lines', {
+  id: serial('id').primaryKey(),
+  contractId: integer('contract_id')
+    .notNull()
+    .references(() => serviceContracts.id, { onDelete: 'cascade' }),
+  sequence: integer('sequence').notNull().default(10),
+  productId: integer('product_id').references(() => products.id),
+  description: varchar('description', { length: 500 }).notNull(),
+  quantity: qty('quantity'),
+  uomId: integer('uom_id').references(() => uoms.id),
+  unitPrice: amount('unit_price'),
+  taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+  subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Geräte, die ein Vertrag abdeckt */
+export const serviceContractDevices = pgTable(
+  'service_contract_devices',
+  {
+    contractId: integer('contract_id')
+      .notNull()
+      .references(() => serviceContracts.id, { onDelete: 'cascade' }),
+    deviceId: integer('device_id')
+      .notNull()
+      .references(() => devices.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.contractId, t.deviceId] })],
+);

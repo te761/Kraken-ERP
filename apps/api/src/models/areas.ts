@@ -130,6 +130,7 @@ export async function applyTemplate(tx: Tx, user: UserContext, projectId: number
       deadline: s.dueFrom === 'start' && p.startDate && s.dueDays != null ? addDays(p.startDate, s.dueDays) : null,
       description: s.description,
       templateStepId: s.id,
+      formTemplateId: s.formTemplateId ?? null,
       companyId: p.companyId,
       createdBy: user.id,
       updatedBy: user.id,

@@ -36,6 +36,7 @@ export const MODULES: ModuleDef[] = [
   { code: 'safety', label: 'Arbeitssicherheit', description: 'Begehungen, Feststellungen, Personenschäden, Vorsorge', models: ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part'] },
   { code: 'attendance', label: 'Zeiterfassung', description: 'Kommen/Gehen (Ausweis, App, Kiosk), Tagesübersicht, Monatsliste', models: ['attendance', 'attendance_day'] },
   { code: 'leave', label: 'Abwesenheiten', description: 'Urlaub, Krankheit, Freigaben, Urlaubskonto', models: ['leave', 'leave_type', 'leave_adjustment'] },
+  { code: 'contracts', label: 'Serviceverträge', description: 'Wartungs- und Serviceverträge mit Laufzeit, wiederkehrenden Rechnungen und Terminen vor Ort', models: ['service_contract', 'service_contract_line'] },
   { code: 'payroll', label: 'Lohnexport', description: 'Monatsexport nach DATEV LODAS', models: ['payroll_export'], requires: ['attendance', 'leave'] },
 ];
 

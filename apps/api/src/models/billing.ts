@@ -12,7 +12,7 @@ import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceM
 import { mailConfigured } from '../notify/mailer';
 import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
 
-const TAX: Options = [
+export const TAX: Options = [
   ['19', '19 %'],
   ['7', '7 %'],
   ['0', '0 %'],
@@ -26,7 +26,7 @@ const BILLING_METHODS: Options = [
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
 
 /** Beschreibung, Einheit, Preis und Steuer aus dem Produkt, soweit nicht angegeben */
-async function fromProduct(data: Record<string, unknown>, ctx: HookContext, withPrice = true) {
+export async function fromProduct(data: Record<string, unknown>, ctx: HookContext, withPrice = true) {
   if (!data.productId) return;
   const [p] = await ctx.tx.select().from(products).where(eq(products.id, data.productId as number));
   if (!p) return;
@@ -36,7 +36,7 @@ async function fromProduct(data: Record<string, unknown>, ctx: HookContext, with
   if (withPrice && !data.taxRate) data.taxRate = p.taxRate;
 }
 
-function needDescription(data: Record<string, unknown>) {
+export function needDescription(data: Record<string, unknown>) {
   if (!data.description) throw new UserError('Produkt oder Beschreibung angeben', 400, { description: 'Pflicht ohne Produkt' });
 }
 
@@ -568,6 +568,7 @@ export const invoiceModel = defineModel({
     amountTotal: { label: 'Brutto', type: 'money', readonly: true, list: true, group: 'main' },
     orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', list: true, group: 'refs' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', group: 'refs' },
+    serviceContractId: { label: 'Aus Vertrag', type: 'many2one', relation: 'service_contract', readonly: true, group: 'refs' },
     businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', group: 'refs', help: 'Leer = aus Auftrag oder Projekt' },
     customerRef: { label: 'Bestellnummer des Kunden', type: 'char', maxLength: 100, search: true, group: 'refs' },
     frameOrderRef: { label: 'Rahmenbestellnummer', type: 'char', maxLength: 100, group: 'refs' },

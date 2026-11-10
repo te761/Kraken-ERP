@@ -1,8 +1,8 @@
 {
   "code": "aussendienst-basis",
   "name": "Außendienst: Grundformulare",
-  "version": 1,
-  "description": "Allgemeine Formulare für Arbeiten vor Ort: Prüfung der persönlichen Schutzausrüstung, Gefährdungsbeurteilung vor Arbeitsbeginn (Last Minute Risk Analysis) und Übergabeprotokoll für Fahrzeuge.",
+  "version": 2,
+  "description": "Allgemeine Formulare für Arbeiten vor Ort: Prüfung der persönlichen Schutzausrüstung, Gefährdungsbeurteilung vor Arbeitsbeginn (Last Minute Risk Analysis), Übergabeprotokoll für Fahrzeuge und ein allgemeines Wartungsprotokoll für Termine aus Serviceverträgen.",
   "formTemplates": [
     {
       "code": "psa-pruefung",
@@ -453,6 +453,143 @@
                 "label": "Unterschrift des Übernehmenden",
                 "type": "signature",
                 "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "code": "wartungsprotokoll",
+      "name": "Wartungsprotokoll",
+      "appliesTo": "task",
+      "sequence": 60,
+      "description": "Allgemeines Protokoll für Wartung, Inspektion oder Prüfung beim Kunden – passt zu Terminen aus Serviceverträgen.",
+      "schema": {
+        "sections": [
+          {
+            "key": "auftrag",
+            "title": "Termin",
+            "fields": [
+              {
+                "key": "kundenreferenz",
+                "label": "Vertrag / Referenz",
+                "type": "text",
+                "prefill": "voucherNumber"
+              },
+              {
+                "key": "strasse",
+                "label": "Straße",
+                "type": "text",
+                "prefill": "siteStreet"
+              },
+              {
+                "key": "ort",
+                "label": "PLZ und Ort",
+                "type": "text",
+                "prefill": "siteZip siteCity"
+              },
+              {
+                "key": "datum",
+                "label": "Datum",
+                "type": "date",
+                "required": true
+              },
+              {
+                "key": "anlage",
+                "label": "Anlage / Gerät",
+                "type": "text",
+                "required": true
+              },
+              {
+                "key": "seriennummer",
+                "label": "Seriennummer",
+                "type": "text"
+              }
+            ]
+          },
+          {
+            "key": "pruefung",
+            "title": "Prüfung",
+            "fields": [
+              {
+                "key": "sichtpruefung",
+                "label": "Sichtprüfung",
+                "type": "check",
+                "required": true
+              },
+              {
+                "key": "funktion",
+                "label": "Funktionsprüfung",
+                "type": "check",
+                "required": true
+              },
+              {
+                "key": "sicherheit",
+                "label": "Sicherheitseinrichtungen",
+                "type": "check"
+              },
+              {
+                "key": "reinigung",
+                "label": "Reinigung / Pflege durchgeführt",
+                "type": "bool"
+              },
+              {
+                "key": "verschleiss",
+                "label": "Verschleißteile getauscht",
+                "type": "textarea"
+              },
+              {
+                "key": "messwerte",
+                "label": "Messwerte",
+                "type": "textarea"
+              },
+              {
+                "key": "maengel",
+                "label": "Festgestellte Mängel",
+                "type": "textarea"
+              },
+              {
+                "key": "fotos",
+                "label": "Fotos",
+                "type": "photo"
+              }
+            ]
+          },
+          {
+            "key": "abschluss",
+            "title": "Abschluss",
+            "fields": [
+              {
+                "key": "ergebnis",
+                "label": "Ergebnis",
+                "type": "select",
+                "options": [
+                  "Anlage betriebsbereit",
+                  "Betriebsbereit mit Einschränkungen",
+                  "Nicht betriebsbereit"
+                ],
+                "required": true,
+                "issueOptions": [
+                  "Betriebsbereit mit Einschränkungen",
+                  "Nicht betriebsbereit"
+                ]
+              },
+              {
+                "key": "naechsteWartung",
+                "label": "Empfohlene nächste Wartung",
+                "type": "date"
+              },
+              {
+                "key": "unterschriftTechniker",
+                "label": "Unterschrift Techniker",
+                "type": "signature",
+                "required": true
+              },
+              {
+                "key": "unterschriftKunde",
+                "label": "Unterschrift Kunde",
+                "type": "signature"
               }
             ]
           }
