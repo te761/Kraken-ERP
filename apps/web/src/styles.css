@@ -3,46 +3,49 @@
  * Firmenfarbe 109/196/196 (#6DC4C4) als Akzent; Schaltflächen in dunklerem Petrol für lesbaren Kontrast.
  * Das eine prägende Element: die Navigation als Leitungsstrang mit Knotenpunkten (Netzbau).
  */
+/* Farben: Marine (Menüleiste), Blau (Aktion), helles Graublau (Seite), weiße Karten, getönte Symbole und Status */
 :root {
-  --brand: #6dc4c4;
-  --brand-soft: #e3f3f3;
-  --action: #1f7a7a;
-  --action-hover: #186464;
-  --ink: #1b2a2c;
-  --ink-2: #4d6063;
-  --ink-3: #7a8c8f;
-  --rail: #173235;
-  --rail-ink: #c9dcdd;
-  --paper: #eef2f2;
+  --brand: #3b82f6;
+  --brand-soft: #eaf1ff;
+  --action: #2563eb;
+  --action-hover: #1d4ed8;
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --ink-3: #64748b;
+  --rail: #141c34;
+  --rail-2: #1e2846;
+  --rail-ink: #c3cbe0;
+  --paper: #f3f5fa;
   --surface: #ffffff;
-  --line: #d6dfe0;
-  --line-strong: #b9c7c9;
-  --danger: #b42318;
-  --danger-soft: #fdecea;
-  --ok: #1d6b3c;
-  --ok-soft: #e6f4ea;
-  --focus: 0 0 0 3px rgb(109 196 196 / 0.55);
+  --line: #e2e8f0;
+  --line-strong: #cbd5e1;
+  --danger: #c0262d;
+  --danger-soft: #fdecec;
+  --ok: #15803d;
+  --ok-soft: #e7f6ec;
+  --warn: #b45309;
+  --warn-soft: #fef3e2;
+  --info: #1d4ed8;
+  --info-soft: #e8f0ff;
+  --muted-soft: #eef1f5;
+  --focus: 0 0 0 3px rgb(37 99 235 / 0.35);
 
   --font: 'Barlow', system-ui, sans-serif;
   --font-cond: 'Barlow Semi Condensed', 'Barlow', system-ui, sans-serif;
   --radius: 8px;
   /* eine Kartenform für alle Flächen: Formular, Tabelle, Board-Spalte, Plantafel, Verlauf */
-  --card-radius: 16px;
-  --card-shadow: 0 1px 2px rgb(16 40 44 / 0.05), 0 8px 24px rgb(16 40 44 / 0.06);
-  --page-tint: radial-gradient(70rem 30rem at 100% -10%, rgb(109 196 196 / 0.16), transparent 70%),
-    radial-gradient(50rem 26rem at -10% 110%, rgb(255 122 149 / 0.07), transparent 70%);
-  --glass: rgb(255 255 255 / 0.62);
-  --glass-line: rgb(27 42 44 / 0.08);
-  --glass-panel: rgb(255 255 255 / 0.5);
-  --glass-dock: rgb(255 255 255 / 0.42);
-  --glass-edge: rgb(255 255 255 / 0.65);
-  --hover: rgb(27 42 44 / 0.06);
-  --selected: rgb(109 196 196 / 0.28);
-  /* farbiger Hintergrund für Startfeld und Anmeldung: Firmenfarbe, Himmelblau, Koralle, Sand */
-  --wash: radial-gradient(55% 55% at 0% 0%, #6dc4c4 0%, transparent 70%),
-    radial-gradient(50% 60% at 100% 0%, #4f9cf0 0%, transparent 70%),
-    radial-gradient(60% 60% at 100% 100%, #ff7a95 0%, transparent 70%),
-    radial-gradient(55% 55% at 0% 100%, #ffc27a 0%, transparent 70%), #eaf3f3;
+  --card-radius: 14px;
+  --card-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 6px 20px rgb(15 23 42 / 0.05);
+  --page-tint: none;
+  --glass: #ffffff;
+  --glass-line: #e2e8f0;
+  --glass-panel: #ffffff;
+  --glass-dock: #f8fafc;
+  --glass-edge: #e2e8f0;
+  --hover: rgb(15 23 42 / 0.05);
+  --selected: rgb(37 99 235 / 0.12);
+  /* Hintergrund für Startfeld und Anmeldung */
+  --wash: linear-gradient(180deg, #eef2fa 0%, #f3f5fa 40%);
 
   color-scheme: light;
   font-family: var(--font);
@@ -55,32 +58,35 @@
 
 :root:not([data-theme='light']) {
   @media (prefers-color-scheme: dark) {
-    --brand-soft: #1d3a3b;
-    --action: #3fa3a3;
-    --action-hover: #55b5b5;
-    --ink: #e4ecec;
-    --ink-2: #a9babc;
-    --ink-3: #7d9093;
-    --rail: #0f2224;
-    --paper: #142124;
-    --surface: #1b2b2e;
-    --line: #2c3f42;
-    --line-strong: #3d5356;
+    --brand-soft: #172447;
+    --action: #4f86f7;
+    --action-hover: #6b9bff;
+    --ink: #e6ebf5;
+    --ink-2: #a3aec4;
+    --ink-3: #8390a8;
+    --rail: #0a1022;
+    --rail-2: #18213b;
+    --paper: #0d1324;
+    --surface: #141c31;
+    --line: #243150;
+    --line-strong: #33436a;
     --danger: #f2877d;
-    --danger-soft: #3a1f1d;
-    --glass: rgb(27 43 46 / 0.72);
-    --glass-line: rgb(255 255 255 / 0.08);
-    --glass-panel: rgb(20 33 36 / 0.55);
-    --glass-dock: rgb(20 33 36 / 0.45);
-    --glass-edge: rgb(255 255 255 / 0.12);
-    --hover: rgb(255 255 255 / 0.06);
-    --selected: rgb(109 196 196 / 0.22);
-    --wash: radial-gradient(55% 55% at 0% 0%, #1f6f70 0%, transparent 70%),
-      radial-gradient(50% 60% at 100% 0%, #1d4f86 0%, transparent 70%),
-      radial-gradient(60% 60% at 100% 100%, #7a2a45 0%, transparent 70%),
-      radial-gradient(55% 55% at 0% 100%, #7a5326 0%, transparent 70%), #142124;
+    --danger-soft: #3a1f22;
     --ok: #7fd19d;
-    --ok-soft: #173325;
+    --ok-soft: #14301f;
+    --warn: #f5b971;
+    --warn-soft: #3a2a14;
+    --info: #8fb2ff;
+    --info-soft: #1a2a52;
+    --muted-soft: #1d2640;
+    --glass: #141c31;
+    --glass-line: #243150;
+    --glass-panel: #141c31;
+    --glass-dock: #111a2e;
+    --glass-edge: #243150;
+    --hover: rgb(255 255 255 / 0.06);
+    --selected: rgb(79 134 247 / 0.22);
+    --wash: #0d1324;
     color-scheme: dark;
   }
 }
@@ -169,11 +175,9 @@ td.right {
   gap: 0.35rem;
   height: var(--topbar-h);
   padding: 0 0.75rem;
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(24px) saturate(1.6);
-  backdrop-filter: blur(24px) saturate(1.6);
-  border-bottom: 1px solid var(--glass-line);
-  color: var(--ink);
+  background: var(--rail);
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  color: #fff;
 }
 .apps-btn {
   display: inline-grid;
@@ -182,57 +186,63 @@ td.right {
   width: 38px;
   height: 38px;
   border-radius: 10px;
-  color: var(--ink-2);
+  color: var(--rail-ink);
 }
 .apps-btn:hover,
 .apps-btn:focus-visible {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--rail-2);
+  color: #fff;
   outline: none;
 }
 .topbar-brand,
 .topbar-app {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.5rem;
   flex: none;
   padding: 0.3rem 0.6rem 0.3rem 0.35rem;
   border-radius: 10px;
   font-family: var(--font-cond);
   font-size: 1.15rem;
   font-weight: 700;
-  color: var(--ink);
+  color: #fff;
   text-decoration: none;
 }
 .topbar-app:hover {
-  background: var(--hover);
+  background: var(--rail-2);
+}
+/* Symbol der App auf der dunklen Leiste: kräftiger Grund, weißes Zeichen */
+.topbar .app-icon {
+  background: var(--tone);
+  color: #fff;
 }
 .topbar-menu {
   display: flex;
   align-items: center;
-  gap: 0.1rem;
+  gap: 0.15rem;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
 .topbar-menu > a,
-.topbar-menu .dropdown-btn {
+.topbar .dropdown-btn {
   flex: none;
-  padding: 0.4rem 0.65rem;
+  padding: 0.4rem 0.7rem;
   border-radius: 9px;
-  color: var(--ink-2);
+  color: var(--rail-ink);
   text-decoration: none;
   font-size: 0.93rem;
   white-space: nowrap;
 }
 .topbar-menu > a:hover,
-.topbar-menu .dropdown-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
+.topbar .dropdown-btn:hover,
+.topbar .is-open > .dropdown-btn {
+  background: var(--rail-2);
+  color: #fff;
 }
 .topbar-menu > a.active {
-  background: var(--selected);
-  color: var(--ink);
+  background: var(--action);
+  color: #fff;
   font-weight: 600;
 }
 .topbar-menu-mobile {
@@ -250,9 +260,16 @@ td.right {
   max-width: 14rem;
   padding: 0.3rem 0.5rem;
   font-size: 0.88rem;
+  background-color: var(--rail-2);
+  border-color: rgb(255 255 255 / 0.12);
+  color: #fff;
+}
+.topbar-company select option {
+  color: var(--ink);
+  background: var(--surface);
 }
 .topbar-company-name {
-  color: var(--ink-3);
+  color: var(--rail-ink);
   font-size: 0.85rem;
   white-space: nowrap;
 }
@@ -263,12 +280,12 @@ td.right {
   width: 38px;
   height: 38px;
   border-radius: 10px;
-  color: var(--ink-2);
+  color: var(--rail-ink);
 }
 .topbar-bell:hover,
 .topbar-bell.active {
-  background: var(--hover);
-  color: var(--ink);
+  background: var(--rail-2);
+  color: #fff;
 }
 .topbar-bell .bell-count {
   position: absolute;
@@ -292,6 +309,42 @@ td.right {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* aufgeklappte Listen bleiben hell wie der Rest */
+.topbar .dropdown-panel {
+  color: var(--ink);
+}
+
+/* Symbol auf getöntem Quadrat (components/AppIcon.tsx) */
+.app-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 13%, var(--surface));
+}
+:root:not([data-theme='light']) .app-icon {
+  @media (prefers-color-scheme: dark) {
+    color: color-mix(in srgb, var(--tone) 55%, #fff);
+    background: color-mix(in srgb, var(--tone) 24%, var(--surface));
+  }
+}
+
+/* Status als getönte Pille (Listen, Formular): blau läuft, grün erledigt, orange wartet, rot abgelehnt, grau beendet */
+.pill {
+  display: inline-block;
+  padding: 0.12rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  background: var(--muted-soft);
+  color: var(--ink-2);
+}
+.pill.tone-info { background: var(--info-soft); color: var(--info); }
+.pill.tone-ok { background: var(--ok-soft); color: var(--ok); }
+.pill.tone-warn { background: var(--warn-soft); color: var(--warn); }
+.pill.tone-danger { background: var(--danger-soft); color: var(--danger); }
 
 /* Aufklappmenüs */
 .dropdown {
@@ -446,7 +499,6 @@ td.right {
 
 .page-title .app-icon {
   flex: none;
-  filter: drop-shadow(0 4px 8px rgb(0 0 0 / 0.16));
 }
 
 .page-sub {
@@ -845,7 +897,7 @@ input[type='checkbox'] {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  box-shadow: 0 6px 18px rgb(23 50 53 / 0.16);
+  box-shadow: 0 6px 18px rgb(15 23 42 / 0.12);
 }
 
 .menu-check {
@@ -1075,7 +1127,7 @@ input[type='checkbox'] {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  box-shadow: 0 6px 18px rgb(23 50 53 / 0.16);
+  box-shadow: 0 6px 18px rgb(15 23 42 / 0.12);
 }
 
 .combo-list li {
@@ -1101,7 +1153,7 @@ input[type='checkbox'] {
   padding: 0.12rem 0.25rem 0.12rem 0.55rem;
   border-radius: var(--radius);
   background: var(--brand-soft);
-  border: 1px solid rgb(109 196 196 / 0.6);
+  border: 1px solid rgb(37 99 235 / 0.45);
   font-size: 0.9rem;
 }
 
@@ -1249,12 +1301,10 @@ input[type='checkbox'] {
   max-width: 1080px;
   margin: 0 auto;
   padding: 1.75rem 2rem 1.5rem;
-  border-radius: 30px;
-  background: var(--glass-panel);
-  -webkit-backdrop-filter: blur(30px) saturate(1.5);
-  backdrop-filter: blur(30px) saturate(1.5);
-  border: 1px solid var(--glass-edge);
-  box-shadow: 0 24px 70px rgb(16 40 44 / 0.2);
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--card-shadow);
 }
 
 .launcher-head {
@@ -1314,12 +1364,12 @@ input[type='checkbox'] {
 }
 
 .launcher-tile .app-icon {
-  filter: drop-shadow(0 6px 9px rgb(0 0 0 / 0.2));
-  transition: transform 0.15s ease;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .launcher-tile:hover .app-icon {
   transform: translateY(-2px);
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--tone) 25%, transparent);
 }
 
 .launcher-tile:focus-visible {
@@ -1388,12 +1438,10 @@ input[type='checkbox'] {
   display: grid;
   gap: 1rem;
   padding: 2rem;
-  background: var(--glass-panel);
-  -webkit-backdrop-filter: blur(30px) saturate(1.5);
-  backdrop-filter: blur(30px) saturate(1.5);
-  border: 1px solid var(--glass-edge);
-  border-radius: 26px;
-  box-shadow: 0 24px 70px rgb(16 40 44 / 0.22);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: var(--card-shadow);
 }
 
 .login-brand {
@@ -1405,7 +1453,7 @@ input[type='checkbox'] {
 .login-brand .kraken-mascot {
   flex: none;
   margin: -0.5rem -0.25rem -0.5rem -0.5rem;
-  filter: drop-shadow(0 6px 10px rgb(16 60 60 / 0.25));
+  filter: drop-shadow(0 6px 10px rgb(15 23 42 / 0.25));
 }
 
 .login-brand strong {
@@ -1573,7 +1621,7 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 11rem);
-  background: rgb(23 50 53 / 0.045);
+  background: rgb(15 23 42 / 0.04);
   border: 2px solid transparent;
   border-radius: var(--card-radius);
 }
@@ -1628,7 +1676,7 @@ input[type='checkbox'] {
   border: 1px solid var(--line);
   border-left: 3px solid var(--line-strong);
   border-radius: 10px;
-  box-shadow: 0 1px 2px rgb(16 40 44 / 0.05);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
   padding: 0.5rem 0.6rem 0.55rem;
   cursor: pointer;
   font-size: 0.9rem;
@@ -1864,7 +1912,7 @@ input[type='checkbox'] {
 }
 
 /* 8 Projektfarben: helle Töne, dunkle Schrift, Rand etwas kräftiger */
-.plan .vis-item.proj-0 { background-color: #d8f0f0; border-color: #6dc4c4; }
+.plan .vis-item.proj-0 { background-color: #dbe7ff; border-color: #3b82f6; }
 .plan .vis-item.proj-1 { background-color: #fdebc8; border-color: #e2a93b; }
 .plan .vis-item.proj-2 { background-color: #e4e2f7; border-color: #8b84d1; }
 .plan .vis-item.proj-3 { background-color: #dcefd9; border-color: #6fae66; }
@@ -2009,7 +2057,7 @@ input[type='checkbox'] {
   height: 1.6rem;
   border: 0;
   border-radius: 50%;
-  background: rgb(23 50 53 / 0.75);
+  background: rgb(15 23 42 / 0.75);
   color: #fff;
   cursor: pointer;
 }
@@ -2732,7 +2780,7 @@ button.fb-badge {
     linear-gradient(#fff, #fff) bottom left / 4px 28px no-repeat,
     linear-gradient(#fff, #fff) bottom right / 28px 4px no-repeat,
     linear-gradient(#fff, #fff) bottom right / 4px 28px no-repeat;
-  box-shadow: 0 0 0 100vmax rgb(16 40 44 / 0.35);
+  box-shadow: 0 0 0 100vmax rgb(15 23 42 / 0.35);
 }
 
 .scan-cam-off {
@@ -4456,7 +4504,7 @@ button.fb-badge {
   border-top-color: var(--action);
 }
 .org-card.is-hit {
-  outline: 3px solid rgb(109 196 196 / 0.7);
+  outline: 3px solid rgb(37 99 235 / 0.6);
 }
 .org-name {
   display: flex;
@@ -4817,4 +4865,11 @@ button.fb-badge {
   .mod-switch input::after {
     transition: none;
   }
+}
+
+/* Status im Formular (nur lesen) als Pille */
+.ro.pill {
+  min-height: 0;
+  margin: 0.4rem 0;
+  padding: 0.12rem 0.55rem;
 }

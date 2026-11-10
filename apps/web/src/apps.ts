@@ -26,7 +26,23 @@ const MODEL_PAGES: Record<string, string> = { measurement_sheet: '/aufmassblaett
 export const modelLink = (name: string) => MODEL_PAGES[name] ?? `/m/${name}`;
 
 /** Kachel der App im Hauptmenü, wo die erste Liste nicht passt */
-const APP_ICON: Record<string, string> = { Vertrieb: 'funnel', Verträge: 'file-text', Außendienst: 'sun', Faktura: 'receipt', Einkauf: 'cart', Einstellungen: 'wrench', Zeiterfassung: 'calendar' };
+const APP_ICON: Record<string, string> = {
+  Kontakte: 'users',
+  Vertrieb: 'funnel',
+  Verträge: 'file-signature',
+  Projekte: 'folder',
+  Einsatzplanung: 'calendar-clock',
+  Außendienst: 'hardhat',
+  Faktura: 'receipt',
+  Mitarbeiter: 'id-card',
+  Produkte: 'box',
+  Einkauf: 'cart',
+  Lager: 'warehouse',
+  Fuhrpark: 'truck',
+  Arbeitssicherheit: 'shield',
+  Zeiterfassung: 'clock',
+  Einstellungen: 'settings',
+};
 
 export function useApps(): AppDef[] {
   const { data: models } = useMeta();

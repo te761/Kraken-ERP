@@ -13,7 +13,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ActionMeta, api, download, FieldMeta, ListResult, ModelMeta, Rec, saveFile } from '../api';
 import { ActionDialog } from '../components/ActionDialog';
-import { formatValue } from '../format';
+import { formatValue, stateTone } from '../format';
 import { ViewSwitch } from '../components/ViewSwitch';
 import { KanbanView } from './KanbanView';
 import { useModel } from '../session';
@@ -199,7 +199,9 @@ function List({ def }: { def: ModelMeta }) {
         meta: { field: f },
         cell: ({ row }) => {
           const r = row.original;
-          return f.type === 'bool' ? (r[f.key] ? '✓' : '') : formatValue(f, r[f.key], r._display?.[f.key]);
+          if (f.type === 'bool') return r[f.key] ? '✓' : '';
+          if (f.key === 'state' && f.type === 'selection' && r[f.key]) return <span className={`pill tone-${stateTone(r[f.key])}`}>{formatValue(f, r[f.key])}</span>;
+          return formatValue(f, r[f.key], r._display?.[f.key]);
         },
       })),
     ],

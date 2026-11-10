@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, FieldMeta, ListResult } from '../api';
-import { formatMinutes, formatValue, fromLocalInput, toLocalInput } from '../format';
+import { formatMinutes, formatValue, fromLocalInput, stateTone, toLocalInput } from '../format';
 import { SignatureInput } from './Signature';
 import { useModel } from '../session';
 import { useCameraScanner } from '../scanner';
@@ -43,6 +43,7 @@ export function FieldRow(props: FieldProps) {
 function FieldInput({ field, value, display, readOnly, onChange, id, record }: FieldProps & { id: string }) {
   if (readOnly && !['bool', 'many2one', 'many2many', 'multiselect'].includes(field.type)) {
     const text = formatValue(field, value, display);
+    if (field.key === 'state' && field.type === 'selection' && text) return <span className={`ro pill tone-${stateTone(value)}`}>{text}</span>;
     if (field.type === 'email' && text) return <a href={`mailto:${text}`} className="ro">{text}</a>;
     if (field.type === 'phone' && text) return <a href={`tel:${text.replace(/\s/g, '')}`} className="ro">{text}</a>;
     return <span className={`ro${field.type === 'text' ? ' pre' : ''}`}>{text || '—'}</span>;

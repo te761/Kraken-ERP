@@ -19,6 +19,17 @@ export function formatDateTime(v: string | Date) {
   return dateTimeFmt.format(new Date(v));
 }
 
+/** Farbe der Status-Pille: blau läuft, grün erledigt, orange wartet auf jemanden, rot abgelehnt/Fehler, grau beendet/Entwurf */
+const TONES: Record<string, 'info' | 'ok' | 'warn' | 'danger' | 'muted'> = {
+  open: 'info', active: 'info', sent: 'info', confirmed: 'info', processing: 'info', counting: 'info', planned: 'info', offer: 'info',
+  repair: 'info', insurance: 'info', installed: 'info', available: 'info',
+  won: 'ok', done: 'ok', signed: 'ok', approved: 'ok', invoiced: 'ok', posted: 'ok', paid: 'ok', matched: 'ok', assigned: 'ok',
+  received: 'ok', closed: 'ok',
+  notice: 'warn', submitted: 'warn', partial: 'warn', to_approve: 'warn', requested: 'warn', pending: 'warn', new: 'warn', reported: 'warn', paused: 'warn',
+  lost: 'danger', rejected: 'danger', error: 'danger', failed: 'danger', scrap: 'danger',
+};
+export const stateTone = (value: unknown) => TONES[String(value)] ?? 'muted';
+
 /** Wert eines Feldes als Text (Listen, Verlauf). */
 export function formatValue(f: FieldMeta | undefined, value: unknown, display?: unknown): string {
   if (value === null || value === undefined || value === '') return '';
