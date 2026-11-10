@@ -20,7 +20,7 @@ import { z } from 'zod';
 import { db } from '../db/client';
 import { attachments, companies } from '../db/schema';
 import { exportableFields, toCsv, toXlsx } from './export';
-import { renderLetter, recordSheet } from './pdf';
+import { renderRecordPdf } from './recordPdf';
 import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
 import { ListParams } from './records.service';
@@ -286,54 +286,8 @@ export class RecordsController {
     @Res() res: Response,
   ) {
     const def = this.model(model, user, 'read');
-    const row = await this.records.read(def, user, id);
-    if (def.pdfDocument) {
-      const doc = await def.pdfDocument(row, { tx: db, user });
-      const companyIdDoc = typeof row.companyId === 'number' ? row.companyId : user.companyId;
-      const [comp] = await db.select().from(companies).where(eq(companies.id, companyIdDoc));
-      const buf = doc.archived ?? (await renderLetter({ company: comp, recipient: doc.recipient, info: doc.info, subject: doc.subject, body: doc.body }));
-      res
-        .status(200)
-        .set({ 'content-type': 'application/pdf', 'content-disposition': contentDisposition(doc.fileName, 'inline') })
-        .send(buf);
-      return;
-    }
-    const children = [];
-    for (const [key, f] of Object.entries(def.fields)) {
-      if (f.type !== 'one2many') continue;
-      const target = getModel(f.relation!)!;
-      if (!hasPermission(user.permissions, target.name, 'read')) continue;
-      const { items } = await this.records.list(target, user, {
-        filters: { [f.inverse!]: String(id) },
-        active: 'true',
-        limit: 100,
-        offset: 0,
-      });
-      children.push({ key, def: target, inverse: f.inverse!, rows: items });
-    }
-    const companyId = typeof row.companyId === 'number' && def.name !== 'company' ? row.companyId : user.companyId;
-    const [company] = await db.select().from(companies).where(eq(companies.id, def.name === 'company' ? id : companyId));
-    const display = String(row[def.displayField] ?? `#${id}`);
-    const numberKey = ['ref', 'personnelNumber', 'defaultCode', 'code'].find((k) => row[k]);
-    const info: [string, string][] = [
-      ['Datum', new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' }).format(new Date())],
-      ...(numberKey ? [[def.fields[numberKey].label, String(row[numberKey])] as [string, string]] : []),
-      ['Erstellt von', user.name],
-    ];
-    const pdf = await renderLetter({
-      company,
-      recipient: (def.pdfAddress?.(row) ?? []).filter((l): l is string => !!l && l.trim() !== ''),
-      info,
-      subject: `Stammdatenblatt ${def.label}: ${display}`,
-      body: [...recordSheet(def, row, children), ...((await def.pdfAppend?.(row, { tx: db })) ?? [])],
-    });
-    res
-      .status(200)
-      .set({
-        'content-type': 'application/pdf',
-        'content-disposition': contentDisposition(`${def.label}_${display}.pdf`, 'inline'),
-      })
-      .send(pdf);
+    const { buf, fileName } = await renderRecordPdf(this.records, def, user, id);
+    res.status(200).set({ 'content-type': 'application/pdf', 'content-disposition': contentDisposition(fileName, 'inline') }).send(buf);
   }
 
   @Get('models/:model/:id')

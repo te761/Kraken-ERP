@@ -12,6 +12,7 @@ module.exports = function (RED) {
     node.server = RED.nodes.getNode(n.server);
     node.roles = n.roles;
     node.logins = n.logins;
+    node.employees = n.employees;
     node.title = n.title;
     node.text = n.text;
     node.url = n.url;
@@ -26,6 +27,7 @@ module.exports = function (RED) {
         const roles = [...list(fill(node.roles, msg)), ...(extra.roles || [])];
         const logins = [...list(fill(node.logins, msg)), ...(extra.logins || [])];
         const users = (extra.users || []).map(Number).filter(Number.isInteger);
+        const employees = [...list(fill(node.employees, msg)), ...(extra.employees || [])].map(Number).filter(Number.isInteger);
         const title = fill(node.title, msg).trim() || (typeof msg.topic === 'string' ? msg.topic : '');
         if (!title) throw new Error('Kein Betreff: im Baustein eintragen oder msg.topic setzen');
         const body = node.text ? fill(node.text, msg) : typeof msg.payload === 'string' ? msg.payload : undefined;
@@ -39,6 +41,7 @@ module.exports = function (RED) {
           roles: roles.length ? roles : undefined,
           logins: logins.length ? logins : undefined,
           users: users.length ? users : undefined,
+          employees: employees.length ? employees : undefined,
           topic: 'nodered',
           model: msg.kraken && msg.kraken.model,
           recordId: msg.kraken && Number.isInteger(Number(msg.kraken.id)) ? Number(msg.kraken.id) : undefined,

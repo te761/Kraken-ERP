@@ -1,0 +1,123 @@
+[
+ {
+  "id": "tab-sc-invoice",
+  "type": "tab",
+  "label": "Vertragsrechnungen versenden",
+  "disabled": true,
+  "info": "AUSGESCHALTET. Rechnungsentwürfe aus Serviceverträgen werden sofort gebucht und per E-Mail an den Kunden geschickt (Text wie im Dialog „Per E-Mail senden“)."
+ },
+ {
+  "id": "c-si",
+  "type": "comment",
+  "name": "Rechnung aus Vertrag angelegt → buchen → per E-Mail senden",
+  "info": "Erst einschalten, wenn die Vertragsrechnungen eine Weile von Hand geprüft wurden. Der Dienstzugang braucht dafür zusätzlich „Rechnungen: Bearbeiten“ (Rolle in Kraken ergänzen). Reiter danach über „Ablauf aktivieren“ einschalten.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-sc-invoice",
+  "wires": []
+ },
+ {
+  "id": "e-si",
+  "type": "kraken-event",
+  "name": "Rechnung angelegt",
+  "server": "kraken-server",
+  "model": "invoice",
+  "stateTo": "",
+  "field": "",
+  "withRecord": true,
+  "store": "",
+  "wires": [
+   [
+    "s-si"
+   ]
+  ],
+  "op_created": true,
+  "op_updated": false,
+  "op_deleted": false,
+  "z": "tab-sc-invoice",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "s-si",
+  "type": "switch",
+  "name": "aus einem Vertrag?",
+  "property": "record.serviceContractId",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "nnull"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "wires": [
+   [
+    "a-si"
+   ]
+  ],
+  "z": "tab-sc-invoice",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "a-si",
+  "type": "kraken-action",
+  "name": "buchen",
+  "server": "kraken-server",
+  "model": "invoice",
+  "action": "post",
+  "recordId": "",
+  "useDefaults": false,
+  "usePayload": false,
+  "wires": [
+   [
+    "b-si"
+   ]
+  ],
+  "z": "tab-sc-invoice",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "b-si",
+  "type": "kraken-action",
+  "name": "per E-Mail senden",
+  "server": "kraken-server",
+  "model": "invoice",
+  "action": "send",
+  "recordId": "",
+  "useDefaults": true,
+  "usePayload": false,
+  "wires": [
+   [
+    "d-si"
+   ]
+  ],
+  "z": "tab-sc-invoice",
+  "x": 1000,
+  "y": 140
+ },
+ {
+  "id": "d-si",
+  "type": "debug",
+  "name": "Protokoll",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "true",
+  "targetType": "full",
+  "z": "tab-sc-invoice",
+  "x": 1210,
+  "y": 140,
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

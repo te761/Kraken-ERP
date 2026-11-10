@@ -16,7 +16,7 @@ import { CurrentUser } from '../auth/auth';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { db } from '../db/client';
-import { notifications, roles, userRoles, users } from '../db/schema';
+import { employees, notifications, roles, userRoles, users } from '../db/schema';
 import { mailConfigured } from './mailer';
 
 const SETTINGS = z.object({
@@ -40,13 +40,15 @@ const SEND = z
       .regex(/^\/[^/]/, 'Nur Wege innerhalb von Kraken, z. B. /m/invoice/12')
       .optional(),
     users: z.array(z.number().int()).max(500).optional(),
+    /** Mitarbeiter (Personalnummer-Datensatz) – benachrichtigt wird ihr Benutzerkonto */
+    employees: z.array(z.number().int()).max(500).optional(),
     logins: z.array(z.string().max(200)).max(500).optional(),
     roles: z.array(z.string().max(100)).max(50).optional(),
     topic: z.string().max(60).optional(),
     model: z.string().max(60).optional(),
     recordId: z.number().int().optional(),
   })
-  .refine((v) => v.users?.length || v.logins?.length || v.roles?.length, 'Empfänger fehlen (users, logins oder roles)');
+  .refine((v) => v.users?.length || v.employees?.length || v.logins?.length || v.roles?.length, 'Empfänger fehlen (users, employees, logins oder roles)');
 
 /** Zahlenliste als Postgres-Array-Literal (drizzle würde ein JS-Array in einzelne Parameter auflösen) */
 const intArray = (ids: number[]) => `{${ids.filter((n) => Number.isInteger(n)).join(',')}}`;
@@ -121,6 +123,9 @@ export class NotificationsController {
     const ids = new Set<number>(r.data.users ?? []);
     if (r.data.logins?.length) {
       for (const u of await db.select({ id: users.id }).from(users).where(inArray(sql`lower(${users.login})`, r.data.logins.map((l) => l.toLowerCase())))) ids.add(u.id);
+    }
+    if (r.data.employees?.length) {
+      for (const e of await db.select({ id: employees.userId }).from(employees).where(inArray(employees.id, r.data.employees))) if (e.id) ids.add(e.id);
     }
     if (r.data.roles?.length) {
       const rows = await db

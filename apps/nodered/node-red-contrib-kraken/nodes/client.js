@@ -45,12 +45,46 @@ function lookup(obj, path) {
   return path.split('.').reduce((o, k) => (o === null || o === undefined ? undefined : o[k]), obj);
 }
 
-/** {{payload.number}}, {{record.name}}, {{heute}}, {{heute+7}} in Texten ersetzen */
+const BERLIN = 'Europe/Berlin';
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+
+/** Datum/Zeit lesbar: 2026-11-16 → 16.11.2026, 2026-11-16T06:00:00Z → Mo 16.11.2026 07:00 */
+function readable(v) {
+  if (typeof v !== 'string') return v;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v.split('-').reverse().join('.');
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)) {
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return v;
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('de-DE', { timeZone: BERLIN, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false })
+        .formatToParts(d)
+        .map((p) => [p.type, p.value]),
+    );
+    const wd = WD[new Date(d.toLocaleString('en-US', { timeZone: BERLIN })).getDay()];
+    return `${wd} ${parts.day}.${parts.month}.${parts.year} ${parts.hour}:${parts.minute}`;
+  }
+  return v;
+}
+
+/** Datums- und Zeitfelder eines Datensatzes lesbar machen (für Texte und Listen) */
+function readableRecord(r) {
+  if (!r || typeof r !== 'object') return r;
+  const out = Array.isArray(r) ? [] : {};
+  for (const [k, v] of Object.entries(r)) out[k] = typeof v === 'string' ? readable(v) : v && typeof v === 'object' && k !== '_display' ? readableRecord(v) : v;
+  return out;
+}
+
+const FORMAT = {
+  datum: (v) => readable(typeof v === 'string' ? v : ''),
+  betrag: (v) => (v === '' || v === null || v === undefined || isNaN(Number(v)) ? String(v ?? '') : new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(Number(v))),
+};
+
+/** {{payload.number}}, {{record.name}}, {{heute}}, {{heute+7}}, {{record.expectedDate|datum}}, {{record.amountTotal|betrag}} */
 function fill(template, msg) {
-  return String(template || '').replace(/\{\{\s*([\w.+-]+)\s*\}\}/g, (_, key) => {
+  return String(template || '').replace(/\{\{\s*([\w.+-]+)\s*(?:\|\s*(\w+)\s*)?\}\}/g, (_, key, fmt) => {
     const m = /^heute([+-]\d+)?$/.exec(key);
-    if (m) return today(m[1] ? Number(m[1]) : 0);
-    const v = lookup(msg, key);
+    let v = m ? today(m[1] ? Number(m[1]) : 0) : lookup(msg, key);
+    if (fmt && FORMAT[fmt]) return FORMAT[fmt](v);
     return v === undefined || v === null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
   });
 }
@@ -85,4 +119,4 @@ function registerEditorApi(RED) {
   });
 }
 
-module.exports = { call, fill, target, fail, today, registerEditorApi, KrakenError };
+module.exports = { call, fill, target, fail, today, readable, readableRecord, registerEditorApi, KrakenError };

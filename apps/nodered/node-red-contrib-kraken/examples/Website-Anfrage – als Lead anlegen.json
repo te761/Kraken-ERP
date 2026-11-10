@@ -1,0 +1,284 @@
+[
+ {
+  "id": "tab-web-lead",
+  "type": "tab",
+  "label": "Website-Anfrage als Lead",
+  "disabled": false,
+  "info": "Das Kontaktformular der Website schickt seine Felder per POST an /prozesse/hook/anfrage. Daraus wird ein Lead mit Quelle „Website“."
+ },
+ {
+  "id": "c-wl",
+  "type": "comment",
+  "name": "Kontaktformular → Lead (Quelle Website)",
+  "info": "Formularfelder: name, firma, email, telefon, strasse, plz, ort, nachricht – Zuordnung im Baustein „Lead-Felder“. Das Feld „website“ bleibt im Formular unsichtbar und leer; ist es gefüllt, war es ein Roboter (keine Anlage). Adresse: https://<kraken>/prozesse/hook/anfrage (POST, Formular oder JSON).",
+  "x": 330,
+  "y": 60,
+  "z": "tab-web-lead",
+  "wires": []
+ },
+ {
+  "id": "h-wl",
+  "type": "http in",
+  "name": "POST /anfrage",
+  "url": "/anfrage",
+  "method": "post",
+  "upload": false,
+  "swaggerDoc": "",
+  "wires": [
+   [
+    "s-wl"
+   ]
+  ],
+  "z": "tab-web-lead",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "s-wl",
+  "type": "switch",
+  "name": "kein Roboter?",
+  "property": "payload.website",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "empty"
+   },
+   {
+    "t": "null"
+   },
+   {
+    "t": "else"
+   }
+  ],
+  "checkall": "false",
+  "repair": false,
+  "outputs": 3,
+  "wires": [
+   [
+    "f-wl"
+   ],
+   [
+    "f-wl"
+   ],
+   [
+    "rb-wl"
+   ]
+  ],
+  "z": "tab-web-lead",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "f-wl",
+  "type": "change",
+  "name": "Anfrage merken",
+  "rules": [
+   {
+    "t": "set",
+    "p": "form",
+    "pt": "msg",
+    "to": "payload",
+    "tot": "msg"
+   }
+  ],
+  "wires": [
+   [
+    "g-wl"
+   ]
+  ],
+  "z": "tab-web-lead",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "g-wl",
+  "type": "kraken-get",
+  "name": "Quelle Website",
+  "server": "kraken-server",
+  "model": "lead_source",
+  "mode": "search",
+  "recordId": "",
+  "filter": "q=Website",
+  "limit": 1,
+  "split": false,
+  "groupBy": "",
+  "readable": false,
+  "wires": [
+   [
+    "l-wl"
+   ]
+  ],
+  "z": "tab-web-lead",
+  "x": 1000,
+  "y": 140
+ },
+ {
+  "id": "l-wl",
+  "type": "change",
+  "name": "Lead-Felder",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"customerType\": form.firma ? \"business\" : \"private\", \"contactName\": form.name, \"companyName\": form.firma, \"email\": form.email, \"phone\": form.telefon, \"street\": form.strasse, \"zip\": form.plz, \"city\": form.ort, \"description\": form.nachricht, \"sourceId\": payload[0].id}",
+    "tot": "jsonata"
+   }
+  ],
+  "wires": [
+   [
+    "w-wl"
+   ]
+  ],
+  "z": "tab-web-lead",
+  "x": 1210,
+  "y": 140
+ },
+ {
+  "id": "w-wl",
+  "type": "kraken-write",
+  "name": "Lead anlegen",
+  "server": "kraken-server",
+  "model": "lead",
+  "mode": "create",
+  "recordId": "",
+  "wires": [
+   [
+    "r-wl"
+   ]
+  ],
+  "z": "tab-web-lead",
+  "x": 1420,
+  "y": 140
+ },
+ {
+  "id": "r-wl",
+  "type": "change",
+  "name": "Antwort",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"ok\": true, \"nummer\": payload.number}",
+    "tot": "jsonata"
+   }
+  ],
+  "wires": [
+   [
+    "o-wl"
+   ]
+  ],
+  "z": "tab-web-lead",
+  "x": 1630,
+  "y": 140
+ },
+ {
+  "id": "o-wl",
+  "type": "http response",
+  "name": "200",
+  "statusCode": "200",
+  "headers": {},
+  "z": "tab-web-lead",
+  "x": 1840,
+  "y": 140,
+  "wires": []
+ },
+ {
+  "id": "rb-wl",
+  "type": "change",
+  "name": "Roboter: freundlich ablehnen",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"ok\": true}",
+    "tot": "json"
+   }
+  ],
+  "wires": [
+   [
+    "rbo-wl"
+   ]
+  ],
+  "x": 580,
+  "y": 300,
+  "z": "tab-web-lead"
+ },
+ {
+  "id": "rbo-wl",
+  "type": "http response",
+  "name": "200",
+  "statusCode": "200",
+  "headers": {},
+  "x": 790,
+  "y": 300,
+  "z": "tab-web-lead",
+  "wires": []
+ },
+ {
+  "id": "x-wl",
+  "type": "catch",
+  "name": "Fehler",
+  "scope": [
+   "w-wl",
+   "g-wl"
+  ],
+  "uncaught": false,
+  "x": 160,
+  "y": 220,
+  "wires": [
+   [
+    "xr-wl"
+   ]
+  ],
+  "z": "tab-web-lead"
+ },
+ {
+  "id": "xr-wl",
+  "type": "change",
+  "name": "Fehlerantwort",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"ok\": false, \"fehler\": error.message}",
+    "tot": "jsonata"
+   },
+   {
+    "t": "set",
+    "p": "statusCode",
+    "pt": "msg",
+    "to": "400",
+    "tot": "num"
+   }
+  ],
+  "wires": [
+   [
+    "xo-wl"
+   ]
+  ],
+  "x": 370,
+  "y": 220,
+  "z": "tab-web-lead"
+ },
+ {
+  "id": "xo-wl",
+  "type": "http response",
+  "name": "400",
+  "statusCode": "",
+  "headers": {},
+  "x": 560,
+  "y": 220,
+  "z": "tab-web-lead",
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

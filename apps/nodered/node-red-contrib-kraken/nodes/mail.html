@@ -1,0 +1,53 @@
+<script type="text/javascript">
+  RED.nodes.registerType('kraken-mail', {
+    category: 'Kraken',
+    color: '#c9a8f5',
+    defaults: {
+      name: { value: '' },
+      server: { value: '', type: 'kraken-config', required: true },
+      model: { value: '' },
+      recordId: { value: '' },
+      toContact: { value: true },
+      to: { value: '' },
+      subject: { value: '' },
+      text: { value: '' },
+      attachPdf: { value: true },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: 'kraken.svg',
+    paletteLabel: 'Kraken-E-Mail',
+    label: function () { return this.name || this.subject || 'E-Mail senden'; },
+    oneditprepare: function () {
+      KrakenEditor.bind(this, { emptyModel: '– aus der Nachricht (msg.kraken.model) –' });
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="kraken-mail">
+  <div class="form-row"><label for="node-input-server"><i class="fa fa-server"></i> Kraken</label><input type="text" id="node-input-server"></div>
+  <div class="form-row"><label for="node-input-model"><i class="fa fa-cube"></i> Bereich</label><select id="node-input-model" style="width:70%"></select></div>
+  <div class="form-row"><label for="node-input-recordId"><i class="fa fa-hashtag"></i> Nummer</label><input type="text" id="node-input-recordId" placeholder="leer = msg.kraken.id"></div>
+  <div class="form-row"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-toContact" style="width:auto"> an den Kontakt des Datensatzes (Kunde, Lieferant)</label></div>
+  <div class="form-row"><label for="node-input-to"><i class="fa fa-at"></i> Weitere an</label><input type="text" id="node-input-to" placeholder="E-Mail-Adressen, kommagetrennt (Platzhalter erlaubt)"></div>
+  <div class="form-row"><label for="node-input-subject"><i class="fa fa-header"></i> Betreff</label><input type="text" id="node-input-subject" placeholder="Bestellung {{record.number}}"></div>
+  <div class="form-row"><label for="node-input-text"><i class="fa fa-comment"></i> Text</label><textarea id="node-input-text" rows="8" style="width:70%" placeholder="leer = msg.payload (Text)"></textarea></div>
+  <div class="form-row"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-attachPdf" style="width:auto"> Datensatz als PDF anhängen</label></div>
+  <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
+</script>
+
+<script type="text/html" data-help-name="kraken-mail">
+  <p>Schickt eine E-Mail zu einem Datensatz – zum Beispiel die Bestellung an den Lieferanten oder eine Erinnerung an den Kunden.
+     Versendet wird über den Postausgang von Kraken (Absender: das Unternehmen, Antworten an seine E-Mail-Adresse). Fehlversuche werden wiederholt,
+     der Versand steht im Verlauf des Datensatzes.</p>
+  <h3>Empfänger</h3>
+  <p><b>An den Kontakt des Datensatzes</b>: die E-Mail-Adresse des Kunden bzw. Lieferanten (bei Rechnungen „Rechnungen an“).
+     Dazu oder stattdessen feste Adressen. Höchstens 5 Empfänger.</p>
+  <h3>Inhalt</h3>
+  <p>Platzhalter: <code>{{record.number}}</code>, <code>{{record._display.partnerId}}</code>, <code>{{heute}}</code> … Ohne Text wird <code>msg.payload</code> (Text) verwendet, ohne Betreff <code>msg.topic</code>.</p>
+  <p><b>Als PDF anhängen</b>: dasselbe Dokument wie „Drucken“ in Kraken (Bestellung, Rechnung, Formular, sonst Stammdatenblatt).</p>
+  <h3>Ausgang</h3>
+  <p><code>msg.mail = { id, to, attachments }</code></p>
+  <p>Der Dienstzugang braucht das Recht „E-Mails zu Datensätzen versenden“ (Rolle „Prozesse (Node-RED)“ hat es) und Leserechte auf den Bereich.
+     In Kraken muss der E-Mail-Versand eingerichtet sein (MAIL_SMTP_HOST).</p>
+</script>

@@ -1,0 +1,109 @@
+[
+ {
+  "id": "tab-week",
+  "type": "tab",
+  "label": "Wochenplan",
+  "disabled": false,
+  "info": "Freitags um 12 Uhr: Einsätze von Montag bis Sonntag der nächsten Woche, je Mitarbeiter als eine Nachricht an sein Benutzerkonto."
+ },
+ {
+  "id": "c-wk",
+  "type": "comment",
+  "name": "Freitag 12 Uhr: Einsätze nächste Woche → je Person eine Nachricht",
+  "info": "Ersetzt die Odoo-Aktion „Wöchentliche Monteureinsatz-Benachrichtigung“. Mitarbeiter ohne Benutzerkonto bekommen nichts.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-week",
+  "wires": []
+ },
+ {
+  "id": "i-wk",
+  "type": "inject",
+  "name": "freitags 12:00",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "00 12 * * 5",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "wires": [
+   [
+    "g-wk"
+   ]
+  ],
+  "z": "tab-week",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "g-wk",
+  "type": "kraken-get",
+  "name": "Einsätze nächste Woche",
+  "server": "kraken-server",
+  "model": "assignment",
+  "mode": "search",
+  "recordId": "",
+  "filter": "f.start__gte={{heute+3}}&f.start__lt={{heute+10}}&sort=start",
+  "limit": 1000,
+  "split": false,
+  "groupBy": "employeeId",
+  "readable": true,
+  "wires": [
+   [
+    "t-wk"
+   ]
+  ],
+  "z": "tab-week",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "t-wk",
+  "type": "template",
+  "name": "Liste",
+  "field": "payload",
+  "fieldType": "msg",
+  "format": "handlebars",
+  "syntax": "mustache",
+  "template": "{{#payload}}- {{start}}–{{end}}  {{label}} {{_display.projectId}}{{#_display.vehicleId}} · Fahrzeug {{_display.vehicleId}}{{/_display.vehicleId}}\n{{/payload}}",
+  "output": "str",
+  "wires": [
+   [
+    "n-wk"
+   ]
+  ],
+  "z": "tab-week",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "n-wk",
+  "type": "kraken-notify",
+  "name": "an die Person",
+  "server": "kraken-server",
+  "roles": "",
+  "logins": "",
+  "employees": "{{group.value}}",
+  "title": "Dein Wochenplan ab {{heute+3|datum}} ({{total}} Einsätze)",
+  "text": "",
+  "url": "/heute",
+  "wires": [
+   []
+  ],
+  "z": "tab-week",
+  "x": 1000,
+  "y": 140
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

@@ -1,0 +1,83 @@
+[
+ {
+  "id": "tab-po-mail",
+  "type": "tab",
+  "label": "Bestellung an Lieferanten",
+  "disabled": false,
+  "info": "Sobald eine Bestellung als bestellt markiert ist, geht sie als PDF an die E-Mail-Adresse des Lieferanten. Antworten landen beim Unternehmen."
+ },
+ {
+  "id": "c-po",
+  "type": "comment",
+  "name": "Bestellt → Bestellung als PDF an den Lieferanten",
+  "info": "Ersetzt die Odoo-Regel „automatische E-Mail an Lieferant“. Text im Baustein „an den Lieferanten“ anpassen. Hat der Lieferant keine E-Mail-Adresse, steht der Fehler im Protokoll und die Bestellung bleibt unverändert.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-po-mail",
+  "wires": []
+ },
+ {
+  "id": "e-po",
+  "type": "kraken-event",
+  "name": "Bestellung bestellt",
+  "server": "kraken-server",
+  "model": "purchase_order",
+  "stateTo": "sent",
+  "field": "",
+  "withRecord": true,
+  "store": "",
+  "wires": [
+   [
+    "m-po"
+   ]
+  ],
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "z": "tab-po-mail",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "m-po",
+  "type": "kraken-mail",
+  "name": "an den Lieferanten",
+  "server": "kraken-server",
+  "model": "",
+  "recordId": "",
+  "toContact": true,
+  "to": "",
+  "subject": "Bestellung {{record.number}}",
+  "text": "Sehr geehrte Damen und Herren,\n\nanbei erhalten Sie unsere Bestellung {{record.number}}. Bitte bestätigen Sie uns Liefertermin und Preise kurz per Antwort auf diese E-Mail.\n\nMit freundlichen Grüßen\n{{record._display.companyId}}",
+  "attachPdf": true,
+  "wires": [
+   [
+    "d-po"
+   ]
+  ],
+  "z": "tab-po-mail",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "d-po",
+  "type": "debug",
+  "name": "Protokoll",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "true",
+  "targetType": "full",
+  "z": "tab-po-mail",
+  "x": 790,
+  "y": 140,
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

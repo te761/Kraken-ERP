@@ -1,0 +1,108 @@
+[
+ {
+  "id": "tab-po-remind",
+  "type": "tab",
+  "label": "Erinnerung Liefertermin",
+  "disabled": false,
+  "info": "Werktags um 8 Uhr: Bestellungen, die übermorgen geliefert werden sollen, gehen als Erinnerung an den Lieferanten."
+ },
+ {
+  "id": "c-pr",
+  "type": "comment",
+  "name": "Werktags 8 Uhr: Liefertermin übermorgen → Erinnerung an den Lieferanten",
+  "info": "Ersetzt die Odoo-Aktion „Einkaufserinnerung“. Vorlauf im Filter ändern ({{heute+2}} = übermorgen).",
+  "x": 330,
+  "y": 60,
+  "z": "tab-po-remind",
+  "wires": []
+ },
+ {
+  "id": "i-pr",
+  "type": "inject",
+  "name": "werktags 8:00",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "00 08 * * 1,2,3,4,5",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "wires": [
+   [
+    "g-pr"
+   ]
+  ],
+  "z": "tab-po-remind",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "g-pr",
+  "type": "kraken-get",
+  "name": "Lieferung übermorgen",
+  "server": "kraken-server",
+  "model": "purchase_order",
+  "mode": "search",
+  "recordId": "",
+  "filter": "f.state=sent&f.expectedDate={{heute+2}}",
+  "limit": 200,
+  "split": true,
+  "groupBy": "",
+  "readable": false,
+  "wires": [
+   [
+    "m-pr"
+   ]
+  ],
+  "z": "tab-po-remind",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "m-pr",
+  "type": "kraken-mail",
+  "name": "Erinnerung an den Lieferanten",
+  "server": "kraken-server",
+  "model": "",
+  "recordId": "",
+  "toContact": true,
+  "to": "",
+  "subject": "Erinnerung: Lieferung zu Bestellung {{payload.number}} am {{payload.expectedDate|datum}}",
+  "text": "Sehr geehrte Damen und Herren,\n\nwir erwarten die Lieferung zu unserer Bestellung {{payload.number}} am {{payload.expectedDate|datum}}. Bitte geben Sie uns kurz Bescheid, falls sich der Termin verschiebt.\n\nMit freundlichen Grüßen\n{{payload._display.companyId}}",
+  "attachPdf": true,
+  "wires": [
+   [
+    "d-pr"
+   ]
+  ],
+  "z": "tab-po-remind",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "d-pr",
+  "type": "debug",
+  "name": "Protokoll",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "true",
+  "targetType": "full",
+  "z": "tab-po-remind",
+  "x": 1000,
+  "y": 140,
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

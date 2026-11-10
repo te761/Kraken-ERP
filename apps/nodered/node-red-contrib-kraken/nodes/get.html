@@ -11,6 +11,8 @@
       filter: { value: '' },
       limit: { value: 100 },
       split: { value: false },
+      groupBy: { value: '' },
+      readable: { value: false },
     },
     inputs: 1,
     outputs: 1,
@@ -37,6 +39,8 @@
   <div class="form-row kraken-search"><label for="node-input-filter"><i class="fa fa-filter"></i> Filter</label><input type="text" id="node-input-filter" placeholder="f.state=planned&f.plannedDate__lt={{heute}}"></div>
   <div class="form-row kraken-search"><label for="node-input-limit"><i class="fa fa-list-ol"></i> Höchstens</label><input type="number" id="node-input-limit" style="width:90px"></div>
   <div class="form-row kraken-search"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-split" style="width:auto"> je Treffer eine Nachricht</label></div>
+  <div class="form-row kraken-search"><label for="node-input-groupBy"><i class="fa fa-object-group"></i> Gruppieren</label><input type="text" id="node-input-groupBy" placeholder="Feld, z. B. employeeId – je Wert eine Nachricht"></div>
+  <div class="form-row"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-readable" style="width:auto"> Datum und Uhrzeit lesbar (16.11.2026, Mo 16.11.2026 07:00)</label></div>
   <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
 </script>
 
@@ -50,6 +54,7 @@
   <dl class="message-properties">
     <dt>payload</dt><dd>Der Datensatz bzw. die Liste der Treffer (oder je Treffer eine Nachricht).</dd>
     <dt>kraken</dt><dd><code>{ model, id }</code> für die folgenden Bausteine.</dd>
-    <dt>total</dt><dd>Anzahl aller Treffer beim Suchen.</dd>
+    <dt>total</dt><dd>Anzahl aller Treffer beim Suchen (beim Gruppieren: in der Gruppe).</dd>
+    <dt>group</dt><dd>Beim Gruppieren: <code>{ value, label }</code>, z. B. Nummer und Name des Mitarbeiters. Leere Suche = keine Nachricht.</dd>
   </dl>
 </script>

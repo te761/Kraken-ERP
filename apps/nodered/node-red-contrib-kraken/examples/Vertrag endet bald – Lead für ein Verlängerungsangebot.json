@@ -1,0 +1,160 @@
+[
+ {
+  "id": "tab-sc-renew",
+  "type": "tab",
+  "label": "Verlängerung anbieten",
+  "disabled": false,
+  "info": "Wenn Kraken an ein endgültiges Vertragsende erinnert (60 Tage vorher), legt der Ablauf einen Lead für ein Folgeangebot an – mit Kunde, Geschäftsbereich, Verantwortlichen und Jahresbetrag."
+ },
+ {
+  "id": "c-sr",
+  "type": "comment",
+  "name": "Erinnerung Vertragsende → Lead „Verlängerung …“",
+  "info": "Auslöser ist die Erinnerung aus dem Tageslauf der Serviceverträge. Wiedervorlage in 7 Tagen; im Vertrag steht ein Vermerk.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-sc-renew",
+  "wires": []
+ },
+ {
+  "id": "e-sr",
+  "type": "kraken-event",
+  "name": "Erinnerung Vertragsende",
+  "server": "kraken-server",
+  "model": "service_contract",
+  "stateTo": "",
+  "field": "endReminded",
+  "withRecord": true,
+  "store": "",
+  "wires": [
+   [
+    "s-sr"
+   ]
+  ],
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "z": "tab-sc-renew",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "s-sr",
+  "type": "switch",
+  "name": "Erinnerung gesetzt?",
+  "property": "payload.data.endReminded",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "true"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "wires": [
+   [
+    "l-sr"
+   ]
+  ],
+  "z": "tab-sc-renew",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "l-sr",
+  "type": "change",
+  "name": "Lead-Felder",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"customerType\": \"business\", \"name\": \"Verlängerung \" & record.number & \" \" & record.name, \"partnerId\": record.partnerId, \"businessAreaId\": record.businessAreaId, \"userId\": record.userId, \"expectedRevenue\": record.amountPerYear, \"nextActionOn\": $fromMillis($millis() + 7*86400000, \"[Y0001]-[M01]-[D01]\"), \"nextAction\": \"Verlängerungsangebot schicken\", \"description\": \"Vertrag \" & record.number & \" endet am \" & record.endDate & \".\"}",
+    "tot": "jsonata"
+   },
+   {
+    "t": "set",
+    "p": "contract",
+    "pt": "msg",
+    "to": "kraken",
+    "tot": "msg"
+   }
+  ],
+  "wires": [
+   [
+    "w-sr"
+   ]
+  ],
+  "z": "tab-sc-renew",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "w-sr",
+  "type": "kraken-write",
+  "name": "Lead anlegen",
+  "server": "kraken-server",
+  "model": "lead",
+  "mode": "create",
+  "recordId": "",
+  "wires": [
+   [
+    "k-sr"
+   ]
+  ],
+  "z": "tab-sc-renew",
+  "x": 1000,
+  "y": 140
+ },
+ {
+  "id": "k-sr",
+  "type": "change",
+  "name": "zurück zum Vertrag",
+  "rules": [
+   {
+    "t": "set",
+    "p": "lead",
+    "pt": "msg",
+    "to": "payload",
+    "tot": "msg"
+   },
+   {
+    "t": "set",
+    "p": "kraken",
+    "pt": "msg",
+    "to": "contract",
+    "tot": "msg"
+   }
+  ],
+  "wires": [
+   [
+    "n-sr"
+   ]
+  ],
+  "z": "tab-sc-renew",
+  "x": 1210,
+  "y": 140
+ },
+ {
+  "id": "n-sr",
+  "type": "kraken-note",
+  "name": "Vermerk am Vertrag",
+  "server": "kraken-server",
+  "model": "",
+  "recordId": "",
+  "text": "Lead {{lead.number}} für ein Verlängerungsangebot angelegt.",
+  "wires": [
+   []
+  ],
+  "z": "tab-sc-renew",
+  "x": 1420,
+  "y": 140
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

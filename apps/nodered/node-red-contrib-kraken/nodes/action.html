@@ -8,6 +8,8 @@
       model: { value: '' },
       action: { value: '' },
       recordId: { value: '' },
+      useDefaults: { value: false },
+      usePayload: { value: true },
     },
     inputs: 1,
     outputs: 1,
@@ -31,13 +33,16 @@
   <div class="form-row"><label for="node-input-model"><i class="fa fa-cube"></i> Bereich</label><select id="node-input-model" style="width:70%"></select></div>
   <div class="form-row"><label for="node-input-action"><i class="fa fa-play"></i> Aktion</label><select id="node-input-action" style="width:70%"></select></div>
   <div class="form-row"><label for="node-input-recordId"><i class="fa fa-hashtag"></i> Nummer</label><input type="text" id="node-input-recordId" placeholder="leer = msg.kraken.id"></div>
+  <div class="form-row"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-usePayload" style="width:auto"> Eingaben aus msg.payload</label></div>
+  <div class="form-row"><label>&nbsp;</label><label style="width:auto"><input type="checkbox" id="node-input-useDefaults" style="width:auto"> Vorbelegung des Dialogs verwenden</label></div>
   <div class="form-row"><label for="node-input-name"><i class="fa fa-tag"></i> Name</label><input type="text" id="node-input-name"></div>
 </script>
 
 <script type="text/html" data-help-name="kraken-action">
   <p>Führt eine Aktion aus, die es in Kraken als Knopf gibt – mit denselben Prüfungen und Rechten.</p>
   <h3>Eingabe</h3>
-  <dl class="message-properties"><dt>payload <span class="property-type">Objekt</span></dt><dd>Eingaben des Aktionsdialogs, z. B. <code>{ "doneDate": "2026-11-04" }</code>.</dd></dl>
+  <dl class="message-properties"><dt>payload <span class="property-type">Objekt</span></dt><dd>Eingaben des Aktionsdialogs, z. B. <code>{ "doneDate": "2026-11-04" }</code> (nur mit <b>Eingaben aus msg.payload</b>; ausschalten, wenn der Baustein direkt hinter einem Ereignis oder einer anderen Aktion steht).
+  Mit <b>Vorbelegung des Dialogs verwenden</b> kommen fehlende Eingaben aus Kraken – so wie der Dialog sie vorschlägt (z. B. Empfänger und Text beim Versenden einer Rechnung).</dd></dl>
   <h3>Ausgabe</h3>
   <dl class="message-properties">
     <dt>payload</dt><dd>Der Datensatz nach der Aktion.</dd>

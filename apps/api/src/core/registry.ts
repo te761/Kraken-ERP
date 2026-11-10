@@ -150,6 +150,7 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['leave.self', 'Abwesenheiten: selbst Urlaub beantragen und krank melden (App)'],
   ['leave.approve', 'Abwesenheiten: alle Anträge genehmigen (sonst nur die eigenen Mitarbeiter)'],
   ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
+  ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Node-RED)'],
 ];
 
 export function permissionOptions(): [string, string][] {

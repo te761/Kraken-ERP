@@ -111,14 +111,14 @@ export async function seed() {
       },
       {
         name: 'Prozesse (Node-RED)',
-        description: 'Für den Dienstzugang von Node-RED: liest Geschäftsdaten und Ereignisse, schreibt Notizen. Schreibrechte nur gezielt ergänzen. Keine Gesundheitsdaten.',
+        description: 'Für den Dienstzugang von Node-RED: liest Geschäftsdaten, Ereignisse und Abwesenheiten (ohne Diagnosen), schreibt Notizen, legt Leads an, versendet E-Mails zu Datensätzen. Weitere Schreibrechte nur gezielt ergänzen.',
         permissions: [
           'partner', 'employee', 'department', 'product', 'project', 'task', 'task_stage', 'assignment', 'work_report', 'form_entry',
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract',
-        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send']),
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type',
+        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create']),
       },
       {
         name: 'Nur Lesen',

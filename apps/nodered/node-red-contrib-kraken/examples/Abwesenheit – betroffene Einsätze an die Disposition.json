@@ -1,0 +1,131 @@
+[
+ {
+  "id": "tab-leave-plan",
+  "type": "tab",
+  "label": "Abwesenheit und Einsätze",
+  "disabled": false,
+  "info": "Wird eine Abwesenheit genehmigt oder eine Krankmeldung eingetragen, bekommt die Disposition die Einsätze der Person in diesem Zeitraum zum Umplanen."
+ },
+ {
+  "id": "c-lp",
+  "type": "comment",
+  "name": "Abwesenheit genehmigt → eingeplante Einsätze an die Disposition",
+  "info": "Nennt keine Gründe (Krankheit o. Ä.), nur den Zeitraum. Rolle im letzten Baustein anpassen.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-leave-plan",
+  "wires": []
+ },
+ {
+  "id": "e-lp",
+  "type": "kraken-event",
+  "name": "Abwesenheit genehmigt",
+  "server": "kraken-server",
+  "model": "leave",
+  "stateTo": "approved",
+  "field": "",
+  "withRecord": true,
+  "store": "",
+  "wires": [
+   [
+    "g-lp"
+   ]
+  ],
+  "op_created": true,
+  "op_updated": true,
+  "op_deleted": false,
+  "z": "tab-leave-plan",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "g-lp",
+  "type": "kraken-get",
+  "name": "Einsätze im Zeitraum",
+  "server": "kraken-server",
+  "model": "assignment",
+  "mode": "search",
+  "recordId": "",
+  "filter": "f.employeeId={{record.employeeId}}&f.end__gt={{record.dateFrom}}&f.start__lt={{record.dateTo}}T23:59:59&sort=start",
+  "limit": 200,
+  "split": false,
+  "groupBy": "",
+  "readable": true,
+  "wires": [
+   [
+    "s-lp"
+   ]
+  ],
+  "z": "tab-leave-plan",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "s-lp",
+  "type": "switch",
+  "name": "gibt es welche?",
+  "property": "total",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "gt",
+    "v": "0",
+    "vt": "num"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "wires": [
+   [
+    "t-lp"
+   ]
+  ],
+  "z": "tab-leave-plan",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "t-lp",
+  "type": "template",
+  "name": "Liste",
+  "field": "payload",
+  "fieldType": "msg",
+  "format": "handlebars",
+  "syntax": "mustache",
+  "template": "Bitte umplanen:\n\n{{#payload}}- {{start}}–{{end}}  {{label}} {{_display.projectId}}\n{{/payload}}",
+  "output": "str",
+  "wires": [
+   [
+    "n-lp"
+   ]
+  ],
+  "z": "tab-leave-plan",
+  "x": 1000,
+  "y": 140
+ },
+ {
+  "id": "n-lp",
+  "type": "kraken-notify",
+  "name": "an die Disposition",
+  "server": "kraken-server",
+  "roles": "Disposition",
+  "logins": "",
+  "employees": "",
+  "title": "{{record._display.employeeId}} fehlt {{record.dateFrom|datum}}–{{record.dateTo|datum}}: {{total}} Einsatz/Einsätze betroffen",
+  "text": "",
+  "url": "/m/assignment?f.employeeId={{record.employeeId}}",
+  "wires": [
+   []
+  ],
+  "z": "tab-leave-plan",
+  "x": 1210,
+  "y": 140
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

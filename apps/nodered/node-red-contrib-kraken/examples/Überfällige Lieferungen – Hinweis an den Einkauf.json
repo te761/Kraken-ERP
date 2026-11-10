@@ -1,0 +1,134 @@
+[
+ {
+  "id": "tab-po-late",
+  "type": "tab",
+  "label": "Überfällige Lieferungen",
+  "disabled": false,
+  "info": "Werktags um 9 Uhr: Bestellungen, deren Liefertermin vorbei ist und die noch nicht eingegangen sind, als Liste an den Einkauf."
+ },
+ {
+  "id": "c-pl",
+  "type": "comment",
+  "name": "Werktags 9 Uhr: überfällige Lieferungen → Einkauf",
+  "info": "Ersetzt die Odoo-Aktion „Offene Wareneingänge prüfen“. Rolle im letzten Baustein anpassen.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-po-late",
+  "wires": []
+ },
+ {
+  "id": "i-pl",
+  "type": "inject",
+  "name": "werktags 9:00",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "00 09 * * 1,2,3,4,5",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "wires": [
+   [
+    "g-pl"
+   ]
+  ],
+  "z": "tab-po-late",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "g-pl",
+  "type": "kraken-get",
+  "name": "überfällige Bestellungen",
+  "server": "kraken-server",
+  "model": "purchase_order",
+  "mode": "search",
+  "recordId": "",
+  "filter": "f.state=sent&f.expectedDate__lt={{heute}}&sort=expectedDate",
+  "limit": 200,
+  "split": false,
+  "groupBy": "",
+  "readable": true,
+  "wires": [
+   [
+    "s-pl"
+   ]
+  ],
+  "z": "tab-po-late",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "s-pl",
+  "type": "switch",
+  "name": "gibt es welche?",
+  "property": "total",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "gt",
+    "v": "0",
+    "vt": "num"
+   }
+  ],
+  "checkall": "true",
+  "repair": false,
+  "outputs": 1,
+  "wires": [
+   [
+    "t-pl"
+   ]
+  ],
+  "z": "tab-po-late",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "t-pl",
+  "type": "template",
+  "name": "Liste",
+  "field": "payload",
+  "fieldType": "msg",
+  "format": "handlebars",
+  "syntax": "mustache",
+  "template": "{{#payload}}- {{number}}  {{_display.partnerId}}, Liefertermin {{expectedDate}}\n{{/payload}}",
+  "output": "str",
+  "wires": [
+   [
+    "n-pl"
+   ]
+  ],
+  "z": "tab-po-late",
+  "x": 1000,
+  "y": 140
+ },
+ {
+  "id": "n-pl",
+  "type": "kraken-notify",
+  "name": "an den Einkauf",
+  "server": "kraken-server",
+  "roles": "Einkauf",
+  "logins": "",
+  "employees": "",
+  "title": "{{total}} Lieferung(en) überfällig",
+  "text": "",
+  "url": "/m/purchase_order?f.state=sent&view=calendar",
+  "wires": [
+   []
+  ],
+  "z": "tab-po-late",
+  "x": 1210,
+  "y": 140
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

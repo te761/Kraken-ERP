@@ -13,6 +13,7 @@ import { InboxController } from './inbox/inbox.controller';
 import { AttendanceController } from './attendance/attendance.controller';
 import { LeaveController } from './attendance/leave.controller';
 import { NotificationsController } from './notify/notifications.controller';
+import { MailController } from './notify/mail.controller';
 import { BankController } from './billing/bank.controller';
 import { SheetsController } from './billing/sheets.controller';
 import { AreasController } from './billing/areas.controller';
@@ -31,7 +32,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, NotificationsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, NotificationsController, MailController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
   providers: [
     RecordsService,
     EventsService,

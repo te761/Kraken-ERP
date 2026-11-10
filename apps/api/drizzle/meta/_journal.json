@@ -393,6 +393,13 @@
       "when": 1794345185077,
       "tag": "0055_task_form_template",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1794346566102,
+      "tag": "0056_nodered_flows",
+      "breakpoints": true
     }
   ]
 }
