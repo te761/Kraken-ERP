@@ -4087,3 +4087,153 @@ describe('Suche über alles und Dubletten-Hinweis', () => {
     assert.equal(meta.find((m) => m.name === 'task').duplicateCheck, undefined);
   });
 });
+
+describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit SQL (nur lesend)', () => {
+  let roles, gestalter, entwickler, lesend, gRole, eRole, mine, sqlDash;
+  const q = (who, body) => who.post('/dashboards/query', body);
+  const panel = (extra) => ({ id: 'p1', title: 'Test', type: 'stat', x: 0, y: 0, w: 3, h: 3, source: 'model', model: { model: 'partner', measure: 'count' }, options: {}, ...extra });
+
+  before(async () => {
+    roles = (await admin.get('/models/role?limit=100')).data.items;
+    const role = (n) => roles.find((r) => r.name === n);
+    gRole = role('Dashboards gestalten');
+    eRole = role('Dashboards mit SQL (Entwicklung)');
+    assert.ok(gRole && eRole, 'Rollen für Dashboards');
+    const lesen = role('Nur Lesen');
+    const mk = async (login, roleIds) => {
+      const r = await admin.post('/models/user', { name: login, login, password: 'dashboard-1234', companyId: 1, roleIds });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      return login;
+    };
+    gestalter = await login(await mk('gestalter@example.com', [gRole.id, lesen.id]), 'dashboard-1234');
+    entwickler = await login(await mk('entwickler@example.com', [eRole.id, lesen.id]), 'dashboard-1234');
+    lesend = await login(await mk('lesend@example.com', [lesen.id]), 'dashboard-1234');
+    await admin.post('/models/partner', { name: 'Dashboard Firma GmbH', isCompany: true });
+    await admin.post('/models/partner', { name: 'Dora Dashboard', isCompany: false });
+  });
+
+  test('Standard-Übersicht je App; Liste zeigt nur Apps, die man sieht; Panels liefern Daten', async () => {
+    const all = (await admin.get('/dashboards')).data;
+    assert.deepEqual(all.can, { create: true, sql: true, manage: true });
+    for (const app of ['Faktura', 'Vertrieb', 'Verträge', 'Projekte', 'Einkauf', 'Fuhrpark', 'Zeiterfassung']) {
+      assert.ok(all.items.some((d) => d.appDefault && d.app === app), `Übersicht ${app}`);
+    }
+    const f = (await admin.get('/dashboards/app/Faktura')).data;
+    assert.equal(f.name, 'Übersicht Faktura');
+    for (const p of f.panels) {
+      const r = await q(admin, { dashboardId: f.id, panelId: p.id, range: f.timeRange });
+      assert.equal(r.status, 200, `${p.title}: ${JSON.stringify(r.data)}`);
+    }
+    // „Nur Lesen“ hat keine Rechnungen → keine Faktura-Übersicht in der Liste
+    const mineList = (await lesend.get('/dashboards')).data;
+    assert.ok(!mineList.items.some((d) => d.app === 'Faktura'));
+    assert.deepEqual(mineList.can, { create: false, sql: false, manage: false });
+    assert.equal((await lesend.post('/dashboards', { name: 'x' })).status, 403);
+  });
+
+  test('Ohne Code: Kennzahl mit Vergleich, Gruppierung, Verlauf, Liste; Rechte wie in den Listen', async () => {
+    let r = await q(admin, { panel: panel({ options: { compare: true }, model: { model: 'partner', measure: 'count', filter: 'f.isCompany=true' } }), range: 'all' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const companies = (await admin.get('/models/partner?f.isCompany=true&limit=1')).data.total;
+    assert.equal(r.data.rows[0][0], companies, 'gleiche Zahl wie die Liste');
+    r = await q(admin, { panel: panel({ type: 'bar', model: { model: 'partner', measure: 'count', groupBy: 'isCompany' } }), range: 'all' });
+    assert.deepEqual(r.data.rows.map((x) => x[0]).sort(), ['Ja', 'Nein']);
+    r = await q(admin, { panel: panel({ type: 'line', model: { model: 'invoice', measure: 'sum', field: 'amountUntaxed', dateField: 'invoiceDate', interval: 'month' } }), range: '12m' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.rows.length, 12, 'zwölf Monate, auch leere');
+    r = await q(admin, { panel: panel({ type: 'list', model: { model: 'invoice', measure: 'count', field: 'amountTotal', dateField: 'invoiceDate', limit: 3 } }), range: 'all' });
+    assert.equal(r.data.links.model, 'invoice');
+    assert.ok(r.data.rows.length <= 3);
+    // Filter mit {{heute}}
+    r = await q(admin, { panel: panel({ model: { model: 'invoice', measure: 'count', filter: 'f.dueDate__lt={{heute}}', ignoreRange: true } }), range: '30d' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    // ohne Leserecht
+    r = await q(lesend, { panel: panel({ model: { model: 'invoice', measure: 'count' } }), range: 'all' });
+    assert.equal(r.status, 403);
+    // falsches Feld
+    r = await q(admin, { panel: panel({ model: { model: 'partner', measure: 'sum', field: 'name' } }), range: 'all' });
+    assert.equal(r.status, 400);
+  });
+
+  test('Eigene Dashboards: privat, mit Rollen geteilt, kopieren; nur Besitzer ändern; App-Übersicht nicht löschbar', async () => {
+    const r = await gestalter.post('/dashboards', { name: 'Mein Blick', visibility: 'private', timeRange: '30d', panels: [panel()] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    mine = r.data;
+    assert.ok(!(await lesend.get('/dashboards')).data.items.some((d) => d.id === mine.id), 'privat');
+    assert.equal((await lesend.get(`/dashboards/${mine.id}`)).status, 404);
+    const lesen = roles.find((x) => x.name === 'Nur Lesen');
+    assert.equal((await gestalter.put(`/dashboards/${mine.id}`, { ...mine, visibility: 'roles', roleIds: [lesen.id] })).status, 200);
+    const seen = (await lesend.get('/dashboards')).data.items.find((d) => d.id === mine.id);
+    assert.ok(seen && !seen.canEdit && seen.owner === 'gestalter@example.com');
+    assert.equal((await q(lesend, { dashboardId: mine.id, panelId: 'p1', range: '30d' })).status, 200);
+    const shared = { ...mine, visibility: 'roles', roleIds: [lesen.id] };
+    assert.equal((await entwickler.put(`/dashboards/${mine.id}`, { ...shared, name: 'Mein Blick (geprüft)' })).status, 200, 'dashboard.manage darf');
+    assert.equal((await lesend.put(`/dashboards/${mine.id}`, { ...shared, name: 'fremd' })).status, 403, 'sehen ja, ändern nein');
+    const copy = await gestalter.post(`/dashboards/${(await admin.get('/dashboards/app/Vertrieb')).data.id}/copy`);
+    assert.equal(copy.status, 201);
+    assert.equal(copy.data.visibility, 'private');
+    assert.match(copy.data.name, /Kopie/);
+    const fak = (await admin.get('/dashboards/app/Faktura')).data;
+    assert.equal((await gestalter.put(`/dashboards/${fak.id}`, { ...fak, name: 'x' })).status, 403);
+    assert.equal((await admin.del(`/dashboards/${fak.id}`)).status, 403);
+    // doppelte Panel-Kennung
+    assert.equal((await gestalter.post('/dashboards', { name: 'x', panels: [panel(), panel()] })).status, 400);
+  });
+
+  test('SQL: nur mit Recht, nur lesend, gesperrte Tabellen und Spalten, Platzhalter; gespeicherte Panels für alle Betrachter', async () => {
+    const sqlPanel = (sql) => panel({ id: 's1', type: 'table', source: 'sql', sql });
+    assert.equal((await q(gestalter, { panel: sqlPanel('SELECT 1'), range: '30d' })).status, 403);
+    assert.equal((await gestalter.post('/dashboards', { name: 'x', panels: [sqlPanel('SELECT 1')] })).status, 403);
+    let r = await q(entwickler, { panel: sqlPanel('SELECT count(*) AS n FROM partners WHERE company_id = ANY($__companies) OR company_id IS NULL'), range: '30d' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.columns[0].type, 'number');
+    r = await q(entwickler, { panel: sqlPanel("-- Kommentar mit $__timeFilter\nSELECT count(*) FROM invoices WHERE $__timeFilter(invoice_date);"), range: 'ytd' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    for (const [sql, msg] of [
+      ['SELECT * FROM api_keys', /Keine Leserechte/],
+      ['SELECT password_hash FROM users', /Keine Leserechte/],
+      ['SELECT birthday FROM employees', /Keine Leserechte/],
+      ['SELECT * FROM notifications', /Keine Leserechte/],
+      ['DELETE FROM partners', /Nur Abfragen mit SELECT/],
+      ['WITH x AS (DELETE FROM partners RETURNING id) SELECT * FROM x', /SQL:/],
+      ["SELECT set_config('role', 'erp', false)", /SQL:/],
+      ['SELECT 1; SELECT 2', /SQL:/],
+      ['SELECT $1', /Platzhalter/],
+      ['SELECT $__gibtsnicht', /Unbekannter Platzhalter/],
+    ]) {
+      r = await q(entwickler, { panel: sqlPanel(sql), range: '30d' });
+      assert.equal(r.status, 400, `${sql}: ${JSON.stringify(r.data)}`);
+      assert.match(r.data.message, msg, sql);
+    }
+    assert.ok((await admin.get('/models/partner?limit=1')).data.total > 0, 'nichts gelöscht');
+    // gespeichert und geteilt: Betrachter ohne SQL-Recht sieht das Ergebnis
+    sqlDash = (await entwickler.post('/dashboards', { name: 'SQL geteilt', visibility: 'all', panels: [sqlPanel('SELECT name FROM partners ORDER BY id LIMIT 2')] })).data;
+    r = await q(lesend, { dashboardId: sqlDash.id, panelId: 's1', range: '30d' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.rows.length, 2);
+    // Gestalter darf kopieren (SQL unverändert), aber nicht ändern
+    const c = (await gestalter.post(`/dashboards/${sqlDash.id}/copy`)).data;
+    assert.equal((await gestalter.put(`/dashboards/${c.id}`, { ...c, name: 'umbenannt' })).status, 200, 'SQL unverändert');
+    assert.equal((await gestalter.put(`/dashboards/${c.id}`, { ...c, panels: [sqlPanel('SELECT 2')] })).status, 403);
+  });
+
+  test('Datenmodell: Tabellen mit Beschriftungen und Verweisen, ohne gesperrte; Kommentare in PostgreSQL', async () => {
+    assert.equal((await gestalter.get('/dashboards/schema')).status, 403);
+    const s = (await entwickler.get('/dashboards/schema')).data;
+    assert.equal(s.available, true, s.reason);
+    assert.ok(!s.tables.some((t) => t.name === 'api_keys'));
+    const users = s.tables.find((t) => t.name === 'users');
+    assert.ok(!users.columns.some((c) => c.name === 'password_hash'));
+    const inv = s.tables.find((t) => t.name === 'invoices');
+    assert.equal(inv.label, 'Rechnungen');
+    assert.equal(inv.app, 'Faktura');
+    const partner = inv.columns.find((c) => c.name === 'partner_id');
+    assert.equal(partner.references, 'partners.id');
+    assert.ok(inv.columns.find((c) => c.name === 'state').values.some(([k]) => k === 'posted'));
+    const c = new pg.Client(DB);
+    await c.connect();
+    const [row] = (await c.query(`SELECT col_description('invoices'::regclass, (SELECT attnum FROM pg_attribute WHERE attrelid = 'invoices'::regclass AND attname = 'due_date')) AS d`)).rows;
+    await c.end();
+    assert.match(row.d, /Fällig/);
+  });
+});

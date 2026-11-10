@@ -55,6 +55,8 @@ Unter den indirekten Abhängigkeiten von Node-RED stehen außerdem `npm` (Artist
 | signature_pad | Unterschrift mit Finger oder Stift im Bautagesbericht | MIT |
 | FullCalendar 6.1.22 (core, react, daygrid, timegrid, list, interaction) | Kalenderansicht (Monat, Woche, Liste); bündelt preact (MIT). Nur die freien Pakete, keine Premium-Ansichten | MIT |
 | lucide-react 1.59.0 | Linien-Symbole der Apps und Menüpunkte (auf getönten Quadraten) | ISC |
+| Apache ECharts 6.1.0 | Diagramme der Dashboards (Linie, Balken, Ring), nur die benötigten Teile | Apache-2.0 |
+| react-grid-layout 2.3.0 | Raster der Dashboards: Panels ziehen und in der Größe ändern (wie in Grafana) | MIT |
 | vis-timeline (Standalone) | Plantafel der Einsatzplanung; bündelt moment, hammer.js, xss, uuid, vis-data (alle MIT bzw. Apache-2.0/MIT) | Apache-2.0 oder MIT |
 | barcode-detector 3.2.3 | Barcode-/QR-Leser der Kamera, wo der Browser keinen eigenen hat (iPhone, Firefox, Linux); wird erst beim Einschalten der Kamera geladen | MIT |
 | zxing-wasm 3.1.6 | ZXing-C++ als WebAssembly (bringt barcode-detector mit); die .wasm-Datei liefern wir selbst aus | MIT (ZXing-C++: Apache-2.0) |
@@ -83,6 +85,7 @@ Sonderfälle, bewusst geprüft:
 | react-admin, Refine | MIT | Unsere Oberfläche entsteht bereits aus den Modellbeschreibungen; ein zweites Gerüst würde das doppeln. |
 | @tanstack/react-table 9 | MIT | Neue, noch junge Schnittstelle. Version 8 ist stabil und gut dokumentiert. |
 | FullCalendar Resource Timeline | kommerziell | Nur der Kern ist MIT; die Ressourcen-Ansicht (Mitarbeiter × Tage) braucht eine Lizenz. vis-timeline kann das frei. |
+| Grafana | AGPLv3 (seit 2021) | Code nicht übernommen; Dashboards sind eigener Code mit ECharts. Grafana könnte unverändert als eigener Dienst daneben laufen (Nur-Lese-Anmeldung, Kommentare im Datenmodell). |
 | Odoo Planung, Außendienst, Gantt, Arbeitsblatt | Odoo Enterprise (proprietär) | Nicht Open Source. Übernommen wurden nur Abläufe und Datenmodell aus der eigenen Odoo-Datenbank. |
 | pdf-lib | MIT | Zu niedrig angesiedelt für Tabellen und Seitenumbrüche (Rechnungen). Bleibt Option für PDF-Anhänge bei E-Rechnungen. |
 | Code aus Odoo, ERPNext, Dolibarr | LGPL/GPL/AGPL | Andere Programmiersprache (Python/PHP) und Lizenzpflichten. Übernommen werden nur Konzepte und Datenmodelle. |

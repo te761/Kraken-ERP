@@ -2305,7 +2305,10 @@ export const dashboards = pgTable(
     panels: jsonb('panels').$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
     sequence: integer('sequence').notNull().default(100),
     companyId: integer('company_id').references(() => companies.id),
+    /** von Kraken angelegt (z. B. app:Faktura) – gelöscht heißt ausgeblendet, damit sie nicht wiederkommt */
+    seedKey: varchar('seed_key', { length: 60 }),
+    active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('dashboards_app_idx').on(t.app)],
+  (t) => [index('dashboards_app_idx').on(t.app), uniqueIndex('dashboards_seed_key_uq').on(t.seedKey)],
 );

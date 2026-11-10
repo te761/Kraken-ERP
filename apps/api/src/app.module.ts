@@ -15,6 +15,8 @@ import { LeaveController } from './attendance/leave.controller';
 import { NotificationsController } from './notify/notifications.controller';
 import { MailController } from './notify/mail.controller';
 import { SearchController, SearchService } from './search/search';
+import { DashboardsController, DashboardsService } from './dashboards/dashboards';
+import { ReaderService } from './dashboards/reader';
 import { BankController } from './billing/bank.controller';
 import { SheetsController } from './billing/sheets.controller';
 import { AreasController } from './billing/areas.controller';
@@ -33,11 +35,13 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, NotificationsController, MailController, SearchController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
   providers: [
     RecordsService,
     EventsService,
     SearchService,
+    ReaderService,
+    DashboardsService,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_FILTER, useClass: ErrorFilter },
   ],

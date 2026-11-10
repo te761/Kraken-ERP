@@ -15,6 +15,8 @@ import { LeadReport } from './pages/LeadReport';
 import { Packages } from './pages/Packages';
 import { Modules } from './pages/Modules';
 import { MeasurementSheets } from './pages/MeasurementSheets';
+import { DashboardView } from './pages/DashboardView';
+import { Dashboards, DataModel } from './pages/Dashboards';
 import { useSession } from './session';
 
 export function App() {
@@ -38,6 +40,10 @@ export function App() {
         <Route path="einstellungen/module" element={<Modules />} />
         <Route path="aufmassblaetter" element={<MeasurementSheets />} />
         <Route path="aufmassblaetter/:id" element={<MeasurementSheets />} />
+        <Route path="dashboards" element={<Dashboards />} />
+        <Route path="dashboards/app/:app" element={<DashboardView />} />
+        <Route path="dashboards/:id" element={<DashboardView />} />
+        <Route path="datenmodell" element={<DataModel />} />
         <Route path="m/:model" element={<ListView />} />
         <Route path="m/:model/:id" element={<FormView />} />
         <Route path="*" element={<Navigate to="/" replace />} />

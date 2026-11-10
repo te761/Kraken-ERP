@@ -1,0 +1,154 @@
+/**
+ * Nur-Lese-Zugang für SQL-Panels der Dashboards (wie in Grafana, aber sicher):
+ * eigene Datenbank-Anmeldung <datenbank>_reader, bei jedem Start mit neuem Zufallspasswort, nur SELECT,
+ * jede Transaktion nur lesend, Zeitlimit. Sensible Tabellen und Spalten sind gar nicht lesbar.
+ * Eine Abfrage kann deshalb nicht auf den Hauptbenutzer umschalten (anders als SET ROLE in derselben Verbindung).
+ * Statt der automatischen Anmeldung lässt sich READONLY_DATABASE_URL setzen (z. B. bei verwalteten Datenbanken).
+ *
+ * Außerdem: Beschriftungen aus Kraken als Kommentare in PostgreSQL (COMMENT ON …) – sichtbar in jedem DB-Werkzeug.
+ */
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+import { getTableColumns, sql } from 'drizzle-orm';
+import type { PgColumn } from 'drizzle-orm/pg-core';
+import { Pool } from 'pg';
+import { config } from '../config';
+import { allModels, tableOf } from '../core/registry';
+import { db } from '../db/client';
+
+/** gar nicht lesbar: Zugangsdaten, Dateien, Notizen und Verläufe, Postfächer, Gesundheitsdaten, Bankdaten, Lohn */
+export const HIDDEN_TABLES = [
+  'api_keys',
+  'attachments',
+  'audit_log',
+  'events',
+  'messages',
+  'notifications',
+  'mail_outbox',
+  'inbox_messages',
+  'health_checks',
+  'injuries',
+  'injury_body_parts',
+  'partner_banks',
+  'payroll_exports',
+  '__drizzle_migrations',
+];
+/** Spalten, die fehlen (Rest der Tabelle lesbar) */
+export const HIDDEN_COLUMNS: Record<string, string[]> = {
+  users: ['password_hash', 'notify_email', 'last_login_at'],
+  employees: ['private_street', 'private_house_number', 'private_zip', 'private_city', 'birthday', 'notes', 'badge'],
+};
+
+const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
+const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+@Injectable()
+export class ReaderService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger('Dashboards');
+  private pool: Pool | null = null;
+  /** Grund, falls SQL-Panels nicht gehen (z. B. keine Rechte zum Anlegen der Anmeldung) */
+  unavailable: string | null = 'Wird eingerichtet';
+  role = '';
+
+  async onModuleInit() {
+    await this.comment().catch((e) => this.log.warn(`Kommentare im Datenmodell: ${String(e)}`));
+    try {
+      await this.setup();
+      this.unavailable = null;
+    } catch (e) {
+      this.unavailable = `SQL-Abfragen sind nicht eingerichtet: ${String((e as Error).message ?? e)}`;
+      this.log.warn(this.unavailable);
+    }
+  }
+
+  async onModuleDestroy() {
+    await this.pool?.end().catch(() => undefined);
+  }
+
+  private async setup() {
+    const explicit = process.env.READONLY_DATABASE_URL;
+    const dbName = String((await db.execute(sql`SELECT current_database() AS d`)).rows[0].d);
+    this.role = explicit ? new URL(explicit).username : `${dbName}_reader`.slice(0, 63);
+    const r = ident(this.role);
+    let url = explicit;
+    await db.execute(sql`SELECT pg_advisory_lock(hashtext('kraken_reader'))`);
+    try {
+      if (!explicit) {
+        const password = randomBytes(24).toString('base64url');
+        const exists = (await db.execute(sql`SELECT 1 FROM pg_roles WHERE rolname = ${this.role}`)).rows.length > 0;
+        await db.execute(sql.raw(`${exists ? 'ALTER' : 'CREATE'} ROLE ${r} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ${lit(password)}`));
+        await db.execute(sql.raw(`ALTER ROLE ${r} SET default_transaction_read_only = on`));
+        await db.execute(sql.raw(`ALTER ROLE ${r} SET statement_timeout = '15s'`));
+        await db.execute(sql.raw(`ALTER ROLE ${r} SET idle_in_transaction_session_timeout = '30s'`));
+        await db.execute(sql.raw(`ALTER ROLE ${r} SET search_path = public`));
+        const u = new URL(config.databaseUrl);
+        u.username = this.role;
+        u.password = password;
+        url = u.toString();
+      }
+      // Rechte jedes Mal neu: neue Tabellen lesbar, gesperrte bleiben gesperrt
+      await db.execute(sql.raw(`GRANT CONNECT ON DATABASE ${ident(dbName)} TO ${r}`));
+      await db.execute(sql.raw(`GRANT USAGE ON SCHEMA public TO ${r}`));
+      await db.execute(sql.raw(`REVOKE CREATE ON SCHEMA public FROM ${r}`));
+      await db.execute(sql.raw(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ${r}`));
+      await db.execute(sql.raw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${r}`));
+      const tables = new Set(
+        ((await db.execute(sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)).rows as { tablename: string }[]).map((t) => t.tablename),
+      );
+      for (const t of HIDDEN_TABLES) if (tables.has(t)) await db.execute(sql.raw(`REVOKE ALL ON ${ident(t)} FROM ${r}`));
+      for (const [t, hidden] of Object.entries(HIDDEN_COLUMNS)) {
+        if (!tables.has(t)) continue;
+        const cols = ((await db.execute(sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${t}`)).rows as {
+          column_name: string;
+        }[])
+          .map((c) => c.column_name)
+          .filter((c) => !hidden.includes(c));
+        await db.execute(sql.raw(`REVOKE ALL ON ${ident(t)} FROM ${r}`));
+        await db.execute(sql.raw(`GRANT SELECT (${cols.map(ident).join(', ')}) ON ${ident(t)} TO ${r}`));
+      }
+    } finally {
+      await db.execute(sql`SELECT pg_advisory_unlock(hashtext('kraken_reader'))`);
+    }
+    await this.pool?.end().catch(() => undefined);
+    this.pool = new Pool({ connectionString: url, max: 4, application_name: 'kraken-dashboards' });
+    this.pool.on('error', (e) => this.log.warn(`Lese-Verbindung: ${e.message}`));
+    await this.pool.query('SELECT 1');
+    this.log.log(`SQL-Abfragen über die Anmeldung ${this.role} (nur lesend)`);
+  }
+
+  /** Abfrage über die Nur-Lese-Anmeldung, Ergebnis als Spalten + Zeilen */
+  async query(text: string, params: unknown[]) {
+    if (!this.pool || this.unavailable) throw new Error(this.unavailable ?? 'SQL-Abfragen sind nicht eingerichtet');
+    const c = await this.pool.connect();
+    try {
+      await c.query('BEGIN READ ONLY');
+      const r = await c.query({ text, values: params, rowMode: 'array' });
+      await c.query('ROLLBACK');
+      return r;
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+
+  /** Beschriftungen der Modelle und Felder als Kommentare an Tabellen und Spalten */
+  private async comment() {
+    const stmts: string[] = [];
+    for (const def of allModels()) {
+      const table = tableOf(def);
+      stmts.push(`COMMENT ON TABLE ${ident(table)} IS ${lit(`${def.labelPlural} (Kraken: ${def.app} › ${def.labelPlural}, Modell ${def.name})`)}`);
+      const cols = getTableColumns(def.table) as Record<string, PgColumn>;
+      for (const [key, f] of Object.entries(def.fields)) {
+        const col = cols[key];
+        if (!col || f.custom) continue;
+        const extra = f.options && Array.isArray(f.options) ? ` – Werte: ${(f.options as [string, string][]).map(([k, l]) => `${k} = ${l}`).join(', ')}` : '';
+        const rel = f.relation ? ` – verweist auf ${f.relation}` : '';
+        stmts.push(`COMMENT ON COLUMN ${ident(table)}.${ident(col.name)} IS ${lit(`${f.label}${rel}${extra}`.slice(0, 1000))}`);
+      }
+    }
+    // in Blöcken, damit eine fehlerhafte Zeile nicht alles verhindert
+    for (let i = 0; i < stmts.length; i += 200) await db.execute(sql.raw(stmts.slice(i, i + 200).join(';\n')));
+  }
+}

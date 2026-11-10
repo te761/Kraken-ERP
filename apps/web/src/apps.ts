@@ -1,4 +1,7 @@
 import { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from './api';
+import type { DashboardList } from './dashboards/types';
 import type { ModelMeta } from './api';
 import { useMeta, useSession } from './session';
 
@@ -42,11 +45,13 @@ const APP_ICON: Record<string, string> = {
   Arbeitssicherheit: 'shield',
   Zeiterfassung: 'clock',
   Einstellungen: 'settings',
+  Dashboards: 'chart',
 };
 
 export function useApps(): AppDef[] {
   const { data: models } = useMeta();
   const { me } = useSession();
+  const dashboards = useQuery({ queryKey: ['dashboards'], queryFn: () => api<DashboardList>('/dashboards'), staleTime: 60_000, enabled: !!me }).data;
   return useMemo(() => {
     if (!models) return [];
     const mayLeave = !!me && !!me.modules?.includes('leave') && (me.permissions.includes('*') || me.permissions.includes('leave.self'));
@@ -80,14 +85,34 @@ export function useApps(): AppDef[] {
       app('Einstellungen').entries.push({ to: '/einstellungen/pakete', label: 'Vorlagenpakete', icon: 'box' });
       app('Einstellungen').entries.push({ to: '/prozesse/', label: 'Prozesse (Node-RED)', icon: 'flow', external: true });
     }
+    // Übersicht (Dashboard) als erster Menüpunkt jeder App, die eine hat
+    for (const d of dashboards?.items ?? []) {
+      if (!d.appDefault || !d.app || !apps.has(d.app)) continue;
+      // persönliche Arbeitsseiten (Mein Tag, Mein Urlaub, Scannen) bleiben vorne – die Kachel öffnet weiter sie
+      const es = apps.get(d.app)!.entries;
+      const at = es.findIndex((e) => !['/heute', '/urlaub', '/scan'].includes(e.to));
+      es.splice(at < 0 ? es.length : at, 0, { to: `/dashboards/app/${encodeURIComponent(d.app)}`, label: 'Übersicht', icon: 'chart' });
+    }
+    if (dashboards) {
+      const dash = app('Dashboards');
+      dash.entries.push({ to: '/dashboards', label: 'Alle Dashboards', icon: 'chart' });
+      for (const d of dashboards.items.filter((x) => !x.appDefault).slice(0, 6)) dash.entries.push({ to: `/dashboards/${d.id}`, label: d.name, icon: 'chart' });
+      if (dashboards.can.sql) dash.entries.push({ to: '/datenmodell', label: 'Datenmodell', icon: 'sitemap' });
+    }
     for (const a of apps.values()) if (!a.icon) a.icon = a.entries.find((e) => e.model)?.icon ?? a.entries[0]?.icon ?? 'kraken';
     return [...apps.values()].filter((a) => a.entries.length);
-  }, [models, me]);
+  }, [models, me, dashboards]);
 }
 
 /** Zu welcher App gehört die Seite? /m/<modell>/… über das Modell, sonst über die Einträge. */
 export function appOfPath(apps: AppDef[], pathname: string): AppDef | undefined {
   const m = /^\/m\/([^/?]+)/.exec(pathname);
   if (m) return apps.find((a) => a.models.some((x) => x.name === m[1])) ?? undefined;
-  return apps.find((a) => a.entries.some((e) => !e.external && (pathname === e.to || pathname.startsWith(`${e.to}/`))));
+  const decoded = decodeURIComponent(pathname);
+  const exact = apps.find((a) => a.entries.some((e) => !e.external && decodeURIComponent(e.to) === decoded));
+  if (exact) return exact;
+  // App-Übersichten gehören zur App, nicht zu „Dashboards“
+  const appDash = /^\/dashboards\/app\/([^/]+)/.exec(decoded);
+  if (appDash) return apps.find((a) => a.name === appDash[1]);
+  return apps.find((a) => a.entries.some((e) => !e.external && e.to !== '/' && (pathname === e.to || pathname.startsWith(`${e.to}/`))));
 }

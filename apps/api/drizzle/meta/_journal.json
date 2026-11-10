@@ -435,6 +435,13 @@
       "when": 1794349224396,
       "tag": "0061_dashboards_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1794349485575,
+      "tag": "0062_dashboards_seed",
+      "breakpoints": true
     }
   ]
 }

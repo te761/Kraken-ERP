@@ -10,6 +10,7 @@ import {
   CalendarClock,
   CalendarDays,
   CarFront,
+  ChartColumn,
   ClipboardCheck,
   ClipboardList,
   Clock,
@@ -52,6 +53,7 @@ import { krakenScene } from './krakenArt';
 /** Symbolnamen aus den Modellbeschreibungen (icon: '…') → Linien-Symbol */
 const GLYPHS: Record<string, LucideIcon> = {
   kraken: LayoutGrid,
+  chart: ChartColumn,
   users: Users,
   contact: Contact,
   bank: Landmark,
@@ -111,6 +113,7 @@ const APP_TONES: Record<string, string> = {
   Arbeitssicherheit: '#dc2626',
   Zeiterfassung: '#0891b2',
   Einstellungen: '#475569',
+  Dashboards: '#c026d3',
 };
 
 export const appTone = (app: string) => APP_TONES[app] ?? '#2563eb';
