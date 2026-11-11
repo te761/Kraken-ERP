@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { GridLayout, type Layout } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import { Copy, Pencil, Plus, Settings2 } from 'lucide-react';
 import { api } from '../api';
+import { useMeta } from '../session';
 import { useApps } from '../apps';
 import { PageHead } from '../components/PageHead';
 import { PanelEditor } from '../dashboards/PanelEditor';
@@ -26,6 +27,17 @@ export function DashboardView() {
   const can = list.data?.can ?? { create: false, sql: false, manage: false };
 
   const [range, setRange] = useState<Range | null>(null);
+  // Geschäftsbereich oben (in der Adresse, damit ein Link genau diese Sicht zeigt)
+  const [search, setSearch] = useSearchParams();
+  const area = Number(search.get('bereich')) || null;
+  const meta = useMeta().data;
+  const mayAreas = !!meta?.some((m) => m.name === 'business_area');
+  const areas = useQuery({
+    queryKey: ['dashboard-areas'],
+    queryFn: () => api<{ items: { id: number; name: string }[] }>('/models/business_area?limit=200'),
+    enabled: mayAreas,
+    staleTime: 300_000,
+  }).data?.items;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Dashboard | null>(null);
   const [editPanel, setEditPanel] = useState<Panel | null>(null);
@@ -113,6 +125,26 @@ export function DashboardView() {
         sub={!editing ? d.description ?? undefined : undefined}
         crumbs={d.app ? [{ label: d.app }, { label: 'Übersicht' }] : [{ label: 'Dashboards', to: '/dashboards' }, { label: d.name }]}
       >
+        {!!areas?.length && (
+          <select
+            className="dash-range"
+            value={area ?? ''}
+            aria-label="Geschäftsbereich"
+            onChange={(e) => {
+              const next = new URLSearchParams(search);
+              if (e.target.value) next.set('bereich', e.target.value);
+              else next.delete('bereich');
+              setSearch(next, { replace: true });
+            }}
+          >
+            <option value="">Alle Geschäftsbereiche</option>
+            {areas.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           className="dash-range"
           value={activeRange}
@@ -179,7 +211,7 @@ export function DashboardView() {
           <div className="dash-stack">
             {sorted.map((p) => (
               <div key={p.id} style={{ minHeight: p.type === 'stat' ? 120 : 300 }} className="dash-stack-item">
-                <PanelView panel={p} range={activeRange} dashboardId={editing ? undefined : d.id} editing={editing} onEdit={() => setEditPanel(p)} onRemove={() => patchPanels((ps) => ps.filter((x) => x.id !== p.id))} />
+                <PanelView panel={p} range={activeRange} area={area} dashboardId={editing ? undefined : d.id} editing={editing} onEdit={() => setEditPanel(p)} onRemove={() => patchPanels((ps) => ps.filter((x) => x.id !== p.id))} />
               </div>
             ))}
           </div>
@@ -206,6 +238,7 @@ export function DashboardView() {
                   <PanelView
                     panel={p}
                     range={activeRange}
+                    area={area}
                     dashboardId={editing && !samePanel(p, q.data!.panels) ? undefined : d.id}
                     editing={editing}
                     onEdit={() => setEditPanel(p)}

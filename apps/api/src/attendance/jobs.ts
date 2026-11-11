@@ -28,6 +28,8 @@ export async function runAttendanceJobs() {
       await tx.execute(sql`SELECT leave_refresh_all()`);
       lastLeaveRefresh = day;
     }
+    // Kundendienst: überschrittene Reaktions-/Lösungsfristen rund um die Uhr melden (je Frist einmal)
+    if (isModuleOn('helpdesk')) await tx.execute(sql`SELECT ticket_sla_reminders()`);
     // Fristen der Projektschritte: Erinnerung ab 6 Uhr (meldet jede Stufe nur einmal)
     if (new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }) >= '06') {
       await tx.execute(sql`SELECT task_deadline_reminders()`);

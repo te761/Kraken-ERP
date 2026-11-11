@@ -4572,3 +4572,94 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     }
   });
 });
+
+describe('Anpassen ohne Code: eigene Bezeichnungen, eigene Felder an Positionen, Einrichtung als Paket, Geschäftsbereich im Dashboard', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const meta = async (name) => (await admin.get('/meta')).data.find((m) => m.name === name);
+
+  test('Bereich und Feld umbenennen: gilt in Meta, Standard kommt beim Löschen zurück', async () => {
+    let r = await admin.post('/models/term', { model: 'measurement', label: 'Leistungsnachweis', labelPlural: 'Leistungsnachweise' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const t1 = r.data;
+    // Feld über seine Bezeichnung
+    r = await admin.post('/models/term', { model: 'task', field: 'Frist', label: 'Fertig bis' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.field, 'deadline', 'Bezeichnung → technischer Name');
+    assert.equal((await admin.post('/models/term', { model: 'task', field: 'gibtsnicht', label: 'X' })).status, 400);
+    assert.equal((await admin.post('/models/term', { model: 'measurement', label: 'Doppelt' })).status, 409);
+    let m = await meta('measurement');
+    assert.equal(m.labelPlural, 'Leistungsnachweise');
+    assert.equal((await meta('task')).fields.find((f) => f.key === 'deadline').label, 'Fertig bis');
+    assert.equal((await admin.del(`/models/term/${t1.id}`)).status, 204);
+    m = await meta('measurement');
+    assert.equal(m.label, 'Aufmaß');
+  });
+
+  test('Eigenes Feld an Auftrags- und Rechnungsposition: Wert wandert in die Rechnung', async () => {
+    for (const model of ['sale_order_line', 'invoice_line']) {
+      const r = await admin.post('/models/custom_field', { model, label: 'Kostenstelle', type: 'char', inList: true });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+    }
+    const p = (await admin.post('/models/partner', { name: 'Positionsfeld GmbH', isCompany: true, street: 'Weg 1', zip: '44135', city: 'Dortmund' })).data;
+    const o = (await admin.post('/models/sale_order', { partnerId: p.id, billingMethod: 'ordered' })).data.id;
+    const l = await admin.post('/models/sale_order_line', { orderId: o, description: 'Pauschale', quantity: '1', unitPrice: '100', x_kostenstelle: 'KST-4711' });
+    assert.equal(l.status, 201, JSON.stringify(l.data));
+    assert.equal(l.data.x_kostenstelle, 'KST-4711');
+    assert.ok((await meta('sale_order_line')).fields.some((f) => f.key === 'x_kostenstelle' && f.list));
+    await act('sale_order', o, 'confirm');
+    const inv = (await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.open.id;
+    const lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv}`)).data.items;
+    assert.equal(lines.find((x) => x.description === 'Pauschale').x_kostenstelle, 'KST-4711');
+  });
+
+  test('Eigene Einrichtung exportieren und als Paket wieder installieren', async () => {
+    await admin.post('/models/term', { model: 'ticket', label: 'Serviceanfrage', labelPlural: 'Serviceanfragen' });
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const res = await fetch(`${BASE}/packages/export?code=test-einrichtung&name=Test`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition'), /test-einrichtung\.json/);
+    const pkg = await res.json();
+    assert.equal(pkg.code, 'test-einrichtung');
+    assert.ok(pkg.customFields.some((f) => f.model === 'invoice_line' && f.code === 'kostenstelle'));
+    assert.ok(pkg.terms.some((t) => t.model === 'ticket' && t.label === 'Serviceanfrage'));
+    assert.ok(pkg.ticketCategories.some((c) => c.name === 'Störung'));
+    // Bezeichnung entfernen, Paket installieren → kommt zurück, Vorhandenes bleibt
+    const t = (await admin.get('/models/term?q=Serviceanfrage')).data.items[0];
+    await admin.del(`/models/term/${t.id}`);
+    assert.equal((await meta('ticket')).label, 'Ticket');
+    const up = await admin.post('/packages/upload', pkg);
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    assert.equal(up.data.created.terms, 1);
+    assert.ok(!up.data.created.customFields, 'eigene Felder gab es schon');
+    assert.equal((await meta('ticket')).label, 'Serviceanfrage');
+    assert.equal((await admin.post('/packages/upload', { name: 'kaputt' })).status, 400);
+  });
+
+  test('Dashboard nach Geschäftsbereich: Bereiche mit dem Feld werden gefiltert, andere markiert, SQL mit $__areaFilter', async () => {
+    const a = (await admin.post('/models/business_area', { name: 'Bereich Nord' })).data;
+    const p = (await admin.post('/models/partner', { name: 'Bereichskunde', isCompany: true })).data;
+    await admin.post('/models/ticket', { name: 'Nord-Ticket', partnerId: p.id, businessAreaId: a.id, priority: '1', channel: 'phone' });
+    await admin.post('/models/ticket', { name: 'Ticket ohne Bereich', partnerId: p.id, priority: '1', channel: 'phone' });
+    const panel = (model) => ({ id: 'p1', title: 'T', type: 'stat', x: 0, y: 0, w: 3, h: 3, source: 'model', model: { model, measure: 'count', ignoreRange: true }, options: {} });
+    const all = (await admin.post('/dashboards/query', { panel: panel('ticket'), range: '30d' })).data.rows[0][0];
+    const nord = (await admin.post('/dashboards/query', { panel: panel('ticket'), range: '30d', businessAreaId: a.id })).data;
+    assert.equal(nord.rows[0][0], 1);
+    assert.ok(all > 1);
+    assert.ok(!nord.areaIgnored);
+    // Aufgaben haben keinen eigenen Geschäftsbereich – gefiltert über ihr Projekt
+    const pr = (await admin.post('/models/project', { name: 'Nord-Projekt', businessAreaId: a.id })).data;
+    await admin.post('/models/task', { name: 'Nord-Aufgabe', projectId: pr.id });
+    await admin.post('/models/task', { name: 'Andere Aufgabe' });
+    const tasks = (await admin.post('/dashboards/query', { panel: panel('task'), range: '30d', businessAreaId: a.id })).data;
+    assert.equal(tasks.rows[0][0], 1);
+    assert.ok(!tasks.areaIgnored);
+    const partners = (await admin.post('/dashboards/query', { panel: panel('partner'), range: '30d', businessAreaId: a.id })).data;
+    assert.equal(partners.areaIgnored, true);
+    const sqlPanel = { ...panel('ticket'), source: 'sql', sql: 'SELECT count(*) AS n FROM tickets WHERE $__areaFilter(business_area_id)' };
+    const s1 = await admin.post('/dashboards/query', { panel: sqlPanel, range: '30d', businessAreaId: a.id });
+    assert.equal(s1.status, 200, JSON.stringify(s1.data));
+    assert.equal(s1.data.rows[0][0], 1);
+    const s2 = (await admin.post('/dashboards/query', { panel: sqlPanel, range: '30d' })).data;
+    assert.equal(s2.rows[0][0], all);
+  });
+});

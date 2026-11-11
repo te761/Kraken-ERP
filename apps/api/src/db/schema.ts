@@ -22,6 +22,7 @@ import {
   serial,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   varchar,
 } from 'drizzle-orm/pg-core';
@@ -703,6 +704,7 @@ export const saleOrderLines = pgTable(
     qtyMeasured: qty('qty_measured'),
     qtyInvoiced: qty('qty_invoiced'),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [index('sale_order_lines_order_idx').on(t.orderId)],
@@ -865,6 +867,7 @@ export const invoiceLines = pgTable(
     vendorBillLineId: integer('vendor_bill_line_id').references((): AnyPgColumn => vendorBillLines.id),
     locked: boolean('locked').notNull().default(false),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [index('invoice_lines_invoice_idx').on(t.invoiceId)],
@@ -1361,6 +1364,7 @@ export const purchaseOrderLines = pgTable(
     requestLineId: integer('request_line_id').references((): AnyPgColumn => materialRequestLines.id),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [index('purchase_order_lines_order_idx').on(t.orderId), index('purchase_order_lines_request_idx').on(t.requestLineId)],
@@ -1587,6 +1591,7 @@ export const vendorBillLines = pgTable(
     rebillInvoiceId: integer('rebill_invoice_id').references((): AnyPgColumn => invoices.id),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
+    ...custom,
     ...tracking,
   },
   (t) => [
@@ -2445,4 +2450,20 @@ export const tickets = pgTable(
     ...tracking,
   },
   (t) => [index('tickets_partner_idx').on(t.partnerId), index('tickets_state_idx').on(t.state)],
+);
+
+/* ───────────── Eigene Bezeichnungen (z. B. „Aufmaß“ → „Leistungsnachweis“) ───────────── */
+
+/** Überschreibt Bezeichnung eines Bereichs (field leer) oder eines Feldes in der ganzen Oberfläche */
+export const terms = pgTable(
+  'terms',
+  {
+    id: serial('id').primaryKey(),
+    model: varchar('model', { length: 60 }).notNull(),
+    field: varchar('field', { length: 60 }),
+    label: varchar('label', { length: 120 }).notNull(),
+    labelPlural: varchar('label_plural', { length: 120 }),
+    ...tracking,
+  },
+  (t) => [unique('terms_model_field_uq').on(t.model, t.field).nullsNotDistinct()],
 );

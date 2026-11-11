@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { api } from '../api';
+import { api, download } from '../api';
 import { PageHead } from '../components/PageHead';
 
 /**
@@ -25,6 +25,8 @@ const PARTS: [string, string, string][] = [
   ['customFields', 'eigenes Feld', 'eigene Felder'],
   ['deviceKinds', 'Geräte-Art', 'Geräte-Arten'],
   ['taxNotes', 'Steuerhinweis', 'Steuerhinweise'],
+  ['terms', 'eigene Bezeichnung', 'eigene Bezeichnungen'],
+  ['ticketCategories', 'Ticketkategorie', 'Ticketkategorien'],
 ];
 
 export function Packages() {
@@ -39,13 +41,56 @@ export function Packages() {
     },
   });
   const names = new Map((data ?? []).map((p) => [p.code, p.name]));
+  const [exportName, setExportName] = useState('Eigene Einrichtung');
+  const [fileError, setFileError] = useState<string | null>(null);
+  const upload = useMutation({
+    mutationFn: (pkg: unknown) => api<{ message: string }>('/packages/upload', { method: 'POST', body: pkg }),
+    onSuccess: (r) => {
+      setDone(r.message);
+      void qc.invalidateQueries();
+    },
+  });
+  async function pick(file: File | undefined) {
+    setFileError(null);
+    if (!file) return;
+    try {
+      upload.mutate(JSON.parse(await file.text()));
+    } catch {
+      setFileError(`${file.name} ist keine Paketdatei (JSON)`);
+    }
+  }
+  const slug = exportName.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'eigene-einrichtung';
 
   return (
     <div className="page packages">
       <PageHead icon="box" app="Einstellungen" title="Vorlagenpakete" sub="Inhalte für Ihre Branche – Kraken selbst bleibt neutral" crumbs={[{ label: 'Einstellungen' }, { label: 'Vorlagenpakete' }]} />
       {error && <p className="banner error">{(error as Error).message}</p>}
       {install.error && <p className="banner error">{(install.error as Error).message}</p>}
+      {upload.error && <p className="banner error">{(upload.error as Error).message}</p>}
+      {fileError && <p className="banner error">{fileError}</p>}
       {done && <p className="banner ok" role="status">{done}</p>}
+      <section className="pkg pkg-own">
+        <div className="pkg-head">
+          <h2>Eigene Einrichtung</h2>
+        </div>
+        <p>
+          Eigene Felder, eigene Bezeichnungen, Geschäftsbereiche, Projekt- und Formularvorlagen, Geräte-Arten, Steuerhinweise und Ticketkategorien als Paketdatei – zum
+          Sichern oder um sie in einem anderen Kraken (z. B. vom Test- ins Livesystem) zu installieren. Geschäftsdaten wie Kunden oder Rechnungen sind nicht enthalten.
+        </p>
+        <div className="pkg-own-row">
+          <label>
+            Name des Pakets
+            <input value={exportName} onChange={(e) => setExportName(e.target.value)} maxLength={120} />
+          </label>
+          <button type="button" className="btn" onClick={() => void download(`/packages/export?code=${encodeURIComponent(slug)}&name=${encodeURIComponent(exportName)}`)}>
+            Exportieren
+          </button>
+          <label className="btn">
+            {upload.isPending ? 'Wird installiert …' : 'Paketdatei installieren …'}
+            <input type="file" accept="application/json,.json" hidden onChange={(e) => void pick(e.target.files?.[0]).finally(() => (e.target.value = ''))} />
+          </label>
+        </div>
+      </section>
       <ul className="pkg-list">
         {(data ?? []).map((p) => {
           const parts = PARTS.filter(([k]) => p.contents[k]).map(([k, one, many]) => `${p.contents[k]} ${p.contents[k] === 1 ? one : many}`);

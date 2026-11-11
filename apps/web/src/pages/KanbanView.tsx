@@ -251,7 +251,11 @@ function Card(props: {
   const peopleKey = kb.people ?? 'assigneeIds';
   const date = card[dateKey] as string | undefined;
   const done = !props.overdue || (!!kb.doneIf && matches(kb.doneIf, card));
-  const late = !!date && !done && date < new Date().toLocaleDateString('sv-SE');
+  // Zeitpunkt (z. B. Lösungsfrist) genau vergleichen, Datum tageweise
+  const late = !!date && !done && (date.length > 10 ? new Date(date) < new Date() : date < new Date().toLocaleDateString('sv-SE'));
+  // dringend = höchste Stufe der Priorität (Aufgaben: 0/1, Tickets: 0–3)
+  const prio = def.fields.find((f) => f.key === 'priority')?.options;
+  const urgent = card.priority != null && !!prio?.length && card.priority === prio[prio.length - 1][0];
   // Personen: Mehrfachauswahl liefert [{id, name}], eine Verknüpfung nur den Namen
   const shown = card._display?.[peopleKey] as { id: number; name: string }[] | string | undefined;
   const people = !kb.fields.includes(peopleKey) ? [] : Array.isArray(shown) ? shown : shown ? [{ id: card[peopleKey] as number, name: shown }] : [];
@@ -260,7 +264,7 @@ function Card(props: {
   return (
     <article
       id={`card-${card.id}`}
-      className={`kb-card${props.dragging ? ' dragging' : ''}${card.priority === '1' ? ' urgent' : ''}`}
+      className={`kb-card${props.dragging ? ' dragging' : ''}${urgent ? ' urgent' : ''}`}
       tabIndex={0}
       draggable={props.draggable}
       onDragStart={props.onDragStart}
@@ -271,7 +275,7 @@ function Card(props: {
     >
       <div className="kb-card-top">
         {show('number') && <span className="kb-num num">{String(card.number)}</span>}
-        {card.priority === '1' && <span className="kb-urgent">Dringend</span>}
+        {urgent && <span className="kb-urgent">Dringend</span>}
       </div>
       <h3>{String(card[def.displayField] ?? `#${card.id}`)}</h3>
       {meta.map((k) => (

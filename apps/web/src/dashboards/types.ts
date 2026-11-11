@@ -97,6 +97,8 @@ export interface QueryResult {
   rows: unknown[][];
   previous?: number | null;
   links?: { model: string; ids: number[] };
+  /** Geschäftsbereich gewählt, dieser Bereich kennt keinen – Panel zeigt alles */
+  areaIgnored?: boolean;
 }
 
 const nf = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });

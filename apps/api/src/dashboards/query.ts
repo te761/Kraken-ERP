@@ -9,6 +9,8 @@
  *   $__interval            →  'day' | 'week' | 'month' passend zum Zeitraum (für date_trunc)
  *   $__companies           →  Unternehmen der/des Ansehenden (int[]), z. B. company_id = ANY($__companies)
  *   $__user                →  Benutzer-Nummer der/des Ansehenden
+ *   $__businessArea        →  oben gewählter Geschäftsbereich (int, NULL = alle)
+ *   $__areaFilter(spalte)  →  spalte = gewählter Geschäftsbereich (bei „alle“: true)
  * Ergebnis immer { columns: [{ key, label, type }], rows: unknown[][] } – das Panel entscheidet über die Darstellung.
  */
 import { sql, SQL } from 'drizzle-orm';
@@ -83,6 +85,8 @@ export interface QueryResult {
   previous?: number | null;
   /** Ein Datensatz je Zeile (Panel „list“): Modell und Nummern für Links */
   links?: { model: string; ids: number[] };
+  /** Geschäftsbereich gewählt, aber dieser Bereich hat keinen – Panel zeigt alles */
+  areaIgnored?: boolean;
 }
 
 /* ───────────── Zeitraum ───────────── */
@@ -131,6 +135,15 @@ function previousRange(r: { from: string; to: string }) {
 
 /* ───────────── Ohne Code ───────────── */
 
+/** Wie ein Bereich zum Geschäftsbereich kommt: eigenes Feld, sonst die erste Verknüpfung mit einem (Projekt zuerst) */
+export function areaPathOf(def: ModelDef): 'self' | string | null {
+  if (def.fields.businessAreaId?.relation === 'business_area') return 'self';
+  const links = Object.entries(def.fields)
+    .filter(([, f]) => f.type === 'many2one' && f.relation && f.relation !== def.name && getModel(f.relation)?.fields.businessAreaId?.relation === 'business_area')
+    .sort(([a], [b]) => Number(b === 'projectId') - Number(a === 'projectId'));
+  return links[0]?.[0] ?? null;
+}
+
 export async function runModelQuery(
   records: RecordsService,
   user: UserContext,
@@ -138,6 +151,7 @@ export async function runModelQuery(
   type: Panel['type'],
   range: Range,
   compare: boolean,
+  area: number | null = null,
 ): Promise<QueryResult> {
   const def = getModel(q.model);
   if (!def || !isModelOn(def.name)) throw new UserError(`Unbekannter Bereich: ${q.model}`, 400);
@@ -163,7 +177,14 @@ export async function runModelQuery(
   const filters = Object.fromEntries(
     [...new URLSearchParams(filterText.replace(/^\?/, ''))].filter(([k]) => k.startsWith('f.')).map(([k, v]) => [k.slice(2), v]),
   );
+  // Geschäftsbereich oben im Dashboard: eigenes Feld oder über die Verknüpfung (z. B. Aufgabe → Projekt)
+  const areaPath = area ? areaPathOf(def) : null;
+  if (area && areaPath === 'self') filters.businessAreaId = String(area);
   const base = records.conditions(def, user, { filters, active: 'true' });
+  if (area && areaPath && areaPath !== 'self') {
+    const target = getModel(def.fields[areaPath].relation!)!;
+    base.push(sql`${cols[areaPath]} IN (SELECT id FROM ${target.table} WHERE ${columns(target).businessAreaId} = ${area})`);
+  }
   const window = q.ignoreRange ? null : rangeDates(range);
   const inRange = (r: { from: string; to: string } | null): SQL[] =>
     dateField && r ? [sql`${cols[q.dateField!]} >= ${r.from}::date AND ${cols[q.dateField!]} < ${r.to}::date`] : [];
@@ -321,7 +342,7 @@ const PG_TYPES: Record<number, QueryResult['columns'][number]['type']> = {
 };
 
 /** Platzhalter ersetzen, nur eine Abfrage (SELECT/WITH), höchstens 5000 Zeilen */
-export function prepareSql(text: string, ctx: { from: string | null; to: string | null; interval: string; companies: number[]; user: number }) {
+export function prepareSql(text: string, ctx: { from: string | null; to: string | null; interval: string; companies: number[]; user: number; area?: number | null }) {
   // Kommentare entfernen (sie dürfen Platzhalter erwähnen), ein Semikolon am Ende ist erlaubt
   let body = text
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
@@ -344,13 +365,15 @@ export function prepareSql(text: string, ctx: { from: string | null; to: string 
   body = body.replace(/\$__interval\b/g, () => param(ctx.interval, 'text'));
   body = body.replace(/\$__companies\b/g, () => param(ctx.companies, 'int[]'));
   body = body.replace(/\$__user\b/g, () => param(ctx.user, 'int'));
+  body = body.replace(/\$__areaFilter\(\s*([^)]+?)\s*\)/g, (_, col: string) => (ctx.area ? `(${col} = ${param(ctx.area, 'int')})` : '(true)'));
+  body = body.replace(/\$__businessArea\b/g, () => param(ctx.area ?? null, 'int'));
   if (/\$__\w+/.test(body)) throw new UserError(`Unbekannter Platzhalter ${/\$__\w+/.exec(body)![0]}`, 400, { sql: 'Platzhalter' });
   return { text: `SELECT * FROM (\n${body}\n) AS kraken_panel LIMIT 5000`, params };
 }
 
-export async function runSql(reader: ReaderService, user: UserContext, text: string, range: Range): Promise<QueryResult> {
+export async function runSql(reader: ReaderService, user: UserContext, text: string, range: Range, area: number | null = null): Promise<QueryResult> {
   const window = rangeDates(range);
-  const p = prepareSql(text, { from: window?.from ?? null, to: window?.to ?? null, interval: window?.interval ?? 'month', companies: user.companyIds, user: user.id });
+  const p = prepareSql(text, { from: window?.from ?? null, to: window?.to ?? null, interval: window?.interval ?? 'month', companies: user.companyIds, user: user.id, area });
   try {
     const r = await reader.query(p.text, p.params);
     return {

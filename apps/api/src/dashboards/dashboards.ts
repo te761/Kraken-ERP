@@ -15,11 +15,11 @@ import { UserError } from '../core/errors';
 import { resolveOptions, type UserContext } from '../core/model';
 import { isModelOn } from '../core/modules';
 import { RecordsService } from '../core/records.service';
-import { allModels, hasPermission, tableOf } from '../core/registry';
+import { allModels, getModel, hasPermission, tableOf } from '../core/registry';
 import { db } from '../db/client';
 import { dashboards, roles, userRoles, users } from '../db/schema';
 import { DEFAULT_DASHBOARDS } from './defaults';
-import { panelSchema, RANGES, runModelQuery, runSql, type Panel, type Range } from './query';
+import { areaPathOf, panelSchema, RANGES, runModelQuery, runSql, type Panel, type Range } from './query';
 import { HIDDEN_COLUMNS, HIDDEN_TABLES, ReaderService } from './reader';
 
 type Dashboard = typeof dashboards.$inferSelect;
@@ -182,6 +182,8 @@ export class DashboardsController {
         ['$__interval', "'day', 'week' oder 'month' passend zum Zeitraum – für date_trunc($__interval, spalte)"],
         ['$__companies', 'Unternehmen der ansehenden Person (int[]) – company_id = ANY($__companies)'],
         ['$__user', 'Benutzer-Nummer der ansehenden Person'],
+        ['$__areaFilter(spalte)', 'Spalte = oben gewählter Geschäftsbereich (bei „Alle Geschäftsbereiche“ immer wahr) – z. B. $__areaFilter(business_area_id)'],
+        ['$__businessArea', 'gewählter Geschäftsbereich (int, NULL = alle)'],
       ],
       hidden: HIDDEN_TABLES.filter((t) => !t.startsWith('__')),
       tables: [...tables.values()],
@@ -273,6 +275,7 @@ export class DashboardsController {
         panelId: z.string().optional(),
         panel: panelSchema.optional(),
         range: z.enum(RANGES).default('30d'),
+        businessAreaId: z.number().int().positive().nullable().optional(),
       })
       .safeParse(body);
     if (!p.success) throw new UserError(p.error.issues[0]?.message ?? 'Angaben unvollständig', 400);
@@ -285,16 +288,20 @@ export class DashboardsController {
       panel = p.data.panel;
       if (panel.source === 'sql' && !has(user, 'dashboard.sql')) throw new ForbiddenException('SQL-Abfragen nur mit dem Recht dashboard.sql');
     } else throw new UserError('Panel fehlt', 400);
-    return this.run(user, panel, p.data.range as Range);
+    return this.run(user, panel, p.data.range as Range, p.data.businessAreaId ?? null);
   }
 
-  private async run(user: UserContext, panel: Panel, range: Range) {
+  private async run(user: UserContext, panel: Panel, range: Range, area: number | null) {
     if (panel.source === 'sql') {
       if (!panel.sql?.trim()) throw new UserError('SQL fehlt', 400, { sql: 'Pflicht' });
-      return runSql(this.reader, user, panel.sql, range);
+      const r = await runSql(this.reader, user, panel.sql, range, area);
+      // eine Abfrage ohne Platzhalter für den Geschäftsbereich zeigt weiter alles
+      return area && !/\$__(areaFilter|businessArea)/.test(panel.sql) ? { ...r, areaIgnored: true } : r;
     }
     if (!panel.model) throw new UserError('Bereich fehlt', 400, { model: 'Pflicht' });
-    return runModelQuery(this.records, user, panel.model, panel.type, range, !!panel.options?.compare);
+    const r = await runModelQuery(this.records, user, panel.model, panel.type, range, !!panel.options?.compare, area);
+    const def = getModel(panel.model.model);
+    return area && def && !areaPathOf(def) ? { ...r, areaIgnored: true } : r;
   }
 
   private parse(body: unknown) {

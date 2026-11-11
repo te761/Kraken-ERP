@@ -8,6 +8,7 @@ import { runMigrations } from './db/client';
 import { seed } from './db/seed';
 import { registerAllModels } from './models';
 import { listenCustomFields, loadCustomFields } from './core/customFields';
+import { loadTerms } from './core/terms';
 import { listenModules, loadModules } from './core/modules';
 import { startSmtp } from './inbox/smtp';
 import { stopOcr } from './inbox/reader';
@@ -24,6 +25,7 @@ async function bootstrap() {
     log.log('Datenbank aktuell');
   }
   await loadCustomFields();
+  await loadTerms();
   listenCustomFields();
   await loadModules();
   listenModules();

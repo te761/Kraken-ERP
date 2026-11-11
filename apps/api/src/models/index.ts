@@ -22,6 +22,7 @@ import { deviceKindModel, taxNoteModel } from './lookups';
 import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
 import { ticketCategoryModel, ticketModel, ticketStageModel } from './helpdesk';
+import { termModel } from './terms';
 import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
 import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
 import { invoiceLineModel, invoiceModel, measurementLineModel, measurementModel, saleOrderLineModel, saleOrderModel } from './billing';
@@ -107,6 +108,7 @@ export function registerAllModels() {
     maintenanceTagModel,
     apiKeyModel,
     customFieldModel,
+    termModel,
     deviceKindModel,
     taxNoteModel,
   ]);

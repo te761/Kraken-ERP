@@ -5060,6 +5060,14 @@ button.fb-badge {
 .dash-range {
   width: auto;
 }
+.dash-area-ignored {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--ink-3);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+}
 .dash-title-input {
   font: inherit;
   font-size: inherit;
@@ -5607,4 +5615,24 @@ button.fb-badge {
     grid-template-columns: 1fr;
     gap: 0;
   }
+}
+
+.pkg-own {
+  max-width: 52rem;
+  margin-bottom: 1.5rem;
+}
+.pkg-own-row {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+.pkg-own-row label:not(.btn) {
+  display: grid;
+  gap: 0.25rem;
+  flex: 1 1 16rem;
+}
+.pkg-own-row label.btn {
+  cursor: pointer;
 }

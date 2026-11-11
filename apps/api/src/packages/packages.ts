@@ -4,7 +4,7 @@
  * Kraken selbst bleibt branchenneutral; installiert wird nur, was ein Betrieb braucht.
  * Installieren ist wiederholbar: Vorhandenes (gleiches Kürzel bzw. gleicher Name) bleibt unverändert.
  */
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, Tx } from '../db/client';
@@ -17,7 +17,10 @@ import {
   projectTemplates,
   projectTemplateSteps,
   taxNotes,
+  terms,
+  ticketCategories,
 } from '../db/schema';
+import { loadTerms } from '../core/terms';
 import { UserError } from '../core/errors';
 import { getModel, supportsCustomFields, tableOf } from '../core/registry';
 import { loadCustomFields } from '../core/customFields';
@@ -57,6 +60,9 @@ export interface PackageFile {
     description?: string;
     steps: { sequence?: number; name: string; description?: string; kind: string; dueFrom: string; dueDays?: number; after?: string; form?: string }[];
   }[];
+  /** eigene Bezeichnungen (Bereich oder Feld umbenannt) */
+  terms?: { model: string; field?: string | null; label: string; labelPlural?: string | null }[];
+  ticketCategories?: { name: string; responseHours?: number | null; resolveHours?: number | null; sequence?: number }[];
 }
 
 const DIR = process.env.KRAKEN_PACKAGES ?? path.join(__dirname, '..', '..', 'packages');
@@ -88,6 +94,8 @@ export async function listPackages() {
       customFields: p.customFields?.length ?? 0,
       deviceKinds: p.deviceKinds?.length ?? 0,
       taxNotes: p.taxNotes?.length ?? 0,
+      terms: p.terms?.length ?? 0,
+      ticketCategories: p.ticketCategories?.length ?? 0,
     },
   }));
 }
@@ -109,6 +117,10 @@ export async function installPackage(code: string, userId: number | null): Promi
     if (!order.includes(p)) order.push(p);
   };
   visit(code, []);
+  return installAll(order, userId);
+}
+
+async function installAll(order: PackageFile[], userId: number | null): Promise<InstallResult> {
   const created: Record<string, number> = {};
   const count = (k: string, n = 1) => (created[k] = (created[k] ?? 0) + n);
   await db.transaction(async (tx) => {
@@ -120,8 +132,63 @@ export async function installPackage(code: string, userId: number | null): Promi
         .onConflictDoUpdate({ target: installedPackages.code, set: { name: p.name, version: p.version } });
     }
     await loadCustomFields(tx);
+    await loadTerms(tx);
   });
   return { installed: order.map((p) => p.code), created };
+}
+
+/** Hochgeladenes Paket (z. B. aus „Eigene Einrichtung exportieren“ eines anderen Kraken) installieren */
+export async function installUploaded(raw: unknown, userId: number | null): Promise<InstallResult> {
+  const p = raw as PackageFile;
+  if (!p || typeof p !== 'object' || typeof p.code !== 'string' || typeof p.name !== 'string' || !/^[a-z0-9][a-z0-9-]{1,59}$/.test(p.code))
+    throw new UserError('Keine gültige Paketdatei (code, name und version fehlen oder sind falsch)', 400);
+  p.version = Number(p.version) || 1;
+  p.description ??= '';
+  const known = new Map(readPackages().map((x) => [x.code, x]));
+  for (const r of p.requires ?? []) if (!known.has(r) && !(await isInstalled(r))) throw new UserError(`Das Paket setzt „${r}“ voraus – bitte zuerst installieren`, 400);
+  return installAll([p], userId);
+}
+
+/** Eigene Einrichtung als Paket: eigene Felder, Bezeichnungen, Geschäftsbereiche, Vorlagen, Formulare, Kategorien */
+export async function exportPackage(meta: { code: string; name: string; description?: string }): Promise<PackageFile> {
+  const areas = await db.select().from(businessAreas).where(eq(businessAreas.active, true)).orderBy(asc(businessAreas.sequence), asc(businessAreas.id));
+  const areaName = new Map(areas.map((a) => [a.id, a.name]));
+  const forms = await db.select().from(formTemplates).where(eq(formTemplates.active, true)).orderBy(asc(formTemplates.sequence), asc(formTemplates.id));
+  const formCode = new Map(forms.map((f) => [f.id, f.code]));
+  const tpls = await db.select().from(projectTemplates).where(eq(projectTemplates.active, true)).orderBy(asc(projectTemplates.sequence), asc(projectTemplates.id));
+  const steps = await db.select().from(projectTemplateSteps).orderBy(asc(projectTemplateSteps.sequence), asc(projectTemplateSteps.id));
+  const stepName = new Map(steps.map((x) => [x.id, x.name]));
+  const fields = await db.select().from(customFields).where(eq(customFields.active, true)).orderBy(asc(customFields.model), asc(customFields.sequence), asc(customFields.id));
+  // leere Angaben weglassen, damit die Datei lesbar bleibt (Typ passt zu den optionalen Feldern der Paketdatei)
+  const clean = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== false && v !== '')) as never;
+  return {
+    code: meta.code,
+    name: meta.name,
+    version: 1,
+    description: meta.description ?? `Einrichtung exportiert am ${new Date().toLocaleDateString('de-DE')}`,
+    customFields: fields.map((f) =>
+      clean({ model: f.model, code: f.code, label: f.label, type: f.type, optionsText: f.optionsText, relation: f.relation, digits: f.digits, required: f.required, inList: f.inList, searchable: f.searchable, section: f.section, sequence: f.sequence, help: f.help, reference: f.reference, importKey: f.importKey }),
+    ),
+    terms: (await db.select().from(terms).orderBy(asc(terms.model), asc(terms.field))).map((t) => clean({ model: t.model, field: t.field, label: t.label, labelPlural: t.labelPlural })),
+    deviceKinds: (await db.select().from(deviceKinds).where(eq(deviceKinds.active, true))).map((k) => clean({ name: k.name, sumPower: k.sumPower, sequence: k.sequence })),
+    taxNotes: (await db.select().from(taxNotes).where(eq(taxNotes.active, true))).map((n) => ({ name: n.name, rate: n.rate, invoiceNote: n.invoiceNote })),
+    businessAreas: areas.map((a) => clean({ code: a.code, name: a.name, sequence: a.sequence, description: a.description })),
+    formTemplates: forms.map((f) => clean({ code: f.code, name: f.name, appliesTo: f.appliesTo, sequence: f.sequence, description: f.description, schema: f.schema })),
+    projectTemplates: tpls.map((t) =>
+      clean({
+        name: t.name,
+        businessArea: t.businessAreaId ? areaName.get(t.businessAreaId) : undefined,
+        sequence: t.sequence,
+        description: t.description,
+        steps: steps
+          .filter((x) => x.templateId === t.id)
+          .map((x) =>
+            clean({ sequence: x.sequence, name: x.name, description: x.description, kind: x.kind, dueFrom: x.dueFrom, dueDays: x.dueDays, after: x.afterStepId ? stepName.get(x.afterStepId) : undefined, form: x.formTemplateId ? formCode.get(x.formTemplateId) : undefined }),
+          ),
+      }),
+    ),
+    ticketCategories: (await db.select().from(ticketCategories).where(eq(ticketCategories.active, true))).map((c) => clean({ name: c.name, responseHours: c.responseHours, resolveHours: c.resolveHours, sequence: c.sequence })),
+  };
 }
 
 async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count: (k: string, n?: number) => void) {
@@ -188,6 +255,25 @@ async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count
       .onConflictDoNothing({ target: formTemplates.code })
       .returning({ id: formTemplates.id });
     if (res.length) count('formTemplates');
+  }
+
+  for (const t of p.terms ?? []) {
+    const m = getModel(t.model);
+    if (!m) throw new UserError(`${p.name}: Bereich „${t.model}“ unbekannt`, 400);
+    if (t.field && !m.fields[t.field]) throw new UserError(`${p.name}: Feld „${t.field}“ gibt es in ${m.labelPlural} nicht`, 400);
+    const res = await tx
+      .insert(terms)
+      .values({ model: t.model, field: t.field || null, label: t.label, labelPlural: t.labelPlural || null, ...by })
+      .onConflictDoNothing({ target: [terms.model, terms.field] })
+      .returning({ id: terms.id });
+    if (res.length) count('terms');
+  }
+
+  for (const c of p.ticketCategories ?? []) {
+    const [hit] = await tx.select({ id: ticketCategories.id }).from(ticketCategories).where(eq(ticketCategories.name, c.name));
+    if (hit) continue;
+    await tx.insert(ticketCategories).values({ name: c.name, responseHours: c.responseHours ?? null, resolveHours: c.resolveHours ?? null, sequence: c.sequence ?? 10, ...by });
+    count('ticketCategories');
   }
 
   for (const t of p.projectTemplates ?? []) {

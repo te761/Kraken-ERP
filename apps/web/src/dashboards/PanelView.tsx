@@ -14,6 +14,8 @@ import { formatBucket, formatCell, formatNumber, type Panel, type QueryResult, t
 export function PanelView(props: {
   panel: Panel;
   range: Range;
+  /** oben gewählter Geschäftsbereich (null = alle) */
+  area?: number | null;
   /** gespeichertes Panel dieses Dashboards (sonst wird das Panel selbst geschickt, z. B. in der Vorschau) */
   dashboardId?: number;
   editing?: boolean;
@@ -21,13 +23,14 @@ export function PanelView(props: {
   onRemove?: () => void;
 }) {
   const { panel, range } = props;
+  const area = props.area ?? null;
   const stored = props.dashboardId !== undefined;
   const q = useQuery({
-    queryKey: stored ? ['panel', props.dashboardId, panel.id, range] : ['panel-adhoc', JSON.stringify(panel), range],
+    queryKey: stored ? ['panel', props.dashboardId, panel.id, range, area] : ['panel-adhoc', JSON.stringify(panel), range, area],
     queryFn: () =>
       api<QueryResult>('/dashboards/query', {
         method: 'POST',
-        body: stored ? { dashboardId: props.dashboardId, panelId: panel.id, range } : { panel, range },
+        body: stored ? { dashboardId: props.dashboardId, panelId: panel.id, range, businessAreaId: area } : { panel, range, businessAreaId: area },
       }),
     retry: false,
     staleTime: 60_000,
@@ -42,6 +45,11 @@ export function PanelView(props: {
         <h3 title={panel.options.description}>
           {link && !props.editing ? <Link to={link}>{panel.title || 'Ohne Titel'}</Link> : panel.title || 'Ohne Titel'}
         </h3>
+        {q.data?.areaIgnored && (
+          <span className="dash-area-ignored" title="Dieser Bereich kennt keinen Geschäftsbereich – das Panel zeigt alle">
+            alle Bereiche
+          </span>
+        )}
         {props.editing && (
           <span className="dash-panel-tools">
             <button type="button" className="icon-btn" onClick={props.onEdit} aria-label={`${panel.title} bearbeiten`} title="Bearbeiten">

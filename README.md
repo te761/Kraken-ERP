@@ -22,11 +22,11 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 
 Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Caddy oder Traefik).
 
-## Rechnungseingang per E-Mail einrichten
+## Rechnungseingang und Kundendienst per E-Mail einrichten
 
-1. In Kraken unter Einstellungen › Unternehmen die Rechnungsadresse eintragen (z. B. `eingangsrechnungen@firma.de`).
+1. In Kraken unter Einstellungen › Unternehmen die Rechnungsadresse (z. B. `eingangsrechnungen@firma.de`) und die Kundendienst-Adresse (z. B. `service@firma.de`) eintragen.
 2. In `.env`: `INBOX_SMTP_BIND` = Adresse des Servers im Firmennetz, am besten `INBOX_SMTP_USER`/`INBOX_SMTP_PASSWORD` setzen; `docker compose up -d`.
-3. Im Mailserver (Exchange: Connector/Transportregel, Postfix: `transport_maps`) Mails an diese Adresse per SMTP an `server:2525` weiterleiten (mit der Anmeldung aus Schritt 2).
+3. Im Mailserver (Exchange: Connector/Transportregel, Postfix: `transport_maps`) Mails an diese Adressen per SMTP an `server:2525` weiterleiten (mit der Anmeldung aus Schritt 2). Anhänge an die Rechnungsadresse werden Eingangsrechnungen, Mails an die Kundendienst-Adresse Tickets.
 
 Kraken nimmt nur Mails an die eingetragenen Adressen an und nur von erlaubten Rechnern (`INBOX_SMTP_ALLOW`, Standard private Netze). Die Texterkennung läuft im API-Container (ein Scan braucht einige Sekunden); Mails werden erst gespeichert, dann bestätigt und danach verarbeitet – auch nach einem Neustart.
 
@@ -200,7 +200,24 @@ Geschäftsbereiche, Projektvorlagen, Geräte-Arten und Steuerhinweise sind Daten
 - **Wiederkehrende Rechnungen**: monatlich bis alle 2 Jahre, im Voraus oder nachträglich. Fällige Zeiträume werden als Rechnungsentwürfe angelegt (auch nachgeholt), mit Leistungszeitraum, Vertragsnummer als Kundenreferenz und Zahlungsziel. Endet der Vertrag mitten im Zeitraum, wird anteilig nach Tagen berechnet. Faktura wird benachrichtigt und bucht wie gewohnt.
 - **Termine vor Ort**: Intervall (monatlich bis alle 5 Jahre), Vorlaufzeit, geplante Stunden. Rechtzeitig vor dem Termin entsteht eine Aufgabe mit Frist, Einsatzort, Geräteliste und dem **vorgesehenen Formular**, das „Mein Tag“ zuerst anbietet (Vorlagenpaket „Außendienst Basis“ liefert ein allgemeines Wartungsprotokoll). Nach Vertragsende keine Termine mehr.
 - **Tageslauf** (auch per Knopf „Fällige abrechnen und Termine anlegen“): verlängert, beendet, erinnert 60 Tage vor einem endgültigen Ende, legt Rechnungen und Termine an. Kalenderansicht der nächsten Termine; Verträge lösen Ereignisse für Node-RED aus.
+- **Preisanpassung**: Prozent pro Jahr und Stichtag am Vertrag; am Stichtag passt der Tageslauf alle Positionen an, vermerkt es am Vertrag, benachrichtigt die verantwortliche Person und setzt den nächsten Stichtag 12 Monate später.
 - Modul **Serviceverträge** lässt sich ausschalten; Rollen Faktura und Vertrieb pflegen Verträge.
+
+### SEPA-Lastschrift
+
+- **Mandat am Kunden** (Kontakt › Zahlung): Zahlungsart Lastschrift, Mandatsreferenz, Datum der Unterschrift, Bankkonto. Die Datenbank prüft: Referenz nur mit SEPA-Zeichen, Datum nicht in der Zukunft, Konto gehört dem Kunden. Gläubiger-ID am Unternehmen (mit Prüfziffer).
+- Neue Rechnungen übernehmen die Zahlungsart des Kunden und tragen den Hinweis auf den Einzug (Vorabankündigung mit Mandatsreferenz und Gläubiger-ID).
+- **Lastschrift-Läufe** (Faktura › Lastschrift-Läufe): Einzugstag wählen, „Fällige einsammeln“ übernimmt alle offenen Lastschrift-Rechnungen bis zu diesem Tag (unvollständige Mandate werden mit Grund übersprungen). „Datei erzeugen und verbuchen“ legt die **pain.008-Datei** (SEPA Core, Folgelastschrift) zum Hochladen ins Online-Banking an, bucht die Zahlungen und sperrt den Lauf. Rücklastschriften erfasst man wie gewohnt als Zahlung bzw. im Bankabgleich.
+- Das Dateiformat folgt pain.008.001.08; vor dem ersten echten Einzug einmal mit der Bank testen (die Prüfung gegen das offizielle Schema steht noch aus).
+
+### Kundendienst: Tickets
+
+- **Tickets** (Kundendienst › Tickets) als Board nach Phasen (Neu, In Bearbeitung, Wartet auf Kunde, Gelöst, Storniert – frei änderbar, die Art steuert den Status), mit Kunde, Ansprechpartner, Priorität, Kategorie, Gerät, Servicevertrag und Projekt.
+- **Eingang:** E-Mail an die Kundendienst-Adresse wird ein Ticket (Kunde wird erkannt, wenn die Absenderadresse eindeutig ist, Anhänge kommen mit); Webformular über den Node-RED-Ablauf „Service-Formular – als Ticket anlegen“; Telefon und Eingabe von Hand.
+- **Fristen je Kategorie** (z. B. Störung: Reaktion 4 h, Lösung 24 h; dringend halbe, niedrig doppelte Zeit). Die zuständige Person der Kategorie bekommt das Ticket; überschrittene Fristen melden sich einmal per Benachrichtigung.
+- **Antworten** per E-Mail aus dem Ticket: Betreff mit `[TK-…]`, Antwort-an die Kundendienst-Adresse. Die Rückantwort des Kunden landet als Nachricht am Ticket (ohne Zitat) und holt es zurück in Bearbeitung.
+- **Einsatz vor Ort**: legt eine Aufgabe mit Adresse (Gerät, sonst Kunde), Gerät, Ansprechpartner, Formular und Ticketnummer an – die Disposition plant sie wie jede andere.
+- Übersicht Kundendienst (offene Tickets, Fristen, Eingang nach Kanal); Rolle **Kundendienst**; Modul lässt sich ausschalten.
 
 ### Außendienst (Stufe 4, erster Teil)
 
@@ -360,11 +377,14 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - Die Datenbank prüft Typ, Pflicht, Auswahlwerte und Verweise (Trigger `kraken_custom_check`) und räumt beim Löschen eines Feldes auf.
   - In API, Export und Node-RED heißt ein Feld `x_<kürzel>`. Filtern, Sortieren und Suchen funktionieren wie bei festen Feldern.
   - Ein Feld kann als „Nummer zum Zuordnen von Belegen“ markiert sein (Aufmaßblätter), und es kann ein Feld aus Odoo übernehmen („Feld beim Import“).
-- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, Geräte-Arten und Steuerhinweise.
+- **Eigene Felder an Positionen** von Aufträgen, Rechnungen, Bestellungen und Eingangsrechnungen (z. B. Kostenstelle). Gleichnamige Felder wandern von der Auftrags- in die Rechnungsposition und von der Bestell- in die Eingangsrechnungsposition (Trigger `kraken_copy_custom`).
+- **Eigene Bezeichnungen** (Einstellungen › Eigene Bezeichnungen): Bereiche und Felder umbenennen, z. B. „Aufmaß“ → „Leistungsnachweis“ oder das Feld „Frist“ der Aufgaben → „Fertig bis“. Gilt in Menü, Listen, Formularen, Export und Node-RED; Löschen stellt den Standard wieder her.
+- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, Geräte-Arten, Steuerhinweise und Ticketkategorien.
+  - **Eigene Einrichtung exportieren** lädt das alles als Paketdatei herunter; „Paketdatei installieren …“ spielt sie in einem anderen Kraken ein (z. B. vom Test- ins Livesystem). Geschäftsdaten sind nicht enthalten.
   - Installieren legt nur Fehlendes an und lässt sich wiederholen; Voraussetzungen werden mit installiert.
   - Mitgeliefert: „Außendienst: Grundformulare“ und „Energie & Netzbau“.
   - Kommandozeile: `node dist/packages/cli.js install <paket>`; beim Odoo-Import: `--package <paket>`.
-- **Module** (Einstellungen › Module): Vertrieb, Geschäftsbereiche/Vorlagen, Einsatzplanung, Tagesberichte, Formulare, Aufmaß, Bankabgleich, Geräte, Lager, Reststücke, Einkauf, Eingangsrechnungen, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Abwesenheiten, Serviceverträge und Lohnexport lassen sich ausschalten.
+- **Module** (Einstellungen › Module): Vertrieb, Geschäftsbereiche/Vorlagen, Einsatzplanung, Tagesberichte, Formulare, Aufmaß, Bankabgleich, Geräte, Lager, Reststücke, Einkauf, Eingangsrechnungen, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Abwesenheiten, Serviceverträge, SEPA-Lastschrift, Kundendienst und Lohnexport lassen sich ausschalten.
   - Ausgeschaltet heißt: nicht im Menü, Verweise ausgeblendet, API antwortet 404. Die Daten bleiben erhalten.
   - Abhängigkeiten werden geprüft (z. B. Einkauf braucht Lager).
 - **Nachschlagetabellen statt fester Listen:** Geräte-Arten (mit „Leistung zusammenzählen“ für die installierte Leistung am Projekt) und Steuerhinweise (Pflichttext auf der Rechnung für Positionen mit passendem Satz).
@@ -384,7 +404,8 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
 - **Je App eine Übersicht** – erster Menüpunkt „Übersicht“ (Faktura: Umsatz, offene Posten, überfällig, Umsatz je Monat und Geschäftsbereich …; Vertrieb, Verträge, Projekte, Einsatzplanung, Außendienst, Einkauf, Lager, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Mitarbeiter, Kontakte, Produkte). Dazu das Beispiel **Geschäftsführung** mit den wichtigsten Zahlen aller Bereiche.
 - **Eigene Dashboards** (Recht „Dashboards gestalten“): anlegen, Panels ziehen und in der Größe ändern, privat oder mit Rollen bzw. allen teilen; jedes sichtbare Dashboard lässt sich kopieren und anpassen. Übersichten der Apps ändert, wer „Dashboards mit SQL (Entwicklung)“ hat (Recht `dashboard.manage`); löschen lassen sie sich nicht.
 - **Panels ohne Code:** Bereich + Kennzahl (Anzahl, Summe, Durchschnitt …) + Gruppierung (Feld oder Zeitraster) + Filter wie in der Liste (auch `{{heute}}`, `{{heute+30}}`). Darstellung als Kennzahl (mit Vergleich zum Zeitraum davor), Linie, Balken, Ring, Tabelle oder Liste von Datensätzen; Klick führt zur gefilterten Liste. **Jede Person sieht nur, was sie lesen darf** – dasselbe Dashboard zeigt der Geschäftsführung alles und anderen ihren Ausschnitt.
-- **Panels mit SQL** (Recht `dashboard.sql`) für Entwickler, mit Platzhaltern wie in Grafana: `$__timeFilter(spalte)`, `$__from`, `$__to`, `$__interval`, `$__companies`, `$__user`. Erste Spalte = Beschriftung bzw. Zeit, weitere = Werte. Sicherheit: eigene Datenbank-Anmeldung `<datenbank>_reader` (bei jedem Start neues Zufallspasswort), jede Abfrage nur lesend, 15 Sekunden, höchstens 5000 Zeilen; gar nicht lesbar sind Zugangsdaten, Dateien, Notizen, Verläufe, Postfächer, Gesundheits-, Bank- und Lohndaten, Passwörter, private Adressen und Geburtstage. Gespeicherte SQL-Panels zeigen allen Betrachtern dasselbe – nur mit Bedacht teilen.
+- **Geschäftsbereich oben im Dashboard** (neben dem Zeitraum, steht in der Adresse und lässt sich so verlinken): filtert alle Panels, deren Bereich einen Geschäftsbereich hat – direkt oder über die Verknüpfung (Aufgabe → Projekt). Panels ohne Bezug zeigen „alle Bereiche“.
+- **Panels mit SQL** (Recht `dashboard.sql`) für Entwickler, mit Platzhaltern wie in Grafana: `$__timeFilter(spalte)`, `$__from`, `$__to`, `$__interval`, `$__companies`, `$__user`, `$__areaFilter(spalte)`, `$__businessArea`. Erste Spalte = Beschriftung bzw. Zeit, weitere = Werte. Sicherheit: eigene Datenbank-Anmeldung `<datenbank>_reader` (bei jedem Start neues Zufallspasswort), jede Abfrage nur lesend, 15 Sekunden, höchstens 5000 Zeilen; gar nicht lesbar sind Zugangsdaten, Dateien, Notizen, Verläufe, Postfächer, Gesundheits-, Bank- und Lohndaten, Passwörter, private Adressen und Geburtstage. Gespeicherte SQL-Panels zeigen allen Betrachtern dasselbe – nur mit Bedacht teilen.
 - **Datenmodell** (Dashboards › Datenmodell): jede Tabelle und Spalte mit Bedeutung aus Kraken, erlaubten Werten und Verweisen, suchbar, mit Abfrage-Gerüst zum Kopieren. Die Beschriftungen stehen auch als Kommentare in PostgreSQL – sichtbar in DBeaver, pgAdmin oder Grafana, falls es einmal daneben laufen soll.
 - Diagramme mit Apache ECharts (Apache-2.0), Raster mit react-grid-layout (MIT); Farben der Reihen in fester Reihenfolge, für Farbschwäche und dunklen Modus geprüft.
 
@@ -408,12 +429,14 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 2 | ✔ Odoo-Import für Stammdaten (API und CSV) · offen: Dateianhänge, Notizen/Aktivitäten | Chatter, Dokumente (Grundfunktion) |
 | 3 ✔ | Projekte, Aufgaben (Board), Einsatzplanung (Plantafel mit Abwesenheiten), Fahrzeuge, Geschäftsbereiche, Projektvorlagen mit Fristen und Erinnerung, Geräte beim Kunden · offen: Kartenansicht, Zählerwechsel/Marktraumumstellung als Massenaufträge (Ablauf noch offen) | Projekt, Planung, Einsatzplanung (Studio), Eigenentwicklung ZW/MRU |
 | 4 ✔ | Mein Tag, Bautagesbericht, Formular-Baukasten mit Hausanschlusskontrolle, Netzbetreiber-Beleg, PSA, LMRA, Übergabeprotokoll, offline, Leistungen aus Formularen ins Aufmaß | Studio-Worksheets |
-| 5 ✔ | Leads für Privat- und Geschäftskunden (Board, Wiedervorlagen, Varianten, Wahlpositionen, Auftrag erhalten mit Projekt, Abschlussquote), Angebot, Auftrag, Aufmaß mit Prüfung/Freigabe, Aufmaßblätter hochladen mit Texterkennung und Zuordnung, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Pflichtangaben-Prüfung, Storno, XRechnung/ZUGFeRD (gegen die offiziellen Regeln geprüft), Skonto, Zahlungen und Teilzahlungen, Bankabgleich (camt), Mahnwesen, Versand per E-Mail · offen: Lastschrift (SEPA-Einzug), PDF/A-Prüfung mit veraPDF | CRM, Verkauf, LHInvoice |
+| 5 ✔ | Leads für Privat- und Geschäftskunden (Board, Wiedervorlagen, Varianten, Wahlpositionen, Auftrag erhalten mit Projekt, Abschlussquote), Angebot, Auftrag, Aufmaß mit Prüfung/Freigabe, Aufmaßblätter hochladen mit Texterkennung und Zuordnung, Rechnung (Aufmaß/Pauschal, Abschlag, Schluss, Sammel, je Beleg), lückenlose Nummern, GoBD-Sperre, Pflichtangaben-Prüfung, Storno, XRechnung/ZUGFeRD (gegen die offiziellen Regeln geprüft), Skonto, Zahlungen und Teilzahlungen, Bankabgleich (camt), Mahnwesen, Versand per E-Mail, SEPA-Lastschrift (Mandate, Einzugsläufe, pain.008) · offen: PDF/A-Prüfung mit veraPDF, pain.008 gegen das offizielle Schema prüfen | CRM, Verkauf, LHInvoice |
 | 6 ◐ | ✔ Materialanforderung mit Freigabe ab Betrag und Lieferstatus, Bestellung mit Freigabe und Wareneingang, Lager mit Fahrzeuglagern, Lagerplätze mit QR-Etiketten, Scannen am Handy, Inventur, Kabelstücke, Eingangsrechnungen mit Abgleich, Freigabe und DATEV-Export, Rechnungseingang per E-Mail mit E-Rechnung und Texterkennung, Weiterberechnung an Kunden, Odoo-Import von Lagerorten, Beständen und Kabelstücken · offen: Nachbestellregeln (Großhändler-Schnittstelle entfällt) | Einkauf, Lager, Approvals, cable_roll, Lieferstatus |
 | 7 ◐ | ✔ Wartungstermine, Unfallberichte, Begehungen/Feststellungen, Personenschäden, Vorsorge · offen: Tank-/Servicekarten, Spritverbrauch, Dateianhänge (Nachweise, Unfalldokumente) | Fuhrpark, Studio-Objekte |
 | ✚ | ✔ Suche über alles (Tippfehler, Umlaute) mit Dubletten-Hinweis; Dashboards je App und eigene (ohne Code oder SQL, nur lesend, Datenmodell) | Suche, Spreadsheet-Dashboards |
-| ✚ | ✔ Serviceverträge mit Laufzeit, Verlängerung, Kündigungsfrist, wiederkehrenden Rechnungen (im Voraus/nachträglich, anteilig) und Terminen vor Ort mit Formular | Abonnements, Field-Service-Wartung |
-| ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen (inkl. E-Mail mit PDF), Ereignisse aus der Datenbank, API-Schlüssel, 14 fertige Abläufe für die Odoo-Automatisierungen, im echten Node-RED getestet | Automatisierungsregeln, Serveraktionen |
+| ✚ | ✔ Serviceverträge mit Laufzeit, Verlängerung, Kündigungsfrist, wiederkehrenden Rechnungen (im Voraus/nachträglich, anteilig), Preisanpassung und Terminen vor Ort mit Formular | Abonnements, Field-Service-Wartung |
+| ✚ | ✔ Kundendienst-Tickets aus E-Mail, Webformular und Telefon mit Fristen je Kategorie, Antwort per E-Mail und Einsatz vor Ort | Helpdesk |
+| ✚ | ✔ Anpassen ohne Code: eigene Bezeichnungen, eigene Felder auch an Positionen, eigene Einrichtung als Paket exportieren/installieren | Studio |
+| ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen (inkl. E-Mail mit PDF), Ereignisse aus der Datenbank, API-Schlüssel, 15 fertige Abläufe für die Odoo-Automatisierungen, im echten Node-RED getestet | Automatisierungsregeln, Serveraktionen |
 | 8 ◐ | ✔ Kommen/Gehen mit RFID-Ausweis (Kiosk, Terminal, App), Tagesübersicht mit Pausen nach ArbZG, Hinweisen, Feiertagen je Bundesland und Zeitkonto, Urlaub/Krankheit mit Freigabe, Urlaubskonto und Übertrag, Abwesenheiten auf Plantafel und Kalender · offen: Spesen/Verpflegungspauschalen | Anwesenheit (hr_attendance), Urlaub (hr_holidays), Spesen |
 | 9 ◐ | ✔ Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen, Offene Posten mit Bankabgleich · offen: Zahlungen an DATEV übergeben (bisher bucht DATEV die Bank selbst) | Buchhaltung (Belegseite) |
 | 10 ◐ | ✔ Monatsexport nach DATEV LODAS (Stunden, Abwesenheiten mit Ausfallschlüssel, Nachweis) · offen: Testimport beim Steuerbüro, Zuschläge/Spesen, Stammdaten-Übergabe | Payroll |

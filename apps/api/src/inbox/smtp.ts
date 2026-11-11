@@ -1,10 +1,11 @@
 /**
- * SMTP-Empfang für den Rechnungseingang (smtp-server aus dem Nodemailer-Projekt, MIT-0).
+ * SMTP-Empfang für Rechnungseingang und Kundendienst (smtp-server aus dem Nodemailer-Projekt, MIT-0).
  *
- * Der Mailserver der Firma leitet Mails an die Rechnungsadresse (z. B. eingangsrechnungen@firma.de) per SMTP-Relay an
+ * Der Mailserver der Firma leitet Mails an die Rechnungsadresse (z. B. eingangsrechnungen@firma.de) und die
+ * Kundendienst-Adresse (z. B. service@firma.de, wird ein Ticket) per SMTP-Relay an
  * Kraken weiter. Angenommen wird nur:
  *  - von erlaubten Absender-Rechnern (INBOX_SMTP_ALLOW, Standard: private Netze),
- *  - an Adressen, die bei einem Unternehmen als „Rechnungseingang“ eingetragen sind,
+ *  - an Adressen, die bei einem Unternehmen als „Rechnungseingang“ oder „Kundendienst“ eingetragen sind,
  *  - optional nur mit Anmeldung (INBOX_SMTP_USER / INBOX_SMTP_PASSWORD) und TLS (INBOX_SMTP_TLS_KEY / _CERT).
  * Die Mail wird erst gespeichert, dann bestätigt („250“) und danach verarbeitet – nichts geht verloren.
  */
@@ -52,7 +53,7 @@ export function startSmtp(port: number) {
 
   const server = new SMTPServer({
     name: process.env.INBOX_SMTP_HOSTNAME ?? 'kraken',
-    banner: 'Kraken Rechnungseingang',
+    banner: 'Kraken Posteingang',
     size: MAX_SIZE,
     logger: false,
     disabledCommands: user ? [] : ['AUTH'],
@@ -101,7 +102,7 @@ export function startSmtp(port: number) {
     },
   });
   server.on('error', (e) => log.error(String(e)));
-  server.listen(port, () => log.log(`SMTP-Empfang für Eingangsrechnungen auf Port ${port}${user ? ' (mit Anmeldung)' : ''}${tls ? ' mit STARTTLS' : ''}`));
+  server.listen(port, () => log.log(`SMTP-Empfang (Eingangsrechnungen, Kundendienst) auf Port ${port}${user ? ' (mit Anmeldung)' : ''}${tls ? ' mit STARTTLS' : ''}`));
   void resumePending().then((n) => n && log.log(`${n} liegengebliebene E-Mail(s) werden verarbeitet`));
   return server;
 }
