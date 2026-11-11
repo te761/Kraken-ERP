@@ -26,6 +26,11 @@ export type OdooRecord = { _key: string } & Record<string, unknown>;
 export interface Source {
   readonly label: string;
   read(model: string, fields: string[]): Promise<OdooRecord[]>;
+  /**
+   * Datensätze in kleinen Paketen liefern (für Anhänge: nicht alle Dateien gleichzeitig im Speicher).
+   * Nur die Odoo-API kennt Anhänge und Notizen mit Zuordnung zu den Datensätzen; der CSV-Export hat dafür keine.
+   */
+  readEach?(model: string, fields: string[], onBatch: (rows: OdooRecord[]) => Promise<void>, batchSize?: number): Promise<void>;
 }
 
 /* ───────────── CSV-Export ───────────── */
@@ -117,12 +122,18 @@ export class OdooApiSource implements Source {
   }
 
   async read(model: string, fields: string[]): Promise<OdooRecord[]> {
+    const out: OdooRecord[] = [];
+    await this.readEach(model, fields, async (rows) => void out.push(...rows));
+    return out;
+  }
+
+  async readEach(model: string, fields: string[], onBatch: (rows: OdooRecord[]) => Promise<void>, batchSize = 500): Promise<void> {
     // Nur Felder abfragen, die es in dieser Odoo-Datenbank gibt (Studio-Felder fehlen anderswo).
     if (!this.fieldInfo.has(model)) {
       try {
         this.fieldInfo.set(model, (await this.call(model, 'fields_get', [], { attributes: ['type', 'relation'] })) as never);
       } catch (err) {
-        if (/doesn't exist|does not exist|existiert nicht/i.test(String(err))) return []; // Modul nicht installiert
+        if (/doesn't exist|does not exist|existiert nicht/i.test(String(err))) return; // Modul nicht installiert
         throw err;
       }
     }
@@ -130,16 +141,16 @@ export class OdooApiSource implements Source {
     const wanted = fields.filter((f) => info[f]);
     if (wanted.includes('country_id')) await this.loadCountries();
 
-    const out: OdooRecord[] = [];
     const ctx = { active_test: false, lang: 'de_DE' };
-    for (let offset = 0; ; offset += 500) {
+    for (let offset = 0; ; offset += batchSize) {
       const batch = (await this.call(model, 'search_read', [[]], {
         fields: wanted,
-        limit: 500,
+        limit: batchSize,
         offset,
         order: 'id',
         context: ctx,
       })) as Record<string, unknown>[];
+      const out: OdooRecord[] = [];
       for (const raw of batch) {
         const rec: OdooRecord = { _key: `${model},${raw.id}` };
         for (const f of wanted) {
@@ -159,9 +170,9 @@ export class OdooApiSource implements Source {
         }
         out.push(rec);
       }
-      if (batch.length < 500) break;
+      await onBatch(out);
+      if (batch.length < batchSize) break;
     }
-    return out;
   }
 
   private async loadCountries() {

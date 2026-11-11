@@ -152,7 +152,7 @@ flow("Vertrag endet bald – Lead für ein Verlängerungsangebot", "tab-sc-renew
       change("l-sr", "Lead-Felder", [setr("payload",
              '{"customerType": "business", "name": "Verlängerung " & record.number & " " & record.name, "partnerId": record.partnerId,'
              ' "businessAreaId": record.businessAreaId, "userId": record.userId, "expectedRevenue": record.amountPerYear,'
-             ' "nextActionOn": $fromMillis($millis() + 7*86400000, "[Y0001]-[M01]-[D01]"), "nextAction": "Verlängerungsangebot schicken",'
+             ' "nextActionOn": "{{heute+7}}", "nextAction": "Verlängerungsangebot schicken",'
              ' "description": "Vertrag " & record.number & " endet am " & record.endDate & "."}', "jsonata"),
              setr("contract", "kraken", "msg")], ["w-sr"]),
       write("w-sr", "Lead anlegen", "lead", "create", ["k-sr"]),

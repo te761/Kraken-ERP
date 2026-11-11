@@ -322,6 +322,27 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
     },
   };
 
+  const PDF = Buffer.from('%PDF-1.4 Testdatei').toString('base64');
+  DATA['ir.attachment'] = {
+    fields: { name: { type: 'char' }, res_model: { type: 'char' }, res_id: { type: 'integer' }, mimetype: { type: 'char' }, type: { type: 'selection' }, datas: { type: 'binary' }, create_date: { type: 'datetime' } },
+    rows: [
+      { id: 1, name: 'Vertrag.pdf', res_model: 'res.partner', res_id: 7, mimetype: 'application/pdf', type: 'binary', datas: PDF, create_date: '2025-03-04 09:30:00' },
+      { id: 2, name: 'Foto.jpg', res_model: 'res.partner', res_id: 8, mimetype: 'image/jpeg', type: 'binary', datas: PDF, create_date: '2025-03-05 10:00:00' },
+      { id: 3, name: 'Webseite', res_model: 'res.partner', res_id: 7, mimetype: false, type: 'url', datas: false, create_date: '2025-03-05 10:00:00' },
+      { id: 4, name: 'bundle.css', res_model: false, res_id: 0, mimetype: 'text/css', type: 'binary', datas: PDF, create_date: '2025-03-05 10:00:00' },
+      { id: 5, name: 'Rechnung.pdf', res_model: 'account.move', res_id: 3, mimetype: 'application/pdf', type: 'binary', datas: PDF, create_date: '2025-03-05 10:00:00' },
+    ],
+  };
+  DATA['mail.message'] = {
+    fields: { model: { type: 'char' }, res_id: { type: 'integer' }, body: { type: 'html' }, message_type: { type: 'selection' }, author_id: { type: 'many2one', relation: 'res.partner' }, date: { type: 'datetime' }, subject: { type: 'char' } },
+    rows: [
+      { id: 1, model: 'res.partner', res_id: 7, body: '<p>Rückruf vereinbart.<br/>Zahlung &amp; Skonto besprochen</p>', message_type: 'comment', author_id: [8, 'Eva Gruber'], date: '2025-04-01 08:15:00', subject: false },
+      { id: 2, model: 'res.partner', res_id: 7, body: '', message_type: 'notification', author_id: false, date: '2025-04-01 08:16:00', subject: false },
+      { id: 3, model: 'res.partner', res_id: 7, body: '<p>Name geändert</p>', message_type: 'notification', author_id: false, date: '2025-04-01 08:17:00', subject: false },
+      { id: 4, model: 'sale.order', res_id: 2, body: '<p>Angebot</p>', message_type: 'comment', author_id: false, date: '2025-04-02 08:00:00', subject: false },
+    ],
+  };
+
   before(async () => {
     await resetDb();
     server = http.createServer((req, res) => {
@@ -385,5 +406,26 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
     const r = await runImport(['--odoo'], env('richtig'));
     assert.deepEqual(counts(r.out, 'Kontakte'), [0, 0, 2, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [0, 0, 503, 0]);
+    assert.deepEqual(counts(r.out, 'Anhänge'), [0, 0, 2, 0]);
+    assert.deepEqual(counts(r.out, 'Notizen'), [0, 0, 1, 0]);
+    assert.equal((await q(`select count(*)::int n from attachments`))[0].n, 2, 'nichts doppelt');
+    assert.equal((await q(`select count(*)::int n from messages where odoo_ref is not null`))[0].n, 1);
+  });
+
+  test('Anhänge und Notizen kommen an den richtigen Datensatz, Systemmeldungen und Fremdes bleiben draußen', async () => {
+    const files = await q(`select a.name, a.model, a.mime_type, a.size, a.created_at, a.odoo_ref, convert_from(a.data, 'UTF8') content, p.name partner
+      from attachments a join partners p on p.id = a.record_id order by a.id`);
+    assert.equal(files.length, 2, 'URL-Verweis, Assets und fremde Modelle werden nicht übernommen');
+    assert.deepEqual(files.map((f) => [f.name, f.model, f.partner, f.mime_type]), [
+      ['Vertrag.pdf', 'partner', 'Alpennetz GmbH', 'application/pdf'],
+      ['Foto.jpg', 'partner', 'Eva Gruber', 'image/jpeg'],
+    ]);
+    assert.equal(files[0].content, '%PDF-1.4 Testdatei', 'Inhalt unverändert');
+    assert.equal(files[0].size, 18);
+    assert.equal(files[0].created_at.toISOString(), '2025-03-04T09:30:00.000Z', 'Datum aus Odoo');
+    const notes = await q(`select body, model, created_at from messages where odoo_ref is not null`);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0].body, /^Eva Gruber, 01\.04\.2025: Rückruf vereinbart\.\nZahlung & Skonto besprochen$/);
+    assert.equal(notes[0].model, 'partner');
   });
 });

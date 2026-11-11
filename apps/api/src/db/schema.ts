@@ -640,8 +640,10 @@ export const attachments = pgTable(
     data: bytea('data').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: integer('created_by'),
+    /** Herkunft beim Odoo-Import (ir.attachment,<id>) – damit ein erneuter Lauf nichts doppelt anlegt */
+    odooRef: varchar('odoo_ref', { length: 60 }),
   },
-  (t) => [index('attachments_record_idx').on(t.model, t.recordId)],
+  (t) => [index('attachments_record_idx').on(t.model, t.recordId), uniqueIndex('attachments_odoo_ref_uq').on(t.odooRef).where(sql`${t.odooRef} IS NOT NULL`)],
 );
 
 export const messages = pgTable(
@@ -653,8 +655,10 @@ export const messages = pgTable(
     body: text('body').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: integer('created_by'),
+    /** Herkunft beim Odoo-Import (mail.message,<id>) */
+    odooRef: varchar('odoo_ref', { length: 60 }),
   },
-  (t) => [index('messages_record_idx').on(t.model, t.recordId)],
+  (t) => [index('messages_record_idx').on(t.model, t.recordId), uniqueIndex('messages_odoo_ref_uq').on(t.odooRef).where(sql`${t.odooRef} IS NOT NULL`)],
 );
 
 /* ───────────── Außendienst: Bautagesbericht ───────────── */

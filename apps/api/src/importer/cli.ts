@@ -61,6 +61,8 @@ export function printReport(r: ImportReport) {
     stock_location: 'Lagerorte',
     stock_quant: 'Bestand',
     cable_piece: 'Kabelstücke',
+    attachment: 'Anhänge',
+    message: 'Notizen',
   };
   console.log(`\nOdoo-Import aus ${r.source}\n`);
   console.log('Bereich'.padEnd(20) + 'neu'.padStart(6) + 'geändert'.padStart(10) + 'gleich'.padStart(8) + 'Fehler'.padStart(8));

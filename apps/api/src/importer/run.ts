@@ -15,6 +15,8 @@ import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../db/client';
 import {
+  attachments,
+  messages,
   customFields,
   companies,
   departments,
@@ -167,6 +169,24 @@ function splitName(full: string): [string | null, string] {
   if (parts.length === 1) return [null, parts[0]];
   return [parts.slice(0, -1).join(' '), parts[parts.length - 1]];
 }
+
+/** Odoo-Modell → Kraken-Modell der Datensätze, an denen Anhänge und Notizen hängen können */
+const CHATTER_MODELS: Record<string, string> = {
+  'res.partner': 'partner',
+  'hr.department': 'department',
+  'hr.employee': 'employee',
+  'product.template': 'product',
+  'fleet.vehicle': 'vehicle',
+  'project.project': 'project',
+  'project.task': 'task',
+  x_accident: 'vehicle_accident',
+  x_maintenance: 'vehicle_maintenance',
+  x_inspection: 'inspection',
+  x_finding: 'finding',
+  x_injury: 'injury',
+  x_health_check: 'health_check',
+};
+const MAX_ATTACHMENT = 15 * 1024 * 1024;
 
 /** Odoo-Modell → Kraken-Modell (für eigene Felder mit Importfeld) */
 const ODOO_MODELS: Record<string, string> = {
@@ -368,6 +388,7 @@ export class OdooImport {
     await this.importProjects(empRows);
     await this.importSafety();
     await this.importStock();
+    await this.importChatter();
 
     this.report.finishedAt = new Date().toISOString();
     return this.report;
@@ -1061,7 +1082,7 @@ export class OdooImport {
     const have = new Map(current.map((q) => [`${q.productId}:${q.locationId}`, Number(q.quantity)]));
     for (const key of have.keys()) if (!target.has(key)) target.set(key, 0);
 
-    const today = new Date().toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' });
+    const today = new Date().toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' });
     for (const [key, raw] of target) {
       const [productId, locationId] = key.split(':').map(Number);
       let want = Math.round(raw * 1000) / 1000;
@@ -1394,6 +1415,122 @@ export class OdooImport {
     } catch (err) {
       this.fail(def, r, name, describe(err));
     }
+  }
+
+  /* ───────────── Anhänge und Notizen (Odoo-Chatter) ───────────── */
+
+  /**
+   * Dateien (ir.attachment) und Notizen/Nachrichten (mail.message) an den übernommenen Datensätzen.
+   * Nur über die Odoo-API: Im CSV-Export fehlt die Zuordnung zu den Datensätzen. Erneute Läufe legen nichts doppelt an
+   * (Herkunft steht in odoo_ref). Systemmeldungen ohne Text (Statuswechsel, Verfolgung) werden nicht übernommen.
+   */
+  private async importChatter() {
+    const src = this.source;
+    if (!src.readEach) {
+      this.report.warnings.push('Anhänge und Notizen: nur über die Odoo-API möglich (der CSV-Export enthält keine Zuordnung zu den Datensätzen) – übersprungen');
+      return;
+    }
+    const target = (resModel: unknown, resId: unknown) => {
+      const m = str(resModel);
+      const ours = m ? CHATTER_MODELS[m] : undefined;
+      const id = ours ? this.ids.get(`${m},${int(resId)}`) : undefined;
+      return ours && id ? { model: ours, id } : null;
+    };
+    const known = async (table: typeof attachments | typeof messages) => {
+      const rows = await db.select({ ref: table.odooRef }).from(table).where(isNotNull(table.odooRef));
+      return new Set(rows.map((r) => r.ref as string));
+    };
+    const label = (model: string) => getModel(model)?.labelPlural ?? model;
+    const bump = (key: string, field: 'created' | 'unchanged' | 'failed') => {
+      this.stats(key)[field]++;
+    };
+
+    // Dateien: in kleinen Paketen, jede Datei nur einmal
+    const haveFiles = await known(attachments);
+    const skipped = { url: 0, unknown: 0, large: 0 };
+    await src.readEach(
+      'ir.attachment',
+      ['name', 'res_model', 'res_id', 'mimetype', 'type', 'datas', 'create_date'],
+      async (rows) => {
+        for (const r of rows) {
+          const t = target(r.res_model, r.res_id);
+          if (!t) {
+            if (str(r.res_model) && CHATTER_MODELS[str(r.res_model)!] === undefined && str(r.res_model) !== 'ir.ui.view') skipped.unknown++;
+            continue;
+          }
+          if (str(r.type) === 'url' || !str(r.datas)) {
+            skipped.url++;
+            continue;
+          }
+          if (haveFiles.has(r._key)) {
+            bump('attachment', 'unchanged');
+            continue;
+          }
+          try {
+            const data = Buffer.from(String(r.datas), 'base64');
+            if (data.length > MAX_ATTACHMENT) {
+              skipped.large++;
+              this.report.warnings.push(`Anhang „${str(r.name) ?? r._key}“ (${label(t.model)} #${t.id}) ist größer als ${MAX_ATTACHMENT / 1024 / 1024} MB – nicht übernommen`);
+              continue;
+            }
+            await db.insert(attachments).values({
+              model: t.model,
+              recordId: t.id,
+              name: (str(r.name) ?? 'Anhang').slice(0, 255),
+              mimeType: (str(r.mimetype) ?? 'application/octet-stream').slice(0, 100),
+              size: data.length,
+              data,
+              createdAt: datetime(r.create_date) ? new Date(datetime(r.create_date)!) : undefined,
+              createdBy: this.user.id,
+              odooRef: r._key,
+            });
+            haveFiles.add(r._key);
+            bump('attachment', 'created');
+          } catch (err) {
+            bump('attachment', 'failed');
+            this.report.errors.push({ model: 'Anhänge', ref: r._key, name: str(r.name) ?? r._key, message: describe(err) });
+          }
+        }
+      },
+      20,
+    );
+    if (skipped.url) this.report.warnings.push(`${skipped.url} Anhänge ohne Datei (Verweise auf Webadressen) nicht übernommen`);
+
+    // Notizen und Nachrichten mit Text
+    const haveNotes = await known(messages);
+    await src.readEach('mail.message', ['model', 'res_id', 'body', 'message_type', 'author_id', 'date', 'subject'], async (rows) => {
+      for (const r of rows) {
+        const type = str(r.message_type);
+        if (type !== 'comment' && type !== 'email') continue;
+        const t = target(r.model, r.res_id);
+        const text = plain(r.body);
+        if (!t || !text) continue;
+        if (haveNotes.has(r._key)) {
+          bump('message', 'unchanged');
+          continue;
+        }
+        try {
+          const when = datetime(r.date);
+          const who = str(ref(r.author_id)?.name);
+          const head = [who, when ? new Date(when).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }) : null].filter(Boolean).join(', ');
+          const subject = str(r.subject);
+          const body = `${head ? `${head}: ` : ''}${subject && !text.startsWith(subject) ? `${subject} – ` : ''}${text}`.slice(0, 10_000);
+          await db.insert(messages).values({
+            model: t.model,
+            recordId: t.id,
+            body,
+            createdAt: when ? new Date(when) : undefined,
+            createdBy: this.user.id,
+            odooRef: r._key,
+          });
+          haveNotes.add(r._key);
+          bump('message', 'created');
+        } catch (err) {
+          bump('message', 'failed');
+          this.report.errors.push({ model: 'Notizen', ref: r._key, name: r._key, message: describe(err) });
+        }
+      }
+    }, 500);
   }
 
   /** Zweiter Durchgang für Verweise innerhalb desselben Modells. */

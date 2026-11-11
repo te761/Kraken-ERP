@@ -70,7 +70,7 @@
     "t": "set",
     "p": "payload",
     "pt": "msg",
-    "to": "{\"customerType\": \"business\", \"name\": \"Verlängerung \" & record.number & \" \" & record.name, \"partnerId\": record.partnerId, \"businessAreaId\": record.businessAreaId, \"userId\": record.userId, \"expectedRevenue\": record.amountPerYear, \"nextActionOn\": $fromMillis($millis() + 7*86400000, \"[Y0001]-[M01]-[D01]\"), \"nextAction\": \"Verlängerungsangebot schicken\", \"description\": \"Vertrag \" & record.number & \" endet am \" & record.endDate & \".\"}",
+    "to": "{\"customerType\": \"business\", \"name\": \"Verlängerung \" & record.number & \" \" & record.name, \"partnerId\": record.partnerId, \"businessAreaId\": record.businessAreaId, \"userId\": record.userId, \"expectedRevenue\": record.amountPerYear, \"nextActionOn\": \"{{heute+7}}\", \"nextAction\": \"Verlängerungsangebot schicken\", \"description\": \"Vertrag \" & record.number & \" endet am \" & record.endDate & \".\"}",
     "tot": "jsonata"
    },
    {
