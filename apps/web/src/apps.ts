@@ -33,6 +33,7 @@ const APP_ICON: Record<string, string> = {
   Kontakte: 'users',
   Vertrieb: 'funnel',
   Verträge: 'file-signature',
+  Kundendienst: 'lifebuoy',
   Projekte: 'folder',
   Einsatzplanung: 'calendar-clock',
   Außendienst: 'hardhat',

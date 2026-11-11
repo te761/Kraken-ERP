@@ -154,12 +154,12 @@ export async function runModelQuery(
   const dateField = fieldOf(q.dateField, DATES, 'Zeitraum');
   const groupField = q.groupBy ? fieldOf(q.groupBy, ['selection', 'many2one', 'char', 'bool', 'int'], 'Gruppierung') : undefined;
 
-  // {{heute}}, {{heute+30}}, {{heute-7}} im Filter
+  // {{heute}}, {{heute+30}}, {{heute-7}}, {{jetzt}} (Zeitpunkt) im Filter
   const filterText = (q.filter ?? '').replace(/\{\{\s*heute\s*([+-]\d+)?\s*\}\}/g, (_, n: string | undefined) => {
     const x = d(berlinToday());
     x.setDate(x.getDate() + Number(n ?? 0));
     return iso(x);
-  });
+  }).replace(/\{\{\s*jetzt\s*\}\}/g, () => new Date().toISOString());
   const filters = Object.fromEntries(
     [...new URLSearchParams(filterText.replace(/^\?/, ''))].filter(([k]) => k.startsWith('f.')).map(([k, v]) => [k.slice(2), v]),
   );

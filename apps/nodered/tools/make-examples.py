@@ -192,4 +192,27 @@ flow("Vertragsrechnungen automatisch buchen und versenden", "tab-sc-invoice", "V
       action("a-si", "buchen", "invoice", "post", ["b-si"]),
       action("b-si", "per E-Mail senden", "invoice", "send", ["d-si"], useDefaults=True),
       debug("d-si")], disabled=True)
+# 9 ─ Service-Formular der Website → Ticket
+flow("Service-Formular – als Ticket anlegen", "tab-web-ticket", "Service-Formular als Ticket",
+     "Das Service-/Störungsformular der Website schickt seine Felder per POST an /prozesse/hook/service. Daraus wird ein Ticket (Eingang „Webformular“).",
+     [comment("c-wt", "Service-Formular → Ticket",
+              "Formularfelder: name, email, telefon, betreff, nachricht, kategorie (optional, z. B. Störung). "
+              "Das Feld „website“ bleibt unsichtbar und leer; ist es gefüllt, war es ein Roboter. Kunde ordnet Kraken nicht automatisch zu – "
+              "das macht der Kundendienst im Ticket. Adresse: https://<kraken>/prozesse/hook/service (POST, Formular oder JSON)."),
+      {"id": "h-wt", "type": "http in", "name": "POST /service", "url": "/service", "method": "post", "upload": False, "swaggerDoc": "", "wires": [["s-wt"]]},
+      switch("s-wt", "kein Roboter?", "payload.website", [{"t": "empty"}, {"t": "null"}, {"t": "else"}], [["f-wt"], ["f-wt"], ["rb-wt"]]) | {"checkall": "false"},
+      change("f-wt", "Anfrage merken", [setr("form", "payload", "msg")], ["g-wt"]),
+      get("g-wt", "Kategorie suchen", "ticket_category", "q={{form.kategorie}}", ["l-wt"], limit=1, readable=False),
+      change("l-wt", "Ticket-Felder", [setr("payload",
+             '{"name": form.betreff ? form.betreff : "Anfrage über das Service-Formular", "contactName": form.name, "contactEmail": form.email,'
+             ' "contactPhone": form.telefon, "description": form.nachricht, "channel": "web",'
+             ' "categoryId": form.kategorie and $count(payload) = 1 ? payload[0].id : null}', "jsonata")], ["w-wt"]),
+      write("w-wt", "Ticket anlegen", "ticket", "create", ["r-wt"]),
+      change("r-wt", "Antwort", [setr("payload", '{"ok": true, "nummer": payload.number}', "jsonata")], ["o-wt"]),
+      {"id": "o-wt", "type": "http response", "name": "200", "statusCode": "200", "headers": {}},
+      change("rb-wt", "Roboter: freundlich ablehnen", [setr("payload", '{"ok": true}', "json")], ["rbo-wt"]) | {"x": 580, "y": 300},
+      {"id": "rbo-wt", "type": "http response", "name": "200", "statusCode": "200", "headers": {}, "x": 790, "y": 300},
+      {"id": "x-wt", "type": "catch", "name": "Fehler", "scope": ["w-wt", "g-wt"], "uncaught": False, "x": 160, "y": 220, "wires": [["xr-wt"]]},
+      change("xr-wt", "Fehlerantwort", [setr("payload", '{"ok": false, "fehler": error.message}', "jsonata"), setr("statusCode", "400", "num")], ["xo-wt"]) | {"x": 370, "y": 220},
+      {"id": "xo-wt", "type": "http response", "name": "400", "statusCode": "", "headers": {}, "x": 560, "y": 220}])
 print('Beispiele geschrieben:', OUT)

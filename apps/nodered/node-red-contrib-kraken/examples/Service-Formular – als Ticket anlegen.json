@@ -1,0 +1,284 @@
+[
+ {
+  "id": "tab-web-ticket",
+  "type": "tab",
+  "label": "Service-Formular als Ticket",
+  "disabled": false,
+  "info": "Das Service-/Störungsformular der Website schickt seine Felder per POST an /prozesse/hook/service. Daraus wird ein Ticket (Eingang „Webformular“)."
+ },
+ {
+  "id": "c-wt",
+  "type": "comment",
+  "name": "Service-Formular → Ticket",
+  "info": "Formularfelder: name, email, telefon, betreff, nachricht, kategorie (optional, z. B. Störung). Das Feld „website“ bleibt unsichtbar und leer; ist es gefüllt, war es ein Roboter. Kunde ordnet Kraken nicht automatisch zu – das macht der Kundendienst im Ticket. Adresse: https://<kraken>/prozesse/hook/service (POST, Formular oder JSON).",
+  "x": 330,
+  "y": 60,
+  "z": "tab-web-ticket",
+  "wires": []
+ },
+ {
+  "id": "h-wt",
+  "type": "http in",
+  "name": "POST /service",
+  "url": "/service",
+  "method": "post",
+  "upload": false,
+  "swaggerDoc": "",
+  "wires": [
+   [
+    "s-wt"
+   ]
+  ],
+  "z": "tab-web-ticket",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "s-wt",
+  "type": "switch",
+  "name": "kein Roboter?",
+  "property": "payload.website",
+  "propertyType": "msg",
+  "rules": [
+   {
+    "t": "empty"
+   },
+   {
+    "t": "null"
+   },
+   {
+    "t": "else"
+   }
+  ],
+  "checkall": "false",
+  "repair": false,
+  "outputs": 3,
+  "wires": [
+   [
+    "f-wt"
+   ],
+   [
+    "f-wt"
+   ],
+   [
+    "rb-wt"
+   ]
+  ],
+  "z": "tab-web-ticket",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "f-wt",
+  "type": "change",
+  "name": "Anfrage merken",
+  "rules": [
+   {
+    "t": "set",
+    "p": "form",
+    "pt": "msg",
+    "to": "payload",
+    "tot": "msg"
+   }
+  ],
+  "wires": [
+   [
+    "g-wt"
+   ]
+  ],
+  "z": "tab-web-ticket",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "g-wt",
+  "type": "kraken-get",
+  "name": "Kategorie suchen",
+  "server": "kraken-server",
+  "model": "ticket_category",
+  "mode": "search",
+  "recordId": "",
+  "filter": "q={{form.kategorie}}",
+  "limit": 1,
+  "split": false,
+  "groupBy": "",
+  "readable": false,
+  "wires": [
+   [
+    "l-wt"
+   ]
+  ],
+  "z": "tab-web-ticket",
+  "x": 1000,
+  "y": 140
+ },
+ {
+  "id": "l-wt",
+  "type": "change",
+  "name": "Ticket-Felder",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"name\": form.betreff ? form.betreff : \"Anfrage über das Service-Formular\", \"contactName\": form.name, \"contactEmail\": form.email, \"contactPhone\": form.telefon, \"description\": form.nachricht, \"channel\": \"web\", \"categoryId\": form.kategorie and $count(payload) = 1 ? payload[0].id : null}",
+    "tot": "jsonata"
+   }
+  ],
+  "wires": [
+   [
+    "w-wt"
+   ]
+  ],
+  "z": "tab-web-ticket",
+  "x": 1210,
+  "y": 140
+ },
+ {
+  "id": "w-wt",
+  "type": "kraken-write",
+  "name": "Ticket anlegen",
+  "server": "kraken-server",
+  "model": "ticket",
+  "mode": "create",
+  "recordId": "",
+  "wires": [
+   [
+    "r-wt"
+   ]
+  ],
+  "z": "tab-web-ticket",
+  "x": 1420,
+  "y": 140
+ },
+ {
+  "id": "r-wt",
+  "type": "change",
+  "name": "Antwort",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"ok\": true, \"nummer\": payload.number}",
+    "tot": "jsonata"
+   }
+  ],
+  "wires": [
+   [
+    "o-wt"
+   ]
+  ],
+  "z": "tab-web-ticket",
+  "x": 1630,
+  "y": 140
+ },
+ {
+  "id": "o-wt",
+  "type": "http response",
+  "name": "200",
+  "statusCode": "200",
+  "headers": {},
+  "z": "tab-web-ticket",
+  "x": 1840,
+  "y": 140,
+  "wires": []
+ },
+ {
+  "id": "rb-wt",
+  "type": "change",
+  "name": "Roboter: freundlich ablehnen",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"ok\": true}",
+    "tot": "json"
+   }
+  ],
+  "wires": [
+   [
+    "rbo-wt"
+   ]
+  ],
+  "x": 580,
+  "y": 300,
+  "z": "tab-web-ticket"
+ },
+ {
+  "id": "rbo-wt",
+  "type": "http response",
+  "name": "200",
+  "statusCode": "200",
+  "headers": {},
+  "x": 790,
+  "y": 300,
+  "z": "tab-web-ticket",
+  "wires": []
+ },
+ {
+  "id": "x-wt",
+  "type": "catch",
+  "name": "Fehler",
+  "scope": [
+   "w-wt",
+   "g-wt"
+  ],
+  "uncaught": false,
+  "x": 160,
+  "y": 220,
+  "wires": [
+   [
+    "xr-wt"
+   ]
+  ],
+  "z": "tab-web-ticket"
+ },
+ {
+  "id": "xr-wt",
+  "type": "change",
+  "name": "Fehlerantwort",
+  "rules": [
+   {
+    "t": "set",
+    "p": "payload",
+    "pt": "msg",
+    "to": "{\"ok\": false, \"fehler\": error.message}",
+    "tot": "jsonata"
+   },
+   {
+    "t": "set",
+    "p": "statusCode",
+    "pt": "msg",
+    "to": "400",
+    "tot": "num"
+   }
+  ],
+  "wires": [
+   [
+    "xo-wt"
+   ]
+  ],
+  "x": 370,
+  "y": 220,
+  "z": "tab-web-ticket"
+ },
+ {
+  "id": "xo-wt",
+  "type": "http response",
+  "name": "400",
+  "statusCode": "",
+  "headers": {},
+  "x": 560,
+  "y": 220,
+  "z": "tab-web-ticket",
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

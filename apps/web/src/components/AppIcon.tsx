@@ -26,6 +26,7 @@ import {
   IdCard,
   Landmark,
   LayoutGrid,
+  LifeBuoy,
   List,
   type LucideIcon,
   Network,
@@ -94,6 +95,7 @@ const GLYPHS: Record<string, LucideIcon> = {
   edit: SquarePen,
   hardhat: HardHat,
   warehouse: Warehouse,
+  lifebuoy: LifeBuoy,
 };
 
 /** Farbe je Bereich (Symbol in voller Farbe, Grund daraus hell getönt) */
@@ -101,6 +103,7 @@ const APP_TONES: Record<string, string> = {
   Kontakte: '#2563eb',
   Vertrieb: '#7c3aed',
   Verträge: '#0284c7',
+  Kundendienst: '#9333ea',
   Projekte: '#ea580c',
   Einsatzplanung: '#db2777',
   Außendienst: '#16a34a',

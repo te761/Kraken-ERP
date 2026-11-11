@@ -14,6 +14,8 @@ import { attachments, companies, inboxMessages, messages, partnerBanks, partners
 import { nextSequence } from '../core/sequences';
 import type { UserContext } from '../core/model';
 import { linesFromOrder } from '../models/vendorbills';
+import { isModuleOn } from '../core/modules';
+import { TICKET_REF, ticketFromMail } from '../helpdesk/helpdesk';
 import { EInvoice } from './einvoice';
 import { Extracted, extractFromText, totalsConsistent } from './extract';
 import { DocumentFile, isImage, isPdf, isXml, readDocument, ReadResult } from './reader';
@@ -437,7 +439,11 @@ export async function storeMail(raw: Buffer, envelope: { from?: string | null; t
 async function companyFor(to: string[]) {
   const addrs = to.map((a) => a.toLowerCase().trim());
   if (addrs.length) {
-    const [c] = await db.select({ id: companies.id }).from(companies).where(sql`lower(${companies.invoiceInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`).limit(1);
+    const [c] = await db
+      .select({ id: companies.id })
+      .from(companies)
+      .where(sql`lower(${companies.invoiceInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb)) OR lower(${companies.supportInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`)
+      .limit(1);
     if (c) return c.id;
   }
   const [main] = await db.select({ id: companies.id }).from(companies).orderBy(companies.id).limit(1);
@@ -445,7 +451,27 @@ async function companyFor(to: string[]) {
 }
 
 export async function acceptsRecipient(address: string) {
-  const [c] = await db.select({ id: companies.id }).from(companies).where(sql`lower(${companies.invoiceInbox}) = ${address.toLowerCase().trim()}`).limit(1);
+  const a = address.toLowerCase().trim();
+  const [c] = await db
+    .select({ id: companies.id })
+    .from(companies)
+    .where(sql`lower(${companies.invoiceInbox}) = ${a} OR (lower(${companies.supportInbox}) = ${a} AND ${isModuleOn('helpdesk')})`)
+    .limit(1);
+  return !!c;
+}
+
+async function isInvoiceInbox(mailTo: string | null) {
+  const addrs = (mailTo ?? '').split(',').map((a) => a.toLowerCase().trim()).filter(Boolean);
+  if (!addrs.length) return false;
+  const [c] = await db.select({ id: companies.id }).from(companies).where(sql`lower(${companies.invoiceInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`).limit(1);
+  return !!c;
+}
+
+/** an die Kundendienst-Adresse gerichtet? */
+async function toSupport(mailTo: string | null) {
+  const addrs = (mailTo ?? '').split(',').map((a) => a.toLowerCase().trim()).filter(Boolean);
+  if (!addrs.length) return false;
+  const [c] = await db.select({ id: companies.id }).from(companies).where(sql`lower(${companies.supportInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`).limit(1);
   return !!c;
 }
 
@@ -474,6 +500,11 @@ export async function processMessage(id: number): Promise<{ state: string; note:
     const mail = await simpleParser(eml.data, { skipHtmlToText: true, skipTextToHtml: true, skipTextLinks: true });
     const from = mail.from?.value[0]?.address ?? msg.mailFrom;
     const subject = mail.subject?.slice(0, 500) ?? null;
+    // Kundendienst: Mail an die Kundendienst-Adresse oder Antwort mit Ticketnummer im Betreff → Ticket
+    if (isModuleOn('helpdesk') && ((await toSupport(msg.mailTo)) || (subject && TICKET_REF.test(subject) && !(await isInvoiceInbox(msg.mailTo))))) {
+      const t = await db.transaction((tx) => ticketFromMail(tx, user, { mail, from, companyId: msg.companyId!, inboxMessageId: id }));
+      if (t) return finish('done', t.created ? `Ticket ${t.number} angelegt` : `Als Nachricht an Ticket ${t.number}`, { subject, mailFrom: from });
+    }
     const files: DocumentFile[] = mail.attachments
       .map((a) => ({ name: a.filename || `anhang.${(a.contentType.split('/')[1] ?? 'bin').replace(/[^a-z0-9]/gi, '')}`, mimeType: a.contentType, data: a.content, related: a.related, size: a.size }))
       // eingebettete Logos und kleine Bilder (Signaturen) sind keine Belege

@@ -38,6 +38,7 @@ export const MODULES: ModuleDef[] = [
   { code: 'leave', label: 'Abwesenheiten', description: 'Urlaub, Krankheit, Freigaben, Urlaubskonto', models: ['leave', 'leave_type', 'leave_adjustment'] },
   { code: 'contracts', label: 'Serviceverträge', description: 'Wartungs- und Serviceverträge mit Laufzeit, wiederkehrenden Rechnungen und Terminen vor Ort', models: ['service_contract', 'service_contract_line'] },
   { code: 'debit', label: 'SEPA-Lastschrift', description: 'Mandate am Kunden, Einzugsläufe mit pain.008-Datei für die Bank', models: ['debit_run', 'debit_run_line'] },
+  { code: 'helpdesk', label: 'Kundendienst', description: 'Tickets aus E-Mail, Webformular und Telefon mit Fristen, Antwort per E-Mail und Einsatz vor Ort', models: ['ticket', 'ticket_category', 'ticket_stage'] },
   { code: 'payroll', label: 'Lohnexport', description: 'Monatsexport nach DATEV LODAS', models: ['payroll_export'], requires: ['attendance', 'leave'] },
 ];
 

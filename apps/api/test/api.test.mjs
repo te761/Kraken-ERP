@@ -4388,3 +4388,187 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.doesNotMatch((await admin.post('/models/service_contract/list-actions/run_due', {})).data.message, /Preis/);
   });
 });
+
+describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-Mail, Einsatz vor Ort', () => {
+  const SUPPORT = 'service@testfirma.example';
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const waitFor = async (fn, ms = 8000) => {
+    for (let t = 0; t < ms; t += 100) {
+      const v = await fn();
+      if (v) return v;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return fn();
+  };
+  function smtpSend({ from, to = SUPPORT, raw }) {
+    return new Promise((resolve, reject) => {
+      const sock = net.connect(SMTP_PORT, '127.0.0.1');
+      const steps = ['EHLO mail.testfirma.example', `MAIL FROM:<${from}>`, `RCPT TO:<${to}>`, 'DATA', null, 'QUIT'];
+      const replies = [];
+      let buf = '';
+      sock.on('data', (d) => {
+        buf += d.toString();
+        let i;
+        while ((i = buf.indexOf('\r\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (/^\d{3}-/.test(line)) continue;
+          replies.push(line);
+          if (Number(line.slice(0, 3)) >= 400) {
+            sock.end('QUIT\r\n');
+            return resolve(replies);
+          }
+          const next = steps.shift();
+          if (next === undefined) return;
+          if (next === null) sock.write(raw.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..') + '\r\n.\r\n');
+          else sock.write(next + '\r\n');
+        }
+      });
+      sock.on('end', () => resolve(replies));
+      sock.on('error', reject);
+    });
+  }
+  let n = 0;
+  const mail = (from, subject, text, withFile = false) => {
+    const b = 'b' + Math.random().toString(16).slice(2);
+    return [
+      `From: Herta Hausmann <${from}>`,
+      `To: ${SUPPORT}`,
+      `Subject: ${subject}`,
+      `Message-ID: <t${++n}-${Date.now()}@kunde.example>`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${b}"`,
+      '',
+      `--${b}\nContent-Type: text/plain; charset=utf-8\n\n${text}\n`,
+      ...(withFile ? [`--${b}\nContent-Type: application/pdf; name="fehler.pdf"\nContent-Disposition: attachment; filename="fehler.pdf"\nContent-Transfer-Encoding: base64\n\n${Buffer.from('%PDF-1.4 Fehlerbild').toString('base64')}\n`] : []),
+      `--${b}--`,
+    ].join('\n');
+  };
+  let kunde, agent, ticket;
+
+  before(async () => {
+    const r = await admin.patch('/models/company/1', { supportInbox: SUPPORT });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    kunde = (await admin.post('/models/partner', { name: 'Hausverwaltung Hausmann', isCompany: true, email: 'herta@hausmann.example', phone: '0231 4711', street: 'Lindenweg 3', zip: '44135', city: 'Dortmund' })).data;
+    const role = (await admin.get('/models/role?q=Kundendienst')).data.items.find((x) => x.name === 'Kundendienst');
+    assert.ok(role, 'Rolle Kundendienst');
+    await admin.post('/models/user', { name: 'Klara Kundendienst', login: 'klara@testfirma.example', password: 'klara-geheim-1', companyId: 1, roleIds: [role.id] });
+    agent = await login('klara@testfirma.example', 'klara-geheim-1');
+    const cat = (await admin.get('/models/ticket_category?q=Störung')).data.items[0];
+    const me = (await agent.get('/auth/me')).data;
+    assert.equal((await admin.patch(`/models/ticket_category/${cat.id}`, { userId: me.id })).status, 200);
+  });
+
+  test('Ticket von Hand: Kontakt aus dem Kunden, Fristen aus der Kategorie (dringend = halbe Zeit), ohne Kontakt abgelehnt', async () => {
+    let r = await admin.post('/models/ticket', { name: 'Ohne alles', priority: '1', channel: 'phone' });
+    assert.equal(r.status, 400);
+    const cat = (await admin.get('/models/ticket_category?q=Störung')).data.items[0];
+    r = await admin.post('/models/ticket', { name: 'Heizung kalt', partnerId: kunde.id, categoryId: cat.id, priority: '3', channel: 'phone' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const t = (await admin.get(`/models/ticket/${r.data.id}`)).data;
+    assert.match(t.number, /^TK-\d{5}$/);
+    assert.equal(t.state, 'new');
+    assert.equal(t.contactEmail, 'herta@hausmann.example');
+    assert.equal(t.contactPhone, '0231 4711');
+    const hours = (new Date(t.responseDue) - new Date(t.createdAt)) / 3_600_000;
+    assert.equal(Math.round(hours), 2, 'Störung: 4 h Reaktion, dringend halbiert');
+    assert.equal(Math.round((new Date(t.resolveDue) - new Date(t.createdAt)) / 3_600_000), 12);
+    assert.ok(t.userId, 'zuständige Person aus der Kategorie');
+    const note = await waitFor(async () => (await agent.get('/notifications')).data.items.find((i) => i.title.includes(t.number)));
+    assert.match(note.title, /^Dringendes Ticket/);
+    // Gerät eines anderen Kunden wird abgelehnt
+    const other = (await admin.post('/models/partner', { name: 'Fremdkunde', isCompany: true })).data;
+    const uom = (await admin.get('/models/uom?limit=1')).data.items[0];
+    const prod = (await admin.post('/models/product', { name: 'Umwälzpumpe', uomId: uom.id })).data;
+    const dev = (await admin.post('/models/device', { productId: prod.id, serialNumber: 'UP-1', partnerId: other.id })).data;
+    assert.ok(dev.id, JSON.stringify(dev));
+    r = await admin.patch(`/models/ticket/${t.id}`, { deviceId: dev.id });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.deviceId, JSON.stringify(r.data));
+  });
+
+  test('E-Mail an die Kundendienst-Adresse wird ein Ticket mit Kunde und Anhang', async () => {
+    const replies = await smtpSend({ from: 'herta@hausmann.example', raw: mail('herta@hausmann.example', 'Wasser tropft im Keller', 'Hallo,\nim Keller tropft es aus der Leitung.\n\nGruß Herta', true) });
+    assert.ok(replies.some((l) => l.startsWith('250')), replies.join('|'));
+    ticket = await waitFor(async () => (await admin.get(`/models/ticket?q=${encodeURIComponent('Wasser tropft')}`)).data.items[0]);
+    assert.ok(ticket, 'Ticket angelegt');
+    assert.equal(ticket.channel, 'email');
+    assert.equal(ticket.partnerId, kunde.id);
+    assert.match(ticket.description, /tropft es aus der Leitung/);
+    const files = (await admin.get(`/models/ticket/${ticket.id}/attachments`)).data;
+    assert.deepEqual(files.map((f) => f.name), ['fehler.pdf']);
+    // andere Adressen nimmt Kraken weiter nicht an
+    const no = await smtpSend({ from: 'x@y.example', to: 'chef@testfirma.example', raw: mail('x@y.example', 'falsch', 'x') });
+    assert.ok(no.some((l) => l.startsWith('550')), no.join('|'));
+  });
+
+  test('Antworten: Mail mit [TK-…] im Betreff und Antwort-an Kundendienst; Rückantwort landet am Ticket', async () => {
+    const before = outbox.length;
+    const r = await act('ticket', ticket.id, 'reply', { to: 'herta@hausmann.example', message: 'Guten Tag, wir kommen morgen vorbei.', wait: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const sent = await waitFor(() => outbox.slice(before).find((m) => m.to.includes('herta@hausmann.example')));
+    assert.ok(sent, 'Mail versendet');
+    assert.equal(sent.subject, `[${ticket.number}] Wasser tropft im Keller`);
+    assert.match(sent.replyTo, /service@testfirma\.example/);
+    let t = (await admin.get(`/models/ticket/${ticket.id}`)).data;
+    assert.equal(t.state, 'waiting');
+    assert.ok(t.firstResponseAt);
+    // Kunde antwortet (mit Zitat) → Nachricht am Ticket, zurück in Bearbeitung
+    await smtpSend({ from: 'herta@hausmann.example', raw: mail('herta@hausmann.example', `AW: [${ticket.number}] Wasser tropft im Keller`, 'Passt, ab 8 Uhr ist jemand da.\n\nAm 10.11.2026 schrieb Kundendienst:\n> Guten Tag, wir kommen morgen vorbei.') });
+    t = await waitFor(async () => {
+      const x = (await admin.get(`/models/ticket/${ticket.id}`)).data;
+      return x.state === 'progress' ? x : null;
+    });
+    assert.ok(t, 'wieder in Bearbeitung');
+    const h = (await admin.get(`/models/ticket/${ticket.id}/history`)).data;
+    const reply = h.find((e) => e.action === 'note' && /ab 8 Uhr/.test(e.changes.body));
+    assert.ok(reply, 'Antwort im Verlauf');
+    assert.ok(!/wir kommen morgen/.test(reply.changes.body), 'Zitat abgeschnitten');
+    assert.equal((await admin.get(`/models/ticket?q=${encodeURIComponent('Wasser tropft')}`)).data.total, 1, 'kein zweites Ticket');
+  });
+
+  test('Einsatz vor Ort: Aufgabe mit Adresse und Ticketnummer, nur einmal; Lösen und wieder öffnen', async () => {
+    const r = await act('ticket', ticket.id, 'on_site', { deadline: new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10), hours: 2, note: 'Leiter mitnehmen' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const task = (await admin.get(`/models/task/${r.data.open.id}`)).data;
+    assert.equal(task.voucherNumber, ticket.number);
+    assert.equal(task.siteCity, 'Dortmund');
+    assert.match(task.description, /Leiter mitnehmen/);
+    assert.equal((await act('ticket', ticket.id, 'on_site', {})).status, 409);
+    assert.equal((await act('ticket', ticket.id, 'solve')).status, 200);
+    let t = (await admin.get(`/models/ticket/${ticket.id}`)).data;
+    assert.equal(t.state, 'solved');
+    assert.ok(t.solvedAt);
+    assert.equal(t.taskId, task.id);
+    assert.equal((await act('ticket', ticket.id, 'reopen')).status, 200);
+    t = (await admin.get(`/models/ticket/${ticket.id}`)).data;
+    assert.equal(t.state, 'progress');
+    assert.equal(t.solvedAt, null);
+  });
+
+  test('Frist überschritten: einmal erinnern; Übersicht Kundendienst vorhanden', async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      await c.query(`UPDATE tickets SET resolve_due = now() - interval '1 hour' WHERE id = $1`, [ticket.id]);
+      const first = (await c.query('SELECT ticket_sla_reminders() AS n')).rows[0].n;
+      assert.ok(first >= 1);
+      const again = (await c.query(`SELECT count(*)::int AS n FROM tickets WHERE id = $1 AND escalated = 'rl'`, [ticket.id])).rows[0].n;
+      assert.equal(again, 1);
+      await c.query('SELECT ticket_sla_reminders()');
+      const notes = (await c.query(`SELECT count(*)::int AS n FROM notifications WHERE record_id = $1 AND model = 'ticket' AND title LIKE 'Lösungsfrist%'`, [ticket.id])).rows[0].n;
+      assert.ok(notes >= 1);
+      const twice = (await c.query(`SELECT count(DISTINCT user_id)::int AS u, count(*)::int AS n FROM notifications WHERE record_id = $1 AND model = 'ticket' AND title LIKE 'Lösungsfrist%'`, [ticket.id])).rows[0];
+      assert.equal(twice.n, twice.u, 'je Person nur einmal');
+    } finally {
+      await c.end();
+    }
+    const d = (await admin.get('/dashboards')).data.items.find((x) => x.app === 'Kundendienst' && x.appDefault);
+    assert.ok(d, 'Übersicht Kundendienst');
+    const full = (await admin.get(`/dashboards/${d.id}`)).data;
+    for (const p of full.panels) {
+      const q = await admin.post('/dashboards/query', { panel: p, range: full.timeRange });
+      assert.equal(q.status, 200, `${p.title}: ${JSON.stringify(q.data)}`);
+    }
+  });
+});

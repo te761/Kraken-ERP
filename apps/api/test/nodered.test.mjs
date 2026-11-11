@@ -229,6 +229,25 @@ describe('Node-RED: Beispielabläufe im echten Node-RED', () => {
     assert.equal(ok(await admin.get('/models/lead?limit=1')).total, before, 'kein Lead für Roboter und unvollständige Anfragen');
   });
 
+  test('Service-Formular → Ticket mit Kategorie und Eingang Webformular', async () => {
+    const r = await fetch(`${NR}/hook/service`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Jan Kurz', email: 'jan@kurz.example', telefon: '0231 777', betreff: 'Anlage zeigt Fehler 42', nachricht: 'Seit heute früh blinkt die rote Lampe.', kategorie: 'Störung', website: '' }),
+    });
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.match(body.nummer, /^TK-/);
+    const t = ok(await admin.get(`/models/ticket?q=${body.nummer}`)).items[0];
+    assert.equal(t.channel, 'web');
+    assert.equal(t._display.categoryId, 'Störung');
+    assert.equal(t.contactEmail, 'jan@kurz.example');
+    assert.equal(t.state, 'new');
+    assert.ok(t.resolveDue, 'Lösungsfrist aus der Kategorie');
+    const bad = await fetch(`${NR}/hook/service`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ betreff: 'ohne Kontakt' }) });
+    assert.equal(bad.status, 400);
+  });
+
   test('Vertrag endet bald → Lead für ein Verlängerungsangebot und Vermerk am Vertrag', async () => {
     const d = new Date();
     const start = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 11, 1)).toISOString().slice(0, 10);

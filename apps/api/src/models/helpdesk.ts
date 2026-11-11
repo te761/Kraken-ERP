@@ -1,0 +1,184 @@
+/**
+ * Kundendienst: Tickets mit Phasen (Board), Kategorien mit Reaktions- und Lösungszeit, Antwort per E-Mail,
+ * Einsatz vor Ort. Eingehende Mails an die Kundendienst-Adresse werden Tickets (src/inbox/intake.ts).
+ */
+import { ticketCategories, tickets, ticketStages } from '../db/schema';
+import { defineModel, Options } from '../core/model';
+import { replyTicket, stageOf, ticketTask } from '../helpdesk/helpdesk';
+import { UserError } from '../core/errors';
+
+export const TICKET_STAGE_KINDS: Options = [
+  ['new', 'Neu'],
+  ['progress', 'In Bearbeitung'],
+  ['waiting', 'Wartet auf Kunde'],
+  ['solved', 'Gelöst'],
+  ['cancelled', 'Storniert'],
+];
+const PRIORITY: Options = [
+  ['0', 'Niedrig'],
+  ['1', 'Normal'],
+  ['2', 'Hoch'],
+  ['3', 'Dringend'],
+];
+const CHANNEL: Options = [
+  ['email', 'E-Mail'],
+  ['web', 'Webformular'],
+  ['phone', 'Telefon'],
+  ['manual', 'Erfasst'],
+];
+
+export const ticketStageModel = defineModel({
+  name: 'ticket_stage',
+  label: 'Ticketphase',
+  labelPlural: 'Ticketphasen',
+  app: 'Kundendienst',
+  icon: 'columns',
+  table: ticketStages,
+  displayField: 'name',
+  order: 'sequence',
+  fields: {
+    name: { label: 'Name', type: 'char', required: true, maxLength: 100, list: true, search: true },
+    sequence: { label: 'Reihenfolge', type: 'int', list: true },
+    kind: { label: 'Art', type: 'selection', required: true, list: true, options: TICKET_STAGE_KINDS, help: 'Bestimmt den Status: Wartet auf Kunde hält die Frist nicht an, Gelöst/Storniert schließen das Ticket' },
+    folded: { label: 'Im Board eingeklappt', type: 'bool' },
+  },
+});
+
+export const ticketCategoryModel = defineModel({
+  name: 'ticket_category',
+  label: 'Ticketkategorie',
+  labelPlural: 'Ticketkategorien',
+  app: 'Kundendienst',
+  icon: 'tag',
+  table: ticketCategories,
+  displayField: 'name',
+  order: 'sequence',
+  fields: {
+    name: { label: 'Name', type: 'char', required: true, maxLength: 100, list: true, search: true },
+    responseHours: { label: 'Reaktion in Stunden', type: 'int', list: true, help: 'Bis zur ersten Antwort; dringend = halbe Zeit, niedrig = doppelte. Leer = keine Frist' },
+    resolveHours: { label: 'Lösung in Stunden', type: 'int', list: true, help: 'Bis das Ticket gelöst ist' },
+    userId: { label: 'Zuständig', type: 'many2one', relation: 'user', list: true, help: 'Bekommt neue Tickets dieser Kategorie' },
+    sequence: { label: 'Reihenfolge', type: 'int' },
+  },
+});
+
+export const ticketModel = defineModel({
+  name: 'ticket',
+  label: 'Ticket',
+  labelPlural: 'Tickets',
+  app: 'Kundendienst',
+  icon: 'lifebuoy',
+  table: tickets,
+  displayField: 'name',
+  order: '-id',
+  companyField: 'companyId',
+  defaultView: 'kanban',
+  kanban: {
+    groupBy: 'stageId',
+    fields: ['number', 'partnerId', 'categoryId', 'priority', 'resolveDue', 'userId'],
+    date: 'resolveDue',
+    people: 'userId',
+    doneIf: { state: ['solved', 'cancelled'] },
+  },
+  groups: [
+    { key: 'main', label: 'Anliegen' },
+    { key: 'contact', label: 'Kunde und Kontakt' },
+    { key: 'link', label: 'Bezug' },
+    { key: 'sla', label: 'Fristen' },
+  ],
+  fields: {
+    number: { label: 'Nummer', type: 'char', readonly: true, list: true, search: true, group: 'main' },
+    name: { label: 'Betreff', type: 'char', required: true, maxLength: 300, list: true, search: true, group: 'main' },
+    stageId: { label: 'Phase', type: 'many2one', relation: 'ticket_stage', list: true, group: 'main' },
+    state: { label: 'Status', type: 'selection', options: TICKET_STAGE_KINDS, readonly: true, hidden: true, group: 'main' },
+    priority: { label: 'Priorität', type: 'selection', options: PRIORITY, required: true, list: true, group: 'main' },
+    categoryId: { label: 'Kategorie', type: 'many2one', relation: 'ticket_category', list: true, group: 'main' },
+    userId: { label: 'Bearbeitet von', type: 'many2one', relation: 'user', list: true, group: 'main', help: 'Leer = aus der Kategorie' },
+    channel: { label: 'Eingang über', type: 'selection', options: CHANNEL, required: true, group: 'main' },
+    description: { label: 'Beschreibung', type: 'text', search: true, group: 'main' },
+    partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', list: true, group: 'contact', help: 'Bei E-Mails automatisch, wenn die Absenderadresse eindeutig einem Kunden gehört' },
+    contactName: { label: 'Ansprechpartner', type: 'char', maxLength: 200, search: true, group: 'contact' },
+    contactEmail: { label: 'E-Mail', type: 'email', maxLength: 320, search: true, group: 'contact' },
+    contactPhone: { label: 'Telefon', type: 'phone', maxLength: 50, search: true, group: 'contact' },
+    deviceId: { label: 'Gerät', type: 'many2one', relation: 'device', domain: { partnerId: 'partnerId' }, group: 'link' },
+    serviceContractId: { label: 'Servicevertrag', type: 'many2one', relation: 'service_contract', domain: { partnerId: 'partnerId' }, group: 'link' },
+    projectId: { label: 'Projekt', type: 'many2one', relation: 'project', group: 'link' },
+    taskId: { label: 'Einsatz vor Ort', type: 'many2one', relation: 'task', readonly: true, group: 'link' },
+    businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', group: 'link' },
+    responseDue: { label: 'Reaktion bis', type: 'datetime', readonly: true, group: 'sla' },
+    firstResponseAt: { label: 'Erste Antwort', type: 'datetime', readonly: true, group: 'sla' },
+    resolveDue: { label: 'Lösung bis', type: 'datetime', readonly: true, list: true, group: 'sla' },
+    solvedAt: { label: 'Gelöst am', type: 'datetime', readonly: true, group: 'sla' },
+    createdAt: { label: 'Eingegangen', type: 'datetime', readonly: true, group: 'sla' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
+  },
+  hooks: {
+    async beforeCreate(data, ctx) {
+      data.number = await ctx.nextSequence('ticket');
+      if (!data.partnerId && !data.contactEmail && !data.contactPhone && !data.contactName)
+        throw new UserError('Bitte Kunde oder Kontakt angeben – sonst kann niemand antworten', 400, { partnerId: 'Kunde oder Kontakt' });
+    },
+  },
+  actions: [
+    {
+      key: 'reply',
+      label: 'Antworten',
+      primary: true,
+      visibleIf: { state: ['new', 'progress', 'waiting', 'solved'] },
+      input: {
+        to: { label: 'An', type: 'char', required: true, maxLength: 500 },
+        message: { label: 'Nachricht', type: 'text', required: true },
+        wait: { label: 'Danach auf Antwort des Kunden warten', type: 'bool' },
+        solve: { label: 'Ticket damit lösen', type: 'bool' },
+      },
+      defaults: (record) => ({
+        to: record.contactEmail ?? '',
+        message: `Guten Tag${record.contactName ? ` ${String(record.contactName)}` : ''},\n\n\n\nMit freundlichen Grüßen`,
+        wait: true,
+      }),
+      async run(record, input, ctx) {
+        const m = await replyTicket(ctx.tx, ctx.user, record.id as number, input as never);
+        return `Antwort wird an ${m.to.join(', ')} gesendet`;
+      },
+    },
+    {
+      key: 'on_site',
+      label: 'Einsatz vor Ort',
+      visibleIf: { state: ['new', 'progress', 'waiting'], taskId: false },
+      requires: 'task.create',
+      input: {
+        deadline: { label: 'Erledigen bis', type: 'date' },
+        hours: { label: 'Geplante Stunden', type: 'decimal' },
+        formTemplateId: { label: 'Formular', type: 'many2one', relation: 'form_template', help: 'Protokoll, das „Mein Tag“ vor Ort anbietet' },
+        note: { label: 'Hinweis für den Einsatz', type: 'text' },
+      },
+      async run(record, input, ctx) {
+        const t = await ticketTask(ctx.tx, ctx.user, record.id as number, input as never);
+        return { message: `Einsatz ${t.number} angelegt – die Disposition plant ihn ein`, open: { model: 'task', id: t.id } };
+      },
+    },
+    {
+      key: 'solve',
+      label: 'Gelöst',
+      visibleIf: { state: ['new', 'progress', 'waiting'] },
+      async run(_record, _input, ctx) {
+        const stage = await stageOf(ctx.tx, 'solved');
+        if (!stage) throw new UserError('Es gibt keine aktive Phase „Gelöst“', 400);
+        await ctx.set({ stageId: stage });
+        return 'Ticket gelöst';
+      },
+    },
+    {
+      key: 'reopen',
+      label: 'Wieder öffnen',
+      visibleIf: { state: ['solved', 'cancelled'] },
+      async run(_record, _input, ctx) {
+        const stage = await stageOf(ctx.tx, 'progress');
+        if (!stage) throw new UserError('Es gibt keine aktive Phase „In Bearbeitung“', 400);
+        await ctx.set({ stageId: stage });
+        await ctx.note('Wieder geöffnet.');
+        return 'Ticket wieder in Bearbeitung';
+      },
+    },
+  ],
+});

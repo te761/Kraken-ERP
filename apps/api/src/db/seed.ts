@@ -43,7 +43,16 @@ export async function seed() {
           .concat(['purchase_order.read', 'purchase_order_line.read', 'stock_quant.read', 'stock_location.read', 'cable_piece.read', 'product.read', 'uom.read'])
           .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ])
           .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self'])
-          .concat(['business_area.read', 'project_template.read', 'project_template_step.read', 'device.read', 'device.create', 'device.write', 'device.delete']),
+          .concat(['business_area.read', 'project_template.read', 'project_template_step.read', 'device.read', 'device.create', 'device.write', 'device.delete'])
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read']),
+      },
+      {
+        name: 'Kundendienst',
+        description: 'Tickets aus E-Mail, Webformular und Telefon bearbeiten, Kunden antworten, Einsätze vor Ort anstoßen; Kategorien und Phasen pflegen',
+        permissions: ['ticket', 'ticket_category', 'ticket_stage']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['ticket_category.delete', 'ticket_stage.delete', 'partner.read', 'partner.create', 'partner.write', 'device.read', 'service_contract.read', 'project.read', 'task.read', 'task.create'])
+          .concat(['form_template.read', 'task_stage.read', 'user.read', 'employee.read', 'company.read', 'business_area.read', 'invoice.read', 'sale_order.read', 'product.read']),
       },
       {
         name: 'Monteur',
@@ -72,7 +81,8 @@ export async function seed() {
         permissions: ['lead', 'partner', 'sale_order', 'sale_order_line', 'service_contract', 'service_contract_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'service_contract_line.delete', 'partner_bank.read', 'form_template.read'])
-          .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read']),
+          .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read'])
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read']),
       },
       {
         name: 'Arbeitssicherheit',
@@ -118,8 +128,8 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type',
-        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create']),
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'debit_run',
+        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write']),
       },
       {
         name: 'Dashboards gestalten',
@@ -153,6 +163,7 @@ export async function seed() {
       { code: 'lead', name: 'Lead', prefix: 'LD-', padding: 5, nextNumber: 1 },
       { code: 'service_contract', name: 'Servicevertrag', prefix: 'SV-', padding: 5, nextNumber: 1 },
       { code: 'debit_run', name: 'Lastschrift-Lauf', prefix: 'LL-', padding: 5, nextNumber: 1 },
+      { code: 'ticket', name: 'Ticket', prefix: 'TK-', padding: 5, nextNumber: 1 },
       { code: 'form_entry', name: 'Außendienst-Formular', prefix: 'FB-', padding: 5, nextNumber: 1 },
       { code: 'measurement', name: 'Aufmaß', prefix: 'AM-', padding: 5, nextNumber: 1 },
       { code: 'measurement_sheet', name: 'Aufmaßblatt', prefix: 'AB-', padding: 5, nextNumber: 1 },

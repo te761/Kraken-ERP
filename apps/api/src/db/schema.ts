@@ -79,6 +79,8 @@ export const companies = pgTable('companies', {
   purchaseApprovalThreshold: numeric('purchase_approval_threshold', { precision: 14, scale: 2 }).notNull().default('500'),
     /** E-Mail-Adresse, an die Lieferanten Rechnungen schicken (Posteingang über SMTP) */
     invoiceInbox: varchar('invoice_inbox', { length: 200 }).unique(),
+    /** E-Mail-Adresse des Kundendienstes: eingehende Mails werden Tickets */
+    supportInbox: varchar('support_inbox', { length: 200 }).unique(),
     /** Zuschlag beim Weiterberechnen von Fremdkosten an Kunden, in % */
     rebillMarkup: numeric('rebill_markup', { precision: 6, scale: 2 }).notNull().default('10'),
     /** Bundesland für die Feiertage (ISO 3166-2 ohne „DE-“, z. B. NW) */
@@ -2377,4 +2379,70 @@ export const dashboards = pgTable(
     ...tracking,
   },
   (t) => [index('dashboards_app_idx').on(t.app), uniqueIndex('dashboards_seed_key_uq').on(t.seedKey)],
+);
+
+/* ───────────── Kundendienst: Tickets ───────────── */
+
+/** Phasen im Board; Art steuert den Status (new, progress, waiting, solved, cancelled) */
+export const ticketStages = pgTable('ticket_stages', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  kind: varchar('kind', { length: 10 }).notNull().default('progress'),
+  folded: boolean('folded').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Kategorien mit Reaktions- und Lösungszeit (Stunden) und zuständiger Person */
+export const ticketCategories = pgTable('ticket_categories', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  responseHours: integer('response_hours'),
+  resolveHours: integer('resolve_hours'),
+  userId: integer('user_id').references(() => users.id),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const tickets = pgTable(
+  'tickets',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }),
+    name: varchar('name', { length: 300 }).notNull(),
+    description: text('description'),
+    partnerId: integer('partner_id').references(() => partners.id),
+    contactName: varchar('contact_name', { length: 200 }),
+    contactEmail: varchar('contact_email', { length: 320 }),
+    contactPhone: varchar('contact_phone', { length: 50 }),
+    categoryId: integer('category_id').references(() => ticketCategories.id),
+    stageId: integer('stage_id').references(() => ticketStages.id),
+    /** aus der Phase: new, progress, waiting, solved, cancelled */
+    state: varchar('state', { length: 10 }).notNull().default('new'),
+    /** 0 niedrig, 1 normal, 2 hoch, 3 dringend */
+    priority: varchar('priority', { length: 1 }).notNull().default('1'),
+    /** email, web, phone, manual */
+    channel: varchar('channel', { length: 10 }).notNull().default('manual'),
+    userId: integer('user_id').references(() => users.id),
+    deviceId: integer('device_id').references(() => devices.id),
+    serviceContractId: integer('service_contract_id').references(() => serviceContracts.id),
+    projectId: integer('project_id').references(() => projects.id),
+    /** Einsatz vor Ort */
+    taskId: integer('task_id').references(() => tasks.id),
+    businessAreaId: integer('business_area_id').references(() => businessAreas.id),
+    responseDue: timestamp('response_due', { withTimezone: true }),
+    resolveDue: timestamp('resolve_due', { withTimezone: true }),
+    firstResponseAt: timestamp('first_response_at', { withTimezone: true }),
+    solvedAt: timestamp('solved_at', { withTimezone: true }),
+    /** Erinnerung wegen überschrittener Frist verschickt (r = Reaktion, l = Lösung) */
+    escalated: varchar('escalated', { length: 2 }).notNull().default(''),
+    companyId: integer('company_id')
+      .notNull()
+      .references(() => companies.id),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [index('tickets_partner_idx').on(t.partnerId), index('tickets_state_idx').on(t.state)],
 );

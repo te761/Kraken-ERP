@@ -119,6 +119,13 @@ export const companyModel = defineModel({
       group: 'legal',
       help: 'z. B. eingangsrechnungen@firma.de – der Mailserver leitet diese Adresse per SMTP an Kraken weiter; Anhänge werden Eingangsrechnungen',
     },
+    supportInbox: {
+      label: 'Kundendienst (E-Mail)',
+      type: 'email',
+      maxLength: 200,
+      group: 'legal',
+      help: 'z. B. service@firma.de – der Mailserver leitet diese Adresse per SMTP an Kraken weiter; jede Mail wird ein Ticket, Antworten mit [TK-…] im Betreff landen am Ticket',
+    },
     holidayState: {
       label: 'Bundesland (Feiertage)',
       type: 'selection',

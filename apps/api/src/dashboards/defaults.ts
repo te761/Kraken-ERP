@@ -110,6 +110,22 @@ export const DEFAULT_DASHBOARDS: DefaultDashboard[] = [
     ]),
   },
   {
+    app: 'Kundendienst',
+    name: 'Übersicht Kundendienst',
+    description: 'Offene Tickets, Fristen, Eingang und Lösungen',
+    timeRange: '30d',
+    panels: layout([
+      stat('Offene Tickets', 'ticket', { filter: 'f.state=new,progress,waiting', ignoreRange: true, link: '/m/ticket' }),
+      stat('Lösungsfrist überschritten', 'ticket', { filter: 'f.state=new,progress,waiting&f.resolveDue__lt={{jetzt}}', ignoreRange: true, lowerIsBetter: true, link: '/m/ticket' }),
+      stat('Neu eingegangen', 'ticket', { dateField: 'createdAt', compare: true }),
+      stat('Gelöst', 'ticket', { dateField: 'solvedAt', filter: 'f.state=solved', compare: true }),
+      chart('bar', 'Offene Tickets nach Kategorie', 'ticket', { groupBy: 'categoryId', filter: 'f.state=new,progress,waiting', ignoreRange: true }),
+      chart('pie', 'Eingang nach Kanal', 'ticket', { groupBy: 'channel', dateField: 'createdAt' }),
+      chart('line', 'Eingegangene Tickets', 'ticket', { dateField: 'createdAt', interval: 'week' }),
+      list('Nächste Lösungsfristen', 'ticket', { dateField: 'resolveDue', filter: 'f.state=new,progress,waiting', sort: 'asc', ignoreRange: true }),
+    ]),
+  },
+  {
     app: 'Projekte',
     name: 'Übersicht Projekte',
     description: 'Aktive Projekte, Fristen, erledigte Aufgaben',
