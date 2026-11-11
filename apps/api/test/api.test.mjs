@@ -5711,3 +5711,245 @@ describe('QM: Prozesslandkarte, Gefährdungsbeurteilung mit Maßnahmen nach STOP
     assert.match(text, /Podestleiter/);
   });
 });
+
+describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung durch Projektleitung oder Vorgesetzte', () => {
+  let pgc, worker, chef, pl, hr, other, workerEmp, plEmp, project, tariff, tokens;
+  const fileStatus = async (who, url) => (await fetch(BASE + url, { headers: { authorization: `Bearer ${tokens[who]}` } })).status;
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const ago = (n) => berlin(new Date(Date.now() - n * 86_400_000));
+  const act = (who, id, key, body = {}) => who.post(`/models/expense/${id}/actions/${key}`, body);
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const meal = (w, day, extra = {}) => w.post('/expenses/self', { kind: 'meal', day, ...extra });
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const mkUser = async (name, login, roleName) => (await admin.post('/models/user', { name, login, password: 'geheim-1234', companyId: 1, roleIds: [role(roleName)] })).data;
+    const uChef = await mkUser('Sabine Chefin', 'sabine.spesen@example.com', 'Disposition');
+    const uWorker = await mkUser('Mario Monteur', 'mario.spesen@example.com', 'Monteur');
+    const uPl = await mkUser('Petra Projektleitung', 'petra.spesen@example.com', 'Disposition');
+    const uHr = await mkUser('Hanna Personal', 'hanna.spesen@example.com', 'Personal');
+    const uOther = await mkUser('Olaf Anderer', 'olaf.spesen@example.com', 'Monteur');
+    const chefEmp = (await admin.post('/models/employee', { firstName: 'Sabine', lastName: 'Chefin', weeklyHours: '40', userId: uChef.id, entryDate: '2020-01-01' })).data;
+    workerEmp = (await admin.post('/models/employee', { firstName: 'Mario', lastName: 'Monteur', weeklyHours: '40', userId: uWorker.id, managerId: chefEmp.id, entryDate: '2020-01-01' })).data;
+    plEmp = (await admin.post('/models/employee', { firstName: 'Petra', lastName: 'Projektleitung', weeklyHours: '40', userId: uPl.id, entryDate: '2020-01-01' })).data;
+    await admin.post('/models/employee', { firstName: 'Hanna', lastName: 'Personal', weeklyHours: '40', userId: uHr.id, entryDate: '2020-01-01' });
+    await admin.post('/models/employee', { firstName: 'Olaf', lastName: 'Anderer', weeklyHours: '40', userId: uOther.id, entryDate: '2020-01-01' });
+    project = (await admin.post('/models/project', { name: 'Spesen-Baustelle', code: 'SPB1', state: 'active', managerId: plEmp.id })).data;
+    tokens = {};
+    for (const l of ['mario', 'sabine', 'petra', 'hanna', 'olaf']) tokens[l] = (await call(null, 'POST', '/auth/login', { login: `${l}.spesen@example.com`, password: 'geheim-1234' })).data.token;
+    worker = await login('mario.spesen@example.com', 'geheim-1234');
+    chef = await login('sabine.spesen@example.com', 'geheim-1234');
+    pl = await login('petra.spesen@example.com', 'geheim-1234');
+    hr = await login('hanna.spesen@example.com', 'geheim-1234');
+    other = await login('olaf.spesen@example.com', 'geheim-1234');
+    tariff = (await admin.post('/models/expense_rate', { name: 'Auslöse Montage', code: 'ausloese_mon', kind: 'tariff', unit: 'day', amount: '38.50', taxfreeAmount: '28', validFrom: '2020-01-01', wageType: '2350', wageTypeTaxable: '2351' })).data;
+  });
+  after(() => pgc.end());
+
+  test('Sätze sind vorbelegt (14 / 28 / 14 €, 0,30 €/km)', async () => {
+    const me = await worker.get('/expenses/self');
+    assert.equal(me.status, 200, JSON.stringify(me.data));
+    assert.deepEqual(me.data.rates, { meal8h: 14, meal24h: 28, mealTravel: 14, mileage: 0.3 });
+    assert.ok(me.data.tariffs.some((t) => t.name === 'Auslöse Montage' && t.amount === 38.5));
+  });
+
+  test('Verpflegung: mehr als 8 Stunden = 14 €, gestellte Mahlzeiten kürzen um 20 % / 40 % der 24-Stunden-Pauschale', async () => {
+    const a = await meal(worker, ago(20), { trip: 'day', timeFrom: '06:30', timeTo: '16:00' });
+    assert.equal(a.status, 201, JSON.stringify(a.data));
+    assert.equal(a.data.amount, 14);
+    assert.equal(a.data.state, 'submitted');
+    const rec = (await admin.get(`/models/expense/${a.data.id}`)).data;
+    assert.equal(Number(rec.hours), 9.5);
+    assert.equal(rec.name, `Verpflegung ${ago(20).split('-').reverse().join('.')}`);
+    // Frühstück gestellt: 14 − 5,60
+    const b = await meal(worker, ago(21), { trip: 'day', timeFrom: '06:00', timeTo: '16:00', breakfast: true });
+    assert.equal(b.data.amount, 8.4);
+    // ganzer Tag 28 €; Mittag + Abend gestellt: 28 − 22,40
+    const c = await meal(worker, ago(22), { trip: 'full', lunch: true, dinner: true });
+    assert.equal(c.data.amount, 5.6);
+    assert.equal((await meal(worker, ago(23), { trip: 'full' })).data.amount, 28);
+    // An-/Abreisetag 14 €, nie unter 0 €
+    assert.equal((await meal(worker, ago(24), { trip: 'arrival' })).data.amount, 14);
+    assert.equal((await meal(worker, ago(25), { trip: 'departure', breakfast: true, lunch: true, dinner: true })).data.amount, 0);
+  });
+
+  test('Verpflegung: höchstens 8 Stunden, Rückkehr vor Abfahrt, Zukunft, doppelter Tag, Abwesenheit werden abgelehnt', async () => {
+    const short = await meal(worker, ago(30), { trip: 'day', timeFrom: '07:00', timeTo: '15:00' });
+    assert.equal(short.status, 400);
+    assert.match(short.data.message, /höchstens 8 Stunden/);
+    assert.equal((await meal(worker, ago(30), { trip: 'day', timeFrom: '15:00', timeTo: '07:00' })).status, 400);
+    assert.equal((await meal(worker, ago(30), { trip: 'day', timeFrom: '7:00', timeTo: '17:00' })).status, 400, 'HH:MM');
+    assert.equal((await meal(worker, ago(30), { trip: 'day', timeFrom: '07:00' })).status, 400);
+    const future = await meal(worker, berlin(new Date(Date.now() + 3 * 86_400_000)), { trip: 'full' });
+    assert.equal(future.status, 400);
+    assert.match(future.data.message, /Zukunft/);
+    const dup = await meal(worker, ago(20), { trip: 'full' });
+    assert.equal(dup.status, 409);
+    assert.match(dup.data.message, /schon eine Verpflegungspauschale/);
+    // genehmigte Abwesenheit
+    const lt = (await admin.get('/models/leave_type?limit=50')).data.items.find((t) => t.kind === 'sick');
+    let sickDay = ago(40);
+    for (let i = 40; i < 60; i++) {
+      sickDay = ago(i);
+      if ((await pgc.query('SELECT kraken_is_workday($1, $2::date) AS w', [workerEmp.id, sickDay])).rows[0].w) break;
+    }
+    const lv = await admin.post('/models/leave', { employeeId: workerEmp.id, typeId: lt.id, dateFrom: sickDay, dateTo: sickDay });
+    assert.equal(lv.status, 201, JSON.stringify(lv.data));
+    const abs = await meal(worker, sickDay, { trip: 'full' });
+    assert.equal(abs.status, 409);
+    assert.match(abs.data.message, /Abwesenheit/);
+  });
+
+  test('Fahrten: Kilometer × Satz; Start und Ziel Pflicht', async () => {
+    const f = await worker.post('/expenses/self', { kind: 'mileage', day: ago(5), quantity: 48.5, fromPlace: 'Lager Essen', toPlace: 'Baustelle Bochum' });
+    assert.equal(f.status, 201, JSON.stringify(f.data));
+    assert.equal(f.data.amount, 14.55);
+    assert.equal((await worker.post('/expenses/self', { kind: 'mileage', day: ago(5), quantity: 10, fromPlace: 'A' })).status, 400);
+    assert.equal((await worker.post('/expenses/self', { kind: 'mileage', day: ago(5), quantity: 0.01 + 6000, fromPlace: 'A', toPlace: 'B' })).status, 400);
+  });
+
+  test('Auslöse nach Tarif: Tage × Satz, davon steuerfrei', async () => {
+    const t = await worker.post('/expenses/self', { kind: 'tariff', day: ago(6), rateId: tariff.id, quantity: 2 });
+    assert.equal(t.status, 201, JSON.stringify(t.data));
+    assert.equal(t.data.amount, 77);
+    const rec = (await admin.get(`/models/expense/${t.data.id}`)).data;
+    assert.equal(Number(rec.taxfreeAmount), 56);
+    assert.equal((await worker.post('/expenses/self', { kind: 'tariff', day: ago(6), quantity: 1 })).status, 400, 'ohne Satz');
+  });
+
+  test('Belege: ohne Foto kein Einreichen, mit Foto zur Prüfung; Entwurf bleibt nicht liegen', async () => {
+    const before = (await worker.get('/expenses/self')).data.entries.length;
+    const no = await worker.post('/expenses/self', { kind: 'receipt', day: ago(3), category: 'fuel', receiptAmount: 85.4, merchant: 'Aral' });
+    assert.equal(no.status, 400);
+    assert.match(no.data.message, /Foto oder die Datei des Belegs/);
+    assert.equal((await worker.get('/expenses/self')).data.entries.length, before, 'kein Rest-Entwurf');
+    const ok = await worker.post('/expenses/self', { kind: 'receipt', day: ago(3), category: 'purchase', receiptAmount: 23.99, merchant: 'Baumarkt', description: 'Schrauben', projectId: project.id, files: [{ name: 'bon.png', mimeType: 'image/png', data: PNG }] });
+    assert.equal(ok.status, 201, JSON.stringify(ok.data));
+    assert.equal(ok.data.amount, 23.99);
+    assert.match(ok.data.message, /Einkauf für die Firma/);
+  });
+
+  test('Prüfung: Projektleitung vor Vorgesetzten; nur die Prüfenden (oder Personal) entscheiden, nie man selbst', async () => {
+    const mine = (await worker.get('/expenses/self')).data.entries;
+    const receipt = mine.find((e) => e.kind === 'receipt');
+    const noProject = mine.find((e) => e.kind === 'mileage');
+    assert.equal((await admin.get(`/models/expense/${receipt.id}`)).data.approverId, (await admin.get(`/models/employee/${plEmp.id}`)).data.userId, 'Projektleitung');
+    assert.equal((await admin.get(`/models/expense/${noProject.id}`)).data.approverId, (await admin.get(`/models/user?q=sabine.spesen`)).data.items[0].id, 'ohne Projekt die Vorgesetzte');
+    // Liste der Projektleitung: nur ihre Projekte, mit Beleg
+    const list = (await pl.get('/expenses/approvals')).data;
+    assert.deepEqual(list.map((e) => e.id), [receipt.id]);
+    assert.equal(list[0].files.length, 1);
+    assert.equal(list[0].employeeName, 'Mario Monteur');
+    assert.ok(!(await chef.get('/expenses/approvals')).data.some((e) => e.id === receipt.id));
+    // Beleg ansehen: Prüfende und der Einreicher, sonst niemand
+    const fileUrl = `/expenses/files/${list[0].files[0].id}`;
+    assert.equal(await fileStatus('petra', `${fileUrl}`), 200);
+    assert.equal(await fileStatus('mario', fileUrl), 200);
+    assert.equal(await fileStatus('olaf', fileUrl), 403);
+    assert.equal(await fileStatus('sabine', fileUrl), 403);
+    // Entscheiden
+    assert.equal((await worker.post(`/expenses/approvals/${receipt.id}`, { decision: 'approve' })).status, 403, 'nicht selbst');
+    assert.equal((await chef.post(`/expenses/approvals/${receipt.id}`, { decision: 'approve' })).status, 403, 'falsche Prüferin');
+    assert.equal((await pl.post(`/expenses/approvals/${receipt.id}`, { decision: 'reject' })).status, 400, 'Ablehnen nur mit Grund');
+    assert.equal((await pl.post(`/expenses/approvals/${receipt.id}`, { decision: 'approve' })).status, 200);
+    const rec = (await admin.get(`/models/expense/${receipt.id}`)).data;
+    assert.equal(rec.state, 'approved');
+    assert.ok(rec.decidedAt);
+    // Personal darf alles prüfen
+    assert.equal((await hr.post(`/expenses/approvals/${noProject.id}`, { decision: 'reject', reason: 'Bitte Strecke erklären' })).status, 200);
+    const back = (await worker.get('/expenses/self')).data.entries.find((e) => e.id === noProject.id);
+    assert.deepEqual([back.state, back.rejectReason], ['rejected', 'Bitte Strecke erklären']);
+    // Die Benachrichtigung ging an Mario
+    const { rows } = await pgc.query(`SELECT title FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.login = 'mario.spesen@example.com' AND n.topic = 'expense' ORDER BY n.id`);
+    assert.deepEqual(rows.map((r) => r.title), ['Spesen genehmigt', 'Spesen abgelehnt']);
+  });
+
+  test('Nach dem Einreichen unveränderlich; zurückziehen, ändern, neu einreichen; Löschen nur im Entwurf', async () => {
+    const mine = (await worker.get('/expenses/self')).data.entries;
+    const rej = mine.find((e) => e.state === 'rejected');
+    // abgelehnt: erst zurückziehen
+    assert.equal((await admin.patch(`/models/expense/${rej.id}`, { quantity: '12' })).status, 409);
+    assert.equal((await worker.post(`/expenses/self/${rej.id}/withdraw`)).status, 200);
+    assert.equal((await admin.patch(`/models/expense/${rej.id}`, { quantity: '52', description: 'Umweg wegen Sperrung' })).status, 200);
+    const re = await worker.post(`/expenses/self/${rej.id}/submit`);
+    assert.equal(re.status, 200, JSON.stringify(re.data));
+    const after = (await admin.get(`/models/expense/${rej.id}`)).data;
+    assert.equal(after.state, 'submitted');
+    assert.equal(Number(after.amount), 15.6);
+    assert.equal(after.rejectReason, null);
+    // eingereichte lassen sich nicht löschen, Entwürfe schon
+    assert.equal((await worker.del(`/expenses/self/${rej.id}`)).status, 409);
+    const draft = await worker.post('/expenses/self', { kind: 'mileage', day: ago(4), quantity: 5, fromPlace: 'A', toPlace: 'B', submit: false });
+    assert.equal(draft.data.state, 'draft');
+    assert.equal((await worker.del(`/expenses/self/${draft.data.id}`)).status, 200);
+    // fremde Einträge sind tabu
+    assert.equal((await other.post(`/expenses/self/${rej.id}/withdraw`)).status, 404);
+  });
+
+  test('Lohnexport: genehmigte Spesen je Lohnart (steuerfrei und Rest getrennt), einmalig, danach gesperrt', async () => {
+    const listAct = (body) => admin.post('/models/payroll_export/list-actions/lodas', body);
+    await admin.patch('/models/company/1', { datevConsultantNumber: '1234567', datevClientNumber: '12345' });
+    await admin.patch(`/models/employee/${workerEmp.id}`, { personnelNumber: '4801' });
+    // Personal prüft alles, was noch offen ist
+    for (const e of (await hr.get('/expenses/approvals')).data) assert.equal((await hr.post(`/expenses/approvals/${e.id}`, { decision: 'approve' })).status, 200);
+    const month = `${ago(0).slice(0, 7)}-15`;
+    const rates = (await admin.get('/models/expense_rate?limit=50')).data.items;
+    const wt = { meal_8h: '2300', meal_24h: '2300', meal_travel: '2300', mileage_car: '2310', receipt: '2320' };
+    for (const r of rates.filter((x) => wt[x.code])) assert.equal((await admin.patch(`/models/expense_rate/${r.id}`, { wageType: wt[r.code] })).status, 200);
+    const r = await listAct({ month });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const text = new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+    const mine = text.split('\r\n').filter((l) => /^21;\d\d\.\d\d\.\d{4};4801;/.test(l)).map((l) => l.replace(/^21;[\d.]+;4801;/, ''));
+    // Verpflegung 14 + 8,40 + 5,60 + 28 + 14 + 0; Fahrt 52 km × 0,30; Auslöse 2 Tage: 56 steuerfrei + 21 Rest; Beleg 23,99
+    assert.deepEqual(mine.sort(), ['15,60;02;2310;', '21,00;02;2351;', '23,99;02;2320;', '56,00;02;2350;', '70,00;02;2300;']);
+    assert.match(text, /\* \d+ Mitarbeiter, Spesen 186,59 EUR \(9 Einträge\)/);
+    const rec = (await admin.get('/models/payroll_export?limit=1')).data.items[0];
+    assert.deepEqual([Number(rec.expenseAmount), rec.expenseLines], [186.59, 5]);
+    // übergeben = gesperrt, kein zweites Mal
+    const states = (await pgc.query(`SELECT count(*) FILTER (WHERE exported_in IS NOT NULL)::int AS exported, count(*) FILTER (WHERE state = 'approved' AND exported_in IS NULL)::int AS open FROM expenses WHERE employee_id = $1`, [workerEmp.id])).rows[0];
+    assert.deepEqual(states, { exported: 9, open: 0 });
+    const again = await listAct({ month });
+    const again2 = again.status === 200 ? new TextDecoder('windows-1252').decode(Buffer.from(again.data.file.base64, 'base64')) : '';
+    assert.doesNotMatch(again2, /;4801;/, 'nichts mehr zu übergeben');
+    const mario = (await worker.get('/expenses/self')).data.entries.find((e) => e.kind === 'tariff');
+    assert.equal(mario.exported, true);
+    assert.equal((await worker.post(`/expenses/self/${mario.id}/withdraw`)).status, 409);
+  });
+
+  test('Spesenabrechnung als PDF: eigene, fremde nur mit Recht', async () => {
+    const get = async (who, qs) => {
+      const res = await fetch(`${BASE}/expenses/statement?${qs}`, { headers: { authorization: `Bearer ${tokens[who]}` } });
+      return { status: res.status, type: res.headers.get('content-type'), buf: Buffer.from(await res.arrayBuffer()) };
+    };
+    const month = ago(3).slice(0, 7);
+    const own = await get('mario', `month=${month}`);
+    assert.equal(own.status, 200);
+    assert.equal(own.type, 'application/pdf');
+    const text = await pdfText(own.buf);
+    assert.match(text, /Spesenabrechnung/);
+    assert.match(text, /Mario Monteur/);
+    assert.match(text, /Einkauf für die Firma/);
+    assert.match(text, /Genehmigt/);
+    assert.equal((await get('olaf', `month=${month}&employeeId=${workerEmp.id}`)).status, 403);
+    assert.equal((await get('hanna', `month=${month}&employeeId=${workerEmp.id}`)).status, 200);
+    assert.equal((await get('mario', 'month=abc')).status, 400);
+  });
+
+  test('Personal prüft alle; Satzwechsel gilt ab dem Datum; nach dem Lohnexport nichts mehr ändern', async () => {
+    // neuer Satz ab gestern: frühere Tage bleiben bei 14 €
+    const r2 = await admin.post('/models/expense_rate', { name: 'Verpflegung 8h neu', code: 'meal_8h', kind: 'meal', unit: 'day', amount: '16', validFrom: ago(1) });
+    assert.equal(r2.status, 201, JSON.stringify(r2.data));
+    const newer = await meal(worker, ago(1), { trip: 'day', timeFrom: '06:00', timeTo: '16:00' });
+    assert.equal(newer.data.amount, 16);
+    assert.equal((await meal(worker, ago(50), { trip: 'day', timeFrom: '06:00', timeTo: '16:00' })).data.amount, 14);
+    await admin.patch(`/models/expense_rate/${r2.data.id}`, { amount: '14', validFrom: '2099-01-01' });
+    // Übergabe an die Lohnabrechnung sperrt
+    const e = newer.data;
+    const ex = await pgc.query(`INSERT INTO payroll_exports (month, hours_mode, file_name, company_id) VALUES ('2026-01-01', 'sum', 'x.txt', 1) RETURNING id`);
+    await pgc.query(`UPDATE expenses SET exported_in = $2 WHERE id = $1`, [e.id, ex.rows[0].id]);
+    await assert.rejects(pgc.query(`UPDATE expenses SET description = 'x' WHERE id = $1`, [e.id]), /Lohnabrechnung übergeben/);
+  });
+});

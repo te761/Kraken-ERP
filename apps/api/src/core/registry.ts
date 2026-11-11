@@ -149,6 +149,8 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['attendance.kiosk', 'Zeiterfassung: Stempel-Terminal/Kiosk (RFID-Ausweise aller Mitarbeiter)'],
   ['leave.self', 'Abwesenheiten: selbst Urlaub beantragen und krank melden (App)'],
   ['leave.approve', 'Abwesenheiten: alle Anträge genehmigen (sonst nur die eigenen Mitarbeiter)'],
+  ['expense.self', 'Spesen: selbst Verpflegung, Fahrten und Belege eintragen und einreichen (App)'],
+  ['expense.approve', 'Spesen: alle Spesen prüfen (sonst nur die der eigenen Projekte und Mitarbeiter)'],
   ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
   ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Node-RED)'],
   ['lms.self', 'Meine Schulungen: eigene fällige Schulungen machen, Nachweise ansehen und hochladen'],

@@ -1887,12 +1887,102 @@ export const payrollExports = pgTable(
     lines: integer('lines').notNull().default(0),
     hours: numeric('hours', { precision: 10, scale: 2 }).notNull().default('0'),
     absenceDays: numeric('absence_days', { precision: 8, scale: 1 }).notNull().default('0'),
+    /** übergebene Spesen: Einträge und Summe */
+    expenseLines: integer('expense_lines').notNull().default(0),
+    expenseAmount: numeric('expense_amount', { precision: 10, scale: 2 }).notNull().default('0'),
     /** Hinweise beim Erzeugen, eine Zeile je Hinweis */
     warnings: text('warnings'),
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
   (t) => [index('payroll_exports_month_idx').on(t.companyId, t.month)],
+);
+
+/* ───────────── Spesen: Verpflegungspauschalen, Auslöse, Fahrtkosten, Auslagen ───────────── */
+
+/**
+ * Sätze mit Gültigkeit ab einem Datum (Pauschalen ändern sich). NULL als Unternehmen = für alle.
+ * Codes `meal_8h`, `meal_24h`, `meal_travel`, `mileage_car` und `receipt` braucht die Berechnung; Auslöse-Sätze legt das Büro an.
+ */
+export const expenseRates = pgTable(
+  'expense_rates',
+  {
+    id: serial('id').primaryKey(),
+    code: varchar('code', { length: 20 }).notNull(),
+    name: varchar('name', { length: 100 }).notNull(),
+    /** meal / tariff / mileage / receipt */
+    kind: varchar('kind', { length: 10 }).notNull(),
+    /** day / km / eur */
+    unit: varchar('unit', { length: 4 }).notNull().default('day'),
+    amount: numeric('amount', { precision: 10, scale: 4 }).notNull().default('0'),
+    /** davon steuerfrei je Einheit; leer = alles steuerfrei */
+    taxfreeAmount: numeric('taxfree_amount', { precision: 10, scale: 4 }),
+    /** LODAS-Lohnart für den steuerfreien Teil bzw. den steuerpflichtigen Rest */
+    wageType: varchar('wage_type', { length: 4 }),
+    wageTypeTaxable: varchar('wage_type_taxable', { length: 4 }),
+    validFrom: date('valid_from').notNull().default(sql`'2000-01-01'`),
+    sequence: integer('sequence').notNull().default(10),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('expense_rates_code_idx').on(t.code, t.validFrom)],
+);
+
+export const expenses = pgTable(
+  'expenses',
+  {
+    id: serial('id').primaryKey(),
+    /** Bezeichnung von der Datenbank, z. B. „Verpflegung 12.11.2026“ */
+    name: varchar('name', { length: 160 }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    /** meal / tariff / mileage / receipt */
+    kind: varchar('kind', { length: 10 }).notNull(),
+    day: date('day').notNull(),
+    projectId: integer('project_id').references(() => projects.id),
+    description: varchar('description', { length: 300 }),
+    /** draft / submitted / approved / rejected / cancelled */
+    state: varchar('state', { length: 12 }).notNull().default('draft'),
+    approverId: integer('approver_id').references(() => users.id),
+    decidedBy: integer('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: varchar('reject_reason', { length: 500 }),
+    /** Verpflegung: day (eintägig, mehr als 8 Std.) / arrival / departure (mehrtägig) / full (24 Std.) */
+    trip: varchar('trip', { length: 10 }),
+    timeFrom: varchar('time_from', { length: 5 }),
+    timeTo: varchar('time_to', { length: 5 }),
+    hours: numeric('hours', { precision: 4, scale: 1 }),
+    breakfast: boolean('breakfast').notNull().default(false),
+    lunch: boolean('lunch').notNull().default(false),
+    dinner: boolean('dinner').notNull().default(false),
+    /** Auslöse: Satz; bei Fahrt und Beleg setzt die Datenbank den passenden Satz */
+    rateId: integer('rate_id').references(() => expenseRates.id),
+    /** Auslöse: Tage; Fahrt: Kilometer */
+    quantity: numeric('quantity', { precision: 8, scale: 2 }),
+    fromPlace: varchar('from_place', { length: 100 }),
+    toPlace: varchar('to_place', { length: 100 }),
+    /** Beleg: fuel / parking / material / purchase / other */
+    category: varchar('category', { length: 10 }),
+    merchant: varchar('merchant', { length: 100 }),
+    receiptAmount: numeric('receipt_amount', { precision: 10, scale: 2 }),
+    /** Erstattung und davon steuerfrei (von der Datenbank) */
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull().default('0'),
+    taxfreeAmount: numeric('taxfree_amount', { precision: 10, scale: 2 }).notNull().default('0'),
+    /** Lohnexport, in dem der Eintrag übergeben wurde; danach unveränderlich */
+    exportedIn: integer('exported_in').references(() => payrollExports.id),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('expenses_employee_idx').on(t.employeeId, t.day),
+    index('expenses_state_idx').on(t.state),
+    uniqueIndex('expenses_meal_day_uq')
+      .on(t.employeeId, t.day)
+      .where(sql`${t.kind} = 'meal' AND ${t.state} IN ('draft', 'submitted', 'approved') AND ${t.active}`),
+  ],
 );
 
 /* ───────────── Zahlungen, Kontoauszüge, E-Mail-Ausgang, Aufmaßblätter ───────────── */

@@ -21,6 +21,7 @@ const TODO: Record<string, { filter: () => string; label: string }> = {
   // Tage mit Hinweisen (vor 7 Uhr, automatisch beendet, über 10 Std., Ruhezeit …), die noch niemand geprüft hat
   attendance_day: { filter: () => 'f.reviewed=false&f.flags=early,auto,over10h,rest,sunday_holiday,missing', label: 'zu prüfen' },
   leave: { filter: () => 'f.state=requested', label: 'zur Genehmigung' },
+  expense: { filter: () => 'f.state=submitted', label: 'zur Prüfung' },
   finding: { filter: () => `f.closedAt=null&f.deadline__lt=${todayIso()}`, label: 'Frist überschritten' },
   measurement_sheet: { filter: () => 'f.state=new,assigned,error', label: 'zu prüfen' },
   bank_statement: { filter: () => 'f.openCount__gte=1', label: 'mit offenen Umsätzen' },

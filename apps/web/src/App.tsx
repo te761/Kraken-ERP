@@ -7,6 +7,7 @@ import { ListView } from './pages/ListView';
 import { Login } from './pages/Login';
 import { MyDay } from './pages/MyDay';
 import { MyLeave } from './pages/MyLeave';
+import { MyExpenses } from './pages/MyExpenses';
 import { MyTicket, MyTickets } from './pages/MyTickets';
 import { QmDocumentView, QmLibrary } from './pages/QmLibrary';
 import { MyTrainings } from './pages/MyTrainings';
@@ -40,6 +41,8 @@ export function App() {
         <Route index element={<Home />} />
         <Route path="heute" element={<MyDay />} />
         <Route path="urlaub" element={<MyLeave />} />
+        <Route path="spesen" element={<MyExpenses />} />
+        <Route path="spesen/pruefen" element={<MyExpenses />} />
         <Route path="tickets" element={<MyTickets />} />
         <Route path="tickets/:id" element={<MyTicket />} />
         <Route path="qm" element={<QmLibrary />} />

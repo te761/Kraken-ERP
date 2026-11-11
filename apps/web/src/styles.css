@@ -5871,3 +5871,191 @@ button.fb-badge {
 .risk-list .late { color: var(--bad, #dc2626); font-weight: 600; }
 .state-dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; margin-top: 0.45rem; flex: none; background: #94a3b8; }
 .state-dot.active { background: #16a34a; }
+
+/* ───────────── Meine Spesen ───────────── */
+
+.myexp {
+  max-width: 46rem;
+}
+.exp-sum {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.exp-sum > div {
+  display: grid;
+  gap: 0.1rem;
+}
+.exp-sum strong {
+  font-family: var(--font-cond);
+  font-weight: 600;
+  font-size: 1.9rem;
+  line-height: 1.1;
+}
+.exp-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 1.25rem;
+}
+.exp-kind {
+  display: grid;
+  gap: 0.15rem;
+  justify-items: start;
+  padding: 0.9rem 1rem;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  cursor: pointer;
+}
+.exp-kind:hover,
+.exp-kind:focus-visible {
+  border-color: var(--accent);
+}
+.exp-kind svg {
+  color: var(--accent);
+}
+.exp-kind span {
+  font-size: 0.85rem;
+  color: var(--ink-3);
+}
+.exp-trips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.exp-trips legend {
+  margin-bottom: 0.4rem;
+  font-weight: 500;
+}
+.exp-trips label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.6rem 0.7rem;
+  font-weight: 400;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.exp-trips label.on {
+  border-color: var(--accent);
+  background: var(--accent-soft, var(--paper));
+}
+.exp-trips label span {
+  display: grid;
+}
+.exp-trips small {
+  color: var(--ink-3);
+}
+.exp-photo input {
+  padding: 0.5rem 0;
+}
+.exp-preview {
+  padding: 0.6rem 0.8rem;
+  background: var(--paper);
+  border-radius: 10px;
+}
+.exp-preview strong {
+  font-size: 1.15rem;
+}
+.exp-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+.exp-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.3rem;
+}
+.exp-thumb {
+  padding: 0;
+  width: 5.5rem;
+  height: 5.5rem;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  cursor: zoom-in;
+}
+.exp-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.exp-approvals {
+  margin-bottom: 1rem;
+}
+@media (max-width: 560px) {
+  .exp-trips {
+    grid-template-columns: 1fr;
+  }
+}
+.exp-form input,
+.exp-form select {
+  min-width: 0;
+  max-width: 100%;
+}
+.exp-form .leave-dates > label,
+.exp-form .leave-dates > label > * {
+  min-width: 0;
+}
+.exp-trips input[type='radio'] {
+  width: auto;
+  margin: 0.2rem 0 0;
+  flex-shrink: 0;
+}
+.exp-trips label {
+  min-width: 0;
+}
+.leave-part input[type='checkbox'] {
+  width: auto;
+}
+.exp-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.exp-form .leave-dates {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.exp-form label {
+  min-width: 0;
+}
+.exp-form input:not([type='radio']):not([type='checkbox']),
+.exp-form select {
+  width: 100%;
+  box-sizing: border-box;
+}
+.exp-form .leave-form-actions {
+  flex-wrap: wrap;
+}
+.exp-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.exp-pdf {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.exp-pdf select {
+  min-height: 2.2rem;
+}

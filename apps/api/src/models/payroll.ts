@@ -1,6 +1,7 @@
 /**
  * Lohnexporte (DATEV LODAS): jeder erzeugte Monatsexport wird mit Datei als Nachweis abgelegt und bleibt unverändert.
  */
+import { sql } from 'drizzle-orm';
 import { attachments, payrollExports } from '../db/schema';
 import { buildLodasExport } from '../attendance/lodas';
 import { UserError } from '../core/errors';
@@ -33,6 +34,8 @@ export const payrollExportModel = defineModel({
     employees: { label: 'Mitarbeiter', type: 'int', readonly: true, list: true },
     hours: { label: 'Arbeitsstunden', type: 'decimal', readonly: true, list: true },
     absenceDays: { label: 'Abwesenheitstage', type: 'decimal', readonly: true, list: true },
+    expenseLines: { label: 'Spesen-Zeilen', type: 'int', readonly: true },
+    expenseAmount: { label: 'Spesen', type: 'money', readonly: true, list: true },
     lines: { label: 'Buchungszeilen', type: 'int', readonly: true },
     warnings: { label: 'Hinweise', type: 'text', readonly: true },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
@@ -68,12 +71,17 @@ export const payrollExportModel = defineModel({
             lines: res.lines,
             hours: String(res.hours),
             absenceDays: String(res.absenceDays),
+            expenseLines: res.expenseLines,
+            expenseAmount: String(res.expenseAmount),
             warnings: res.warnings.join('\n') || null,
             companyId: ctx.user.companyId,
             createdBy: ctx.user.id,
             updatedBy: ctx.user.id,
           })
           .returning({ id: payrollExports.id });
+        if (res.expenseIds.length) {
+          await ctx.tx.execute(sql`UPDATE expenses SET exported_in = ${rec.id} WHERE id = ANY (${sql.raw(`ARRAY[${res.expenseIds.map(Number).join(',')}]::int[]`)})`);
+        }
         await ctx.tx.insert(attachments).values({
           model: 'payroll_export',
           recordId: rec.id,
@@ -85,7 +93,7 @@ export const payrollExportModel = defineModel({
         });
         const hint = res.warnings.length ? ` – ${res.warnings.length} ${res.warnings.length === 1 ? 'Hinweis' : 'Hinweise'} im Export (bitte ansehen)` : '';
         return {
-          message: `LODAS-Datei für ${month.slice(5, 7)}/${month.slice(0, 4)}: ${res.employees} Mitarbeiter, ${res.hours.toLocaleString('de-DE')} Arbeitsstunden, ${res.absenceDays.toLocaleString('de-DE')} Abwesenheitstage${hint}`,
+          message: `LODAS-Datei für ${month.slice(5, 7)}/${month.slice(0, 4)}: ${res.employees} Mitarbeiter, ${res.hours.toLocaleString('de-DE')} Arbeitsstunden, ${res.absenceDays.toLocaleString('de-DE')} Abwesenheitstage${res.expenseIds.length ? `, Spesen ${res.expenseAmount.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}` : ''}${hint}`,
           file: { name: res.fileName, mimeType: 'text/plain', data: res.data },
         };
       },

@@ -7,6 +7,8 @@
  *   [Bewegungsdaten]   je Mitarbeiter (Personalnummer = pnr):
  *     - Stundenlöhner: Arbeitsstunden (Nettoarbeitszeit nach ArbZG-Pause) auf die Lohnart „Arbeitsstunden“ des Unternehmens,
  *       als Monatssumme (Bearbeitungsschlüssel 01 = Stunden) oder je Tag im Kalendarium
+ *     - alle: genehmigte, noch nicht übergebene Spesen (Verpflegung, Auslöse, Fahrten, Auslagen) als Beträge je Lohnart,
+ *       steuerfreier Teil und steuerpflichtiger Rest getrennt (Satzart 21, Bearbeitungsschlüssel 02 = Betrag)
  *     - alle: genehmigte Abwesenheiten je Arbeitstag im Kalendarium mit dem Ausfallschlüssel der Abwesenheitsart und den
  *       ausgefallenen Sollstunden; bei Stundenlöhnern zusätzlich die Lohnart der Abwesenheitsart (bezahlte Ausfallzeit)
  * Eine Datei = ein Mandant, ein Abrechnungsmonat. Zeichensatz Windows-1252, Zeilenende CR LF. Hinweise stehen als
@@ -21,6 +23,7 @@ const WEEKDAY = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 
 const pad = (n: number, l = 2) => String(n).padStart(l, '0');
 const hoursDe = (minutes: number) => (Math.round(minutes / 0.6) / 100).toFixed(2).replace('.', ',');
+const eurDe = (n: number) => (Math.round(n * 100) / 100).toFixed(2).replace('.', ',');
 const de = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
 
 /** ISO-Kalenderwoche */
@@ -40,6 +43,10 @@ export interface LodasResult {
   lines: number;
   hours: number;
   absenceDays: number;
+  /** übergebene Spesen: Zeilen, Summe, Einträge (werden nach dem Speichern als übergeben markiert) */
+  expenseLines: number;
+  expenseAmount: number;
+  expenseIds: number[];
   warnings: string[];
 }
 
@@ -92,6 +99,18 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     WHERE l.company_id = ${companyId} AND l.active AND l.state = 'requested' AND l.date_from <= ${last}::date AND l.date_to >= ${month}::date`);
   for (const o of open) warnings.push(`Noch nicht entschieden: ${o.leave} (${o.name}) – nicht übergeben.`);
 
+  // Spesen: genehmigt und noch nicht übergeben (auch Nachzügler aus früheren Monaten)
+  const expenseRows = await q(sql`
+    SELECT x.id, x.employee_id, x.name, x.day::text AS day, x.amount::float AS amount, x.taxfree_amount::float AS taxfree,
+           r.name AS rate, r.wage_type, r.wage_type_taxable
+    FROM expenses x LEFT JOIN expense_rates r ON r.id = x.rate_id
+    WHERE x.company_id = ${companyId} AND x.active AND x.state = 'approved' AND x.exported_in IS NULL AND x.day <= ${last}::date
+    ORDER BY x.day, x.id`);
+  const openExpenses = await q(sql`
+    SELECT e.full_name AS name, x.name AS expense FROM expenses x JOIN employees e ON e.id = x.employee_id
+    WHERE x.company_id = ${companyId} AND x.active AND x.state = 'submitted' AND x.day <= ${last}::date`);
+  for (const o of openExpenses) warnings.push(`Noch nicht geprüft: ${o.expense} (${o.name}) – nicht übergeben.`);
+
   const previous = await q(sql`
     SELECT to_char(created_at AT TIME ZONE 'Europe/Berlin', 'DD.MM.YYYY HH24:MI') AS at FROM payroll_exports
     WHERE company_id = ${companyId} AND month = ${month}::date ORDER BY id DESC LIMIT 1`);
@@ -105,6 +124,10 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
   let exported = 0;
   let totalMinutes = 0;
   let absenceDays = 0;
+  let expenseLines = 0;
+  let expenseAmount = 0;
+  const expenseIds: number[] = [];
+  const noWage = new Map<string, number>();
 
   for (const e of emps) {
     const id = Number(e.id);
@@ -112,7 +135,8 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const myAbs = absences.filter((a) => Number(a.employee_id) === id);
     const worked = myDays.filter((d) => Number(d.net_minutes) > 0);
     const hourly = e.wage_type === 'hourly';
-    if (!(hourly && worked.length) && !myAbs.length) continue;
+    const myExp = expenseRows.filter((x) => Number(x.employee_id) === id);
+    if (!(hourly && worked.length) && !myAbs.length && !myExp.length) continue;
 
     const pnr = String(e.pnr ?? '').trim();
     if (!/^\d{1,5}$/.test(pnr)) {
@@ -153,6 +177,26 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
         ) + ';',
       );
     }
+    // Spesen: Beträge je Lohnart; ein Eintrag geht nur ganz oder gar nicht (sonst ginge ein Teil verloren)
+    const sums = new Map<string, number>();
+    for (const x of myExp) {
+      const rest = Math.round((Number(x.amount) - Number(x.taxfree)) * 100) / 100;
+      const free = Number(x.taxfree);
+      if ((free > 0 && !x.wage_type) || (rest > 0 && !x.wage_type_taxable)) {
+        const key = String(x.rate ?? 'ohne Satz') + (free > 0 && !x.wage_type ? ' (steuerfrei)' : ' (steuerpflichtiger Rest)');
+        noWage.set(key, (noWage.get(key) ?? 0) + 1);
+        continue;
+      }
+      if (free > 0) sums.set(String(x.wage_type), (sums.get(String(x.wage_type)) ?? 0) + free);
+      if (rest > 0) sums.set(String(x.wage_type_taxable), (sums.get(String(x.wage_type_taxable)) ?? 0) + rest);
+      expenseIds.push(Number(x.id));
+      expenseAmount += Number(x.amount);
+    }
+    for (const [la, sum] of sums) {
+      lines.push([SATZ_STD, period, pnr, eurDe(sum), '02', la].join(';') + ';');
+      expenseLines++;
+    }
+
     const cert = [...new Set(myAbs.filter((a) => a.cert_missing).map((a) => String(a.leave)))];
     for (const c of cert) warnings.push(`${e.name}: ${c} – AU noch nicht eingegangen.`);
 
@@ -163,6 +207,9 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       body.push(...lines);
       exported++;
     }
+  }
+  for (const [rate, n] of noWage) {
+    warnings.push(`Spesensatz „${rate}“ hat keine LODAS-Lohnart – ${n} ${n === 1 ? 'Eintrag' : 'Einträge'} nicht übergeben (Spesen › Sätze); sie bleiben für den nächsten Export offen.`);
   }
   for (const [type, n] of missingKey) {
     warnings.push(`Abwesenheitsart „${type}“ hat keinen LODAS-Ausfallschlüssel – ${String(n).replace('.', ',')} Tage nicht übergeben (Zeiterfassung › Abwesenheitsarten).`);
@@ -188,7 +235,7 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       ...body,
       '',
       `* Kraken – ${String(company.name)} – Abrechnungsmonat ${month.slice(5, 7)}/${month.slice(0, 4)}`,
-      `* ${exported} Mitarbeiter, Arbeitsstunden ${hoursDe(totalMinutes)} (${mode === 'sum' ? 'Monatssumme' : 'je Tag'}), Abwesenheitstage ${String(absenceDays).replace('.', ',')}`,
+      `* ${exported} Mitarbeiter, Spesen ${eurDe(expenseAmount)} EUR (${expenseIds.length} ${expenseIds.length === 1 ? 'Eintrag' : 'Einträge'}), Arbeitsstunden ${hoursDe(totalMinutes)} (${mode === 'sum' ? 'Monatssumme' : 'je Tag'}), Abwesenheitstage ${String(absenceDays).replace('.', ',')}`,
       ...warnings.map((w) => `* Hinweis: ${w}`),
     ].join('\r\n') + '\r\n';
 
@@ -201,6 +248,9 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     lines: body.length,
     hours: Math.round(totalMinutes / 0.6) / 100,
     absenceDays,
+    expenseLines,
+    expenseAmount: Math.round(expenseAmount * 100) / 100,
+    expenseIds,
     warnings,
   };
 }
