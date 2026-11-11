@@ -93,7 +93,15 @@ export function Layout() {
           >
             <p className="menu-note">{me?.login}</p>
             <Link to="/benachrichtigungen">Benachrichtigungen einstellen</Link>
-            <button type="button" onClick={logout}>
+            <button
+              type="button"
+              onClick={async () => {
+                // bei eingestelltem „auch beim Anbieter abmelden“ (z. B. Microsoft) dorthin weiter
+                const r = await api<{ url: string | null }>('/auth/logout-url').catch(() => ({ url: null }));
+                logout();
+                if (r.url) window.location.href = r.url;
+              }}
+            >
               Abmelden
             </button>
           </Dropdown>

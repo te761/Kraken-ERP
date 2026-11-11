@@ -146,6 +146,17 @@ export const authProviders = pgTable('auth_providers', {
   clientSecretEnc: text('client_secret_enc'),
   scopes: varchar('scopes', { length: 300 }).notNull().default('openid profile email'),
   groupsClaim: varchar('groups_claim', { length: 100 }).notNull().default('groups'),
+  /** generic | entra (Microsoft Entra ID: Mandanten-ID statt Aussteller, Gruppen über Microsoft Graph) */
+  vendor: varchar('vendor', { length: 10 }).notNull().default('generic'),
+  tenantId: varchar('tenant_id', { length: 100 }),
+  /** Gruppennamen (nicht nur IDs) über Graph lesen – braucht GroupMember.Read.All */
+  graphGroupNames: boolean('graph_group_names').notNull().default(false),
+  /** täglich abgleichen: im Verzeichnis deaktivierte/gelöschte Personen in Kraken sperren (App-Berechtigung User.Read.All) */
+  syncUsers: boolean('sync_users').notNull().default(false),
+  /** beim Abmelden auch beim Anbieter abmelden */
+  singleLogout: boolean('single_logout').notNull().default(false),
+  lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
+  lastSyncResult: text('last_sync_result'),
   // LDAP
   /** ad | openldap: Vorgabe für Suchfilter und Attribute */
   directory: varchar('directory', { length: 10 }).notNull().default('ad'),

@@ -67,7 +67,9 @@ before(async () => {
   await new Promise((r) => outSmtp.listen(OUT_SMTP_PORT, '127.0.0.1', r));
   server = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'dist', 'main.js')], {
     env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT), DISABLE_JOBS: '1',
-      MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(OUT_SMTP_PORT), MAIL_FROM: 'Kraken Test <kraken@test.example>', APP_URL: 'https://kraken.test' },
+      MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(OUT_SMTP_PORT), MAIL_FROM: 'Kraken Test <kraken@test.example>', APP_URL: 'https://kraken.test',
+      // Microsoft Graph im Test: der kleine OIDC-Anbieter aus dem Test „Verzeichnisdienste“
+      GRAPH_URL: 'http://127.0.0.1:3898' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -4830,6 +4832,15 @@ describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID C
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
   const codes = new Map();
   const ISS = `http://127.0.0.1:${IDP_PORT}`;
+  // wer sich am Anbieter „anmeldet“, und was Graph über die Personen weiß (wie Microsoft Entra ID)
+  const IDP_USERS = {
+    olga: { sub: 'olga-123', email: 'olga@test.example', name: 'Olga Oidc', groups: ['g-it'] },
+    erik: { sub: 'pairwise-erik', oid: 'oid-erik', preferred_username: 'erik@test.example', name: 'Erik Entra', _claim_names: { groups: 'src1' }, _claim_sources: { src1: { endpoint: 'x' } } },
+    frida: { sub: 'pairwise-frida', oid: 'oid-frida', preferred_username: 'frida@test.example', name: 'Frida Faktura', groups: ['g-zzz'] },
+  };
+  const GRAPH = { 'oid-erik': { ids: ['g-it'], enabled: false }, 'oid-frida': { ids: ['g-x'], names: [{ id: 'g-x', displayName: 'Kraken Büro' }], enabled: true } };
+  let idpUser = 'olga';
+  const graphCalls = [];
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const sign = (claims) => {
     const head = b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' });
@@ -4840,11 +4851,22 @@ describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID C
     const u = new URL(req.url, ISS);
     const json = (o, s = 200) => (res.writeHead(s, { 'content-type': 'application/json' }), res.end(JSON.stringify(o)));
     if (u.pathname === '/.well-known/openid-configuration')
-      return json({ issuer: ISS, authorization_endpoint: `${ISS}/authorize`, token_endpoint: `${ISS}/token`, jwks_uri: `${ISS}/jwks`, userinfo_endpoint: `${ISS}/userinfo`, response_types_supported: ['code'], subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'], code_challenge_methods_supported: ['S256'] });
+      return json({ issuer: ISS, authorization_endpoint: `${ISS}/authorize`, token_endpoint: `${ISS}/token`, jwks_uri: `${ISS}/jwks`, userinfo_endpoint: `${ISS}/userinfo`, end_session_endpoint: `${ISS}/logout`, response_types_supported: ['code'], subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'], code_challenge_methods_supported: ['S256'] });
+    // Graph (/v1.0/…): Token = at-<Person> (delegiert) oder app-token (Anwendung)
+    if (u.pathname.startsWith('/v1.0/')) {
+      const auth = (req.headers.authorization ?? '').replace('Bearer ', '');
+      graphCalls.push(`${req.method} ${u.pathname}`);
+      const me = IDP_USERS[auth.replace('at-', '')];
+      if (u.pathname === '/v1.0/me/getMemberObjects' && me) return json({ value: GRAPH[me.oid]?.ids ?? [] });
+      if (u.pathname === '/v1.0/me/transitiveMemberOf/microsoft.graph.group' && me) return json({ value: GRAPH[me.oid]?.names ?? [] });
+      const m = /^\/v1\.0\/users\/(.+)$/.exec(u.pathname);
+      if (m && auth === 'app-token') return GRAPH[m[1]] ? json({ id: m[1], accountEnabled: GRAPH[m[1]].enabled }) : json({ error: { code: 'Request_ResourceNotFound' } }, 404);
+      return json({ error: 'forbidden' }, 403);
+    }
     if (u.pathname === '/jwks') return json({ keys: [jwk] });
     if (u.pathname === '/authorize') {
       const code = crypto.randomBytes(12).toString('hex');
-      codes.set(code, { nonce: u.searchParams.get('nonce'), challenge: u.searchParams.get('code_challenge'), redirect: u.searchParams.get('redirect_uri') });
+      codes.set(code, { nonce: u.searchParams.get('nonce'), challenge: u.searchParams.get('code_challenge'), redirect: u.searchParams.get('redirect_uri'), who: idpUser, scope: u.searchParams.get('scope') });
       res.writeHead(302, { location: `${u.searchParams.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(u.searchParams.get('state'))}` });
       return res.end();
     }
@@ -4853,16 +4875,19 @@ describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID C
       req.on('data', (d) => (body += d));
       req.on('end', () => {
         const f = new URLSearchParams(body);
+        if (f.get('grant_type') === 'client_credentials')
+          return f.get('client_secret') === 'oidc-geheim-1' ? json({ access_token: 'app-token', token_type: 'Bearer', expires_in: 300 }) : json({ error: 'invalid_client' }, 401);
         const c = codes.get(f.get('code'));
         codes.delete(f.get('code'));
         const pkce = crypto.createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url');
         if (!c || pkce !== c.challenge || f.get('client_secret') !== 'oidc-geheim-1' || f.get('redirect_uri') !== c.redirect) return json({ error: 'invalid_grant' }, 400);
         const now = Math.floor(Date.now() / 1000);
         json({
-          access_token: 'at-olga',
+          access_token: `at-${c.who}`,
           token_type: 'Bearer',
           expires_in: 300,
-          id_token: sign({ iss: ISS, aud: 'kraken', sub: 'olga-123', iat: now, exp: now + 300, nonce: c.nonce, email: 'olga@test.example', name: 'Olga Oidc', groups: ['g-it'] }),
+          scope: c.scope,
+          id_token: sign({ iss: ISS, aud: 'kraken', iat: now, exp: now + 300, nonce: c.nonce, ...IDP_USERS[c.who] }),
         });
       });
       return;
@@ -4966,6 +4991,18 @@ describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID C
     assert.equal((await admin.patch(`/models/user/${me.id}`, { authProviderId: ldapProv.id })).status, 400);
   });
 
+  /** kompletter Ablauf über den Browser-Weg; liefert Kraken-Token oder Fehlertext */
+  async function ssoLogin(providerId, who) {
+    idpUser = who;
+    const start = await fetch(`${BASE}/auth/oidc/${providerId}/start`, { redirect: 'manual' });
+    const back = await fetch(start.headers.get('location'), { redirect: 'manual' });
+    const cb = new URL(back.headers.get('location'));
+    const done = await fetch(`${BASE}/auth/oidc/callback${cb.search}`, { redirect: 'manual' });
+    const target = done.headers.get('location');
+    return target.includes('#sso=') ? { token: target.split('#sso=')[1] } : { error: decodeURIComponent(target.split('#ssoerror=')[1]) };
+  }
+  const meOf = (token) => fetch(`${BASE}/auth/me`, { headers: { authorization: `Bearer ${token}` } }).then((x) => x.json());
+
   test('OpenID Connect: Schaltfläche, Weiterleitung mit PKCE, Benutzer mit Rolle aus Gruppen-ID', async () => {
     const r = await admin.post('/models/auth_provider', {
       name: 'Microsoft', kind: 'oidc', buttonLabel: 'Mit Microsoft anmelden', issuer: ISS, clientId: 'kraken', clientSecret: 'oidc-geheim-1',
@@ -5000,5 +5037,45 @@ describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID C
     const pw = await call(null, 'POST', '/auth/login', { login: 'olga@test.example', password: 'irgendwas' });
     assert.equal(pw.status, 400);
     assert.match(pw.data.message, /Mit Microsoft anmelden/);
+  });
+
+  test('Microsoft Entra ID: Mandanten-ID, Objekt-ID als Kennung, Gruppen über Graph (auch mit Namen), Abgleich sperrt Austritte, Abmelden beim Anbieter', async () => {
+    assert.equal((await admin.post('/models/auth_provider', { name: 'MS falsch', kind: 'oidc', vendor: 'entra', tenantId: 'common', clientId: 'x' })).status, 400);
+    const guid = (await admin.post('/models/auth_provider', { name: 'MS Mandant', kind: 'oidc', vendor: 'entra', tenantId: '72F988BF-86F1-41AF-91AB-2D7CD011DB47', clientId: 'x', active: false })).data;
+    assert.equal(guid.issuer, 'https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0');
+    assert.match(guid.scopes, /User\.Read/);
+
+    // im Test zeigt der Aussteller auf den kleinen Anbieter, der sich wie Entra verhält
+    const p = (await admin.post('/models/auth_provider', { name: 'Entra', kind: 'oidc', vendor: 'entra', issuer: ISS, clientId: 'kraken', clientSecret: 'oidc-geheim-1', singleLogout: true })).data;
+    for (const [group, role] of [['g-it', 'Tickets bearbeiten'], ['Kraken Büro', 'Faktura']])
+      assert.equal((await admin.post('/models/auth_group_role', { providerId: p.id, group, roleId: roles[role] })).status, 201);
+    // Erik: zu viele Gruppen fürs Token → Kraken holt sie über Graph (User.Read)
+    graphCalls.length = 0;
+    const erik = await ssoLogin(p.id, 'erik');
+    assert.ok(erik.token, erik.error);
+    const em = await meOf(erik.token);
+    assert.equal(em.login, 'erik@test.example', 'E-Mail aus dem Anmeldenamen (UPN)');
+    assert.ok(em.permissions.includes('ticket.write'), 'Rolle über Gruppen aus Graph');
+    assert.ok(graphCalls.includes('POST /v1.0/me/getMemberObjects'));
+    const eu = (await admin.get(`/models/user/${em.id}`)).data;
+    assert.equal(eu.externalId, 'oid-erik', 'Objekt-ID statt paarweiser sub');
+    // Frida: Gruppennamen über Graph
+    assert.equal((await admin.patch(`/models/auth_provider/${p.id}`, { graphGroupNames: true })).status, 200);
+    assert.match((await admin.get(`/models/auth_provider/${p.id}`)).data.scopes, /GroupMember\.Read\.All/);
+    const frida = await ssoLogin(p.id, 'frida');
+    assert.ok(frida.token, frida.error);
+    assert.ok((await meOf(frida.token)).permissions.includes('invoice.write'), 'Rolle über Gruppennamen „Kraken Büro“');
+    // Abmelden auch bei Microsoft
+    const lo = await fetch(`${BASE}/auth/logout-url`, { headers: { authorization: `Bearer ${frida.token}` } }).then((x) => x.json());
+    assert.match(lo.url, /^http:\/\/127\.0\.0\.1:3898\/logout\?/);
+    assert.match(decodeURIComponent(lo.url), /post_logout_redirect_uri=https:\/\/kraken\.test\//);
+    // Abgleich: Erik ist in Entra deaktiviert → in Kraken gesperrt, Frida bleibt
+    const s = await admin.post(`/models/auth_provider/${p.id}/actions/sync`, {});
+    assert.equal(s.status, 200, JSON.stringify(s.data));
+    assert.match(s.data.message, /2 Benutzer geprüft, 1 gesperrt: Erik Entra/);
+    assert.equal((await admin.get(`/models/user/${em.id}`)).data.active, false);
+    assert.equal((await meOf(erik.token)).statusCode ?? 401, 401, 'Sitzung sofort ungültig');
+    const again = await ssoLogin(p.id, 'erik');
+    assert.match(again.error, /gesperrt/);
   });
 });

@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import * as oidc from 'openid-client';
 import { Client as LdapClient } from 'ldapts';
-import { db } from '../db/client';
+import { db, type Tx } from '../db/client';
 import { authGroupRoles, authProviders, employees, userCompanies, userRoles, users } from '../db/schema';
 import { decryptSecret } from '../core/secrets';
 import { UserError } from '../core/errors';
@@ -197,17 +197,117 @@ export async function oidcFinish(currentUrl: URL): Promise<{ provider: Provider;
   let info: Record<string, unknown> = {};
   if (!claims.email || !claims.name) info = (await oidc.fetchUserInfo(config, tokens.access_token, claims.sub).catch(() => ({}))) as Record<string, unknown>;
   const c = { ...info, ...claims } as Record<string, unknown>;
-  const groups = c[p.groupsClaim];
+  const raw = c[p.groupsClaim];
+  let groups = Array.isArray(raw) ? raw.map(String) : typeof raw === 'string' ? [raw] : [];
+  const pu = typeof c.preferred_username === 'string' ? c.preferred_username : null;
+  if (p.vendor === 'entra') {
+    // zu viele Gruppen für das Token („overage“): Microsoft lässt groups weg und verweist auf Graph
+    const overage = !!(c._claim_names as Record<string, unknown> | undefined)?.groups || c.hasgroups === true || c.hasgroups === 'true';
+    if (p.graphGroupNames) groups = await graphGroupsWithNames(tokens.access_token);
+    else if (overage) groups = await graphGroupIds(tokens.access_token);
+  }
   return {
     provider: p,
     identity: {
-      externalId: String(claims.sub),
-      login: (c.preferred_username as string) ?? null,
-      email: ((c.email as string) ?? (c.upn as string) ?? null)?.toLowerCase() ?? null,
+      // Entra: Objekt-ID (oid) – gleich in allen Anwendungen, damit lässt sich die Person später in Graph nachschlagen
+      externalId: String(p.vendor === 'entra' && c.oid ? c.oid : claims.sub),
+      login: pu,
+      // Entra liefert die E-Mail nur als optionalen Anspruch; sonst ist der Anmeldename (UPN) die Adresse
+      email: ((c.email as string) ?? (c.upn as string) ?? (pu?.includes('@') ? pu : null))?.toLowerCase() ?? null,
       name: (c.name as string) ?? ([c.given_name, c.family_name].filter(Boolean).join(' ') || null),
-      groups: Array.isArray(groups) ? groups.map(String) : typeof groups === 'string' ? [groups] : [],
+      groups,
     },
   };
+}
+
+/* ───────────── Microsoft Graph (Entra ID) ───────────── */
+
+const graph = () => (process.env.GRAPH_URL || 'https://graph.microsoft.com').replace(/\/$/, '');
+
+async function graphCall<T>(token: string, path: string, init: { method?: string; body?: unknown } = {}, need = ''): Promise<{ status: number; data: T }> {
+  const r = await fetch(`${graph()}/v1.0${path}`, {
+    method: init.method ?? 'GET',
+    headers: { authorization: `Bearer ${token}`, ...(init.body ? { 'content-type': 'application/json' } : {}) },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (r.status === 401 || r.status === 403)
+    throw new UserError(`Microsoft Graph verweigert den Zugriff${need ? ` – in der App-Registrierung fehlt die Berechtigung ${need} (mit Administratorzustimmung)` : ''}`, 403);
+  return { status: r.status, data: r.status === 204 ? (null as T) : ((await r.json().catch(() => null)) as T) };
+}
+
+/** alle Gruppen-IDs der Person, auch verschachtelt (delegiert, User.Read genügt) */
+async function graphGroupIds(token: string) {
+  const r = await graphCall<{ value: string[] }>(token, '/me/getMemberObjects', { method: 'POST', body: { securityEnabledOnly: false } }, 'User.Read');
+  return r.data?.value ?? [];
+}
+
+/** Gruppen mit ID und Anzeigename (GroupMember.Read.All), damit man in Kraken Namen zuordnen kann */
+async function graphGroupsWithNames(token: string) {
+  const out: string[] = [];
+  let next: string | null = '/me/transitiveMemberOf/microsoft.graph.group?$select=id,displayName&$top=999';
+  for (let i = 0; next && i < 20; i++) {
+    const r: { status: number; data: { value: { id: string; displayName?: string }[]; '@odata.nextLink'?: string } } = await graphCall(token, next, {}, 'GroupMember.Read.All');
+    for (const g of r.data?.value ?? []) out.push(g.id, ...(g.displayName ? [g.displayName] : []));
+    const link = r.data?.['@odata.nextLink'];
+    next = link ? link.slice(link.indexOf('/v1.0') + 5) : null;
+  }
+  return out;
+}
+
+/**
+ * Abgleich mit Entra ID (App-Berechtigung User.Read.All): verknüpfte Benutzer, die im Verzeichnis deaktiviert oder
+ * gelöscht sind, in Kraken sperren. q = laufende Transaktion (Aktion am Datensatz hält dessen Zeile gesperrt). Gesperrt wird nur bei eindeutiger Antwort (404 oder accountEnabled = false).
+ */
+export async function syncEntraUsers(p: Provider, q: Tx = db) {
+  if (p.kind !== 'oidc' || p.vendor !== 'entra') throw new UserError('Abgleich gibt es nur für Microsoft Entra ID', 400);
+  const config = await oidcConfig(p);
+  let token: string;
+  try {
+    token = (await oidc.clientCredentialsGrant(config, { scope: `${graph()}/.default` })).access_token;
+  } catch (e) {
+    throw new UserError(`Kein Zugriff auf Microsoft Graph: ${(e as Error).message} – Client-Geheimnis und App-Berechtigung User.Read.All prüfen`, 400);
+  }
+  const linked = await q
+    .select({ id: users.id, name: users.name, oid: users.externalId })
+    .from(users)
+    .where(and(eq(users.authProviderId, p.id), eq(users.active, true), sql`${users.externalId} IS NOT NULL`));
+  const locked: string[] = [];
+  for (const u of linked) {
+    const r = await graphCall<{ accountEnabled?: boolean }>(token, `/users/${encodeURIComponent(u.oid!)}?$select=id,accountEnabled`, {}, 'User.Read.All (Anwendung)');
+    if (r.status === 404 || (r.status === 200 && r.data?.accountEnabled === false)) {
+      await q.update(users).set({ active: false, updatedAt: new Date() }).where(eq(users.id, u.id));
+      locked.push(u.name);
+    }
+  }
+  if (locked.length)
+    await q.execute(sql`SELECT kraken_notify(kraken_users_with('user.write', ${p.companyId ?? 1}::int), ${`${locked.length} Zugang/Zugänge gesperrt (${p.name})`},
+      ${`Im Verzeichnis deaktiviert oder gelöscht: ${locked.join(', ')}`}, '/m/user', 'user_sync', 'auth_provider', ${p.id})`);
+  const result = `${linked.length} Benutzer geprüft, ${locked.length} gesperrt${locked.length ? `: ${locked.join(', ')}` : ''}`;
+  await q.update(authProviders).set({ lastSyncAt: new Date(), lastSyncResult: result }).where(eq(authProviders.id, p.id));
+  return result;
+}
+
+/** täglich: alle Entra-Dienste mit eingeschaltetem Abgleich */
+export async function syncAllDirectories() {
+  const list = await db.select().from(authProviders).where(and(eq(authProviders.active, true), eq(authProviders.syncUsers, true), eq(authProviders.vendor, 'entra')));
+  for (const p of list)
+    await syncEntraUsers(p).catch(async (e: Error) => {
+      await db.update(authProviders).set({ lastSyncAt: new Date(), lastSyncResult: `Fehler: ${e.message}` }).where(eq(authProviders.id, p.id));
+    });
+}
+
+/** Abmelden auch beim Anbieter (falls eingestellt und vom Anbieter angeboten) */
+export async function endSessionUrl(userId: number) {
+  const [row] = await db
+    .select({ p: authProviders })
+    .from(users)
+    .innerJoin(authProviders, eq(authProviders.id, users.authProviderId))
+    .where(and(eq(users.id, userId), eq(authProviders.kind, 'oidc'), eq(authProviders.singleLogout, true), eq(authProviders.active, true)));
+  if (!row) return null;
+  const config = await oidcConfig(row.p).catch(() => null);
+  if (!config?.serverMetadata().end_session_endpoint) return null;
+  return oidc.buildEndSessionUrl(config, { post_logout_redirect_uri: `${appUrl()}/`, client_id: row.p.clientId! }).toString();
 }
 
 export async function oidcTest(p: Provider) {

@@ -7,10 +7,12 @@ import { authGroupRoles, authProviders } from '../db/schema';
 import { defineModel } from '../core/model';
 import { UserError } from '../core/errors';
 import type { Tx } from '../db/client';
-import { groupMatches, ldapAuthenticate, ldapTest, oidcTest, type Provider } from '../auth/sso';
+import { groupMatches, ldapAuthenticate, ldapTest, oidcTest, syncEntraUsers, type Provider } from '../auth/sso';
 
 const isOidc = { kind: 'oidc' };
 const isLdap = { kind: 'ldap' };
+const isEntra = { kind: 'oidc', vendor: 'entra' };
+const isGenericOidc = { kind: 'oidc', vendor: 'generic' };
 
 async function load(tx: Tx, id: number): Promise<Provider> {
   const [p] = await tx.select().from(authProviders).where(eq(authProviders.id, id));
@@ -46,14 +48,47 @@ export const authProviderModel = defineModel({
       ],
       group: 'main',
     },
-    buttonLabel: { label: 'Text der Schaltfläche', type: 'char', maxLength: 100, group: 'main', showIf: isOidc, help: 'z. B. „Mit Microsoft anmelden“' },
+    buttonLabel: { label: 'Text der Schaltfläche', type: 'char', maxLength: 100, group: 'main', showIf: isOidc, help: 'Leer = „Mit <Name> anmelden“' },
     sequence: { label: 'Reihenfolge', type: 'int', group: 'main' },
 
-    issuer: { label: 'Aussteller (Issuer)', type: 'char', maxLength: 300, group: 'oidc', showIf: isOidc, help: 'Microsoft: https://login.microsoftonline.com/<Verzeichnis-ID>/v2.0 · Keycloak: https://sso.firma.de/realms/<Realm>' },
+    vendor: {
+      label: 'Anbieter',
+      type: 'selection',
+      options: [
+        ['entra', 'Microsoft Entra ID (Microsoft 365)'],
+        ['generic', 'Anderer (Keycloak, Authentik, Google …)'],
+      ],
+      group: 'oidc',
+      showIf: isOidc,
+    },
+    tenantId: {
+      label: 'Verzeichnis-ID (Mandant)',
+      type: 'char',
+      maxLength: 100,
+      group: 'oidc',
+      showIf: isEntra,
+      help: 'Entra Admin Center › Übersicht › Mandanten-ID. Den Aussteller setzt Kraken daraus',
+    },
+    issuer: { label: 'Aussteller (Issuer)', type: 'char', maxLength: 300, group: 'oidc', showIf: isOidc, help: 'Bei Microsoft automatisch. Keycloak: https://sso.firma.de/realms/<Realm>' },
     clientId: { label: 'Client-ID (Anwendungs-ID)', type: 'char', maxLength: 200, group: 'oidc', showIf: isOidc },
     clientSecret: { label: 'Client-Geheimnis', type: 'secret', hashColumn: 'clientSecretEnc', group: 'oidc', showIf: isOidc, help: 'Wird verschlüsselt gespeichert und nie wieder angezeigt – leer lassen, um es nicht zu ändern' },
     scopes: { label: 'Scopes', type: 'char', maxLength: 300, group: 'oidc', showIf: isOidc },
-    groupsClaim: { label: 'Gruppen im Token (Claim)', type: 'char', maxLength: 100, group: 'oidc', showIf: isOidc, help: 'Microsoft: „groups“ (in der App-Registrierung Gruppenansprüche einschalten; liefert Gruppen-IDs). Keycloak: „groups“ mit Mapper' },
+    groupsClaim: { label: 'Gruppen im Token (Claim)', type: 'char', maxLength: 100, group: 'oidc', showIf: isGenericOidc, help: 'Keycloak/Authentik: „groups“ mit Mapper' },
+    graphGroupNames: {
+      label: 'Gruppen mit Namen zuordnen',
+      type: 'bool',
+      group: 'oidc',
+      showIf: isEntra,
+      help: 'Liest die Gruppen bei der Anmeldung über Microsoft Graph – dann reicht unten der Gruppenname statt der Objekt-ID. Braucht die delegierte Berechtigung GroupMember.Read.All (Administratorzustimmung). Ohne: Gruppen-IDs aus dem Token (Gruppenansprüche einschalten); bei mehr als 200 Gruppen holt Kraken sie über Graph (User.Read)',
+    },
+    syncUsers: {
+      label: 'Täglich abgleichen (Austritte sperren)',
+      type: 'bool',
+      group: 'oidc',
+      showIf: isEntra,
+      help: 'Wer in Entra deaktiviert oder gelöscht ist, wird in Kraken gesperrt. Braucht die Anwendungsberechtigung User.Read.All (Administratorzustimmung)',
+    },
+    singleLogout: { label: 'Beim Abmelden auch bei Microsoft abmelden', type: 'bool', group: 'oidc', showIf: isOidc, help: 'Sinnvoll an geteilten Geräten; meldet auch von Outlook & Co. im Browser ab' },
 
     directory: { label: 'Verzeichnis', type: 'selection', options: [['ad', 'Active Directory'], ['openldap', 'OpenLDAP / anderes']], group: 'ldap', showIf: isLdap },
     url: { label: 'Server', type: 'char', maxLength: 300, group: 'ldap', showIf: isLdap, help: 'ldaps://dc1.firma.local (verschlüsselt, Port 636) – oder ldap://… mit STARTTLS' },
@@ -81,6 +116,8 @@ export const authProviderModel = defineModel({
 
     lastTestAt: { label: 'Getestet am', type: 'datetime', readonly: true, list: true, group: 'test' },
     lastTestResult: { label: 'Ergebnis', type: 'text', readonly: true, group: 'test' },
+    lastSyncAt: { label: 'Letzter Abgleich', type: 'datetime', readonly: true, group: 'test', showIf: isEntra },
+    lastSyncResult: { label: 'Ergebnis des Abgleichs', type: 'text', readonly: true, group: 'test', showIf: isEntra },
   },
   hooks: {
     beforeCreate(data) {
@@ -103,6 +140,14 @@ export const authProviderModel = defineModel({
         await ctx.set({ lastTestAt: new Date(), lastTestResult: result });
         if (result.startsWith('Fehler')) throw new UserError(result, 400);
         return result;
+      },
+    },
+    {
+      key: 'sync',
+      label: 'Benutzer jetzt abgleichen',
+      visibleIf: { kind: 'oidc', vendor: 'entra' },
+      async run(record, _input, ctx) {
+        return syncEntraUsers(await load(ctx.tx, record.id as number), ctx.tx);
       },
     },
     {

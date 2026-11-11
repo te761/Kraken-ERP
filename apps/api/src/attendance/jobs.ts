@@ -6,6 +6,7 @@
  */
 import { isModuleOn } from '../core/modules';
 import { runContractJobs } from '../contracts/contracts';
+import { syncAllDirectories } from '../auth/sso';
 import { Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/client';
@@ -14,6 +15,7 @@ const log = new Logger('Zeiterfassung');
 const LOCK = 7_310_001;
 let lastLeaveRefresh = '';
 let lastContractRun = '';
+let lastDirectorySync = '';
 
 export async function runAttendanceJobs() {
   return db.transaction(async (tx) => {
@@ -38,6 +40,11 @@ export async function runAttendanceJobs() {
       if (isModuleOn('contracts') && day !== lastContractRun) {
         await runContractJobs(tx);
         lastContractRun = day;
+      }
+      // Verzeichnis-Abgleich (Entra ID) einmal am Tag – außerhalb der Transaktion, Graph kann dauern
+      if (day !== lastDirectorySync) {
+        lastDirectorySync = day;
+        setTimeout(() => void syncAllDirectories().catch((e) => log.error(String(e))), 0);
       }
     }
     return { closed: closed.n, checked: missing.n };

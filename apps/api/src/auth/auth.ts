@@ -28,7 +28,7 @@ import { issueToken, verifyToken } from './token';
 import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
 import { authProviders } from '../db/schema';
-import { appUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser } from './sso';
+import { appUrl, endSessionUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser } from './sso';
 
 export const PUBLIC = 'isPublic';
 /** Route ohne Anmeldung erreichbar. */
@@ -152,6 +152,12 @@ export class AuthController {
     failures.delete(login);
     await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
     return { token: issueToken(userId), user: await this.describe(userId) };
+  }
+
+  /** Abmelden: Adresse, um sich auch beim Anbieter abzumelden (null = nur Kraken) */
+  @Get('logout-url')
+  async logoutUrl(@CurrentUser() user: UserContext) {
+    return { url: await endSessionUrl(user.id) };
   }
 
   /** Anmeldedienste für die Anmeldeseite (Schaltflächen „Mit Microsoft anmelden“ …) */
