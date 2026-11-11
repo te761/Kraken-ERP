@@ -151,6 +151,7 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['leave.approve', 'Abwesenheiten: alle Anträge genehmigen (sonst nur die eigenen Mitarbeiter)'],
   ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
   ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Node-RED)'],
+  ['lms.self', 'Meine Schulungen: eigene fällige Schulungen machen, Nachweise ansehen und hochladen'],
   ['qm.read', 'QM-Handbuch: gültige Dokumente lesen und Kenntnisnahme bestätigen'],
   ['ticket.self', 'Tickets: eigene Anliegen an interne Teams melden (Meine Tickets, z. B. IT)'],
   ['ticket.manage', 'Tickets: alle Tickets aller Teams sehen (sonst nur eigene Teams und Tickets ohne Team)'],

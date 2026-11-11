@@ -47,6 +47,13 @@ export async function seed() {
           .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
       },
       {
+        name: 'Schulungsverwaltung',
+        description: 'Kurse und Schulungspflichten pflegen, Präsenz-Termine mit Unterschriftenliste durchführen, Nachweise prüfen, Qualifikationsmatrix',
+        permissions: ['lms_course', 'lms_lesson', 'lms_question', 'lms_requirement', 'lms_assignment', 'lms_session', 'lms_session_participant', 'lms_completion', 'employee_function']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
+          .concat(['employee.read', 'department.read', 'user.read', 'qm_document.read', 'company.read']),
+      },
+      {
         name: 'Qualitätsmanagement',
         description: 'QM-Dokumente anlegen und pflegen, Fassungen einreichen, Dokumentarten, Normkapitel und Verteiler verwalten; sieht Lesebestätigungen. Prüfen und freigeben darf, wer in der Fassung eingetragen ist.',
         permissions: ['qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_chapter']
@@ -135,7 +142,7 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type',
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
         ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write']),
       },
       {
@@ -157,7 +164,7 @@ export async function seed() {
       },
     ];
     // alle (außer Dienstzugängen) dürfen Anliegen an interne Teams melden (z. B. IT) und das QM-Handbuch lesen
-    for (const r of roleDefs) if (!r.permissions.includes('*') && !['Prozesse (Node-RED)', 'Zeiterfassung (Terminal)'].includes(r.name)) r.permissions.push('ticket.self', 'qm.read', 'qm_doc_version.read');
+    for (const r of roleDefs) if (!r.permissions.includes('*') && !['Prozesse (Node-RED)', 'Zeiterfassung (Terminal)'].includes(r.name)) r.permissions.push('ticket.self', 'qm.read', 'qm_doc_version.read', 'lms.self');
     for (const r of roleDefs) await tx.insert(roles).values(r).onConflictDoNothing({ target: roles.name });
 
     const seqDefs = [

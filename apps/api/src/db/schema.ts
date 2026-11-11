@@ -2736,3 +2736,238 @@ export const qmReadReceipts = pgTable(
   },
   (t) => [uniqueIndex('qm_read_receipts_uq').on(t.versionId, t.userId), index('qm_read_receipts_user_idx').on(t.userId)],
 );
+
+/* ───────────── Schulungen (LMS) ───────────── */
+
+/** Funktionen/Tätigkeiten von Mitarbeitenden, an denen Schulungspflichten hängen (Ersthelfer, Staplerfahrer …) */
+export const employeeFunctions = pgTable('employee_functions', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull().unique(),
+  description: text('description'),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const employeeFunctionLinks = pgTable(
+  'employee_function_links',
+  {
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    functionId: integer('function_id')
+      .notNull()
+      .references(() => employeeFunctions.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.employeeId, t.functionId] })],
+);
+
+export const lmsCourses = pgTable('lms_courses', {
+  id: serial('id').primaryKey(),
+  title: varchar('title', { length: 200 }).notNull(),
+  /** online (Lektionen und Test in Kraken) | scorm | presence (Präsenz mit Unterschrift) | external (Nachweis von außen) */
+  kind: varchar('kind', { length: 10 }).notNull().default('online'),
+  topic: varchar('topic', { length: 60 }),
+  description: text('description'),
+  durationMinutes: integer('duration_minutes'),
+  /** Test bzw. SCORM: mindestens so viel Prozent */
+  passPercent: integer('pass_percent').notNull().default(80),
+  /** Gültigkeit eines Nachweises; leer = unbefristet (Schulungspflichten können kürzer sein) */
+  validityMonths: integer('validity_months'),
+  /** z. B. die Betriebsanweisung aus dem QM */
+  documentId: integer('document_id').references(() => qmDocuments.id),
+  ownerId: integer('owner_id').references(() => users.id),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const lmsLessons = pgTable('lms_lessons', {
+  id: serial('id').primaryKey(),
+  courseId: integer('course_id')
+    .notNull()
+    .references(() => lmsCourses.id, { onDelete: 'cascade' }),
+  sequence: integer('sequence').notNull().default(10),
+  title: varchar('title', { length: 200 }).notNull(),
+  /** text | document (QM-Dokument lesen) | file (Video/PDF als Anhang) | quiz */
+  kind: varchar('kind', { length: 10 }).notNull().default('text'),
+  content: text('content'),
+  documentId: integer('document_id').references(() => qmDocuments.id),
+  ...tracking,
+});
+
+export const lmsQuestions = pgTable('lms_questions', {
+  id: serial('id').primaryKey(),
+  lessonId: integer('lesson_id')
+    .notNull()
+    .references(() => lmsLessons.id, { onDelete: 'cascade' }),
+  sequence: integer('sequence').notNull().default(10),
+  question: text('question').notNull(),
+  /** eine Antwort je Zeile, richtige mit * davor */
+  answersText: text('answers_text').notNull(),
+  explanation: text('explanation'),
+  ...tracking,
+});
+
+/** Schulungspflicht: wer welchen Kurs wie oft braucht */
+export const lmsRequirements = pgTable('lms_requirements', {
+  id: serial('id').primaryKey(),
+  courseId: integer('course_id')
+    .notNull()
+    .references(() => lmsCourses.id),
+  /** all | departments | functions | employees */
+  appliesTo: varchar('applies_to', { length: 12 }).notNull().default('all'),
+  /** Wiederholung; leer = einmalig */
+  intervalMonths: integer('interval_months'),
+  /** Frist für die erste Schulung (ab Eintritt bzw. ab heute) */
+  firstDueDays: integer('first_due_days').notNull().default(30),
+  remindDays: integer('remind_days').notNull().default(14),
+  note: text('note'),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const lmsRequirementDepartments = pgTable(
+  'lms_requirement_departments',
+  {
+    requirementId: integer('requirement_id')
+      .notNull()
+      .references(() => lmsRequirements.id, { onDelete: 'cascade' }),
+    departmentId: integer('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.requirementId, t.departmentId] })],
+);
+export const lmsRequirementFunctions = pgTable(
+  'lms_requirement_functions',
+  {
+    requirementId: integer('requirement_id')
+      .notNull()
+      .references(() => lmsRequirements.id, { onDelete: 'cascade' }),
+    functionId: integer('function_id')
+      .notNull()
+      .references(() => employeeFunctions.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.requirementId, t.functionId] })],
+);
+export const lmsRequirementEmployees = pgTable(
+  'lms_requirement_employees',
+  {
+    requirementId: integer('requirement_id')
+      .notNull()
+      .references(() => lmsRequirements.id, { onDelete: 'cascade' }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.requirementId, t.employeeId] })],
+);
+
+/** Präsenz-Termin mit Teilnehmerliste und Unterschriften */
+export const lmsSessions = pgTable('lms_sessions', {
+  id: serial('id').primaryKey(),
+  courseId: integer('course_id')
+    .notNull()
+    .references(() => lmsCourses.id),
+  name: varchar('name', { length: 200 }),
+  startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+  endsAt: timestamp('ends_at', { withTimezone: true }),
+  location: varchar('location', { length: 200 }),
+  trainer: varchar('trainer', { length: 200 }),
+  content: text('content'),
+  /** planned | done | cancelled */
+  state: varchar('state', { length: 10 }).notNull().default('planned'),
+  companyId: integer('company_id').references(() => companies.id),
+  ...tracking,
+});
+
+export const lmsSessionParticipants = pgTable(
+  'lms_session_participants',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => lmsSessions.id, { onDelete: 'cascade' }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    attended: boolean('attended').notNull().default(false),
+    signedAt: timestamp('signed_at', { withTimezone: true }),
+    signatureId: integer('signature_id'),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('lms_session_participants_uq').on(t.sessionId, t.employeeId)],
+);
+
+/** Schulungsnachweis (Grundlage für Matrix und Audits) */
+export const lmsCompletions = pgTable(
+  'lms_completions',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => lmsCourses.id),
+    completedOn: date('completed_on').notNull(),
+    validUntil: date('valid_until'),
+    /** online | scorm | presence | external */
+    method: varchar('method', { length: 10 }).notNull(),
+    score: integer('score'),
+    sessionId: integer('session_id').references(() => lmsSessions.id),
+    attemptId: integer('attempt_id'),
+    /** von Mitarbeitenden hochgeladene Nachweise prüft die Schulungsverwaltung */
+    verified: boolean('verified').notNull().default(true),
+    note: text('note'),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('lms_completions_emp_idx').on(t.employeeId, t.courseId)],
+);
+
+/** fällige Schulung je Person (aus Pflicht oder von Hand zugewiesen) */
+export const lmsAssignments = pgTable(
+  'lms_assignments',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => lmsCourses.id),
+    requirementId: integer('requirement_id').references(() => lmsRequirements.id, { onDelete: 'set null' }),
+    dueOn: date('due_on').notNull(),
+    /** open | done | cancelled */
+    state: varchar('state', { length: 10 }).notNull().default('open'),
+    completionId: integer('completion_id').references(() => lmsCompletions.id),
+    reminded: boolean('reminded').notNull().default(false),
+    overdueNotified: boolean('overdue_notified').notNull().default(false),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('lms_assignments_emp_idx').on(t.employeeId)],
+);
+
+/** Durchgang durch einen Online- oder SCORM-Kurs */
+export const lmsAttempts = pgTable('lms_attempts', {
+  id: serial('id').primaryKey(),
+  employeeId: integer('employee_id')
+    .notNull()
+    .references(() => employees.id),
+  courseId: integer('course_id')
+    .notNull()
+    .references(() => lmsCourses.id),
+  assignmentId: integer('assignment_id').references(() => lmsAssignments.id),
+  /** running | passed | failed */
+  state: varchar('state', { length: 10 }).notNull().default('running'),
+  lessonsDone: jsonb('lessons_done').$type<number[]>().notNull().default([]),
+  answers: jsonb('answers').$type<Record<string, number[]>>(),
+  score: integer('score'),
+  /** SCORM-Daten je Lerneinheit (SCO) */
+  cmi: jsonb('cmi').$type<Record<string, unknown>>(),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp('finished_at', { withTimezone: true }),
+});

@@ -37,6 +37,7 @@ export async function runAttendanceJobs() {
       await tx.execute(sql`SELECT task_deadline_reminders()`);
       if (isModuleOn('sales')) await tx.execute(sql`SELECT lead_followup_reminders()`);
       if (isModuleOn('qm')) await tx.execute(sql`SELECT qm_reminders()`);
+      if (isModuleOn('lms')) await tx.execute(sql`SELECT lms_reminders()`);
       // Serviceverträge einmal am Tag: Laufzeiten, fällige Rechnungen (Entwürfe), Termine als Aufgaben
       if (isModuleOn('contracts') && day !== lastContractRun) {
         await runContractJobs(tx);

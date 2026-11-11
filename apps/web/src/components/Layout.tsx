@@ -126,7 +126,7 @@ function AppMenu({ app }: { app: AppDef }) {
         {e.label}
       </a>
     ) : (
-      <NavLink key={e.to} to={e.to} end={e.to === "/dashboards"}>
+      <NavLink key={e.to} to={e.to} end={e.to === "/dashboards" || e.to === "/schulungen"}>
         {e.label}
       </NavLink>
     );

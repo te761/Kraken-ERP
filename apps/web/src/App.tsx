@@ -9,6 +9,10 @@ import { MyDay } from './pages/MyDay';
 import { MyLeave } from './pages/MyLeave';
 import { MyTicket, MyTickets } from './pages/MyTickets';
 import { QmDocumentView, QmLibrary } from './pages/QmLibrary';
+import { MyTrainings } from './pages/MyTrainings';
+import { CoursePlayer } from './pages/CoursePlayer';
+import { TrainingSession } from './pages/TrainingSession';
+import { TrainingMatrix } from './pages/TrainingMatrix';
 import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
 import { BankReconcile } from './pages/BankReconcile';
@@ -37,6 +41,10 @@ export function App() {
         <Route path="tickets/:id" element={<MyTicket />} />
         <Route path="qm" element={<QmLibrary />} />
         <Route path="qm/:id" element={<QmDocumentView />} />
+        <Route path="schulungen" element={<MyTrainings />} />
+        <Route path="schulungen/kurs/:id" element={<CoursePlayer />} />
+        <Route path="schulungen/termin/:id" element={<TrainingSession />} />
+        <Route path="schulungen/matrix" element={<TrainingMatrix />} />
         <Route path="benachrichtigungen" element={<Notifications />} />
         <Route path="scan" element={<Scan />} />
         <Route path="bank" element={<BankReconcile />} />

@@ -40,6 +40,7 @@ export const MODULES: ModuleDef[] = [
   { code: 'debit', label: 'SEPA-Lastschrift', description: 'Mandate am Kunden, Einzugsläufe mit pain.008-Datei für die Bank', models: ['debit_run', 'debit_run_line'] },
   { code: 'helpdesk', label: 'Tickets', description: 'Tickets für Kunden und intern (z. B. IT) mit Teams je Abteilung, Fristen, Antwort per E-Mail, Meine Tickets und Einsatz vor Ort', models: ['ticket', 'ticket_category', 'ticket_stage', 'ticket_team'] },
   { code: 'qm', label: 'Qualitätsmanagement', description: 'Dokumentenlenkung mit Prüfung, Freigabe, Lesebestätigung und Wiedervorlage; QM-Handbuch für alle', models: ['qm_document', 'qm_doc_version', 'qm_read_receipt', 'qm_doc_type', 'qm_chapter'] },
+  { code: 'lms', label: 'Schulungen', description: 'Kurse online, SCORM, Präsenz und extern; Schulungspflichten mit Fälligkeit, Unterschriftenliste, Qualifikationsmatrix', models: ['lms_course', 'lms_lesson', 'lms_question', 'lms_requirement', 'lms_assignment', 'lms_session', 'lms_session_participant', 'lms_completion', 'employee_function'] },
   { code: 'payroll', label: 'Lohnexport', description: 'Monatsexport nach DATEV LODAS', models: ['payroll_export'], requires: ['attendance', 'leave'] },
 ];
 

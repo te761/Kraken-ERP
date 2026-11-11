@@ -299,7 +299,7 @@ export class RecordsService {
     const message = typeof r === 'string' ? r : (r?.message ?? `„${action.label}“ ausgeführt`);
     // die Aktion darf den Datensatz auch entfernen (z. B. „Zahlung zurücknehmen“)
     const record = await this.read(def, user, id).catch((e) => (e instanceof NotFoundException ? null : Promise.reject(e)));
-    return { message, open: typeof r === 'object' ? r.open : undefined, download: typeof r === 'object' ? r.download : undefined, record };
+    return { message, open: typeof r === 'object' ? r.open : undefined, url: typeof r === 'object' ? r.url : undefined, download: typeof r === 'object' ? r.download : undefined, record };
   }
 
   async runListAction(def: ModelDef, user: UserContext, key: string, input: unknown) {

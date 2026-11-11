@@ -128,7 +128,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   });
 
   async function runAction(a: ActionMeta, input: Record<string, unknown>) {
-    const res = await api<{ message: string; record: Rec; open?: { model: string; id: number }; download?: number }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
+    const res = await api<{ message: string; record: Rec; open?: { model: string; id: number }; download?: number; url?: string }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
     qc.setQueryData(['record', def.name, id], res.record);
     qc.invalidateQueries({ queryKey: ['history', def.name, id] });
     qc.invalidateQueries({ queryKey: ['attachments', def.name, id] });
@@ -137,6 +137,9 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     // Aktion hat einen neuen Beleg erzeugt (z. B. Rechnung aus Auftrag): direkt dorthin
     if (res.download) download(`/attachments/${res.download}`).catch(() => undefined);
     if (res.open) navigate(`/m/${res.open.model}/${res.open.id}`, { state: { flash: res.message } });
+    // eigene Seite (z. B. Unterschriftenliste) oder PDF der API
+    else if (res.url?.startsWith('/api/')) openPdf(res.url.slice(4)).catch((e) => setMessage({ kind: 'error', text: (e as Error).message }));
+    else if (res.url) navigate(res.url);
     else setMessage({ kind: 'ok', text: res.message });
   }
 

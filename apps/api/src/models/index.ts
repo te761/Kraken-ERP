@@ -23,6 +23,17 @@ import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
+import {
+  employeeFunctionModel,
+  lmsAssignmentModel,
+  lmsCompletionModel,
+  lmsCourseModel,
+  lmsLessonModel,
+  lmsQuestionModel,
+  lmsRequirementModel,
+  lmsSessionModel,
+  lmsSessionParticipantModel,
+} from './lms';
 import { qmChapterModel, qmDocTypeModel, qmDocumentModel, qmDocVersionModel, qmReadReceiptModel } from './qm';
 import { authGroupRoleModel, authProviderModel } from './sso';
 import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
@@ -48,6 +59,15 @@ export function registerAllModels() {
   qmReadReceiptModel,
   qmDocTypeModel,
   qmChapterModel,
+  lmsAssignmentModel,
+  lmsCourseModel,
+  lmsSessionModel,
+  lmsCompletionModel,
+  lmsRequirementModel,
+  employeeFunctionModel,
+  lmsLessonModel,
+  lmsQuestionModel,
+  lmsSessionParticipantModel,
   ticketCategoryModel,
   ticketStageModel,
     serviceContractLineModel,

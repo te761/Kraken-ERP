@@ -239,6 +239,14 @@ Geschäftsbereiche, Projektvorlagen, Geräte-Arten und Steuerhinweise sind Daten
 - **QM-Handbuch** (`/qm`) für alle Mitarbeitenden: nur gültige Fassungen, Suche auch im Text, Filter nach Art, offene Lesebestätigungen oben, „Gelesen und verstanden“.
 - Rolle **Qualitätsmanagement**; Modul lässt sich ausschalten. Ohne `GOTENBERG_URL` werden Office-Dateien ohne PDF ausgeliefert.
 
+### Schulungen und Unterweisungen (LMS)
+
+- **Schulungspflichten** (Schulungen › Schulungspflichten): Kurs, für wen (alle, Abteilungen, **Funktionen** wie Ersthelfer/Stapler/Brandschutzhelfer, einzelne Personen), Wiederholung alle *n* Monate, Erstschulung innerhalb *n* Tagen, Erinnerung vorher, Rechtsgrundlage. Kraken legt daraus die **fälligen Schulungen** je Person an – auch für neue Mitarbeitende und wenn ein Nachweis bald abläuft – und erinnert täglich; Überfälliges geht zusätzlich an Vorgesetzte und Schulungsverwaltung.
+- **Kursarten**: *online in Kraken* (Lektionen mit Text, Video/PDF, eingebettetem QM-Dokument wie der Betriebsanweisung, Abschlusstest mit Bestehensgrenze und Erklärungen; gewertet auf dem Server), *Präsenz* (Termin, „fällige Mitarbeitende hinzufügen“, **Unterschriftenliste auf dem Tablet**, Abschluss erzeugt die Nachweise), *extern* (Mitarbeitende laden die Bescheinigung hoch, die Schulungsverwaltung prüft), *SCORM* (folgt).
+- **Meine Schulungen** (`/schulungen`) für alle: Fälliges mit Frist, eigene Termine, Nachweise mit **Teilnahmebescheinigung (PDF)**, freiwillige Online-Kurse.
+- **Qualifikationsmatrix** (`/schulungen/matrix`): Mitarbeitende × Kurse – gültig, läuft bald ab, fällig, überfällig, abgelaufen, wird geprüft; Filter nach Abteilung. Für Audits und die Planung der nächsten Termine.
+- Rolle **Schulungsverwaltung**; Modul lässt sich ausschalten.
+
 ### Tickets: Kundendienst und intern (IT, Haustechnik …)
 
 - **Teams je Abteilung** (Tickets › Ticket-Teams): extern für Kunden (z. B. Kundendienst) oder **intern** für Anliegen von Mitarbeitenden (z. B. IT, Haustechnik, Personal). Je Team eigene Kategorien mit Fristen, eine eigene E-Mail-Adresse (z. B. `it@firma.de`), Leitung und Mitglieder – oder einfach eine **Abteilung**: alle ihre Mitarbeitenden mit Benutzerkonto gehören dann dazu. Mitgeliefert: Kundendienst (extern) und IT (intern) mit Kategorien wie „Gerät defekt“, „Zugang und Berechtigung“, „Netzwerk und Telefon“.

@@ -14,6 +14,7 @@ import { AttendanceController } from './attendance/attendance.controller';
 import { LeaveController } from './attendance/leave.controller';
 import { MyTicketsController } from './helpdesk/mine';
 import { QmController } from './qm/qm.controller';
+import { LmsController } from './lms/lms.controller';
 import { NotificationsController } from './notify/notifications.controller';
 import { MailController } from './notify/mail.controller';
 import { SearchController, SearchService } from './search/search';
@@ -37,7 +38,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, MyTicketsController, QmController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, MyTicketsController, QmController, LmsController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
   providers: [
     RecordsService,
     EventsService,

@@ -135,6 +135,8 @@ export interface ActionDef {
 export interface ActionResult {
   message: string;
   open?: { model: string; id: number };
+  /** eigene Seite der Oberfläche (z. B. /schulungen/termin/3) oder ein PDF der API (/api/…) */
+  url?: string;
   /** Datei, die der Browser gleich herunterlädt (Anhang des Datensatzes) */
   download?: number;
 }

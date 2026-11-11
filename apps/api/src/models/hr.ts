@@ -1,4 +1,4 @@
-import { departments, employees } from '../db/schema';
+import { departments, employeeFunctionLinks, employees } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
 import { recomputeAction } from './attendance';
@@ -71,6 +71,14 @@ export const employeeModel = defineModel({
     lastName: { label: 'Nachname', type: 'char', required: true, search: true, group: 'main' },
     jobTitle: { label: 'Stellenbezeichnung', type: 'char', list: true, search: true, group: 'work' },
     departmentId: { label: 'Abteilung', type: 'many2one', relation: 'department', list: true, group: 'work' },
+    functionIds: {
+      label: 'Funktionen',
+      type: 'many2many',
+      relation: 'employee_function',
+      through: { table: employeeFunctionLinks, from: 'employeeId', to: 'functionId' },
+      group: 'work',
+      help: 'z. B. Ersthelfer/in, Staplerfahrer/in – bestimmt Schulungspflichten',
+    },
     managerId: { label: 'Vorgesetzte/r', type: 'many2one', relation: 'employee', group: 'work' },
     userId: { label: 'Benutzerkonto', type: 'many2one', relation: 'user', group: 'work' },
     workEmail: { label: 'E-Mail (Arbeit)', type: 'email', list: true, search: true, group: 'work' },

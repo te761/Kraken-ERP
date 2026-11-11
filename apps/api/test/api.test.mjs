@@ -5267,3 +5267,138 @@ describe('QM-Dokumentenlenkung: Nummern, Prüfung → Freigabe, Vier-Augen, unve
     assert.equal((await leser.get(`/qm/documents/${d.id}`)).status, 404);
   });
 });
+
+describe('Schulungen: Pflichten mit Intervall, Online-Kurs mit Test, Präsenz mit Unterschrift, externe Nachweise, Matrix', () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const day = (d = 0) => new Date(Date.now() + d * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  let trainer, anna, annaEmp, ben, dep, course, quiz, q1, q2;
+  const sqlq = async (text, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(text, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+
+  before(async () => {
+    const roles = Object.fromEntries((await admin.get('/models/role?limit=100')).data.items.map((r) => [r.name, r.id]));
+    dep = (await admin.post('/models/department', { name: 'Lager LMS' })).data;
+    const au = (await admin.post('/models/user', { name: 'Anna Azubi', login: 'anna@lms.example', password: 'lms-test-123', companyId: 1, roleIds: [roles['Nur Lesen']] })).data;
+    await admin.post('/models/user', { name: 'Tina Trainerin', login: 'tina@lms.example', password: 'lms-test-123', companyId: 1, roleIds: [roles['Schulungsverwaltung']] });
+    annaEmp = (await admin.post('/models/employee', { firstName: 'Anna', lastName: 'Azubi', departmentId: dep.id, userId: au.id, entryDate: day(-10) })).data;
+    ben = (await admin.post('/models/employee', { firstName: 'Ben', lastName: 'Ersthelfer' })).data;
+    assert.ok(annaEmp.id && ben.id);
+    trainer = await login('tina@lms.example', 'lms-test-123');
+    anna = await login('anna@lms.example', 'lms-test-123');
+  });
+
+  test('Online-Kurs anlegen: Lektionen, Test; Antworten brauchen eine richtige', async () => {
+    course = (await trainer.post('/models/lms_course', { title: 'Lärmschutz im Lager', kind: 'online', topic: 'Arbeitsschutz', passPercent: 80, durationMinutes: 20 })).data;
+    assert.ok(course.id, JSON.stringify(course));
+    const text = (await trainer.post('/models/lms_lesson', { courseId: course.id, sequence: 10, title: 'Warum Gehörschutz?', kind: 'text', content: '<p>Ab 85 dB(A) ist Gehörschutz Pflicht.</p>' })).data;
+    quiz = (await trainer.post('/models/lms_lesson', { courseId: course.id, sequence: 20, title: 'Test', kind: 'quiz' })).data;
+    assert.ok(text.id && quiz.id);
+    const bad = await trainer.post('/models/lms_question', { lessonId: quiz.id, question: 'Ab wann?', answersText: '80 dB\n85 dB' });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields?.answersText);
+    q1 = (await trainer.post('/models/lms_question', { lessonId: quiz.id, sequence: 1, question: 'Ab wie viel dB(A) ist Gehörschutz Pflicht?', answersText: '70\n* 85\n100', explanation: 'Oberer Auslösewert 85 dB(A)' })).data;
+    q2 = (await trainer.post('/models/lms_question', { lessonId: quiz.id, sequence: 2, question: 'Was schützt das Gehör?', answersText: '* Kapselgehörschutz\n* Stöpsel\nSonnenbrille' })).data;
+    assert.ok(q1.id && q2.id);
+  });
+
+  test('Pflicht für eine Abteilung: fällige Schulung entsteht sofort, Frist ab heute', async () => {
+    const r = await trainer.post('/models/lms_requirement', { courseId: course.id, appliesTo: 'departments', departmentIds: [dep.id], intervalMonths: 12, firstDueDays: 30 });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const my = (await anna.get('/lms/my')).data;
+    const open = my.open.find((o) => o.courseId === course.id);
+    assert.ok(open, 'fällig');
+    assert.equal(open.dueOn, day(30));
+  });
+
+  test('Kurs durcharbeiten: Lösungen bleiben verborgen; durchgefallen, wiederholt, bestanden → Nachweis mit Gültigkeit', async () => {
+    let s = (await anna.post('/lms/attempts', { courseId: course.id })).data;
+    assert.equal(s.lessons.length, 2);
+    const qs = s.lessons[1].questions;
+    assert.deepEqual(qs[0].answers, ['70', '85', '100']);
+    assert.equal(qs[1].multiple, true);
+    assert.ok(!JSON.stringify(s).includes('*'), 'keine Markierung der richtigen Antwort');
+    assert.equal((await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: {} })).status, 400, 'erst Lektionen');
+    assert.equal((await anna.post(`/lms/attempts/${s.attemptId}/lessons/${s.lessons[0].id}`)).status, 201);
+    let f = (await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: { [q1.id]: [1], [q2.id]: [0] } })).data;
+    assert.equal(f.passed, false);
+    assert.equal(f.score, 50);
+    assert.deepEqual(f.details.find((d) => d.questionId === q2.id).correctAnswers, [0, 1]);
+    assert.ok((await anna.get('/lms/my')).data.open.some((o) => o.courseId === course.id), 'noch offen');
+    s = (await anna.post('/lms/attempts', { courseId: course.id })).data;
+    assert.notEqual(s.attemptId, undefined);
+    await anna.post(`/lms/attempts/${s.attemptId}/lessons/${s.lessons[0].id}`);
+    f = (await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: { [q1.id]: [1], [q2.id]: [0, 1] } })).data;
+    assert.equal(f.passed, true);
+    assert.equal(f.score, 100);
+    const my = (await anna.get('/lms/my')).data;
+    assert.ok(!my.open.some((o) => o.courseId === course.id), 'erledigt');
+    const done = my.done.find((d) => d.courseId === course.id);
+    const months = (new Date(done.validUntil) - new Date(done.completedOn)) / (30.4 * 86_400_000);
+    assert.ok(months > 11.5 && months < 12.5, 'gültig 12 Monate (Intervall der Pflicht)');
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'anna@lms.example', password: 'lms-test-123' })).data.token;
+    const pdf = await fetch(`${BASE}/lms/completions/${done.id}/certificate`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+    assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+    // Ablauf naht → neue fällige Schulung zum Ablaufdatum
+    await sqlq(`UPDATE lms_completions SET valid_until = $1 WHERE id = $2`, [day(20), done.id]);
+    await sqlq('SELECT lms_sync()');
+    const again = (await anna.get('/lms/my')).data.open.find((o) => o.courseId === course.id);
+    assert.equal(again?.dueOn, day(20));
+  });
+
+  test('Pflicht über Funktion; externer Nachweis von Mitarbeitenden wird erst nach Prüfung gültig', async () => {
+    const eh = (await trainer.get(`/models/employee_function?q=${encodeURIComponent('Ersthelfer')}`)).data.items[0];
+    const fa = (await trainer.get(`/models/lms_course?q=${encodeURIComponent('Erste-Hilfe')}`)).data.items[0];
+    assert.ok(eh && fa);
+    assert.equal((await trainer.post('/models/lms_requirement', { courseId: fa.id, appliesTo: 'functions', functionIds: [eh.id], intervalMonths: 24, firstDueDays: 60 })).status, 201);
+    assert.equal((await trainer.patch(`/models/employee_function/${eh.id}`, { employeeIds: [ben.id, annaEmp.id] })).status, 200);
+    let a = (await trainer.get(`/models/lms_assignment?f.employeeId=${ben.id}&f.courseId=${fa.id}`)).data.items;
+    assert.equal(a.length, 1);
+    assert.equal(a[0].state, 'open');
+    const up = await anna.post('/lms/my/external', { courseId: fa.id, completedOn: day(-3), validUntil: null, file: { name: 'bescheinigung.pdf', mimeType: 'application/pdf', data: Buffer.from('%PDF-1.4').toString('base64') } });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    assert.ok((await anna.get('/lms/my')).data.open.some((o) => o.courseId === fa.id), 'bis zur Prüfung offen');
+    const m1 = (await trainer.get('/lms/matrix')).data;
+    assert.equal(m1.rows.find((r) => r.id === annaEmp.id).cells[fa.id].state, 'pending');
+    assert.equal((await trainer.patch(`/models/lms_completion/${up.data.id}`, { verified: true })).status, 200);
+    assert.ok(!(await anna.get('/lms/my')).data.open.some((o) => o.courseId === fa.id), 'erledigt nach Prüfung');
+    // Ben ist überfällig → Meldung an die Schulungsverwaltung
+    await sqlq(`UPDATE lms_assignments SET due_on = $1 WHERE employee_id = $2 AND course_id = $3 AND state = 'open'`, [day(-1), ben.id, fa.id]);
+    await sqlq('SELECT lms_reminders()');
+    const n = (await trainer.get('/notifications')).data.items;
+    assert.ok(n.some((x) => x.title === 'Schulung überfällig: Erste-Hilfe-Fortbildung' && x.body.startsWith('Ben Ersthelfer')), JSON.stringify(n.slice(0, 3)));
+    const m2 = (await trainer.get('/lms/matrix')).data;
+    assert.equal(m2.rows.find((r) => r.id === ben.id).cells[fa.id].state, 'overdue');
+    assert.equal(m2.rows.find((r) => r.id === annaEmp.id).cells[course.id].state, 'expiring');
+    assert.equal((await anna.get('/lms/matrix')).status, 403);
+  });
+
+  test('Präsenz-Unterweisung: Fällige einladen, auf dem Tablet unterschreiben, abschließen → Nachweise nur für Unterschriebene', async () => {
+    const uw = (await trainer.get(`/models/lms_course?q=${encodeURIComponent('Unterweisung Arbeitsschutz')}`)).data.items[0];
+    assert.equal((await trainer.post('/models/lms_requirement', { courseId: uw.id, appliesTo: 'departments', departmentIds: [dep.id], intervalMonths: 12, firstDueDays: 14 })).status, 201);
+    const s = (await trainer.post('/models/lms_session', { courseId: uw.id, startsAt: new Date().toISOString(), location: 'Pausenraum', trainer: 'Tina Trainerin', content: '<p>Gefährdungen im Lager</p>' })).data;
+    assert.match(s.name, /^Unterweisung Arbeitsschutz /);
+    assert.equal((await trainer.post(`/models/lms_session/${s.id}/actions/add_due`, {})).status, 200);
+    await trainer.post('/models/lms_session_participant', { sessionId: s.id, employeeId: ben.id });
+    const list = (await trainer.get(`/lms/sessions/${s.id}`)).data;
+    const annaRow = list.participants.find((p) => p.employeeId === annaEmp.id);
+    assert.ok(annaRow, 'Anna eingeladen (fällig)');
+    assert.equal((await trainer.post(`/lms/sessions/${s.id}/sign`, { participantId: annaRow.id, signature: 'kaputt' })).status, 400);
+    assert.equal((await trainer.post(`/lms/sessions/${s.id}/sign`, { participantId: annaRow.id, signature: PNG })).status, 201);
+    assert.equal((await anna.get(`/lms/sessions/${s.id}`)).status, 403);
+    const r = await trainer.post(`/models/lms_session/${s.id}/actions/close`, { requireSignature: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^1 Nachweis\(e\) erstellt, \d+ nicht anwesend/);
+    const my = (await anna.get('/lms/my')).data;
+    assert.ok(my.done.some((d) => d.courseId === uw.id && d.method === 'presence'));
+    assert.ok(!my.open.some((o) => o.courseId === uw.id));
+    assert.equal((await trainer.post(`/lms/sessions/${s.id}/sign`, { participantId: annaRow.id, signature: PNG })).status, 409);
+  });
+});
