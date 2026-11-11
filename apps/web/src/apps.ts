@@ -33,7 +33,7 @@ const APP_ICON: Record<string, string> = {
   Kontakte: 'users',
   Vertrieb: 'funnel',
   Verträge: 'file-signature',
-  Kundendienst: 'lifebuoy',
+  Tickets: 'lifebuoy',
   Projekte: 'folder',
   Einsatzplanung: 'calendar-clock',
   Außendienst: 'hardhat',
@@ -72,6 +72,8 @@ export function useApps(): AppDef[] {
       app('Zeiterfassung').entries.push({ to: '/urlaub', label: 'Mein Urlaub', icon: 'calendar' });
     }
     if (has('stock_location')) app('Lager').entries.push({ to: '/scan', label: 'Scannen', icon: 'scan' });
+    // Anliegen an interne Teams (IT …) – für alle mit ticket.self, auch ohne Zugriff auf die Ticket-Listen
+    if (me?.modules?.includes('helpdesk') && (admin || me.permissions.includes('ticket.self'))) app('Tickets').entries.push({ to: '/tickets', label: 'Meine Tickets', icon: 'lifebuoy' });
     for (const m of models) {
       // versteckte Modelle (z. B. Positionen) gehören zur App, stehen aber nicht im Menü
       const a = app(m.app);
@@ -91,7 +93,7 @@ export function useApps(): AppDef[] {
       if (!d.appDefault || !d.app || !apps.has(d.app)) continue;
       // persönliche Arbeitsseiten (Mein Tag, Mein Urlaub, Scannen) bleiben vorne – die Kachel öffnet weiter sie
       const es = apps.get(d.app)!.entries;
-      const at = es.findIndex((e) => !['/heute', '/urlaub', '/scan'].includes(e.to));
+      const at = es.findIndex((e) => !['/heute', '/urlaub', '/scan', '/tickets'].includes(e.to));
       es.splice(at < 0 ? es.length : at, 0, { to: `/dashboards/app/${encodeURIComponent(d.app)}`, label: 'Übersicht', icon: 'chart' });
     }
     if (dashboards) {

@@ -2399,10 +2399,42 @@ export const ticketStages = pgTable('ticket_stages', {
   ...tracking,
 });
 
+/** Ticket-Teams je Abteilung: extern (Kunden) oder intern (Mitarbeitende, z. B. IT); eigene Mailadresse, Mitglieder */
+export const ticketTeams = pgTable('ticket_teams', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  /** intern = Anliegen von Mitarbeitenden (Meine Tickets), sonst Kunden */
+  internal: boolean('internal').notNull().default(false),
+  /** Mitarbeitende dieser Abteilung gehören automatisch zum Team */
+  departmentId: integer('department_id').references(() => departments.id),
+  leaderId: integer('leader_id').references(() => users.id),
+  /** eingehende Mails an diese Adresse werden Tickets dieses Teams */
+  email: varchar('email', { length: 200 }).unique(),
+  description: text('description'),
+  sequence: integer('sequence').notNull().default(10),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const ticketTeamMembers = pgTable(
+  'ticket_team_members',
+  {
+    teamId: integer('team_id')
+      .notNull()
+      .references(() => ticketTeams.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.userId] })],
+);
+
 /** Kategorien mit Reaktions- und Lösungszeit (Stunden) und zuständiger Person */
 export const ticketCategories = pgTable('ticket_categories', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 100 }).notNull(),
+  teamId: integer('team_id').references(() => ticketTeams.id),
   responseHours: integer('response_hours'),
   resolveHours: integer('resolve_hours'),
   userId: integer('user_id').references(() => users.id),
@@ -2422,6 +2454,9 @@ export const tickets = pgTable(
     contactName: varchar('contact_name', { length: 200 }),
     contactEmail: varchar('contact_email', { length: 320 }),
     contactPhone: varchar('contact_phone', { length: 50 }),
+    teamId: integer('team_id').references(() => ticketTeams.id),
+    /** interne Tickets: wer das Anliegen hat (Benutzer) */
+    requesterId: integer('requester_id').references(() => users.id),
     categoryId: integer('category_id').references(() => ticketCategories.id),
     stageId: integer('stage_id').references(() => ticketStages.id),
     /** aus der Phase: new, progress, waiting, solved, cancelled */
@@ -2449,7 +2484,7 @@ export const tickets = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('tickets_partner_idx').on(t.partnerId), index('tickets_state_idx').on(t.state)],
+  (t) => [index('tickets_partner_idx').on(t.partnerId), index('tickets_state_idx').on(t.state), index('tickets_team_idx').on(t.teamId), index('tickets_requester_idx').on(t.requesterId)],
 );
 
 /* ───────────── Eigene Bezeichnungen (z. B. „Aufmaß“ → „Leistungsnachweis“) ───────────── */

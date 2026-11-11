@@ -417,10 +417,12 @@ export class RecordsService {
 
   /** Zeilen-Sichtbarkeit: Mandantentrennung (entspricht Odoo record rules für company_id). */
   accessFilter(def: ModelDef, user: UserContext): SQL[] {
-    if (!def.companyField) return [];
+    const extra = def.rowAccess?.(user);
+    const rows = extra ? [extra] : [];
+    if (!def.companyField) return rows;
     const col = columns(def)[def.companyField];
-    if (def.companyField === 'id') return [inArray(col, user.companyIds)];
-    return [or(isNull(col), inArray(col, user.companyIds))!];
+    if (def.companyField === 'id') return [inArray(col, user.companyIds), ...rows];
+    return [or(isNull(col), inArray(col, user.companyIds))!, ...rows];
   }
 
   private checkCompany(def: ModelDef, user: UserContext, data: Row) {

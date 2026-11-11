@@ -22,7 +22,8 @@ export function formatDateTime(v: string | Date) {
 /** Farbe der Status-Pille: blau läuft, grün erledigt, orange wartet auf jemanden, rot abgelehnt/Fehler, grau beendet/Entwurf */
 const TONES: Record<string, 'info' | 'ok' | 'warn' | 'danger' | 'muted'> = {
   open: 'info', active: 'info', sent: 'info', confirmed: 'info', processing: 'info', counting: 'info', planned: 'info', offer: 'info',
-  repair: 'info', insurance: 'info', installed: 'info', available: 'info',
+  repair: 'info', insurance: 'info', installed: 'info', available: 'info', progress: 'info',
+  solved: 'ok', waiting: 'warn',
   won: 'ok', done: 'ok', signed: 'ok', approved: 'ok', invoiced: 'ok', posted: 'ok', paid: 'ok', matched: 'ok', assigned: 'ok',
   received: 'ok', closed: 'ok',
   notice: 'warn', submitted: 'warn', partial: 'warn', to_approve: 'warn', requested: 'warn', pending: 'warn', new: 'warn', reported: 'warn', paused: 'warn',

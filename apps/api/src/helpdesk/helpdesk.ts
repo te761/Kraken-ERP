@@ -5,7 +5,7 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type { ParsedMail } from 'mailparser';
 import type { Tx } from '../db/client';
-import { attachments, companies, devices, messages, partners, products, serviceContracts, taskStages, tasks, ticketStages, tickets } from '../db/schema';
+import { attachments, companies, devices, employees, messages, partners, products, serviceContracts, taskStages, tasks, ticketStages, tickets, ticketTeams, users } from '../db/schema';
 import { nextSequence } from '../core/sequences';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
@@ -83,7 +83,19 @@ async function attachFiles(tx: Tx, id: number, mail: ParsedMail, userId: number)
  * Eingegangene Mail → Ticket. Mit Ticketnummer im Betreff: als Nachricht ans Ticket (wartende/gelöste Tickets gehen
  * zurück in Bearbeitung), sonst neues Ticket.
  */
-export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: ParsedMail; from: string | null; companyId: number; inboxMessageId: number }) {
+/** Benutzer zur Absenderadresse (dienstliche E-Mail des Mitarbeiters oder Anmeldename), nur bei eindeutigem Treffer */
+async function userByEmail(tx: Tx, email: string | null) {
+  if (!email) return null;
+  const rows = await tx
+    .selectDistinct({ id: users.id })
+    .from(users)
+    .leftJoin(employees, eq(employees.userId, users.id))
+    .where(and(eq(users.active, true), sql`(lower(${users.login}) = lower(${email}) OR lower(${employees.workEmail}) = lower(${email}))`))
+    .limit(2);
+  return rows.length === 1 ? rows[0].id : null;
+}
+
+export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: ParsedMail; from: string | null; companyId: number; inboxMessageId: number; teamId?: number | null }) {
   const subject = (m.mail.subject ?? '').trim() || '(ohne Betreff)';
   const text = stripQuoted(m.mail.text ?? '');
   const fromName = m.mail.from?.value[0]?.name || null;
@@ -97,11 +109,13 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
     }
     // zuständige Person (sonst Schreibrecht) erfährt die Antwort
     await tx.execute(sql`SELECT kraken_notify(
-      CASE WHEN ${existing.userId}::int IS NOT NULL THEN ARRAY[${existing.userId}::int] ELSE kraken_users_with('ticket.write', ${existing.companyId}) END,
+      ticket_audience(${existing.userId}::int, ${existing.teamId}::int, ${existing.companyId}::int),
       ${`Antwort zu ${existing.number}: ${existing.name}`}, ${text.slice(0, 200)}, ${`/m/ticket/${existing.id}`}, 'ticket_reply', 'ticket', ${existing.id})`);
     return { id: existing.id, number: existing.number, created: false };
   }
-  const partnerId = await partnerByEmail(tx, m.from, m.companyId);
+  // Mitarbeitende (eigenes Konto) sind Anfragende, sonst ein Kunde zur Absenderadresse
+  const requesterId = await userByEmail(tx, m.from);
+  const partnerId = requesterId ? null : await partnerByEmail(tx, m.from, m.companyId);
   const [t] = await tx
     .insert(tickets)
     .values({
@@ -109,6 +123,8 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
       name: subject.slice(0, 300),
       description: text || null,
       partnerId,
+      requesterId,
+      teamId: m.teamId ?? null,
       contactName: fromName?.slice(0, 200) ?? null,
       contactEmail: m.from?.slice(0, 320) ?? null,
       channel: 'email',
@@ -123,30 +139,44 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
 }
 
 /** Antwort an den Kunden über den Postausgang; Betreff mit Ticketnummer, damit die Rückantwort zugeordnet wird */
-export async function replyTicket(tx: Tx, user: UserContext, id: number, input: { to: string; message: string; wait?: boolean; solve?: boolean }) {
+export async function replyTicket(tx: Tx, user: UserContext, id: number, input: { to?: string | null; message: string; wait?: boolean; solve?: boolean }) {
   const [t] = await tx.select().from(tickets).where(eq(tickets.id, id));
   if (!t) throw new UserError('Ticket nicht gefunden', 404);
   if (!input.message?.trim()) throw new UserError('Bitte eine Nachricht schreiben', 400, { message: 'Pflicht' });
-  const [c] = await tx.select({ support: companies.supportInbox, email: companies.email }).from(companies).where(eq(companies.id, t.companyId));
-  const mail = await queueMail(tx, user, {
-    to: input.to,
-    subject: ticketSubject(t.number, t.name),
-    message: input.message,
-    attachmentIds: [],
-    model: 'ticket',
-    recordId: id,
-    purpose: 'ticket',
-    companyId: t.companyId,
-    replyTo: c?.support ?? c?.email ?? null,
-  });
-  await note(tx, id, `Antwort an ${mail.to.join(', ')}:\n\n${input.message.trim()}`, user.id);
+  if (!input.to?.trim() && !t.requesterId) throw new UserError('Bitte eine E-Mail-Adresse angeben', 400, { to: 'Pflicht' });
   const kind = input.solve ? 'solved' : input.wait ? 'waiting' : t.state === 'new' ? 'progress' : null;
+  let to: string[] = [];
+  if (input.to?.trim()) {
+    const [c] = await tx.select({ support: companies.supportInbox, email: companies.email }).from(companies).where(eq(companies.id, t.companyId));
+    const [team] = t.teamId ? await tx.select({ email: ticketTeams.email }).from(ticketTeams).where(eq(ticketTeams.id, t.teamId)) : [];
+    const mail = await queueMail(tx, user, {
+      to: input.to,
+      subject: ticketSubject(t.number, t.name),
+      message: input.message,
+      attachmentIds: [],
+      model: 'ticket',
+      recordId: id,
+      purpose: 'ticket',
+      companyId: t.companyId,
+      replyTo: team?.email ?? c?.support ?? c?.email ?? null,
+    });
+    to = mail.to;
+  }
+  let requester: string | null = null;
+  if (t.requesterId) {
+    const [u] = await tx.select({ name: users.name }).from(users).where(eq(users.id, t.requesterId));
+    requester = u?.name ?? null;
+    const title = kind === 'solved' ? `Ticket gelöst: ${t.number}` : `Antwort zu deinem Ticket ${t.number}`;
+    await tx.execute(sql`SELECT kraken_notify(ARRAY[${t.requesterId}::int], ${title}, ${input.message.trim().slice(0, 500)}, ${`/tickets/${id}`}, 'ticket_mine', 'ticket', ${id})`);
+    await tx.execute(sql`SELECT set_config('kraken.ticket_replied', ${String(id)}, true)`);
+  }
+  await note(tx, id, `Antwort an ${[...to, ...(requester ? [requester] : [])].join(', ')}:\n\n${input.message.trim()}`, user.id);
   const stage = kind ? await stageOf(tx, kind) : null;
   await tx
     .update(tickets)
     .set({ firstResponseAt: t.firstResponseAt ?? new Date(), ...(stage ? { stageId: stage } : {}), userId: t.userId ?? user.id, updatedAt: new Date(), updatedBy: user.id })
     .where(eq(tickets.id, id));
-  return mail;
+  return { to, requester };
 }
 
 /** Einsatz vor Ort: Aufgabe mit Adresse (Gerät, sonst Kunde), Formular und Ticketnummer als Beleg */

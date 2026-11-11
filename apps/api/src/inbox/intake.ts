@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { simpleParser } from 'mailparser';
 import { db, Tx } from '../db/client';
-import { attachments, companies, inboxMessages, messages, partnerBanks, partners, products, purchaseOrderLines, purchaseOrders, users, vendorBillLines, vendorBills } from '../db/schema';
+import { attachments, companies, inboxMessages, ticketTeams, messages, partnerBanks, partners, products, purchaseOrderLines, purchaseOrders, users, vendorBillLines, vendorBills } from '../db/schema';
 import { nextSequence } from '../core/sequences';
 import type { UserContext } from '../core/model';
 import { linesFromOrder } from '../models/vendorbills';
@@ -445,6 +445,12 @@ async function companyFor(to: string[]) {
       .where(sql`lower(${companies.invoiceInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb)) OR lower(${companies.supportInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`)
       .limit(1);
     if (c) return c.id;
+    const [t] = await db
+      .select({ id: ticketTeams.companyId })
+      .from(ticketTeams)
+      .where(sql`${ticketTeams.companyId} IS NOT NULL AND ${ticketTeams.email} IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`)
+      .limit(1);
+    if (t?.id) return t.id;
   }
   const [main] = await db.select({ id: companies.id }).from(companies).orderBy(companies.id).limit(1);
   return main.id;
@@ -457,7 +463,10 @@ export async function acceptsRecipient(address: string) {
     .from(companies)
     .where(sql`lower(${companies.invoiceInbox}) = ${a} OR (lower(${companies.supportInbox}) = ${a} AND ${isModuleOn('helpdesk')})`)
     .limit(1);
-  return !!c;
+  if (c) return true;
+  if (!isModuleOn('helpdesk')) return false;
+  const [t] = await db.select({ id: ticketTeams.id }).from(ticketTeams).where(and(eq(ticketTeams.email, a), eq(ticketTeams.active, true))).limit(1);
+  return !!t;
 }
 
 async function isInvoiceInbox(mailTo: string | null) {
@@ -467,12 +476,25 @@ async function isInvoiceInbox(mailTo: string | null) {
   return !!c;
 }
 
-/** an die Kundendienst-Adresse gerichtet? */
-async function toSupport(mailTo: string | null) {
+/**
+ * An ein Ticket-Team gerichtet? Adresse eines Teams → dieses Team; Kundendienst-Adresse des Unternehmens →
+ * erstes externes Team (null, wenn es keins gibt). undefined = keine Ticket-Adresse.
+ */
+async function ticketTeamFor(mailTo: string | null): Promise<number | null | undefined> {
   const addrs = (mailTo ?? '').split(',').map((a) => a.toLowerCase().trim()).filter(Boolean);
-  if (!addrs.length) return false;
-  const [c] = await db.select({ id: companies.id }).from(companies).where(sql`lower(${companies.supportInbox}) IN (SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`).limit(1);
-  return !!c;
+  if (!addrs.length) return undefined;
+  const list = sql`(SELECT jsonb_array_elements_text(${JSON.stringify(addrs)}::jsonb))`;
+  const [t] = await db.select({ id: ticketTeams.id }).from(ticketTeams).where(sql`${ticketTeams.active} AND ${ticketTeams.email} IN ${list}`).limit(1);
+  if (t) return t.id;
+  const [c] = await db.select({ id: companies.id }).from(companies).where(sql`lower(${companies.supportInbox}) IN ${list}`).limit(1);
+  if (!c) return undefined;
+  const [ext] = await db
+    .select({ id: ticketTeams.id })
+    .from(ticketTeams)
+    .where(sql`${ticketTeams.active} AND NOT ${ticketTeams.internal} AND (${ticketTeams.companyId} IS NULL OR ${ticketTeams.companyId} = ${c.id})`)
+    .orderBy(ticketTeams.sequence, ticketTeams.id)
+    .limit(1);
+  return ext?.id ?? null;
 }
 
 let chain: Promise<unknown> = Promise.resolve();
@@ -501,8 +523,9 @@ export async function processMessage(id: number): Promise<{ state: string; note:
     const from = mail.from?.value[0]?.address ?? msg.mailFrom;
     const subject = mail.subject?.slice(0, 500) ?? null;
     // Kundendienst: Mail an die Kundendienst-Adresse oder Antwort mit Ticketnummer im Betreff → Ticket
-    if (isModuleOn('helpdesk') && ((await toSupport(msg.mailTo)) || (subject && TICKET_REF.test(subject) && !(await isInvoiceInbox(msg.mailTo))))) {
-      const t = await db.transaction((tx) => ticketFromMail(tx, user, { mail, from, companyId: msg.companyId!, inboxMessageId: id }));
+    const teamId = isModuleOn('helpdesk') ? await ticketTeamFor(msg.mailTo) : undefined;
+    if (isModuleOn('helpdesk') && (teamId !== undefined || (subject && TICKET_REF.test(subject) && !(await isInvoiceInbox(msg.mailTo))))) {
+      const t = await db.transaction((tx) => ticketFromMail(tx, user, { mail, from, companyId: msg.companyId!, inboxMessageId: id, teamId }));
       if (t) return finish('done', t.created ? `Ticket ${t.number} angelegt` : `Als Nachricht an Ticket ${t.number}`, { subject, mailFrom: from });
     }
     const files: DocumentFile[] = mail.attachments

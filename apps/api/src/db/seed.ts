@@ -44,15 +44,15 @@ export async function seed() {
           .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ])
           .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self'])
           .concat(['business_area.read', 'project_template.read', 'project_template_step.read', 'device.read', 'device.create', 'device.write', 'device.delete'])
-          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read']),
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
       },
       {
-        name: 'Kundendienst',
-        description: 'Tickets aus E-Mail, Webformular und Telefon bearbeiten, Kunden antworten, Einsätze vor Ort anstoßen; Kategorien und Phasen pflegen',
-        permissions: ['ticket', 'ticket_category', 'ticket_stage']
+        name: 'Tickets bearbeiten',
+        description: 'Tickets der eigenen Teams bearbeiten (Kundendienst, IT, Hausverwaltung …), antworten, Einsätze vor Ort anstoßen; Teams, Kategorien und Phasen pflegen. Welche Tickets man sieht, bestimmen die Teams.',
+        permissions: ['ticket', 'ticket_category', 'ticket_stage', 'ticket_team']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['ticket_category.delete', 'ticket_stage.delete', 'partner.read', 'partner.create', 'partner.write', 'device.read', 'service_contract.read', 'project.read', 'task.read', 'task.create'])
-          .concat(['form_template.read', 'task_stage.read', 'user.read', 'employee.read', 'company.read', 'business_area.read', 'invoice.read', 'sale_order.read', 'product.read']),
+          .concat(['form_template.read', 'task_stage.read', 'user.read', 'employee.read', 'department.read', 'company.read', 'business_area.read', 'invoice.read', 'sale_order.read', 'product.read']),
       },
       {
         name: 'Monteur',
@@ -82,7 +82,7 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'service_contract_line.delete', 'partner_bank.read', 'form_template.read'])
           .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read'])
-          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read']),
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
       },
       {
         name: 'Arbeitssicherheit',
@@ -128,7 +128,7 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'debit_run',
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run',
         ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write']),
       },
       {
@@ -149,6 +149,8 @@ export async function seed() {
         ),
       },
     ];
+    // alle (außer Dienstzugängen) dürfen Anliegen an interne Teams melden, z. B. an die IT
+    for (const r of roleDefs) if (!r.permissions.includes('*') && !['Prozesse (Node-RED)', 'Zeiterfassung (Terminal)'].includes(r.name)) r.permissions.push('ticket.self');
     for (const r of roleDefs) await tx.insert(roles).values(r).onConflictDoNothing({ target: roles.name });
 
     const seqDefs = [

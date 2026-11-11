@@ -4450,8 +4450,8 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     const r = await admin.patch('/models/company/1', { supportInbox: SUPPORT });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     kunde = (await admin.post('/models/partner', { name: 'Hausverwaltung Hausmann', isCompany: true, email: 'herta@hausmann.example', phone: '0231 4711', street: 'Lindenweg 3', zip: '44135', city: 'Dortmund' })).data;
-    const role = (await admin.get('/models/role?q=Kundendienst')).data.items.find((x) => x.name === 'Kundendienst');
-    assert.ok(role, 'Rolle Kundendienst');
+    const role = (await admin.get('/models/role?q=Tickets')).data.items.find((x) => x.name === 'Tickets bearbeiten');
+    assert.ok(role, 'Rolle Tickets bearbeiten');
     await admin.post('/models/user', { name: 'Klara Kundendienst', login: 'klara@testfirma.example', password: 'klara-geheim-1', companyId: 1, roleIds: [role.id] });
     agent = await login('klara@testfirma.example', 'klara-geheim-1');
     const cat = (await admin.get('/models/ticket_category?q=Störung')).data.items[0];
@@ -4563,8 +4563,8 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     } finally {
       await c.end();
     }
-    const d = (await admin.get('/dashboards')).data.items.find((x) => x.app === 'Kundendienst' && x.appDefault);
-    assert.ok(d, 'Übersicht Kundendienst');
+    const d = (await admin.get('/dashboards')).data.items.find((x) => x.app === 'Tickets' && x.appDefault);
+    assert.ok(d, 'Übersicht Tickets');
     const full = (await admin.get(`/dashboards/${d.id}`)).data;
     for (const p of full.panels) {
       const q = await admin.post('/dashboards/query', { panel: p, range: full.timeRange });
@@ -4661,5 +4661,150 @@ describe('Anpassen ohne Code: eigene Bezeichnungen, eigene Felder an Positionen,
     assert.equal(s1.data.rows[0][0], 1);
     const s2 = (await admin.post('/dashboards/query', { panel: sqlPanel, range: '30d' })).data;
     assert.equal(s2.rows[0][0], all);
+  });
+});
+
+describe('Ticket-Teams je Abteilung: interne Anliegen (IT) über Meine Tickets, Sichtbarkeit nach Team', () => {
+  const IT_MAIL = 'it@testfirma.example';
+  const waitFor = async (fn, ms = 8000) => {
+    for (let t = 0; t < ms; t += 100) {
+      const v = await fn();
+      if (v) return v;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return fn();
+  };
+  let it, kd, itler, kdler, ma, maUser, ticket;
+
+  before(async () => {
+    const teams = (await admin.get('/models/ticket_team')).data.items;
+    it = teams.find((t) => t.name === 'IT');
+    kd = teams.find((t) => t.name === 'Kundendienst');
+    assert.ok(it?.internal && kd && !kd.internal, 'Start-Teams IT (intern) und Kundendienst');
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const bearbeiten = roles.find((r) => r.name === 'Tickets bearbeiten');
+    const lesen = roles.find((r) => r.name === 'Nur Lesen');
+    assert.ok(lesen.permissions.includes('ticket.self'), 'alle dürfen Anliegen melden');
+    const mk = async (name, login, roleIds) => {
+      const r = await admin.post('/models/user', { name, login, password: 'ticket-team-1', companyId: 1, roleIds });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      return r.data;
+    };
+    const u1 = await mk('Ingo IT', 'ingo@testfirma.example', [bearbeiten.id]);
+    const u2 = await mk('Karla Kundendienst', 'karla@testfirma.example', [bearbeiten.id]);
+    maUser = await mk('Mia Mitarbeiterin', 'mia@testfirma.example', [lesen.id]);
+    assert.equal((await admin.patch(`/models/ticket_team/${it.id}`, { memberIds: [u1.id], email: 'IT@Testfirma.example ' })).status, 200);
+    assert.equal((await admin.patch(`/models/ticket_team/${kd.id}`, { memberIds: [u2.id] })).status, 200);
+    itler = await login('ingo@testfirma.example', 'ticket-team-1');
+    kdler = await login('karla@testfirma.example', 'ticket-team-1');
+    ma = await login('mia@testfirma.example', 'ticket-team-1');
+  });
+
+  test('Meine Tickets: nur interne Teams mit ihren Kategorien; Anliegen mit Foto melden', async () => {
+    const mine = (await ma.get('/my-tickets')).data;
+    assert.deepEqual(mine.teams.map((t) => t.name), ['IT']);
+    const cat = mine.teams[0].categories.find((c) => c.name.startsWith('Zugang'));
+    assert.ok(cat, 'IT-Kategorien');
+    assert.equal((await ma.post('/my-tickets', { teamId: kd.id, name: 'Falsches Team' })).status, 400);
+    const r = await ma.post('/my-tickets', {
+      teamId: it.id, categoryId: cat.id, name: 'Kein Zugriff auf den Teamordner', description: 'Seit heute Fehlermeldung „Zugriff verweigert“.', priority: '2',
+      files: [{ name: 'fehler.png', mimeType: 'image/png', data: Buffer.from('bild').toString('base64') }],
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ticket = r.data;
+    assert.match(ticket.number, /^TK-/);
+    const t = (await admin.get(`/models/ticket/${ticket.id}`)).data;
+    assert.equal(t.requesterId, maUser.id);
+    assert.equal(t.teamId, it.id);
+    assert.equal(t.channel, 'portal');
+    assert.equal(t.contactName, 'Mia Mitarbeiterin');
+    assert.equal(t.contactEmail, 'mia@testfirma.example');
+    assert.ok(t.resolveDue, 'Frist aus der IT-Kategorie');
+    assert.equal((await ma.get('/models/ticket')).status, 403, 'ohne Leserecht keine Ticket-Liste');
+  });
+
+  test('Sichtbarkeit: das IT-Team sieht und erfährt es, der Kundendienst nicht', async () => {
+    const note = await waitFor(async () => (await itler.get('/notifications')).data.items.find((n) => n.title.includes(ticket.number)));
+    assert.ok(note, 'IT-Team benachrichtigt');
+    assert.ok(!(await kdler.get('/notifications')).data.items.some((n) => n.title.includes(ticket.number)));
+    assert.equal((await itler.get(`/models/ticket/${ticket.id}`)).status, 200);
+    assert.equal((await kdler.get(`/models/ticket/${ticket.id}`)).status, 404);
+    assert.ok(!(await kdler.get('/models/ticket?limit=200')).data.items.some((t) => t.id === ticket.id));
+    assert.ok(!(await kdler.get(`/search?q=${encodeURIComponent('Teamordner')}`)).data.some((g) => g.model === 'ticket'), 'auch nicht in der Suche');
+    // Kategorie eines anderen Teams passt nicht
+    const kdCat = (await admin.get(`/models/ticket_category?f.teamId=${kd.id}`)).data.items[0];
+    const bad = await itler.patch(`/models/ticket/${ticket.id}`, { categoryId: kdCat.id });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields?.categoryId, JSON.stringify(bad.data));
+  });
+
+  test('Antwort geht an die anfragende Person (ohne E-Mail), interne Notizen sieht sie nicht; Rückmeldung holt es zurück', async () => {
+    assert.equal((await itler.post(`/models/ticket/${ticket.id}/notes`, { text: 'Intern: Gruppe im AD prüfen' })).status, 201);
+    const r = await itler.post(`/models/ticket/${ticket.id}/actions/reply`, { message: 'Bitte einmal ab- und wieder anmelden.', wait: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Mia Mitarbeiterin/);
+    const n = await waitFor(async () => (await ma.get('/notifications')).data.items.find((x) => x.title === `Antwort zu deinem Ticket ${ticket.number}`));
+    assert.ok(n, 'Benachrichtigung mit Antwort');
+    assert.match(n.body, /ab- und wieder anmelden/);
+    assert.equal(n.url, `/tickets/${ticket.id}`);
+    assert.equal((await ma.get('/notifications')).data.items.filter((x) => x.title.includes(ticket.number) && /Rückfrage/.test(x.title)).length, 0, 'nicht doppelt');
+    let d = (await ma.get(`/my-tickets/${ticket.id}`)).data;
+    assert.equal(d.state, 'waiting');
+    assert.deepEqual(d.thread.map((m) => m.text), ['Bitte einmal ab- und wieder anmelden.']);
+    assert.equal(d.files[0].name, 'fehler.png');
+    const s = await ma.post(`/my-tickets/${ticket.id}/messages`, { text: 'Hat nicht geholfen.' });
+    assert.equal(s.status, 201, JSON.stringify(s.data));
+    d = (await ma.get(`/my-tickets/${ticket.id}`)).data;
+    assert.equal(d.state, 'progress');
+    assert.equal(d.thread.at(-1).text, 'Hat nicht geholfen.');
+    assert.ok(await waitFor(async () => (await itler.get('/notifications')).data.items.find((x) => x.title.startsWith(`Rückmeldung zu ${ticket.number}`))));
+    // gelöst → Benachrichtigung
+    assert.equal((await itler.post(`/models/ticket/${ticket.id}/actions/solve`, {})).status, 200);
+    assert.ok(await waitFor(async () => (await ma.get('/notifications')).data.items.find((x) => x.title === `Ticket gelöst: ${ticket.number}`)));
+    // fremde Tickets gibt es für sie nicht
+    const other = (await admin.post('/models/ticket', { name: 'Fremd', teamId: it.id, requesterId: 1, priority: '1', channel: 'phone' })).data;
+    assert.equal((await ma.get(`/my-tickets/${other.id}`)).status, 404);
+  });
+
+  test('Team über die Abteilung; E-Mail an die Team-Adresse wird ein Ticket mit anfragender Person', async () => {
+    const dep = (await admin.post('/models/department', { name: 'Haustechnik' })).data;
+    const hm = (await admin.post('/models/user', { name: 'Hannes Haustechnik', login: 'hannes@testfirma.example', password: 'ticket-team-1', companyId: 1, roleIds: [(await admin.get('/models/role?q=Tickets')).data.items[0].id] })).data;
+    const emp = await admin.post('/models/employee', { firstName: 'Hannes', lastName: 'Haustechnik', departmentId: dep.id, userId: hm.id, workEmail: 'hannes.h@testfirma.example' });
+    assert.equal(emp.status, 201, JSON.stringify(emp.data));
+    const team = (await admin.post('/models/ticket_team', { name: 'Haustechnik', internal: true, departmentId: dep.id })).data;
+    const t = (await ma.post('/my-tickets', { teamId: team.id, name: 'Heizung im Büro kalt' })).data;
+    const hannes = await login('hannes@testfirma.example', 'ticket-team-1');
+    assert.equal((await hannes.get(`/models/ticket/${t.id}`)).status, 200, 'Abteilung gehört zum Team');
+    assert.ok(await waitFor(async () => (await hannes.get('/notifications')).data.items.find((n) => n.title.includes(t.number))));
+    // Mail von Hannes (dienstliche Adresse) an die IT
+    const raw = ['From: Hannes <hannes.h@testfirma.example>', `To: ${IT_MAIL}`, 'Subject: Laptop startet nicht', `Message-ID: <it-${Date.now()}@testfirma.example>`, 'Content-Type: text/plain; charset=utf-8', '', 'Bitte helfen.'].join('\r\n');
+    const sock = net.connect(SMTP_PORT, '127.0.0.1');
+    const steps = ['EHLO x', 'MAIL FROM:<hannes.h@testfirma.example>', `RCPT TO:<${IT_MAIL}>`, 'DATA', null, 'QUIT'];
+    const replies = [];
+    await new Promise((resolve, reject) => {
+      let buf = '';
+      sock.on('data', (d) => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf('\r\n')) >= 0) {
+          const l = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (/^\d{3}-/.test(l)) continue;
+          replies.push(l);
+          if (+l.slice(0, 3) >= 400) return sock.end(), resolve();
+          const n = steps.shift();
+          if (n === undefined) return;
+          sock.write(n === null ? raw + '\r\n.\r\n' : n + '\r\n');
+        }
+      });
+      sock.on('end', resolve);
+      sock.on('error', reject);
+    });
+    assert.ok(replies.some((l) => l.startsWith('250 Gespeichert')), replies.join('|'));
+    const mt = await waitFor(async () => (await admin.get(`/models/ticket?q=${encodeURIComponent('Laptop startet')}`)).data.items[0]);
+    assert.ok(mt, 'Ticket aus der Mail');
+    assert.equal(mt.teamId, it.id);
+    assert.equal(mt.requesterId, hm.id);
+    assert.equal(mt.partnerId, null);
   });
 });

@@ -12,6 +12,7 @@ import { ScanController } from './stock/scan';
 import { InboxController } from './inbox/inbox.controller';
 import { AttendanceController } from './attendance/attendance.controller';
 import { LeaveController } from './attendance/leave.controller';
+import { MyTicketsController } from './helpdesk/mine';
 import { NotificationsController } from './notify/notifications.controller';
 import { MailController } from './notify/mail.controller';
 import { SearchController, SearchService } from './search/search';
@@ -35,7 +36,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, MyTicketsController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
   providers: [
     RecordsService,
     EventsService,

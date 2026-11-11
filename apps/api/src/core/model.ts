@@ -6,6 +6,7 @@
  * Neues Modell anlegen: Tabelle in db/schema.ts, Definition in models/*.ts, in models/index.ts registrieren,
  * `npm run db:generate` für die Migration.
  */
+import type { SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import type { Tx } from '../db/client';
 
@@ -161,6 +162,8 @@ export interface ModelDef {
   order?: string;
   /** Feld für die Mandantentrennung (company_id). */
   companyField?: string;
+  /** Weitere Zeilenrechte (z. B. Tickets nur der eigenen Teams); gilt für Listen, Datensätze, Suche und Dashboards */
+  rowAccess?: (user: UserContext) => SQL | undefined;
   /** Formularabschnitte in Reihenfolge. */
   groups?: { key: string; label: string }[];
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */

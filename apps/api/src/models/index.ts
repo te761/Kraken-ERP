@@ -21,7 +21,7 @@ import { customFieldModel } from './customFields';
 import { deviceKindModel, taxNoteModel } from './lookups';
 import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
-import { ticketCategoryModel, ticketModel, ticketStageModel } from './helpdesk';
+import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
 import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
 import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
@@ -40,6 +40,7 @@ export function registerAllModels() {
   debitRunModel,
   debitRunLineModel,
   ticketModel,
+  ticketTeamModel,
   ticketCategoryModel,
   ticketStageModel,
     serviceContractLineModel,

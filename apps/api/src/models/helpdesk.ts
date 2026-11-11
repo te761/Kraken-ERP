@@ -1,16 +1,20 @@
 /**
- * Kundendienst: Tickets mit Phasen (Board), Kategorien mit Reaktions- und Lösungszeit, Antwort per E-Mail,
- * Einsatz vor Ort. Eingehende Mails an die Kundendienst-Adresse werden Tickets (src/inbox/intake.ts).
+ * Tickets: Teams je Abteilung – extern für Kunden (Kundendienst), intern für Mitarbeitende (z. B. IT, Hausverwaltung).
+ * Phasen (Board), Kategorien je Team mit Reaktions- und Lösungszeit, Antwort per E-Mail bzw. an die anfragende Person,
+ * Einsatz vor Ort. Eingehende Mails an die Adresse eines Teams werden Tickets (src/inbox/intake.ts);
+ * Mitarbeitende melden Anliegen unter „Meine Tickets“ (src/helpdesk/mine.ts).
+ * Sichtbar sind Tickets der eigenen Teams, ohne Team, selbst bearbeitete, angelegte oder angefragte.
  */
-import { ticketCategories, tickets, ticketStages } from '../db/schema';
-import { defineModel, Options } from '../core/model';
+import { sql } from 'drizzle-orm';
+import { ticketCategories, tickets, ticketStages, ticketTeamMembers, ticketTeams } from '../db/schema';
+import { defineModel, Options, UserContext } from '../core/model';
 import { replyTicket, stageOf, ticketTask } from '../helpdesk/helpdesk';
 import { UserError } from '../core/errors';
 
 export const TICKET_STAGE_KINDS: Options = [
   ['new', 'Neu'],
   ['progress', 'In Bearbeitung'],
-  ['waiting', 'Wartet auf Kunde'],
+  ['waiting', 'Wartet auf Rückmeldung'],
   ['solved', 'Gelöst'],
   ['cancelled', 'Storniert'],
 ];
@@ -25,13 +29,63 @@ const CHANNEL: Options = [
   ['web', 'Webformular'],
   ['phone', 'Telefon'],
   ['manual', 'Erfasst'],
+  ['portal', 'Meine Tickets'],
 ];
+
+/** Zeilenrecht: eigene Teams (auch über die Abteilung), ohne Team, selbst bearbeitet/angelegt/angefragt */
+export function ticketAccess(user: UserContext) {
+  if (user.permissions.has('*') || user.permissions.has('ticket.manage')) return undefined;
+  return sql`(${tickets.teamId} IS NULL OR ${tickets.teamId} = ANY (SELECT t.id FROM ticket_teams t WHERE ${user.id} = ANY (ticket_team_users(t.id)))
+    OR ${tickets.userId} = ${user.id} OR ${tickets.requesterId} = ${user.id} OR ${tickets.createdBy} = ${user.id})`;
+}
+
+export const ticketTeamModel = defineModel({
+  name: 'ticket_team',
+  label: 'Ticket-Team',
+  labelPlural: 'Ticket-Teams',
+  app: 'Tickets',
+  icon: 'users',
+  table: ticketTeams,
+  displayField: 'name',
+  order: 'sequence',
+  companyField: 'companyId',
+  groups: [
+    { key: 'main', label: 'Team' },
+    { key: 'members', label: 'Wer bearbeitet die Tickets' },
+  ],
+  fields: {
+    name: { label: 'Name', type: 'char', required: true, maxLength: 100, list: true, search: true, group: 'main', help: 'z. B. IT, Kundendienst, Hausverwaltung, Personal' },
+    internal: { label: 'Intern (Anliegen von Mitarbeitenden)', type: 'bool', list: true, group: 'main', help: 'Erscheint unter „Meine Tickets“ zur Auswahl; sonst ein Team für Kunden' },
+    email: { label: 'E-Mail-Adresse', type: 'email', maxLength: 200, list: true, group: 'main', help: 'z. B. it@firma.de – der Mailserver leitet sie per SMTP an Kraken weiter; jede Mail wird ein Ticket dieses Teams' },
+    description: { label: 'Wofür ist das Team da?', type: 'text', group: 'main', help: 'Steht unter „Meine Tickets“ bei der Auswahl' },
+    sequence: { label: 'Reihenfolge', type: 'int', group: 'main' },
+    departmentId: { label: 'Abteilung', type: 'many2one', relation: 'department', list: true, group: 'members', help: 'Alle Mitarbeitenden dieser Abteilung (mit Benutzerkonto) gehören automatisch zum Team' },
+    leaderId: { label: 'Leitung', type: 'many2one', relation: 'user', group: 'members' },
+    memberIds: {
+      label: 'Weitere Mitglieder',
+      type: 'many2many',
+      relation: 'user',
+      through: { table: ticketTeamMembers, from: 'teamId', to: 'userId' },
+      group: 'members',
+    },
+    categoryIds: { label: 'Kategorien', type: 'one2many', relation: 'ticket_category', inverse: 'teamId', group: 'main' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
+  },
+  hooks: {
+    beforeCreate(data) {
+      if (typeof data.email === 'string') data.email = data.email.trim().toLowerCase() || null;
+    },
+    beforeWrite(data) {
+      if (typeof data.email === 'string') data.email = data.email.trim().toLowerCase() || null;
+    },
+  },
+});
 
 export const ticketStageModel = defineModel({
   name: 'ticket_stage',
   label: 'Ticketphase',
   labelPlural: 'Ticketphasen',
-  app: 'Kundendienst',
+  app: 'Tickets',
   icon: 'columns',
   table: ticketStages,
   displayField: 'name',
@@ -39,7 +93,7 @@ export const ticketStageModel = defineModel({
   fields: {
     name: { label: 'Name', type: 'char', required: true, maxLength: 100, list: true, search: true },
     sequence: { label: 'Reihenfolge', type: 'int', list: true },
-    kind: { label: 'Art', type: 'selection', required: true, list: true, options: TICKET_STAGE_KINDS, help: 'Bestimmt den Status: Wartet auf Kunde hält die Frist nicht an, Gelöst/Storniert schließen das Ticket' },
+    kind: { label: 'Art', type: 'selection', required: true, list: true, options: TICKET_STAGE_KINDS, help: 'Bestimmt den Status: Wartet auf Rückmeldung hält die Frist nicht an, Gelöst/Storniert schließen das Ticket' },
     folded: { label: 'Im Board eingeklappt', type: 'bool' },
   },
 });
@@ -48,13 +102,14 @@ export const ticketCategoryModel = defineModel({
   name: 'ticket_category',
   label: 'Ticketkategorie',
   labelPlural: 'Ticketkategorien',
-  app: 'Kundendienst',
+  app: 'Tickets',
   icon: 'tag',
   table: ticketCategories,
   displayField: 'name',
   order: 'sequence',
   fields: {
     name: { label: 'Name', type: 'char', required: true, maxLength: 100, list: true, search: true },
+    teamId: { label: 'Team', type: 'many2one', relation: 'ticket_team', list: true, help: 'Leer = für alle Teams' },
     responseHours: { label: 'Reaktion in Stunden', type: 'int', list: true, help: 'Bis zur ersten Antwort; dringend = halbe Zeit, niedrig = doppelte. Leer = keine Frist' },
     resolveHours: { label: 'Lösung in Stunden', type: 'int', list: true, help: 'Bis das Ticket gelöst ist' },
     userId: { label: 'Zuständig', type: 'many2one', relation: 'user', list: true, help: 'Bekommt neue Tickets dieser Kategorie' },
@@ -66,16 +121,17 @@ export const ticketModel = defineModel({
   name: 'ticket',
   label: 'Ticket',
   labelPlural: 'Tickets',
-  app: 'Kundendienst',
+  app: 'Tickets',
   icon: 'lifebuoy',
   table: tickets,
   displayField: 'name',
   order: '-id',
   companyField: 'companyId',
+  rowAccess: ticketAccess,
   defaultView: 'kanban',
   kanban: {
     groupBy: 'stageId',
-    fields: ['number', 'partnerId', 'categoryId', 'priority', 'resolveDue', 'userId'],
+    fields: ['number', 'teamId', 'partnerId', 'requesterId', 'categoryId', 'priority', 'resolveDue', 'userId'],
     date: 'resolveDue',
     people: 'userId',
     doneIf: { state: ['solved', 'cancelled'] },
@@ -89,13 +145,15 @@ export const ticketModel = defineModel({
   fields: {
     number: { label: 'Nummer', type: 'char', readonly: true, list: true, search: true, group: 'main' },
     name: { label: 'Betreff', type: 'char', required: true, maxLength: 300, list: true, search: true, group: 'main' },
+    teamId: { label: 'Team', type: 'many2one', relation: 'ticket_team', list: true, group: 'main', help: 'Leer = aus der Kategorie' },
     stageId: { label: 'Phase', type: 'many2one', relation: 'ticket_stage', list: true, group: 'main' },
     state: { label: 'Status', type: 'selection', options: TICKET_STAGE_KINDS, readonly: true, hidden: true, group: 'main' },
     priority: { label: 'Priorität', type: 'selection', options: PRIORITY, required: true, list: true, group: 'main' },
-    categoryId: { label: 'Kategorie', type: 'many2one', relation: 'ticket_category', list: true, group: 'main' },
+    categoryId: { label: 'Kategorie', type: 'many2one', relation: 'ticket_category', domain: { teamId: 'teamId' }, list: true, group: 'main' },
     userId: { label: 'Bearbeitet von', type: 'many2one', relation: 'user', list: true, group: 'main', help: 'Leer = aus der Kategorie' },
     channel: { label: 'Eingang über', type: 'selection', options: CHANNEL, required: true, group: 'main' },
     description: { label: 'Beschreibung', type: 'text', search: true, group: 'main' },
+    requesterId: { label: 'Angefragt von (Mitarbeitende/r)', type: 'many2one', relation: 'user', list: true, group: 'contact', help: 'Bei internen Anliegen: bekommt Antworten und „gelöst“ als Benachrichtigung' },
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', list: true, group: 'contact', help: 'Bei E-Mails automatisch, wenn die Absenderadresse eindeutig einem Kunden gehört' },
     contactName: { label: 'Ansprechpartner', type: 'char', maxLength: 200, search: true, group: 'contact' },
     contactEmail: { label: 'E-Mail', type: 'email', maxLength: 320, search: true, group: 'contact' },
@@ -115,8 +173,8 @@ export const ticketModel = defineModel({
   hooks: {
     async beforeCreate(data, ctx) {
       data.number = await ctx.nextSequence('ticket');
-      if (!data.partnerId && !data.contactEmail && !data.contactPhone && !data.contactName)
-        throw new UserError('Bitte Kunde oder Kontakt angeben – sonst kann niemand antworten', 400, { partnerId: 'Kunde oder Kontakt' });
+      if (!data.partnerId && !data.requesterId && !data.contactEmail && !data.contactPhone && !data.contactName)
+        throw new UserError('Bitte Kunde, anfragende Person oder Kontakt angeben – sonst kann niemand antworten', 400, { partnerId: 'Kunde oder Kontakt' });
     },
   },
   actions: [
@@ -126,19 +184,19 @@ export const ticketModel = defineModel({
       primary: true,
       visibleIf: { state: ['new', 'progress', 'waiting', 'solved'] },
       input: {
-        to: { label: 'An', type: 'char', required: true, maxLength: 500 },
+        to: { label: 'An (E-Mail)', type: 'char', maxLength: 500, help: 'Bei Anliegen von Mitarbeitenden leer lassen – sie bekommen die Antwort in Kraken (und je nach Einstellung per E-Mail)' },
         message: { label: 'Nachricht', type: 'text', required: true },
         wait: { label: 'Danach auf Antwort des Kunden warten', type: 'bool' },
         solve: { label: 'Ticket damit lösen', type: 'bool' },
       },
       defaults: (record) => ({
-        to: record.contactEmail ?? '',
+        to: record.requesterId ? '' : (record.contactEmail ?? ''),
         message: `Guten Tag${record.contactName ? ` ${String(record.contactName)}` : ''},\n\n\n\nMit freundlichen Grüßen`,
         wait: true,
       }),
       async run(record, input, ctx) {
         const m = await replyTicket(ctx.tx, ctx.user, record.id as number, input as never);
-        return `Antwort wird an ${m.to.join(', ')} gesendet`;
+        return m.to.length ? `Antwort wird an ${m.to.join(', ')} gesendet` : `Antwort an ${m.requester} gegeben`;
       },
     },
     {

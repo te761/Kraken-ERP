@@ -7,6 +7,7 @@ import { ListView } from './pages/ListView';
 import { Login } from './pages/Login';
 import { MyDay } from './pages/MyDay';
 import { MyLeave } from './pages/MyLeave';
+import { MyTicket, MyTickets } from './pages/MyTickets';
 import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
 import { BankReconcile } from './pages/BankReconcile';
@@ -31,6 +32,8 @@ export function App() {
         <Route index element={<Home />} />
         <Route path="heute" element={<MyDay />} />
         <Route path="urlaub" element={<MyLeave />} />
+        <Route path="tickets" element={<MyTickets />} />
+        <Route path="tickets/:id" element={<MyTicket />} />
         <Route path="benachrichtigungen" element={<Notifications />} />
         <Route path="scan" element={<Scan />} />
         <Route path="bank" element={<BankReconcile />} />
