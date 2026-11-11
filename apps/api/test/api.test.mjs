@@ -69,7 +69,9 @@ before(async () => {
     env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT), DISABLE_JOBS: '1',
       MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(OUT_SMTP_PORT), MAIL_FROM: 'Kraken Test <kraken@test.example>', APP_URL: 'https://kraken.test',
       // Microsoft Graph im Test: der kleine OIDC-Anbieter aus dem Test „Verzeichnisdienste“
-      GRAPH_URL: 'http://127.0.0.1:3898' },
+      GRAPH_URL: 'http://127.0.0.1:3898',
+      // Word → PDF im Test: kleiner Ersatz für Gotenberg (Test „QM-Dokumentenlenkung“)
+      GOTENBERG_URL: 'http://127.0.0.1:3894' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -5077,5 +5079,191 @@ describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID C
     assert.equal((await meOf(erik.token)).statusCode ?? 401, 401, 'Sitzung sofort ungültig');
     const again = await ssoLogin(p.id, 'erik');
     assert.match(again.error, /gesperrt/);
+  });
+});
+
+describe('QM-Dokumentenlenkung: Nummern, Prüfung → Freigabe, Vier-Augen, unveränderliche Fassungen, Lesebestätigung, Office-Dateien', () => {
+  const require = createRequire(import.meta.url);
+  const http = require('node:http');
+  const { PDFDocument } = require('pdf-lib');
+  let gotenberg, converted = 0;
+  let qmUser, pruefer, chef, leser, ids, doc, v1;
+  const act = (c, model, id, key, body = {}) => c.post(`/models/${model}/${id}/actions/${key}`, body);
+  const notes = async (c) => (await c.get('/notifications')).data.items.map((n) => n.title);
+
+  before(async () => {
+    // Gotenberg-Ersatz: nimmt eine Datei an und gibt ein einseitiges PDF zurück
+    gotenberg = http.createServer(async (req, res) => {
+      for await (const _ of req);
+      converted++;
+      const d = await PDFDocument.create();
+      d.addPage([595, 842]).drawText('Arbeitsanweisung aus Word');
+      res.writeHead(200, { 'content-type': 'application/pdf' });
+      res.end(Buffer.from(await d.save()));
+    });
+    await new Promise((r) => gotenberg.listen(3894, '127.0.0.1', r));
+    const roles = Object.fromEntries((await admin.get('/models/role?limit=100')).data.items.map((r) => [r.name, r.id]));
+    const dep = (await admin.post('/models/department', { name: 'Werkstatt QM' })).data;
+    const mk = async (name, login, role) => {
+      const u = (await admin.post('/models/user', { name, login, password: 'qm-test-123', companyId: 1, roleIds: [roles[role]] })).data;
+      assert.ok(u.id, JSON.stringify(u));
+      return u;
+    };
+    ids = {
+      qm: await mk('Quentin QM', 'quentin@qm.example', 'Qualitätsmanagement'),
+      pruefer: await mk('Petra Prüfer', 'petra@qm.example', 'Nur Lesen'),
+      chef: await mk('Chris Chef', 'chris@qm.example', 'Nur Lesen'),
+      leser: await mk('Lena Leser', 'lena@qm.example', 'Nur Lesen'),
+      fremd: await mk('Fritz Fremd', 'fritz@qm.example', 'Nur Lesen'),
+    };
+    assert.equal((await admin.post('/models/employee', { firstName: 'Lena', lastName: 'Leser', departmentId: dep.id, userId: ids.leser.id })).status, 201);
+    qmUser = await login('quentin@qm.example', 'qm-test-123');
+    pruefer = await login('petra@qm.example', 'qm-test-123');
+    chef = await login('chris@qm.example', 'qm-test-123');
+    leser = await login('lena@qm.example', 'qm-test-123');
+    ids.dep = dep.id;
+  });
+  after(() => gotenberg?.close());
+
+  test('Dokument anlegen: Nummer je Art, erste Fassung, Text wird bereinigt', async () => {
+    const va = (await qmUser.get('/models/qm_doc_type?q=Verfahrensanweisung')).data.items[0];
+    const kap = (await qmUser.get(`/models/qm_chapter?q=${encodeURIComponent('Dokumentierte Information')}`)).data.items[0];
+    const r = await qmUser.post('/models/qm_document', { title: 'Lenkung von Dokumenten', typeId: va.id, purpose: 'Gilt für alle QM-Dokumente', departmentIds: [ids.dep], chapterIds: [kap.id] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    doc = r.data;
+    assert.match(doc.number, /^VA-\d{3}$/);
+    assert.equal(doc.state, 'draft');
+    const vs = (await qmUser.get(`/models/qm_doc_version?f.documentId=${doc.id}`)).data.items;
+    assert.equal(vs.length, 1);
+    v1 = vs[0];
+    assert.equal(v1.revision, 1);
+    const w = await qmUser.patch(`/models/qm_doc_version/${v1.id}`, { content: '<h2>Ablauf</h2><p>Dokumente werden <strong>geprüft</strong>.</p><script>alert(1)</script><p onclick="x()">Klick</p>' });
+    assert.equal(w.status, 200, JSON.stringify(w.data));
+    assert.ok(!w.data.content.includes('script') && !w.data.content.includes('onclick'), w.data.content);
+    assert.match(w.data.content, /<strong>geprüft<\/strong>/);
+  });
+
+  test('Einreichen: Freigeber Pflicht, nicht selbst (Vier-Augen); Prüfung, Zurückweisen, Freigabe nur durch Eingetragene', async () => {
+    let r = await act(qmUser, 'qm_doc_version', v1.id, 'submit');
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.approverId, JSON.stringify(r.data));
+    await qmUser.patch(`/models/qm_doc_version/${v1.id}`, { approverId: ids.qm.id });
+    r = await act(qmUser, 'qm_doc_version', v1.id, 'submit');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Vier-Augen/);
+    await qmUser.patch(`/models/qm_doc_version/${v1.id}`, { approverId: ids.chef.id, reviewerId: ids.pruefer.id });
+    r = await act(qmUser, 'qm_doc_version', v1.id, 'submit');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let v = (await qmUser.get(`/models/qm_doc_version/${v1.id}`)).data;
+    assert.equal(v.state, 'review');
+    assert.ok(v.pdfId, 'Vorschau-PDF');
+    // Inhalt in Prüfung gesperrt
+    assert.equal((await qmUser.patch(`/models/qm_doc_version/${v1.id}`, { content: '<p>anders</p>' })).status >= 400, true);
+    // die Prüferin sieht die Fassung (nur ihre), Fremde nicht
+    assert.equal((await pruefer.get(`/models/qm_doc_version/${v1.id}`)).status, 200);
+    const fremd = await login('fritz@qm.example', 'qm-test-123');
+    assert.equal((await fremd.get(`/models/qm_doc_version/${v1.id}`)).status, 404);
+    assert.ok((await notes(pruefer)).some((t) => t.startsWith('Bitte prüfen: VA-')));
+    // Freigeber darf in der Prüfung nicht
+    assert.equal((await act(chef, 'qm_doc_version', v1.id, 'approve')).status, 403);
+    assert.equal((await act(pruefer, 'qm_doc_version', v1.id, 'reject', {})).status, 400);
+    assert.equal((await act(pruefer, 'qm_doc_version', v1.id, 'reject', { comment: 'Bitte Zuständigkeiten ergänzen' })).status, 200);
+    v = (await qmUser.get(`/models/qm_doc_version/${v1.id}`)).data;
+    assert.equal(v.state, 'draft');
+    assert.equal(v.lastComment, 'Bitte Zuständigkeiten ergänzen');
+    await qmUser.patch(`/models/qm_doc_version/${v1.id}`, { content: '<h2>Ablauf</h2><p>Dokumente werden geprüft.</p><h2>Zuständigkeiten</h2><ul><li>QM: pflegt</li></ul>' });
+    assert.equal((await act(qmUser, 'qm_doc_version', v1.id, 'submit')).status, 200);
+    assert.equal((await act(pruefer, 'qm_doc_version', v1.id, 'approve', { comment: 'passt' })).status, 200);
+    assert.ok((await notes(chef)).some((t) => t.startsWith('Bitte freigeben: VA-')));
+    r = await act(chef, 'qm_doc_version', v1.id, 'approve');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    v = (await qmUser.get(`/models/qm_doc_version/${v1.id}`)).data;
+    assert.equal(v.state, 'released');
+    assert.equal(v.approvedBy, ids.chef.id);
+    assert.equal(v.reviewedBy, ids.pruefer.id);
+    assert.match(v.contentHash, /^[0-9a-f]{64}$/);
+    const d = (await qmUser.get(`/models/qm_document/${doc.id}`)).data;
+    assert.equal(d.state, 'valid');
+    assert.equal(d.currentVersionId, v1.id);
+    const months = (new Date(d.nextReview) - new Date(d.validSince)) / (30.4 * 86_400_000);
+    assert.ok(months > 23 && months < 25, 'Wiedervorlage nach 24 Monaten');
+  });
+
+  test('Freigegeben ist unveränderlich – auch direkt in der Datenbank; Löschen nicht möglich', async () => {
+    assert.ok((await qmUser.patch(`/models/qm_doc_version/${v1.id}`, { changeReason: 'nachträglich' })).status >= 400);
+    const c = new pg.Client(DB);
+    await c.connect();
+    await assert.rejects(c.query(`UPDATE qm_doc_versions SET content = '<p>manipuliert</p>' WHERE id = $1`, [v1.id]), /unveränderlich/);
+    await assert.rejects(c.query(`INSERT INTO attachments (model, record_id, name, mime_type, size, data) VALUES ('qm_doc_version', $1, 'x.pdf', 'application/pdf', 1, 'x')`, [v1.id]), /nur im Entwurf/);
+    await c.end();
+    assert.equal((await qmUser.del(`/models/qm_document/${doc.id}`)).status, 409);
+  });
+
+  test('QM-Handbuch: Leserin aus der Abteilung muss bestätigen, sieht nur gültige Fassung als Text und PDF', async () => {
+    assert.ok((await notes(leser)).some((t) => t.startsWith(`Bitte lesen: ${doc.number}`)));
+    const lib = (await leser.get('/qm/library')).data;
+    const row = lib.items.find((x) => x.id === doc.id);
+    assert.ok(row && row.open, 'Lesen offen');
+    assert.deepEqual(row.chapters, ['ISO 9001:2015 7.5']);
+    assert.equal((await leser.get(`/models/qm_document/${doc.id}`)).status, 403, 'Bearbeitungsansicht nur für QM');
+    const one = (await leser.get(`/qm/documents/${doc.id}`)).data;
+    assert.match(one.content, /Zuständigkeiten/);
+    assert.equal(one.receipt.confirmedAt, null);
+    assert.equal(one.history[0].approvedBy, 'Chris Chef');
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'lena@qm.example', password: 'qm-test-123' })).data.token;
+    const pdf = await fetch(`${BASE}/qm/documents/${doc.id}/file`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+    const bytes = Buffer.from(await pdf.arrayBuffer());
+    assert.equal(bytes.subarray(0, 4).toString(), '%PDF');
+    assert.equal((await PDFDocument.load(bytes)).getPageCount() >= 1, true);
+    assert.equal((await leser.get('/qm/my-reads')).data.length, 1);
+    assert.equal((await leser.post(`/qm/documents/${doc.id}/confirm`)).data.confirmed, true);
+    assert.equal((await leser.get('/qm/my-reads')).data.length, 0);
+    const rec = (await qmUser.get(`/models/qm_read_receipt?f.documentId=${doc.id}`)).data.items;
+    assert.ok(rec.some((r) => r.userId === ids.leser.id && r.confirmedAt), 'QM sieht, wer gelesen hat');
+  });
+
+  test('Neue Fassung: Änderungsgrund Pflicht, ohne Prüfer direkt zur Freigabe; alte Fassung ersetzt, neue Lesebestätigung', async () => {
+    const r = await act(qmUser, 'qm_document', doc.id, 'new_version');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const v2 = (await qmUser.get(`/models/qm_doc_version/${r.data.open.id}`)).data;
+    assert.equal(v2.revision, 2);
+    assert.match(v2.content, /Zuständigkeiten/, 'Inhalt übernommen');
+    await qmUser.patch(`/models/qm_doc_version/${v2.id}`, { reviewerId: null, content: v2.content + '<p>Neu: Aufbewahrung 10 Jahre.</p>' });
+    assert.equal((await act(qmUser, 'qm_doc_version', v2.id, 'submit')).status, 400, 'Änderungsgrund fehlt');
+    await qmUser.patch(`/models/qm_doc_version/${v2.id}`, { changeReason: 'Aufbewahrungsfrist ergänzt' });
+    assert.equal((await act(qmUser, 'qm_doc_version', v2.id, 'submit')).status, 200);
+    assert.equal((await qmUser.get(`/models/qm_doc_version/${v2.id}`)).data.state, 'approval');
+    assert.equal((await act(chef, 'qm_doc_version', v2.id, 'approve')).status, 200);
+    assert.equal((await qmUser.get(`/models/qm_doc_version/${v1.id}`)).data.state, 'superseded');
+    const one = (await leser.get(`/qm/documents/${doc.id}`)).data;
+    assert.equal(one.revision, 2);
+    assert.equal(one.receipt.confirmedAt, null, 'neue Fassung neu bestätigen');
+    assert.deepEqual(one.history.map((h) => [h.revision, h.state]), [[2, 'released'], [1, 'superseded']]);
+  });
+
+  test('Word-Datei: PDF über Gotenberg, gestempelt; Original bleibt abrufbar; außer Kraft setzen', async () => {
+    const aa = (await qmUser.get('/models/qm_doc_type?q=Arbeitsanweisung')).data.items[0];
+    const d = (await qmUser.post('/models/qm_document', { title: 'Messgerät kalibrieren', typeId: aa.id, readAll: true })).data;
+    assert.match(d.number, /^AA-/);
+    const v = (await qmUser.get(`/models/qm_doc_version?f.documentId=${d.id}`)).data.items[0];
+    await qmUser.patch(`/models/qm_doc_version/${v.id}`, { contentKind: 'file', approverId: ids.chef.id });
+    assert.equal((await act(qmUser, 'qm_doc_version', v.id, 'submit')).status, 400, 'Datei fehlt');
+    const up = await qmUser.post(`/models/qm_doc_version/${v.id}/attachments`, { name: 'AA Kalibrieren.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: Buffer.from('PK fake docx').toString('base64') });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const before = converted;
+    assert.equal((await act(qmUser, 'qm_doc_version', v.id, 'submit')).status, 200);
+    assert.equal(converted, before + 1, 'Gotenberg aufgerufen');
+    assert.equal((await act(chef, 'qm_doc_version', v.id, 'approve')).status, 200);
+    assert.equal(converted, before + 2);
+    const one = (await leser.get(`/qm/documents/${d.id}`)).data;
+    assert.equal(one.kind, 'file');
+    assert.match(one.pdf.name, /^AA-\d{3}_F1\.pdf$/);
+    assert.equal(one.original.name, 'AA Kalibrieren.docx');
+    assert.ok((await notes(ids.leser && leser)).some((t) => t.startsWith(`Bitte lesen: ${d.number}`)), 'alle Mitarbeitenden');
+    assert.equal((await act(qmUser, 'qm_document', d.id, 'withdraw', { reason: 'Gerät ausgemustert' })).status, 200);
+    assert.equal((await qmUser.get(`/models/qm_document/${d.id}`)).data.state, 'withdrawn');
+    assert.ok(!(await leser.get('/qm/library')).data.items.some((x) => x.id === d.id));
+    assert.equal((await leser.get(`/qm/documents/${d.id}`)).status, 404);
   });
 });

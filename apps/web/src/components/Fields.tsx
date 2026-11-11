@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { RichText, RichView } from './RichText';
 import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, FieldMeta, ListResult } from '../api';
@@ -22,7 +23,7 @@ export interface FieldProps {
 export function FieldRow(props: FieldProps) {
   const { field, error } = props;
   const id = useId();
-  const wide = ['text', 'multiselect', 'signature'].includes(field.type);
+  const wide = ['text', 'html', 'multiselect', 'signature'].includes(field.type);
   return (
     <div className={`field${wide ? ' wide' : ''}${error ? ' invalid' : ''}`}>
       <label htmlFor={id} className={field.required && !props.readOnly ? 'req' : undefined}>
@@ -42,6 +43,7 @@ export function FieldRow(props: FieldProps) {
 
 function FieldInput({ field, value, display, readOnly, onChange, id, record }: FieldProps & { id: string }) {
   if (readOnly && !['bool', 'many2one', 'many2many', 'multiselect'].includes(field.type)) {
+    if (field.type === 'html') return <RichView html={value as string | null} />;
     const text = formatValue(field, value, display);
     if (field.key === 'state' && field.type === 'selection' && text) return <span className={`ro pill tone-${stateTone(value)}`}>{text}</span>;
     if (field.type === 'email' && text) return <a href={`mailto:${text}`} className="ro">{text}</a>;
@@ -52,6 +54,8 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
   switch (field.type) {
     case 'text':
       return <textarea id={id} rows={4} value={str} onChange={(e) => onChange(e.target.value)} />;
+    case 'html':
+      return <RichText id={id} value={str} onChange={onChange} />;
     case 'int':
       return <input id={id} type="number" step={1} value={str} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
     case 'money':

@@ -8,6 +8,7 @@ import { Login } from './pages/Login';
 import { MyDay } from './pages/MyDay';
 import { MyLeave } from './pages/MyLeave';
 import { MyTicket, MyTickets } from './pages/MyTickets';
+import { QmDocumentView, QmLibrary } from './pages/QmLibrary';
 import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
 import { BankReconcile } from './pages/BankReconcile';
@@ -34,6 +35,8 @@ export function App() {
         <Route path="urlaub" element={<MyLeave />} />
         <Route path="tickets" element={<MyTickets />} />
         <Route path="tickets/:id" element={<MyTicket />} />
+        <Route path="qm" element={<QmLibrary />} />
+        <Route path="qm/:id" element={<QmDocumentView />} />
         <Route path="benachrichtigungen" element={<Notifications />} />
         <Route path="scan" element={<Scan />} />
         <Route path="bank" element={<BankReconcile />} />

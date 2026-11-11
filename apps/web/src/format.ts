@@ -57,6 +57,8 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
     case 'password':
     case 'secret':
       return '••••••';
+    case 'html':
+      return String(value).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
     default:
       return String(value);
   }

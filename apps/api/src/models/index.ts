@@ -23,6 +23,7 @@ import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
+import { qmChapterModel, qmDocTypeModel, qmDocumentModel, qmDocVersionModel, qmReadReceiptModel } from './qm';
 import { authGroupRoleModel, authProviderModel } from './sso';
 import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
 import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
@@ -42,6 +43,11 @@ export function registerAllModels() {
   debitRunLineModel,
   ticketModel,
   ticketTeamModel,
+  qmDocumentModel,
+  qmDocVersionModel,
+  qmReadReceiptModel,
+  qmDocTypeModel,
+  qmChapterModel,
   ticketCategoryModel,
   ticketStageModel,
     serviceContractLineModel,

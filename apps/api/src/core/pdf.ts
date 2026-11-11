@@ -1,3 +1,4 @@
+import { htmlToText } from './html';
 /**
  * PDF-Belege nach DIN 5008, Form B (pdfmake, MIT-Lizenz).
  *
@@ -104,6 +105,8 @@ export function textValue(f: FieldDef, key: string, row: Row): string {
       return '';
     case 'json':
       return JSON.stringify(v);
+    case 'html':
+      return htmlToText(String(v));
     default:
       return key.toLowerCase().includes('iban') ? formatIban(String(v)) : String(v);
   }
@@ -347,4 +350,9 @@ export function renderLabels(labels: Label[], opts: { skip?: number } = {}): Pro
     content,
   };
   return pdfmake.createPdf(doc).getBuffer();
+}
+
+/** beliebiges pdfmake-Dokument (Schrift Barlow, ohne Nachladen von außen) */
+export function renderPdfDoc(doc: TDocumentDefinitions): Promise<Buffer> {
+  return pdfmake.createPdf({ ...doc, defaultStyle: { font: 'Barlow', fontSize: 10, lineHeight: 1.25, color: '#1b2a2c', ...doc.defaultStyle } }).getBuffer();
 }

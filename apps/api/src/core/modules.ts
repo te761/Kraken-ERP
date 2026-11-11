@@ -39,6 +39,7 @@ export const MODULES: ModuleDef[] = [
   { code: 'contracts', label: 'Serviceverträge', description: 'Wartungs- und Serviceverträge mit Laufzeit, wiederkehrenden Rechnungen und Terminen vor Ort', models: ['service_contract', 'service_contract_line'] },
   { code: 'debit', label: 'SEPA-Lastschrift', description: 'Mandate am Kunden, Einzugsläufe mit pain.008-Datei für die Bank', models: ['debit_run', 'debit_run_line'] },
   { code: 'helpdesk', label: 'Tickets', description: 'Tickets für Kunden und intern (z. B. IT) mit Teams je Abteilung, Fristen, Antwort per E-Mail, Meine Tickets und Einsatz vor Ort', models: ['ticket', 'ticket_category', 'ticket_stage', 'ticket_team'] },
+  { code: 'qm', label: 'Qualitätsmanagement', description: 'Dokumentenlenkung mit Prüfung, Freigabe, Lesebestätigung und Wiedervorlage; QM-Handbuch für alle', models: ['qm_document', 'qm_doc_version', 'qm_read_receipt', 'qm_doc_type', 'qm_chapter'] },
   { code: 'payroll', label: 'Lohnexport', description: 'Monatsexport nach DATEV LODAS', models: ['payroll_export'], requires: ['attendance', 'leave'] },
 ];
 

@@ -46,9 +46,17 @@ services:
       MAIL_SMTP_PASSWORD: ${MAIL_SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:-}
       APP_URL: ${APP_URL:-}
+      # Word/Excel → PDF für QM-Dokumente (Gotenberg, leer = Office-Dateien ohne PDF ausliefern)
+      GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
     ports:
       # nur im Firmennetz erreichbar machen, z. B. INBOX_SMTP_BIND=10.0.0.5 (Adresse des Servers im internen Netz)
       - "${INBOX_SMTP_BIND:-127.0.0.1}:${INBOX_SMTP_PUBLISH:-2525}:2525"
+
+  # Umwandlung Word/Excel/PowerPoint → PDF für QM-Dokumente (Gotenberg, MIT; LibreOffice im Container, nur intern erreichbar)
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    restart: unless-stopped
+    command: ["gotenberg", "--chromium-disable-routes=true", "--api-timeout=120s"]
 
   # Prozess-Editor ohne Programmierung (Node-RED), erreichbar unter http://server:8080/prozesse/
   nodered:

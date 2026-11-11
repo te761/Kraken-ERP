@@ -227,6 +227,18 @@ Geschäftsbereiche, Projektvorlagen, Geräte-Arten und Steuerhinweise sind Daten
 - **Lastschrift-Läufe** (Faktura › Lastschrift-Läufe): Einzugstag wählen, „Fällige einsammeln“ übernimmt alle offenen Lastschrift-Rechnungen bis zu diesem Tag (unvollständige Mandate werden mit Grund übersprungen). „Datei erzeugen und verbuchen“ legt die **pain.008-Datei** (SEPA Core, Folgelastschrift) zum Hochladen ins Online-Banking an, bucht die Zahlungen und sperrt den Lauf. Rücklastschriften erfasst man wie gewohnt als Zahlung bzw. im Bankabgleich.
 - Das Dateiformat folgt pain.008.001.08; vor dem ersten echten Einzug einmal mit der Bank testen (die Prüfung gegen das offizielle Schema steht noch aus).
 
+### Qualitätsmanagement: Dokumentenlenkung
+
+- **QM-Dokumente** (Qualität › QM-Dokumente) mit Nummer je Dokumentart (VA-001, AA-001, BA-001 …; Arten, Kürzel und Prüffristen frei einstellbar), verantwortlicher Person, Zweck und Geltungsbereich, **Normkapitel** (ISO 9001:2015 und ISO 45001:2018 mitgeliefert, weitere anlegbar).
+- **Fassungen**: Inhalt entweder **direkt in Kraken geschrieben** (Editor mit Überschriften, Listen, Tabellen) oder als **Datei** – Word, Excel, PowerPoint werden über Gotenberg (MIT, eigener Docker-Dienst `gotenberg`) zu PDF, PDFs bleiben PDFs; das Original bleibt abrufbar.
+- **Ablauf**: Entwurf → *Prüfung* (optional) → *Freigabe* → gültig; Zurückweisen mit Begründung führt zurück in den Entwurf. Prüfen und freigeben kann nur die eingetragene Person (auch ohne QM-Rolle, sie sieht dann nur ihre Fassungen). **Vier-Augen-Prinzip** je Dokumentart. Ab Fassung 2 ist der **Änderungsgrund** Pflicht.
+- **Freigegebene Fassungen sind unveränderlich** – auch direkt in der Datenbank (Trigger); Kraken speichert eine **Prüfsumme (SHA-256)** des freigegebenen Inhalts, wer wann geprüft und freigegeben hat. Die vorige Fassung wird automatisch „ersetzt“, nichts geht verloren. Freigegebene Dokumente lassen sich nicht löschen, nur **außer Kraft setzen**.
+- **PDF mit Stempel** auf jeder Seite: Firma, Nummer, Titel, Fassung, „gültig ab … – freigegeben von …“, „Ausdruck unterliegt nicht dem Änderungsdienst“; Vorschauen in Prüfung/Freigabe tragen „ENTWURF“.
+- **Lesebestätigung**: Verteiler je Dokument (alle Mitarbeitenden, Abteilungen, Rollen); bei jeder neuen Fassung bekommen alle eine Aufforderung mit Frist (14 Tage) und eine Erinnerung danach. QM sieht je Fassung, wer gelesen hat.
+- **Wiedervorlage**: nach der Prüffrist der Dokumentart (z. B. 24 Monate) meldet Kraken 30 Tage vorher der verantwortlichen Person; „Geprüft, bleibt gültig“ setzt die nächste Frist, sonst neue Fassung.
+- **QM-Handbuch** (`/qm`) für alle Mitarbeitenden: nur gültige Fassungen, Suche auch im Text, Filter nach Art, offene Lesebestätigungen oben, „Gelesen und verstanden“.
+- Rolle **Qualitätsmanagement**; Modul lässt sich ausschalten. Ohne `GOTENBERG_URL` werden Office-Dateien ohne PDF ausgeliefert.
+
 ### Tickets: Kundendienst und intern (IT, Haustechnik …)
 
 - **Teams je Abteilung** (Tickets › Ticket-Teams): extern für Kunden (z. B. Kundendienst) oder **intern** für Anliegen von Mitarbeitenden (z. B. IT, Haustechnik, Personal). Je Team eigene Kategorien mit Fristen, eine eigene E-Mail-Adresse (z. B. `it@firma.de`), Leitung und Mitglieder – oder einfach eine **Abteilung**: alle ihre Mitarbeitenden mit Benutzerkonto gehören dann dazu. Mitgeliefert: Kundendienst (extern) und IT (intern) mit Kategorien wie „Gerät defekt“, „Zugang und Berechtigung“, „Netzwerk und Telefon“.
@@ -305,6 +317,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | ✚ | ✔ Suche über alles (Tippfehler, Umlaute) mit Dubletten-Hinweis; Dashboards je App und eigene (ohne Code oder SQL, nur lesend, Datenmodell) | Suche, Spreadsheet-Dashboards |
 | ✚ | ✔ Serviceverträge mit Laufzeit, Verlängerung, Kündigungsfrist, wiederkehrenden Rechnungen (im Voraus/nachträglich, anteilig), Preisanpassung und Terminen vor Ort mit Formular | Abonnements, Field-Service-Wartung |
 | ✚ | ✔ Tickets für Kunden und intern (IT …) mit Teams je Abteilung, Meine Tickets, Fristen je Kategorie, Antwort per E-Mail und Einsatz vor Ort | Helpdesk |
+| ✚ | ✔ QM-Dokumentenlenkung (Prüfung, Freigabe, Vier-Augen, Lesebestätigung, Wiedervorlage, Normkapitel, Word/Excel → PDF) | Documents / Knowledge (QM-Software) |
 | ✚ | ✔ Anmeldung über Microsoft Entra ID (Gruppen über Graph, täglicher Abgleich), andere OIDC-Anbieter und Active Directory/LDAP, mit Gruppen → Rollen | Auth LDAP / OAuth |
 | ✚ | ✔ Anpassen ohne Code: eigene Bezeichnungen, eigene Felder auch an Positionen, eigene Einrichtung als Paket exportieren/installieren | Studio |
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen (inkl. E-Mail mit PDF), Ereignisse aus der Datenbank, API-Schlüssel, 15 fertige Abläufe für die Odoo-Automatisierungen, im echten Node-RED getestet | Automatisierungsregeln, Serveraktionen |

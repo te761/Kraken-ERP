@@ -117,7 +117,7 @@ export async function apiDirect<T = unknown>(path: string, opts: { method?: stri
 
 export type FieldType =
   | 'char' | 'text' | 'email' | 'phone' | 'url' | 'int' | 'money' | 'decimal' | 'minutes' | 'bool' | 'date' | 'datetime'
-  | 'selection' | 'multiselect' | 'many2one' | 'many2many' | 'one2many' | 'password' | 'secret' | 'signature' | 'json';
+  | 'selection' | 'multiselect' | 'many2one' | 'many2many' | 'one2many' | 'password' | 'secret' | 'signature' | 'html' | 'json';
 
 export interface FieldMeta {
   key: string;

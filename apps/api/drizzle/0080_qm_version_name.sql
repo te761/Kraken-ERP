@@ -1,0 +1,1 @@
+ALTER TABLE "qm_doc_versions" ADD COLUMN "name" varchar(60);

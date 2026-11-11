@@ -2578,3 +2578,161 @@ export const terms = pgTable(
   },
   (t) => [unique('terms_model_field_uq').on(t.model, t.field).nullsNotDistinct()],
 );
+
+/* ───────────── QM: Dokumentenlenkung ───────────── */
+
+export const qmDocTypes = pgTable('qm_doc_types', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  /** Nummernkürzel, z. B. VA → VA-001 */
+  prefix: varchar('prefix', { length: 10 }).notNull().unique(),
+  reviewMonths: integer('review_months').notNull().default(24),
+  /** Freigabe nicht durch die Person, die die Version erstellt hat */
+  fourEyes: boolean('four_eyes').notNull().default(true),
+  readConfirm: boolean('read_confirm').notNull().default(true),
+  sequence: integer('sequence').notNull().default(10),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Normkapitel (ISO 9001, ISO 45001 …) */
+export const qmChapters = pgTable(
+  'qm_chapters',
+  {
+    id: serial('id').primaryKey(),
+    standard: varchar('standard', { length: 30 }).notNull(),
+    code: varchar('code', { length: 20 }).notNull(),
+    title: varchar('title', { length: 200 }).notNull(),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('qm_chapters_uq').on(t.standard, t.code)],
+);
+
+export const qmDocuments = pgTable(
+  'qm_documents',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).unique(),
+    title: varchar('title', { length: 300 }).notNull(),
+    typeId: integer('type_id')
+      .notNull()
+      .references(() => qmDocTypes.id),
+    /** draft (noch nie freigegeben) | valid | withdrawn */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    ownerId: integer('owner_id').references(() => users.id),
+    departmentId: integer('department_id').references(() => departments.id),
+    purpose: text('purpose'),
+    currentVersionId: integer('current_version_id').references((): AnyPgColumn => qmDocVersions.id),
+    validSince: date('valid_since'),
+    reviewMonths: integer('review_months'),
+    nextReview: date('next_review'),
+    reviewReminded: boolean('review_reminded').notNull().default(false),
+    readConfirm: boolean('read_confirm'),
+    /** alle Mitarbeitenden müssen lesen; sonst Abteilungen/Rollen unten */
+    readAll: boolean('read_all').notNull().default(false),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [index('qm_documents_type_idx').on(t.typeId)],
+);
+
+export const qmDocumentChapters = pgTable(
+  'qm_document_chapters',
+  {
+    documentId: integer('document_id')
+      .notNull()
+      .references(() => qmDocuments.id, { onDelete: 'cascade' }),
+    chapterId: integer('chapter_id')
+      .notNull()
+      .references(() => qmChapters.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.documentId, t.chapterId] })],
+);
+
+/** Verteiler: diese Abteilungen bzw. Rollen müssen die gültige Fassung zur Kenntnis nehmen */
+export const qmDocumentDepartments = pgTable(
+  'qm_document_departments',
+  {
+    documentId: integer('document_id')
+      .notNull()
+      .references(() => qmDocuments.id, { onDelete: 'cascade' }),
+    departmentId: integer('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.documentId, t.departmentId] })],
+);
+
+export const qmDocumentRoles = pgTable(
+  'qm_document_roles',
+  {
+    documentId: integer('document_id')
+      .notNull()
+      .references(() => qmDocuments.id, { onDelete: 'cascade' }),
+    roleId: integer('role_id')
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.documentId, t.roleId] })],
+);
+
+export const qmDocVersions = pgTable(
+  'qm_doc_versions',
+  {
+    id: serial('id').primaryKey(),
+    documentId: integer('document_id')
+      .notNull()
+      .references((): AnyPgColumn => qmDocuments.id, { onDelete: 'cascade' }),
+    revision: integer('revision').notNull(),
+    /** Anzeige, z. B. „VA-003 Fassung 2“ (setzt die Datenbank) */
+    name: varchar('name', { length: 60 }),
+    /** draft | review | approval | released | superseded | withdrawn */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    /** text = in Kraken geschrieben, file = Datei (Word, Excel, PDF) */
+    contentKind: varchar('content_kind', { length: 4 }).notNull().default('text'),
+    content: text('content'),
+    changeReason: text('change_reason'),
+    reviewerId: integer('reviewer_id').references(() => users.id),
+    approverId: integer('approver_id').references(() => users.id),
+    /** Quelldatei und daraus erzeugtes PDF (Anhänge dieser Version) */
+    fileId: integer('file_id'),
+    pdfId: integer('pdf_id'),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    reviewedBy: integer('reviewed_by').references(() => users.id),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    approvedBy: integer('approved_by').references(() => users.id),
+    validFrom: date('valid_from'),
+    /** Prüfsumme des freigegebenen Inhalts (SHA-256) – zeigt spätere Veränderung */
+    contentHash: varchar('content_hash', { length: 64 }),
+    lastComment: text('last_comment'),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('qm_doc_versions_uq').on(t.documentId, t.revision)],
+);
+
+/** Lesebestätigung (Kenntnisnahme) je Person und Fassung */
+export const qmReadReceipts = pgTable(
+  'qm_read_receipts',
+  {
+    id: serial('id').primaryKey(),
+    versionId: integer('version_id')
+      .notNull()
+      .references(() => qmDocVersions.id),
+    documentId: integer('document_id')
+      .notNull()
+      .references(() => qmDocuments.id),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+    dueOn: date('due_on'),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    reminded: boolean('reminded').notNull().default(false),
+  },
+  (t) => [uniqueIndex('qm_read_receipts_uq').on(t.versionId, t.userId), index('qm_read_receipts_user_idx').on(t.userId)],
+);

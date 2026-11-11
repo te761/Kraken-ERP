@@ -33,6 +33,8 @@ export type FieldType =
   /** Geheimnis (z. B. Client-Secret): verschlüsselt in hashColumn, nie zurückgegeben */
   | 'secret'
   | 'signature'
+  /** formatierter Text (Überschriften, Listen, Tabellen); bereinigt gespeichert */
+  | 'html'
   | 'json';
 
 export type Options = [value: string, label: string][];

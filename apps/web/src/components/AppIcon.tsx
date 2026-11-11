@@ -4,6 +4,7 @@
  */
 import type { CSSProperties } from 'react';
 import {
+  BookOpen,
   Boxes,
   BriefcaseMedical,
   Building2,
@@ -96,6 +97,7 @@ const GLYPHS: Record<string, LucideIcon> = {
   hardhat: HardHat,
   warehouse: Warehouse,
   lifebuoy: LifeBuoy,
+  book: BookOpen,
 };
 
 /** Farbe je Bereich (Symbol in voller Farbe, Grund daraus hell getönt) */
@@ -104,6 +106,7 @@ const APP_TONES: Record<string, string> = {
   Vertrieb: '#7c3aed',
   Verträge: '#0284c7',
   Tickets: '#9333ea',
+  Qualität: '#0f766e',
   Projekte: '#ea580c',
   Einsatzplanung: '#db2777',
   Außendienst: '#16a34a',

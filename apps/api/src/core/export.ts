@@ -1,3 +1,4 @@
+import { htmlToText } from './html';
 import ExcelJS from 'exceljs';
 import { FieldDef, ModelDef, resolveOptions } from './model';
 
@@ -36,6 +37,8 @@ function cellValue(f: FieldDef, key: string, row: Row): unknown {
       return (v as string[]).map((x) => resolveOptions(f).find(([k]) => k === x)?.[1] ?? x).join(', ');
     case 'many2one':
       return row._display?.[key] ?? v;
+    case 'html':
+      return htmlToText(String(v));
     default:
       return v;
   }

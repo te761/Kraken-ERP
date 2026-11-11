@@ -1,3 +1,4 @@
+import { cleanHtml } from './html';
 import { z } from 'zod';
 import { FieldDef, ModelDef, resolveOptions } from './model';
 import { columns } from './registry';
@@ -16,6 +17,12 @@ export function fieldSchema(f: FieldDef): z.ZodType {
     case 'text':
     case 'phone':
       s = z.string().trim().max(f.maxLength ?? (f.type === 'text' ? 100_000 : 200));
+      break;
+    case 'html':
+      s = z
+        .string()
+        .max(f.maxLength ?? 500_000)
+        .transform((v) => cleanHtml(v));
       break;
     case 'email':
       s = z.string().trim().toLowerCase().pipe(z.email('Keine gültige E-Mail-Adresse'));
