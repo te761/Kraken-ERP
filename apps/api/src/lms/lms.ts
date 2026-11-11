@@ -3,7 +3,7 @@
  * Teilnahmebescheinigung (PDF), Qualifikationsmatrix. Fälligkeiten, Gültigkeit und Erinnerungen rechnet die
  * Datenbank (Migration 0083).
  */
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Content } from 'pdfmake/interfaces';
 import type { Tx } from '../db/client';
 import {
@@ -18,6 +18,7 @@ import {
   lmsLessons,
   lmsQuestions,
   lmsRequirements,
+  lmsScormPackages,
   lmsSessionParticipants,
   lmsSessions,
   qmDocuments,
@@ -69,18 +70,32 @@ export async function startAttempt(tx: Tx, user: UserContext, courseId: number) 
   const [course] = await tx.select().from(lmsCourses).where(and(eq(lmsCourses.id, courseId), eq(lmsCourses.active, true)));
   if (!course) throw new UserError('Kurs nicht gefunden', 404);
   if (!['online', 'scorm'].includes(course.kind)) throw new UserError('Dieser Kurs findet als Präsenz-Termin oder extern statt', 400);
+  // gleichzeitige Starts (zwei Tabs, Neuladen) ergeben denselben Durchgang
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('lms_attempt'), ${emp.id})`);
   let [attempt] = await tx
     .select()
     .from(lmsAttempts)
     .where(and(eq(lmsAttempts.employeeId, emp.id), eq(lmsAttempts.courseId, courseId), eq(lmsAttempts.state, 'running')))
     .orderBy(desc(lmsAttempts.id))
     .limit(1);
+  // SCORM: Durchgang hängt am gültigen Paket
+  let scormPackageId: number | null = null;
+  if (course.kind === 'scorm') {
+    const [pkg] = await tx
+      .select({ id: lmsScormPackages.id })
+      .from(lmsScormPackages)
+      .where(and(eq(lmsScormPackages.courseId, courseId), eq(lmsScormPackages.active, true)))
+      .orderBy(desc(lmsScormPackages.id))
+      .limit(1);
+    if (!pkg) throw new UserError('Für diesen Kurs ist noch kein SCORM-Paket hochgeladen', 400);
+    scormPackageId = pkg.id;
+  }
   if (!attempt) {
     const [a] = await tx
       .select({ id: lmsAssignments.id })
       .from(lmsAssignments)
       .where(and(eq(lmsAssignments.employeeId, emp.id), eq(lmsAssignments.courseId, courseId), eq(lmsAssignments.state, 'open')));
-    [attempt] = await tx.insert(lmsAttempts).values({ employeeId: emp.id, courseId, assignmentId: a?.id ?? null }).returning();
+    [attempt] = await tx.insert(lmsAttempts).values({ employeeId: emp.id, courseId, assignmentId: a?.id ?? null, scormPackageId }).returning();
   }
   const { lessons, questions, files, docs } = await courseContent(tx, courseId);
   return {
@@ -128,6 +143,7 @@ export async function lessonDone(tx: Tx, user: UserContext, attemptId: number, l
 export async function finishAttempt(tx: Tx, user: UserContext, attemptId: number, answers: Record<string, number[]> = {}) {
   const { a, emp } = await ownAttempt(tx, user, attemptId);
   const [course] = await tx.select().from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
+  if (course.kind === 'scorm') throw new UserError('SCORM-Kurse schließen im Kurs selbst ab', 400);
   const { lessons, questions } = await courseContent(tx, a.courseId);
   const missing = lessons.filter((l) => l.kind !== 'quiz' && !a.lessonsDone.includes(l.id));
   if (missing.length) throw new UserError(`Bitte zuerst alle Lektionen durcharbeiten (offen: ${missing.map((l) => l.title).join(', ')})`, 400);

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leitern und Tritte sicher benutzen</title>
+<link rel="stylesheet" href="kurs.css">
+</head>
+<body>
+<main>
+  <header><span id="step"></span><h1>Leitern und Tritte sicher benutzen</h1></header>
+  <section class="page" data-title="Warum das wichtig ist">
+    <h2>Warum das wichtig ist</h2>
+    <p>Jeder fünfte Arbeitsunfall mit Absturz passiert von Leitern – meist aus weniger als zwei Metern Höhe. Fast immer stand die Leiter falsch oder war die falsche für die Arbeit.</p>
+    <p>In fünf Minuten lernen Sie, die richtige Leiter zu wählen, sie zu prüfen und sicher aufzustellen.</p>
+  </section>
+  <section class="page" data-title="Vor dem Benutzen prüfen">
+    <h2>Vor dem Benutzen prüfen</h2>
+    <ul>
+      <li>Holme und Sprossen ohne Risse, Verbiegungen oder fehlende Teile</li>
+      <li>Füße mit rutschhemmenden Kappen, Spreizsicherung vorhanden</li>
+      <li>Prüfplakette: letzte Prüfung durch die befähigte Person nicht älter als 12 Monate</li>
+    </ul>
+    <p>Beschädigte Leitern sofort aussortieren und kennzeichnen.</p>
+  </section>
+  <section class="page" data-title="Sicher aufstellen">
+    <h2>Sicher aufstellen</h2>
+    <ul>
+      <li>Anlegeleiter im Winkel von 65–75° – Faustregel: Ellenbogen an der Sprosse, Hand erreicht den Holm</li>
+      <li>mindestens 1 m über die Austrittsstelle hinausragen lassen</li>
+      <li>die obersten drei Sprossen einer Stehleiter nicht betreten</li>
+      <li>immer mit dem Gesicht zur Leiter, eine Hand am Holm</li>
+    </ul>
+  </section>
+  <section class="page" data-title="Kurztest">
+    <h2>Kurztest</h2>
+    <form id="quiz">
+      <fieldset><legend>1. In welchem Winkel stellen Sie eine Anlegeleiter an?</legend>
+        <label><input type="radio" name="q1" value="a"> 45–55°</label>
+        <label><input type="radio" name="q1" value="b"> 65–75°</label>
+        <label><input type="radio" name="q1" value="c"> so steil wie möglich</label>
+      </fieldset>
+      <fieldset><legend>2. Die Prüfplakette ist 18 Monate alt. Was tun Sie?</legend>
+        <label><input type="radio" name="q2" value="a"> Leiter nicht benutzen und melden</label>
+        <label><input type="radio" name="q2" value="b"> benutzen, wenn sie gut aussieht</label>
+      </fieldset>
+      <fieldset><legend>3. Wie weit muss eine Anlegeleiter über die Austrittsstelle ragen?</legend>
+        <label><input type="radio" name="q3" value="a"> gar nicht</label>
+        <label><input type="radio" name="q3" value="b"> mindestens 1 m</label>
+      </fieldset>
+    </form>
+    <p id="result" role="status"></p>
+  </section>
+  <nav>
+    <button type="button" id="back">Zurück</button>
+    <button type="button" id="next">Weiter</button>
+    <button type="button" id="check">Auswerten</button>
+    <button type="button" id="finish">Kurs beenden</button>
+  </nav>
+</main>
+<script src="kurs.js"></script>
+</body>
+</html>

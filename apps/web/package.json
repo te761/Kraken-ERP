@@ -30,6 +30,7 @@
     "react-dom": "^19.3.1",
     "react-grid-layout": "2.3.0",
     "react-router-dom": "^7.18.5",
+    "scorm-again": "^3.5.0",
     "signature_pad": "^5.1.4",
     "vis-timeline": "^8.5.6",
     "zxing-wasm": "^3.1.6"

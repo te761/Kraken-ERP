@@ -5402,3 +5402,194 @@ describe('Schulungen: Pflichten mit Intervall, Online-Kurs mit Test, Präsenz mi
     assert.equal((await trainer.post(`/lms/sessions/${s.id}/sign`, { participantId: annaRow.id, signature: PNG })).status, 409);
   });
 });
+
+describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speichern, Nachweis', () => {
+  const { zipSync, strToU8 } = createRequire(import.meta.url)('fflate');
+  const FIX = path.join(path.dirname(new URL(import.meta.url).pathname), 'fixtures', 'scorm-leiter');
+  const fixture = (prefix = '') =>
+    Object.fromEntries(['imsmanifest.xml', 'index.html', 'kurs.js', 'kurs.css'].map((f) => [prefix + f, new Uint8Array(readFileSync(path.join(FIX, f)))]));
+  const zip = (files) => Buffer.from(zipSync(files));
+  let trainerTok, learnerTok, learner, trainer, course, dep, emp;
+
+  const raw = async (token, url, body, name = 'paket.zip', type = 'application/zip') => {
+    const res = await fetch(BASE + url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': type, 'x-file-name': encodeURIComponent(name) }, body });
+    return { status: res.status, data: await res.json() };
+  };
+  const tokenOf = async (l, p) => (await call(null, 'POST', '/auth/login', { login: l, password: p })).data.token;
+  const run = (u, headers = {}) => fetch(`http://localhost:${PORT}${u}`, { headers });
+
+  before(async () => {
+    const roles = Object.fromEntries((await admin.get('/models/role?limit=100')).data.items.map((r) => [r.name, r.id]));
+    dep = (await admin.post('/models/department', { name: 'Lager SCORM' })).data;
+    const lu = (await admin.post('/models/user', { name: 'Sven Scorm', login: 'sven@scorm.example', password: 'scorm-test-1', companyId: 1, roleIds: [roles['Nur Lesen']] })).data;
+    await admin.post('/models/user', { name: 'Paula Paket', login: 'paula@scorm.example', password: 'scorm-test-1', companyId: 1, roleIds: [roles['Schulungsverwaltung']] });
+    emp = (await admin.post('/models/employee', { firstName: 'Sven', lastName: 'Scorm', departmentId: dep.id, userId: lu.id })).data;
+    trainerTok = await tokenOf('paula@scorm.example', 'scorm-test-1');
+    learnerTok = await tokenOf('sven@scorm.example', 'scorm-test-1');
+    trainer = as(trainerTok);
+    learner = as(learnerTok);
+    course = (await trainer.post('/models/lms_course', { title: 'Leitern sicher benutzen', kind: 'scorm', passPercent: 80, validityMonths: 24 })).data;
+    assert.ok(course.id && emp.id);
+  });
+
+  test('Paket prüfen: nur ZIP mit Manifest, keine Pfade nach außen, nur Schulungsverwaltung, nur SCORM-Kurse', async () => {
+    assert.equal((await raw(learnerTok, `/lms/courses/${course.id}/scorm`, zip(fixture()))).status, 403);
+    assert.equal((await raw(trainerTok, `/lms/courses/${course.id}/scorm`, Buffer.from('kein zip'))).status, 400);
+    const noManifest = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, zip({ 'index.html': strToU8('<p>x</p>') }));
+    assert.equal(noManifest.status, 400);
+    assert.match(noManifest.data.message, /imsmanifest/);
+    const evil = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, zip({ ...fixture(), '../boese.html': strToU8('<p>x</p>') }));
+    assert.equal(evil.status, 400);
+    assert.match(evil.data.message, /Pfad/);
+    const missing = fixture();
+    delete missing['index.html'];
+    assert.match((await raw(trainerTok, `/lms/courses/${course.id}/scorm`, zip(missing))).data.message, /Startdatei/);
+    const online = (await trainer.post('/models/lms_course', { title: 'Nur online', kind: 'online' })).data;
+    assert.match((await raw(trainerTok, `/lms/courses/${online.id}/scorm`, zip(fixture()))).data.message, /SCORM-Paket/);
+    // ohne Paket lässt sich der Kurs nicht starten
+    assert.match((await learner.post('/lms/attempts', { courseId: course.id })).data.message, /kein SCORM-Paket/);
+  });
+
+  test('SCORM 1.2 hochladen (Ordner im ZIP), Startdaten mit Name und Bestehensgrenze', async () => {
+    const r = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, zip(fixture('Leiter-Kurs/')), 'leiter.zip');
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.version, '1.2');
+    assert.equal(r.data.fileCount, 4);
+    assert.equal(r.data.scos.length, 1);
+    assert.equal(r.data.scos[0].href, 'index.html');
+    assert.equal(r.data.scos[0].masteryScore, 70);
+    const req = await trainer.post('/models/lms_requirement', { courseId: course.id, appliesTo: 'departments', departmentIds: [dep.id], intervalMonths: 24, firstDueDays: 30 });
+    assert.equal(req.status, 201);
+    const s = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+    assert.equal(s.course.kind, 'scorm');
+    const sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
+    assert.equal(sess.version, '1.2');
+    assert.equal(sess.scos[0].cmi['cmi.core.student_name'], 'Scorm, Sven');
+    assert.equal(sess.scos[0].cmi['cmi.core.entry'], 'ab-initio');
+    assert.equal(sess.scos[0].cmi['cmi.student_data.mastery_score'], '70');
+    assert.match(sess.scos[0].url, /^\/api\/lms\/run\/a\d+-0-[0-9a-z]+-[A-Za-z0-9_-]{32}\/index\.html$/);
+    // fremder Durchgang
+    assert.equal((await trainer.get(`/lms/attempts/${s.attemptId}/scorm`)).status, 400, 'Paula ist kein Mitarbeiter');
+  });
+
+  test('Auslieferung: abgeschottet (CSP sandbox), Vermittler eingesetzt, Teilbereiche, Zeichen geprüft', async () => {
+    const s = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+    const sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
+    const url = sess.scos[0].url;
+    const page = await run(url);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-security-policy'), /^sandbox allow-scripts/);
+    assert.ok(!/allow-same-origin/.test(page.headers.get('content-security-policy')));
+    assert.equal(page.headers.get('access-control-allow-origin'), '*');
+    const html = await page.text();
+    const base = url.slice(0, url.lastIndexOf('/'));
+    assert.ok(html.includes(`<head><script src="${base}/__kraken__/bridge.js"></script>`), html.slice(0, 200));
+    const bridge = await (await run(`${base}/__kraken__/bridge.js`)).text();
+    assert.match(bridge, /CrossFrameAPI/);
+    assert.match(bridge, /"cmi\.core\.student_name":"Scorm, Sven"/);
+    const css = await run(`${base}/kurs.css`);
+    assert.match(css.headers.get('content-type'), /^text\/css/);
+    const part = await run(`${base}/kurs.js`, { range: 'bytes=3-12' });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('content-range').split('/')[0], 'bytes 3-12');
+    assert.equal(await part.text(), readFileSync(path.join(FIX, 'kurs.js'), 'utf8').slice(3, 13));
+    assert.equal((await run(`${base}/fehlt.js`)).status, 404);
+    assert.equal((await run(`${base}/%2e%2e/%2e%2e/etc/passwd`)).status, 404);
+    // Zeichen verändert → abgelehnt
+    const forged = url.replace(/\/run\/a(\d+)-/, (_m, id) => `/run/a${Number(id) + 1}-`);
+    assert.equal((await run(forged)).status, 403);
+    // Vorschau der Schulungsverwaltung
+    const pv = (await trainer.get(`/lms/courses/${course.id}/scorm`)).data.package;
+    assert.equal(pv.scos[0].cmi['cmi.core.lesson_mode'], 'browse');
+    assert.equal((await run(pv.scos[0].url)).status, 200);
+  });
+
+  test('Stand speichern und fortsetzen, durchgefallen → neuer Versuch, bestanden → Nachweis „SCORM“', async () => {
+    let s = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+    const c = (body, final = false) => learner.post(`/lms/attempts/${s.attemptId}/scorm/sco1/commit${final ? '?final=true' : ''}`, body);
+    let r = await c({ 'cmi.core.lesson_location': '2', 'cmi.core.lesson_status': 'incomplete', 'cmi.core.exit': 'suspend', 'cmi.suspend_data': 'seite=2', 'evil.key': 'x' });
+    assert.equal(r.data.result, true);
+    assert.equal(r.data.state, 'running');
+    let sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
+    assert.equal(sess.scos[0].cmi['cmi.core.entry'], 'resume');
+    assert.equal(sess.scos[0].cmi['cmi.core.lesson_location'], '2');
+    assert.equal(sess.scos[0].cmi['cmi.suspend_data'], 'seite=2');
+    assert.equal(sess.scos[0].cmi['evil.key'], undefined);
+    assert.equal(sess.scos[0].cmi['cmi.core.exit'], undefined, 'Sitzungswerte nicht zurückgeben');
+    // „abgeschlossen“ mit zu wenig Punkten zählt nicht (Kurs: 80 %)
+    r = await c({ 'cmi.core.lesson_status': 'completed', 'cmi.core.score.raw': '70' });
+    assert.equal(r.data.state, 'running');
+    r = await c({ 'cmi.core.lesson_status': 'failed', 'cmi.core.score.raw': '40' }, true);
+    assert.equal(r.data.state, 'failed');
+    assert.equal((await c({ 'cmi.core.lesson_status': 'passed' })).data.state, 'failed', 'beendeter Durchgang nimmt nichts mehr an');
+    const again = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+    assert.notEqual(again.attemptId, s.attemptId);
+    s = again;
+    sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
+    assert.equal(sess.scos[0].cmi['cmi.core.entry'], 'ab-initio');
+    r = await c({ 'cmi.core.lesson_status': 'passed', 'cmi.core.score.raw': '9', 'cmi.core.score.max': '10', 'cmi.core.score.min': '0' }, true);
+    assert.equal(r.data.state, 'passed');
+    assert.equal(r.data.score, 90);
+    assert.ok(r.data.completionId);
+    sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
+    assert.equal(sess.completionId, r.data.completionId);
+    const my = (await learner.get('/lms/my')).data;
+    const done = my.done.find((d) => d.courseId === course.id);
+    assert.equal(done.method, 'scorm');
+    assert.equal(done.score, 90);
+    assert.ok(!my.open.some((o) => o.courseId === course.id), 'Pflicht erfüllt');
+    const pdf = await fetch(`${BASE}/lms/completions/${done.id}/certificate`, { headers: { authorization: `Bearer ${learnerTok}` } });
+    assert.equal(pdf.status, 200);
+  });
+
+  test('SCORM 2004 mit zwei Lerneinheiten und Parametern; neues Paket ersetzt laufende Durchgänge', async () => {
+    const c2 = (await trainer.post('/models/lms_course', { title: 'Brandschutz 2004', kind: 'scorm', passPercent: 80 })).data;
+    const manifest = `<?xml version="1.0"?>
+<manifest identifier="m" xmlns="http://www.imsglobal.org/xsd/imscp_v1p1" xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_v1p3" xmlns:imsss="http://www.imsglobal.org/xsd/imsss">
+  <metadata><schema>ADL SCORM</schema><schemaversion>2004 4th Edition</schemaversion></metadata>
+  <organizations default="o"><organization identifier="o"><title>Brandschutz</title>
+    <item identifier="teil1" identifierref="r1" parameters="?v=2004"><title>Teil 1: Brände verhüten</title>
+      <imsss:sequencing><imsss:objectives><imsss:primaryObjective objectiveID="p" satisfiedByMeasure="true"><imsss:minNormalizedMeasure>0.75</imsss:minNormalizedMeasure></imsss:primaryObjective></imsss:objectives></imsss:sequencing>
+    </item>
+    <item identifier="teil2" identifierref="r2"><title>Teil 2: Feuerlöscher</title><adlcp:dataFromLMS>modus=kurz</adlcp:dataFromLMS></item>
+  </organization></organizations>
+  <resources>
+    <resource identifier="r1" type="webcontent" adlcp:scormType="sco" href="index.html"><file href="index.html"/></resource>
+    <resource identifier="r2" type="webcontent" adlcp:scormType="sco" xml:base="teil2/" href="start.html"><file href="start.html"/></resource>
+    <resource identifier="shared" type="webcontent" adlcp:scormType="asset"><file href="kurs.css"/></resource>
+  </resources>
+</manifest>`;
+    const files = { ...fixture(), 'imsmanifest.xml': strToU8(manifest), 'teil2/start.html': strToU8('<html><body>Teil 2</body></html>') };
+    let r = await raw(trainerTok, `/lms/courses/${c2.id}/scorm`, zip(files));
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.version, '2004');
+    assert.deepEqual(r.data.scos.map((x) => x.href), ['index.html?v=2004', 'teil2/start.html']);
+    assert.equal(r.data.scos[0].masteryScore, 75);
+    const s = (await learner.post('/lms/attempts', { courseId: c2.id })).data;
+    let sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
+    assert.equal(sess.scos[0].cmi['cmi.learner_name'], 'Scorm, Sven');
+    assert.equal(sess.scos[0].cmi['cmi.scaled_passing_score'], '0.75');
+    assert.equal(sess.scos[1].cmi['cmi.launch_data'], 'modus=kurz');
+    // Startseite mit Parameter wird gefunden (Parameter gehören nicht zum Dateinamen)
+    assert.equal((await run(sess.scos[0].url)).status, 200);
+    assert.match(await (await run(sess.scos[1].url)).text(), /__kraken__\/bridge\.js"><\/script><body>|<html><script/);
+    const c = (sco, body, final = false) => learner.post(`/lms/attempts/${s.attemptId}/scorm/${sco}/commit${final ? '?final=true' : ''}`, body);
+    assert.equal((await c('fremd', { 'cmi.completion_status': 'completed' })).status, 400);
+    r = await c('teil1', { 'cmi.completion_status': 'completed', 'cmi.success_status': 'passed', 'cmi.score.scaled': '0.8' }, true);
+    assert.equal(r.data.state, 'running', 'Teil 2 fehlt noch');
+    r = await c('teil2', { 'cmi.completion_status': 'completed' }, true);
+    assert.equal(r.data.state, 'passed');
+    assert.equal(r.data.score, 80);
+    // neues Paket: laufende Durchgänge anderer Kurse unberührt, eigene ersetzt
+    const s3 = (await learner.post('/lms/attempts', { courseId: c2.id })).data;
+    assert.notEqual(s3.attemptId, s.attemptId);
+    r = await raw(trainerTok, `/lms/courses/${c2.id}/scorm`, zip(files));
+    assert.equal(r.status, 201);
+    const old = (await learner.get(`/lms/attempts/${s3.attemptId}/scorm`)).data;
+    assert.equal(old.state, 'replaced');
+    const s4 = (await learner.post('/lms/attempts', { courseId: c2.id })).data;
+    assert.notEqual(s4.attemptId, s3.attemptId);
+    const pv = (await trainer.get(`/lms/courses/${c2.id}/scorm`)).data.package;
+    assert.equal(pv.id, r.data.id);
+  });
+});

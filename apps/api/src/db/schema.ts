@@ -2968,6 +2968,41 @@ export const lmsAttempts = pgTable('lms_attempts', {
   score: integer('score'),
   /** SCORM-Daten je Lerneinheit (SCO) */
   cmi: jsonb('cmi').$type<Record<string, unknown>>(),
+  /** SCORM: mit welchem Paket der Durchgang läuft (neues Paket → neue Durchgänge) */
+  scormPackageId: integer('scorm_package_id').references(() => lmsScormPackages.id),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   finishedAt: timestamp('finished_at', { withTimezone: true }),
 });
+
+/** SCORM-Paket (1.2 oder 2004) eines Kurses; das neueste aktive gilt */
+export const lmsScormPackages = pgTable('lms_scorm_packages', {
+  id: serial('id').primaryKey(),
+  courseId: integer('course_id')
+    .notNull()
+    .references(() => lmsCourses.id, { onDelete: 'cascade' }),
+  /** 1.2 | 2004 */
+  version: varchar('version', { length: 4 }).notNull(),
+  title: varchar('title', { length: 300 }).notNull(),
+  fileName: varchar('file_name', { length: 300 }).notNull(),
+  /** Lerneinheiten: id, Titel, Startdatei mit Parametern, Bestehensgrenze, Startdaten */
+  scos: jsonb('scos').$type<{ id: string; title: string; href: string; masteryScore: number | null; launchData: string | null }[]>().notNull(),
+  fileCount: integer('file_count').notNull(),
+  size: integer('size').notNull(),
+  sha256: varchar('sha256', { length: 64 }).notNull(),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Entpackte Dateien eines SCORM-Pakets (ausgeliefert in einem abgeschotteten Rahmen) */
+export const lmsScormFiles = pgTable(
+  'lms_scorm_files',
+  {
+    packageId: integer('package_id')
+      .notNull()
+      .references(() => lmsScormPackages.id, { onDelete: 'cascade' }),
+    path: varchar('path', { length: 500 }).notNull(),
+    mimeType: varchar('mime_type', { length: 120 }).notNull(),
+    data: bytea('data').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.packageId, t.path] })],
+);

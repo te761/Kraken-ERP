@@ -13,6 +13,7 @@ import { MyTrainings } from './pages/MyTrainings';
 import { CoursePlayer } from './pages/CoursePlayer';
 import { TrainingSession } from './pages/TrainingSession';
 import { TrainingMatrix } from './pages/TrainingMatrix';
+import { ScormPackage } from './pages/ScormPackage';
 import { Notifications } from './pages/Notifications';
 import { Scan } from './pages/Scan';
 import { BankReconcile } from './pages/BankReconcile';
@@ -43,6 +44,7 @@ export function App() {
         <Route path="qm/:id" element={<QmDocumentView />} />
         <Route path="schulungen" element={<MyTrainings />} />
         <Route path="schulungen/kurs/:id" element={<CoursePlayer />} />
+        <Route path="schulungen/kurs/:id/scorm" element={<ScormPackage />} />
         <Route path="schulungen/termin/:id" element={<TrainingSession />} />
         <Route path="schulungen/matrix" element={<TrainingMatrix />} />
         <Route path="benachrichtigungen" element={<Notifications />} />

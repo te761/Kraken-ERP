@@ -5780,3 +5780,18 @@ button.fb-badge {
 .lms-cell.s-overdue, .lms-cell.s-expired { background: #fee2e2; color: #991b1b; }
 .lms-cell.s-pending { background: #ede9fe; color: #5b21b6; }
 @media (max-width: 800px) { .lms-grid { grid-template-columns: 1fr; } .lms-steps ol { display: flex; overflow-x: auto; } .lms-steps button { white-space: nowrap; } }
+
+.lms-scorm-player { display: grid; gap: 0.8rem; }
+.lms-scorm { position: relative; }
+.lms-scorm-frame { display: block; width: 100%; height: min(78vh, 56rem); min-height: 28rem; border: 1px solid var(--line); border-radius: var(--card-radius); background: #fff; }
+.lms-scorm-full { position: absolute; right: 0.6rem; bottom: 0.6rem; opacity: 0.85; }
+.lms-scorm-scos { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.lms-scorm-scos button { display: inline-flex; gap: 0.4rem; align-items: center; padding: 0.4rem 0.7rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.lms-scorm-scos button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.lms-pkg { max-width: 72rem; }
+.lms-pkg-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--card-radius); padding: 1rem 1.2rem; margin-bottom: 1.4rem; }
+.lms-pkg-head { display: flex; gap: 0.8rem; align-items: center; margin-bottom: 0.8rem; }
+.lms-pkg-head > div { display: grid; gap: 0.15rem; }
+.lms-pkg-actions { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; margin-top: 0.6rem; }
+.lms-progress { display: inline-flex; gap: 0.5rem; align-items: center; color: var(--ink-2); }
+.lms-player.wide { max-width: none; }

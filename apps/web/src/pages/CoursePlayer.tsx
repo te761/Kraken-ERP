@@ -92,7 +92,19 @@ function QmDoc({ doc }: { doc: { id: number; number: string; title: string } }) 
 export function CoursePlayer() {
   const { id } = useParams();
   const qc = useQueryClient();
-  const start = useQuery({ queryKey: ['lms-attempt', id], queryFn: () => api<Start>('/lms/attempts', { method: 'POST', body: { courseId: Number(id) } }), staleTime: Infinity, retry: false });
+  // Start einmal je Kursaufruf (POST) – bewusst keine Abfrage, die beim Aktualisieren von Listen erneut liefe
+  const [start, setStart] = useState<{ data?: Start; error?: Error }>({});
+  useEffect(() => {
+    let off = false;
+    setStart({});
+    api<Start>('/lms/attempts', { method: 'POST', body: { courseId: Number(id) } }).then(
+      (data) => !off && setStart({ data }),
+      (error: Error) => !off && setStart({ error }),
+    );
+    return () => {
+      off = true;
+    };
+  }, [id]);
   const [step, setStep] = useState(0);
   const [done, setDone] = useState<number[]>([]);
   const [answers, setAnswers] = useState<Record<string, number[]>>({});
@@ -129,9 +141,9 @@ export function CoursePlayer() {
   const detail = (qid: number) => result?.details.find((d) => d.questionId === qid);
 
   return (
-    <div className="page lms-player">
+    <div className={`page lms-player${s?.course.kind === 'scorm' ? ' wide' : ''}`}>
       <PageHead app="Schulungen" icon="graduation" title={s?.course.title ?? 'Kurs'} sub={s?.course.durationMinutes ? `ca. ${s.course.durationMinutes} Minuten` : undefined} crumbs={[{ label: 'Meine Schulungen', to: '/schulungen' }, { label: s?.course.title ?? '…' }]} />
-      {start.isError && <p className="banner error">{(start.error as Error).message}</p>}
+      {start.error && <p className="banner error">{start.error.message}</p>}
       {s?.course.kind === 'scorm' && <ScormPlayer attemptId={s.attemptId} courseId={s.course.id} onDone={() => void qc.invalidateQueries({ queryKey: ['lms-my'] })} />}
       {s && s.course.kind === 'online' && (
         <div className="lms-grid">

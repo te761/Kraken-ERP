@@ -86,6 +86,18 @@ export const lmsCourseModel = defineModel({
     requirementIds: { label: 'Schulungspflichten', type: 'one2many', relation: 'lms_requirement', inverse: 'courseId', group: 'content' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
+  actions: [
+    {
+      key: 'scorm',
+      label: 'SCORM-Paket',
+      primary: true,
+      permission: 'read',
+      visibleIf: { kind: 'scorm' },
+      async run(record) {
+        return { message: 'SCORM-Paket öffnen', url: `/schulungen/kurs/${record.id}/scorm` };
+      },
+    },
+  ],
 });
 
 export const lmsLessonModel = defineModel({

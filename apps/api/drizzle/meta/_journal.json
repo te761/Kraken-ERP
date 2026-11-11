@@ -596,6 +596,13 @@
       "when": 1794435195675,
       "tag": "0084_lms_sync_completions",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1794435875037,
+      "tag": "0085_lms_scorm",
+      "breakpoints": true
     }
   ]
 }

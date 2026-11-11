@@ -82,9 +82,11 @@ export async function enqueue(path: string, body: unknown): Promise<Record<strin
 
 /** Warteschlange der Reihe nach übertragen; send = der eigentliche Netzaufruf */
 let running = false;
-export async function flushQueue(send: (method: string, path: string, body: unknown) => Promise<unknown>) {
-  if (running || !navigator.onLine) return;
+/** Vorgemerkte Änderungen senden; Ergebnis: wie viele übertragen wurden (0 = nichts zu tun) */
+export async function flushQueue(send: (method: string, path: string, body: unknown) => Promise<unknown>): Promise<number> {
+  if (running || !navigator.onLine) return 0;
   running = true;
+  let sent = 0;
   try {
     for (const c of await queueList()) {
       if (c.error) continue;
@@ -92,6 +94,7 @@ export async function flushQueue(send: (method: string, path: string, body: unkn
         const res = await send(c.method, c.path, c.body);
         await cachePut(c.path, res);
         await queueDelete(c.id!);
+        sent++;
       } catch (err) {
         if (isNetworkError(err)) break; // wieder offline – später weiter
         await queuePut({ ...c, error: (err as Error).message }); // vom Server abgelehnt: zeigen, nicht endlos wiederholen
@@ -102,6 +105,7 @@ export async function flushQueue(send: (method: string, path: string, body: unkn
     running = false;
     notify();
   }
+  return sent;
 }
 
 export async function dropFailed(id: number) {

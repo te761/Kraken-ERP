@@ -32,6 +32,8 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
   // Fotos und Unterschriften kommen als Base64 – größere Anfragen erlauben
   app.useBodyParser('json', { limit: '25mb' });
+  // SCORM-Pakete kommen als ZIP-Rohdaten (oft mit Videos)
+  app.useBodyParser('raw', { type: ['application/zip', 'application/x-zip-compressed'], limit: '1gb' });
   app.setGlobalPrefix('api');
   app.enableShutdownHooks();
   if (!config.isProduction) app.enableCors();
