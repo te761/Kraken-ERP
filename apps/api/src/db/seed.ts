@@ -56,9 +56,17 @@ export async function seed() {
       {
         name: 'Qualitätsmanagement',
         description: 'QM-Dokumente anlegen und pflegen, Fassungen einreichen, Dokumentarten, Normkapitel und Verteiler verwalten; sieht Lesebestätigungen. Prüfen und freigeben darf, wer in der Fassung eingetragen ist.',
-        permissions: ['qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_chapter']
+        permissions: ['qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_chapter', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['qm_document.delete', 'qm_doc_version.delete', 'qm_read_receipt.read', 'user.read', 'role.read', 'department.read', 'employee.read', 'company.read']),
+          .concat(['qm_document.delete', 'qm_doc_version.delete', 'qm_process.delete', 'qm_hazard.delete', 'qm_measure.delete', 'qm_read_receipt.read', 'lms_course.read'])
+          .concat(['user.read', 'role.read', 'department.read', 'employee.read', 'company.read']),
+      },
+      {
+        name: 'Arbeitsschutz',
+        description: 'Gefährdungsbeurteilungen erstellen und pflegen, Maßnahmen nach STOP mit Fristen und Wirksamkeitskontrolle; sieht Prozesslandkarte, QM-Dokumente und Kurse zum Verknüpfen',
+        permissions: ['qm_assessment', 'qm_hazard', 'qm_measure']
+          .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
+          .concat(['qm_process.read', 'qm_document.read', 'lms_course.read', 'lms_requirement.read', 'user.read', 'department.read', 'employee.read', 'company.read']),
       },
       {
         name: 'Tickets bearbeiten',
@@ -142,7 +150,7 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
         ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write']),
       },
       {
@@ -163,8 +171,8 @@ export async function seed() {
         ),
       },
     ];
-    // alle (außer Dienstzugängen) dürfen Anliegen an interne Teams melden (z. B. IT) und das QM-Handbuch lesen
-    for (const r of roleDefs) if (!r.permissions.includes('*') && !['Prozesse (Node-RED)', 'Zeiterfassung (Terminal)'].includes(r.name)) r.permissions.push('ticket.self', 'qm.read', 'qm_doc_version.read', 'lms.self');
+    // alle (außer Dienstzugängen) dürfen Anliegen an interne Teams melden (z. B. IT), das QM-Handbuch lesen und ihre Maßnahmen erledigen
+    for (const r of roleDefs) if (!r.permissions.includes('*') && !['Prozesse (Node-RED)', 'Zeiterfassung (Terminal)'].includes(r.name)) r.permissions.push('ticket.self', 'qm.read', 'qm_doc_version.read', 'qm_measure.read', 'qm_measure.write', 'lms.self');
     for (const r of roleDefs) await tx.insert(roles).values(r).onConflictDoNothing({ target: roles.name });
 
     const seqDefs = [

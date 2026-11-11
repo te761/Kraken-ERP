@@ -2993,6 +2993,139 @@ export const lmsScormPackages = pgTable('lms_scorm_packages', {
   ...tracking,
 });
 
+/* ───────────── QM: Prozesslandkarte ───────────── */
+
+/** Prozess der Prozesslandkarte (Führung, Kern, Unterstützung), auch mit Teilprozessen */
+export const qmProcesses = pgTable('qm_processes', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 200 }).notNull(),
+  /** management | core | support */
+  kind: varchar('kind', { length: 12 }).notNull().default('core'),
+  sequence: integer('sequence').notNull().default(10),
+  parentId: integer('parent_id').references((): AnyPgColumn => qmProcesses.id, { onDelete: 'set null' }),
+  ownerId: integer('owner_id').references(() => users.id),
+  departmentId: integer('department_id').references(() => departments.id),
+  purpose: text('purpose'),
+  description: text('description'),
+  inputs: text('inputs'),
+  outputs: text('outputs'),
+  kpis: text('kpis'),
+  /** Ablauf in Node-RED (Name oder Adresse), z. B. die automatisierten Schritte des Prozesses */
+  flowRef: varchar('flow_ref', { length: 300 }),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...custom,
+  ...tracking,
+});
+
+export const qmProcessDocuments = pgTable(
+  'qm_process_documents',
+  {
+    processId: integer('process_id')
+      .notNull()
+      .references(() => qmProcesses.id, { onDelete: 'cascade' }),
+    documentId: integer('document_id')
+      .notNull()
+      .references(() => qmDocuments.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.processId, t.documentId] })],
+);
+
+export const qmProcessCourses = pgTable(
+  'qm_process_courses',
+  {
+    processId: integer('process_id')
+      .notNull()
+      .references(() => qmProcesses.id, { onDelete: 'cascade' }),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => lmsCourses.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.processId, t.courseId] })],
+);
+
+/* ───────────── QM: Gefährdungsbeurteilungen und Risiken ───────────── */
+
+/** Gefährdungsbeurteilung (§ 5 ArbSchG) oder QM-Risikobetrachtung (ISO 9001 6.1) */
+export const qmAssessments = pgTable('qm_assessments', {
+  id: serial('id').primaryKey(),
+  number: varchar('number', { length: 30 }).unique(),
+  /** hazard (Gefährdungsbeurteilung) | risk (Risiken und Chancen) */
+  kind: varchar('kind', { length: 10 }).notNull().default('hazard'),
+  title: varchar('title', { length: 300 }).notNull(),
+  /** Arbeitsplatz, Tätigkeit oder Bereich */
+  scope: text('scope'),
+  departmentId: integer('department_id').references(() => departments.id),
+  processId: integer('process_id').references(() => qmProcesses.id),
+  responsibleId: integer('responsible_id').references(() => users.id),
+  participants: text('participants'),
+  /** draft | active | archived */
+  state: varchar('state', { length: 10 }).notNull().default('draft'),
+  assessedOn: date('assessed_on'),
+  reviewMonths: integer('review_months').notNull().default(12),
+  nextReview: date('next_review'),
+  reviewReminded: boolean('review_reminded').notNull().default(false),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...custom,
+  ...tracking,
+});
+
+/** Gefährdung bzw. Risiko mit Bewertung vorher/nachher (Wahrscheinlichkeit × Schwere, je 1–5) */
+export const qmHazards = pgTable(
+  'qm_hazards',
+  {
+    id: serial('id').primaryKey(),
+    assessmentId: integer('assessment_id')
+      .notNull()
+      .references(() => qmAssessments.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    /** Gefährdungsfaktor nach GDA-Leitlinie bzw. Risikoart */
+    factor: varchar('factor', { length: 30 }).notNull(),
+    description: text('description').notNull(),
+    affected: varchar('affected', { length: 200 }),
+    /** Stufen '1'…'5' (Auswahlfeld); Risiko = Produkt, von PostgreSQL berechnet */
+    probability: varchar('probability', { length: 1 }).notNull(),
+    severity: varchar('severity', { length: 1 }).notNull(),
+    risk: integer('risk').generatedAlwaysAs(sql`probability::int * severity::int`),
+    residualProbability: varchar('residual_probability', { length: 1 }),
+    residualSeverity: varchar('residual_severity', { length: 1 }),
+    residualRisk: integer('residual_risk').generatedAlwaysAs(sql`residual_probability::int * residual_severity::int`),
+    /** risk: Chance statt Risiko */
+    opportunity: boolean('opportunity').notNull().default(false),
+    note: text('note'),
+    ...tracking,
+  },
+  (t) => [index('qm_hazards_assessment_idx').on(t.assessmentId)],
+);
+
+/** Maßnahme nach STOP (Substitution, technisch, organisatorisch, persönlich) mit Wirksamkeitskontrolle */
+export const qmMeasures = pgTable(
+  'qm_measures',
+  {
+    id: serial('id').primaryKey(),
+    hazardId: integer('hazard_id')
+      .notNull()
+      .references(() => qmHazards.id, { onDelete: 'cascade' }),
+    /** S | T | O | P */
+    stop: varchar('stop', { length: 1 }).notNull(),
+    description: text('description').notNull(),
+    responsibleId: integer('responsible_id').references(() => users.id),
+    dueOn: date('due_on'),
+    /** open | done | effective | ineffective */
+    state: varchar('state', { length: 12 }).notNull().default('open'),
+    doneOn: date('done_on'),
+    checkOn: date('check_on'),
+    checkedOn: date('checked_on'),
+    checkNote: text('check_note'),
+    documentId: integer('document_id').references(() => qmDocuments.id),
+    courseId: integer('course_id').references(() => lmsCourses.id),
+    reminded: boolean('reminded').notNull().default(false),
+    ...tracking,
+  },
+  (t) => [index('qm_measures_hazard_idx').on(t.hazardId)],
+);
+
 /** Entpackte Dateien eines SCORM-Pakets (ausgeliefert in einem abgeschotteten Rahmen) */
 export const lmsScormFiles = pgTable(
   'lms_scorm_files',

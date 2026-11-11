@@ -5593,3 +5593,121 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.equal(pv.id, r.data.id);
   });
 });
+
+describe('QM: Prozesslandkarte, Gefährdungsbeurteilung mit Maßnahmen nach STOP, Risikoübersicht', () => {
+  let qmUser, worker, workerUser, proc, sub, doc, gb;
+  const sqlq = async (text, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(text, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const day = (d = 0) => new Date(Date.now() + d * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+
+  before(async () => {
+    const roles = Object.fromEntries((await admin.get('/models/role?limit=100')).data.items.map((r) => [r.name, r.id]));
+    await admin.post('/models/user', { name: 'Quentin QM', login: 'quentin@risk.example', password: 'risk-test-123', companyId: 1, roleIds: [roles['Qualitätsmanagement']] });
+    workerUser = (await admin.post('/models/user', { name: 'Willi Werker', login: 'willi@risk.example', password: 'risk-test-123', companyId: 1, roleIds: [roles['Nur Lesen']] })).data;
+    qmUser = await login('quentin@risk.example', 'risk-test-123');
+    worker = await login('willi@risk.example', 'risk-test-123');
+    assert.ok(workerUser.id);
+  });
+
+  test('Prozesse: Teilprozess übernimmt die Art, kein Kreis; Landkarte für alle mit gültigen Dokumenten', async () => {
+    proc = (await qmUser.post('/models/qm_process', { name: 'Leistung erbringen', kind: 'core', sequence: 10, purpose: 'Auftrag ausführen' })).data;
+    assert.ok(proc.id, JSON.stringify(proc));
+    sub = (await qmUser.post('/models/qm_process', { name: 'Montage', kind: 'support', parentId: proc.id })).data;
+    assert.equal(sub.kind, 'core', 'Art vom übergeordneten Prozess');
+    const loop = await qmUser.patch(`/models/qm_process/${proc.id}`, { parentId: sub.id });
+    assert.equal(loop.status, 400);
+    assert.ok(loop.data.fields?.parentId);
+    const types = (await admin.get('/models/qm_doc_type')).data.items;
+    doc = (await qmUser.post('/models/qm_document', { typeId: types[0].id, title: 'Entwurf ohne Freigabe' })).data;
+    await qmUser.patch(`/models/qm_process/${proc.id}`, { documentIds: [doc.id] });
+    const map = (await worker.get('/qm/processes')).data;
+    const p = map.processes.find((x) => x.id === proc.id);
+    assert.ok(p, 'Mitarbeitende sehen die Landkarte');
+    assert.deepEqual(p.children.map((c) => c.name), ['Montage']);
+    assert.equal(p.documents, 0, 'Entwürfe zählen nicht');
+    assert.equal(map.canEdit, false);
+    const detail = (await worker.get(`/qm/processes/${proc.id}`)).data;
+    assert.equal(detail.documents.length, 0);
+    assert.deepEqual(detail.assessments, [], 'ohne Recht keine Beurteilungen');
+    assert.equal((await worker.post('/models/qm_process', { name: 'x', kind: 'core' })).status, 403);
+  });
+
+  test('Gefährdungsbeurteilung: Nummer, Risiko berechnet, Restrisiko vollständig, In Kraft setzt die Wiedervorlage', async () => {
+    gb = (await qmUser.post('/models/qm_assessment', { kind: 'hazard', title: 'Arbeiten auf Leitern', processId: proc.id, responsibleId: workerUser.id, reviewMonths: 12 })).data;
+    assert.match(gb.number, /^GB-\d{3}$/);
+    const ri = (await qmUser.post('/models/qm_assessment', { kind: 'risk', title: 'Risiken 2026' })).data;
+    assert.match(ri.number, /^RI-\d{3}$/);
+    assert.equal((await qmUser.patch(`/models/qm_assessment/${ri.id}`, { kind: 'hazard' })).status, 400);
+    const bad = await qmUser.post('/models/qm_hazard', { assessmentId: gb.id, factor: 'mechanical', description: 'Absturz', probability: '3', severity: '4', residualProbability: '1' });
+    assert.equal(bad.status, 400);
+    assert.ok(bad.data.fields?.residualSeverity);
+    const h = (await qmUser.post('/models/qm_hazard', { assessmentId: gb.id, factor: 'mechanical', description: 'Absturz von der Leiter', probability: '3', severity: '4', residualProbability: '1', residualSeverity: '4' })).data;
+    assert.equal(h.risk, 12);
+    assert.equal(h.residualRisk, 4);
+    gb.hazard = h.id;
+    const act = await qmUser.post(`/models/qm_assessment/${gb.id}/actions/activate`, {});
+    assert.equal(act.status, 200, JSON.stringify(act.data));
+    const g = (await qmUser.get(`/models/qm_assessment/${gb.id}`)).data;
+    assert.equal(g.state, 'active');
+    assert.equal(g.assessedOn, day());
+    const next = new Date(`${day()}T12:00:00Z`);
+    next.setUTCMonth(next.getUTCMonth() + 12);
+    assert.equal(g.nextReview, next.toISOString().slice(0, 10));
+  });
+
+  test('Maßnahmen: Zuständige werden benachrichtigt und sehen nur ihre; umgesetzt → Wirksamkeitskontrolle; unwirksam braucht Grund', async () => {
+    const m = (await qmUser.post('/models/qm_measure', { hazardId: gb.hazard, stop: 'T', description: 'Podestleiter statt Anlegeleiter', responsibleId: workerUser.id, dueOn: day(-2) })).data;
+    const other = (await qmUser.post('/models/qm_measure', { hazardId: gb.hazard, stop: 'P', description: 'Unterweisung Leitern', dueOn: day(10) })).data;
+    assert.ok(m.id && other.id);
+    const notes = await sqlq(`SELECT title FROM notifications WHERE user_id = $1 AND title LIKE 'Maßnahme für Sie%'`, [workerUser.id]);
+    assert.equal(notes.length, 1);
+    const mine = (await worker.get('/models/qm_measure')).data.items.map((x) => x.id);
+    assert.deepEqual(mine, [m.id], 'nur eigene Maßnahmen');
+    assert.equal((await worker.get(`/models/qm_measure/${other.id}`)).status, 404);
+    // täglicher Lauf: überfällig
+    await sqlq('SELECT qm_risk_reminders()');
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND title LIKE 'Maßnahme überfällig%'`, [workerUser.id]))[0].n, 1);
+    await sqlq('SELECT qm_risk_reminders()');
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND title LIKE 'Maßnahme überfällig%'`, [workerUser.id]))[0].n, 1, 'nur einmal');
+    // Zuständiger erledigt selbst
+    const done = await worker.post(`/models/qm_measure/${m.id}/actions/done`, {});
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    let r = (await worker.get(`/models/qm_measure/${m.id}`)).data;
+    assert.equal(r.state, 'done');
+    assert.equal(r.doneOn, day());
+    assert.equal(r.checkOn, day(30));
+    const noReason = await qmUser.post(`/models/qm_measure/${m.id}/actions/ineffective`, {});
+    assert.equal(noReason.status, 400);
+    r = (await qmUser.post(`/models/qm_measure/${m.id}/actions/ineffective`, { checkNote: 'Podestleiter passt nicht in den Transporter' })).data;
+    const warn = await sqlq(`SELECT body FROM notifications WHERE user_id = $1 AND title LIKE 'Maßnahme wirkt nicht%'`, [workerUser.id]);
+    assert.equal(warn.length, 1, 'Verantwortliche/r der Beurteilung erfährt es');
+    assert.match(warn[0].body, /Transporter/);
+    r = (await qmUser.get(`/models/qm_measure/${m.id}`)).data;
+    assert.equal(r.checkedOn, day());
+  });
+
+  test('Risikoübersicht, Prozess zeigt Beurteilungen, PDF der Beurteilung', async () => {
+    const o = (await qmUser.get('/qm/risks?kind=hazard')).data;
+    assert.equal(o.before['34'] >= 1, true);
+    assert.equal(o.after['14'] >= 1, true);
+    const h = o.hazards.find((x) => x.id === gb.hazard);
+    assert.equal(h.level, 'low');
+    assert.ok(o.measures.some((m) => m.description === 'Unterweisung Leitern'));
+    assert.equal((await worker.get('/qm/risks')).status, 403);
+    const d = (await qmUser.get(`/qm/processes/${proc.id}`)).data;
+    assert.equal(d.assessments[0].number, gb.number);
+    assert.equal(d.assessments[0].maxRisk, 4, JSON.stringify(d.assessments));
+    const pdf = await fetch(`${BASE}/qm/assessments/${gb.id}/pdf`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'quentin@risk.example', password: 'risk-test-123' })).data.token}` } });
+    assert.equal(pdf.status, 200);
+    const text = await pdfText(Buffer.from(await pdf.arrayBuffer()));
+    assert.match(text, /Gefährdungsbeurteilung GB-\d{3}/);
+    assert.match(text, /Podestleiter/);
+  });
+});

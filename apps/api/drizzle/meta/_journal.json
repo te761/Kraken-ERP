@@ -603,6 +603,20 @@
       "when": 1794435875037,
       "tag": "0085_lms_scorm",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1794437182911,
+      "tag": "0086_qm_process_risk",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1794437184279,
+      "tag": "0087_qm_process_risk_logic",
+      "breakpoints": true
     }
   ]
 }

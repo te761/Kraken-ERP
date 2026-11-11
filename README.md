@@ -237,7 +237,10 @@ Geschäftsbereiche, Projektvorlagen, Geräte-Arten und Steuerhinweise sind Daten
 - **Lesebestätigung**: Verteiler je Dokument (alle Mitarbeitenden, Abteilungen, Rollen); bei jeder neuen Fassung bekommen alle eine Aufforderung mit Frist (14 Tage) und eine Erinnerung danach. QM sieht je Fassung, wer gelesen hat.
 - **Wiedervorlage**: nach der Prüffrist der Dokumentart (z. B. 24 Monate) meldet Kraken 30 Tage vorher der verantwortlichen Person; „Geprüft, bleibt gültig“ setzt die nächste Frist, sonst neue Fassung.
 - **QM-Handbuch** (`/qm`) für alle Mitarbeitenden: nur gültige Fassungen, Suche auch im Text, Filter nach Art, offene Lesebestätigungen oben, „Gelesen und verstanden“.
-- Rolle **Qualitätsmanagement**; Modul lässt sich ausschalten. Ohne `GOTENBERG_URL` werden Office-Dateien ohne PDF ausgeliefert.
+- **Prozesslandkarte** (`/qm/prozesse`) für alle: Führungs-, Kern- (als Kette vom Kunden zum Kunden) und Unterstützungsprozesse, Teilprozesse, Prozessverantwortliche, Eingaben/Ergebnisse/Kennzahlen, Ablauf; je Prozess die **gültigen** QM-Dokumente, die Schulungen, die Gefährdungsbeurteilungen und der Ablauf in Node-RED.
+- **Gefährdungsbeurteilungen** (§ 5 ArbSchG) und **Risiken und Chancen** (ISO 9001 6.1) – Qualität › Gefährdungsbeurteilungen und Risiken: Nummer GB-/RI-, Gefährdungsfaktoren nach GDA-Leitlinie, Bewertung Wahrscheinlichkeit × Schwere (je 1–5, Risiko rechnet PostgreSQL) vor und nach den Maßnahmen. **Maßnahmen nach STOP** mit zuständiger Person, Frist, Betriebsanweisung und Unterweisung; „Umgesetzt“ plant die **Wirksamkeitskontrolle** (30 Tage), „Nicht wirksam“ braucht einen Grund und meldet sich bei der verantwortlichen Person. Zuständige sehen und erledigen ihre Maßnahmen auch ohne Arbeitsschutz-Rolle. Erinnerungen bei Überfälligkeit und zur Überprüfung (Intervall je Beurteilung). **PDF** zur Dokumentation (§ 6 ArbSchG) mit Unterschriftszeilen.
+- **Risikoübersicht** (`/qm/risiken`): Matrix vorher/nachher, höchste Risiken, Chancen, offene Maßnahmen, anstehende Überprüfungen.
+- Rollen **Qualitätsmanagement** und **Arbeitsschutz**; Modul lässt sich ausschalten. Ohne `GOTENBERG_URL` werden Office-Dateien ohne PDF ausgeliefert.
 
 ### Schulungen und Unterweisungen (LMS)
 

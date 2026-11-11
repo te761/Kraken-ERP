@@ -76,7 +76,11 @@ export function useApps(): AppDef[] {
     if (has('stock_location')) app('Lager').entries.push({ to: '/scan', label: 'Scannen', icon: 'scan' });
     // Anliegen an interne Teams (IT …) – für alle mit ticket.self, auch ohne Zugriff auf die Ticket-Listen
     if (me?.modules?.includes('helpdesk') && (admin || me.permissions.includes('ticket.self'))) app('Tickets').entries.push({ to: '/tickets', label: 'Meine Tickets', icon: 'lifebuoy' });
-    if (me?.modules?.includes('qm') && (admin || me.permissions.includes('qm.read'))) app('Qualität').entries.push({ to: '/qm', label: 'QM-Handbuch', icon: 'book' });
+    if (me?.modules?.includes('qm') && (admin || me.permissions.includes('qm.read'))) {
+      app('Qualität').entries.push({ to: '/qm', label: 'QM-Handbuch', icon: 'book' });
+      app('Qualität').entries.push({ to: '/qm/prozesse', label: 'Prozesslandkarte', icon: 'flow' });
+    }
+    if (me?.modules?.includes('qm') && (admin || me.permissions.includes('qm_assessment.read'))) app('Qualität').entries.push({ to: '/qm/risiken', label: 'Risikoübersicht', icon: 'hardhat' });
     if (me?.modules?.includes('lms') && (admin || me.permissions.includes('lms.self'))) app('Schulungen').entries.push({ to: '/schulungen', label: 'Meine Schulungen', icon: 'graduation' });
     if (me?.modules?.includes('lms') && (admin || me.permissions.includes('lms_completion.read'))) app('Schulungen').entries.push({ to: '/schulungen/matrix', label: 'Qualifikationsmatrix', icon: 'columns' });
     for (const m of models) {
@@ -98,7 +102,7 @@ export function useApps(): AppDef[] {
       if (!d.appDefault || !d.app || !apps.has(d.app)) continue;
       // persönliche Arbeitsseiten (Mein Tag, Mein Urlaub, Scannen) bleiben vorne – die Kachel öffnet weiter sie
       const es = apps.get(d.app)!.entries;
-      const at = es.findIndex((e) => !['/heute', '/urlaub', '/scan', '/tickets', '/qm', '/schulungen', '/schulungen/matrix'].includes(e.to));
+      const at = es.findIndex((e) => !['/heute', '/urlaub', '/scan', '/tickets', '/qm', '/qm/prozesse', '/qm/risiken', '/schulungen', '/schulungen/matrix'].includes(e.to));
       es.splice(at < 0 ? es.length : at, 0, { to: `/dashboards/app/${encodeURIComponent(d.app)}`, label: 'Übersicht', icon: 'chart' });
     }
     if (dashboards) {

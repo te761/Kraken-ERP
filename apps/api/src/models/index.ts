@@ -35,6 +35,7 @@ import {
   lmsSessionParticipantModel,
 } from './lms';
 import { qmChapterModel, qmDocTypeModel, qmDocumentModel, qmDocVersionModel, qmReadReceiptModel } from './qm';
+import { qmAssessmentModel, qmHazardModel, qmMeasureModel, qmProcessModel } from './qm-risk';
 import { authGroupRoleModel, authProviderModel } from './sso';
 import { leadLostReasonModel, leadModel, leadSourceModel, leadStageModel } from './leads';
 import { businessAreaModel, deviceModel, projectTemplateModel, projectTemplateStepModel } from './areas';
@@ -59,6 +60,10 @@ export function registerAllModels() {
   qmReadReceiptModel,
   qmDocTypeModel,
   qmChapterModel,
+  qmProcessModel,
+  qmAssessmentModel,
+  qmHazardModel,
+  qmMeasureModel,
   lmsAssignmentModel,
   lmsCourseModel,
   lmsSessionModel,

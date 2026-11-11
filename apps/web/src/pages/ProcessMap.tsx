@@ -1,0 +1,259 @@
+import { useQuery } from '@tanstack/react-query';
+import { Link, useParams } from 'react-router-dom';
+import { BookOpen, ChevronRight, GraduationCap, Pencil, ShieldAlert, Workflow } from 'lucide-react';
+import { api } from '../api';
+import { PageHead } from '../components/PageHead';
+import { RichView } from '../components/RichText';
+
+/** Prozesslandkarte: Führung oben, Kernprozesse als Kette vom Kunden zum Kunden, Unterstützung unten */
+interface Proc {
+  id: number;
+  name: string;
+  kind: 'management' | 'core' | 'support';
+  purpose: string | null;
+  owner: string | null;
+  documents: number;
+  children: { id: number; name: string }[];
+}
+
+const BANDS: { kind: Proc['kind']; title: string; hint: string }[] = [
+  { kind: 'management', title: 'Führungsprozesse', hint: 'geben Richtung und Rahmen vor' },
+  { kind: 'core', title: 'Kernprozesse', hint: 'schaffen den Wert für die Kunden' },
+  { kind: 'support', title: 'Unterstützungsprozesse', hint: 'halten den Betrieb am Laufen' },
+];
+
+function Card({ p, chevron }: { p: Proc; chevron?: boolean }) {
+  return (
+    <Link to={`/qm/prozesse/${p.id}`} className={`pm-card${chevron ? ' chevron' : ''}`}>
+      <strong>{p.name}</strong>
+      {p.owner && <small>{p.owner}</small>}
+      {!!p.children.length && (
+        <span className="pm-subs">
+          {p.children.map((c) => (
+            <span key={c.id}>{c.name}</span>
+          ))}
+        </span>
+      )}
+      {p.documents > 0 && (
+        <small className="pm-docs">
+          <BookOpen size={12} aria-hidden /> {p.documents} Dokument{p.documents === 1 ? '' : 'e'}
+        </small>
+      )}
+    </Link>
+  );
+}
+
+export function ProcessMap() {
+  const q = useQuery({ queryKey: ['qm-processes'], queryFn: () => api<{ canEdit: boolean; processes: Proc[] }>('/qm/processes') });
+  const ps = q.data?.processes ?? [];
+  return (
+    <div className="page pm">
+      <PageHead app="Qualität" icon="flow" title="Prozesslandkarte" sub="Wie das Unternehmen arbeitet – mit den gültigen Dokumenten und Schulungen je Prozess" crumbs={[{ label: 'Prozesslandkarte' }]}>
+        {q.data?.canEdit && (
+          <Link className="btn" to="/m/qm_process">
+            <Pencil size={16} aria-hidden /> Prozesse bearbeiten
+          </Link>
+        )}
+      </PageHead>
+      {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
+      {q.data && !ps.length && <p className="muted">Noch keine Prozesse beschrieben.{q.data.canEdit ? ' Legen Sie unter „Prozesse bearbeiten“ die ersten an.' : ''}</p>}
+      {!!ps.length && (
+        <div className="pm-map">
+          {BANDS.map((b) => {
+            const list = ps.filter((p) => p.kind === b.kind);
+            return (
+              <section key={b.kind} className={`pm-band ${b.kind}`} aria-label={b.title}>
+                <header>
+                  <h2>{b.title}</h2>
+                  <span>{b.hint}</span>
+                </header>
+                {b.kind === 'core' ? (
+                  <div className="pm-chain">
+                    <span className="pm-edge">Anforderungen der Kunden</span>
+                    <ol>
+                      {list.map((p) => (
+                        <li key={p.id}>
+                          <Card p={p} chevron />
+                        </li>
+                      ))}
+                    </ol>
+                    <span className="pm-edge">Zufriedene Kunden</span>
+                  </div>
+                ) : (
+                  <ul className="pm-row">
+                    {list.map((p) => (
+                      <li key={p.id}>
+                        <Card p={p} />
+                      </li>
+                    ))}
+                    {!list.length && <li className="muted">–</li>}
+                  </ul>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface Detail {
+  id: number;
+  name: string;
+  kind: Proc['kind'];
+  purpose: string | null;
+  description: string | null;
+  inputs: string | null;
+  outputs: string | null;
+  kpis: string | null;
+  flowRef: string | null;
+  owner: string | null;
+  department: string | null;
+  parent: { id: number; name: string } | null;
+  children: { id: number; name: string; purpose: string | null }[];
+  documents: { id: number; number: string; title: string }[];
+  courses: { id: number; title: string; kind: string }[];
+  assessments: { id: number; number: string; title: string; kind: string; maxRisk: number | null }[];
+  canEdit: boolean;
+}
+const KIND_DE = { management: 'Führungsprozess', core: 'Kernprozess', support: 'Unterstützungsprozess' };
+const LEVEL = (r: number | null) => (r == null ? null : r <= 4 ? ['low', 'gering'] : r <= 9 ? ['medium', 'mittel'] : r <= 15 ? ['high', 'hoch'] : ['critical', 'sehr hoch']);
+
+export function ProcessView() {
+  const { id } = useParams();
+  const q = useQuery({ queryKey: ['qm-process', id], queryFn: () => api<Detail>(`/qm/processes/${id}`) });
+  const p = q.data;
+  const flowUrl = p?.flowRef && (p.flowRef.startsWith('/') || /^https?:\/\//.test(p.flowRef)) ? p.flowRef : null;
+  return (
+    <div className="page pm-detail">
+      <PageHead
+        app="Qualität"
+        icon="flow"
+        title={p?.name ?? 'Prozess'}
+        sub={p ? [KIND_DE[p.kind], p.owner && `verantwortlich: ${p.owner}`, p.department].filter(Boolean).join(' · ') : undefined}
+        crumbs={[{ label: 'Prozesslandkarte', to: '/qm/prozesse' }, ...(p?.parent ? [{ label: p.parent.name, to: `/qm/prozesse/${p.parent.id}` }] : []), { label: p?.name ?? '…' }]}
+      >
+        {p?.canEdit && (
+          <Link className="btn" to={`/m/qm_process/${p.id}`}>
+            <Pencil size={16} aria-hidden /> Bearbeiten
+          </Link>
+        )}
+      </PageHead>
+      {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
+      {p && (
+        <div className="pm-grid">
+          <article className="pm-main">
+            {p.purpose && <p className="pm-purpose">{p.purpose}</p>}
+            {(p.inputs || p.outputs) && (
+              <div className="pm-io">
+                <div>
+                  <h3>Eingaben</h3>
+                  <p>{p.inputs || '–'}</p>
+                </div>
+                <ChevronRight size={22} aria-hidden />
+                <div>
+                  <h3>Ergebnisse</h3>
+                  <p>{p.outputs || '–'}</p>
+                </div>
+              </div>
+            )}
+            {p.description && (
+              <>
+                <h3>Ablauf</h3>
+                <RichView html={p.description} />
+              </>
+            )}
+            {p.kpis && (
+              <>
+                <h3>Kennzahlen</h3>
+                <p className="pre">{p.kpis}</p>
+              </>
+            )}
+            {!!p.children.length && (
+              <>
+                <h3>Teilprozesse</h3>
+                <ul className="pm-list">
+                  {p.children.map((c) => (
+                    <li key={c.id}>
+                      <Link to={`/qm/prozesse/${c.id}`}>{c.name}</Link>
+                      {c.purpose && <small className="muted">{c.purpose}</small>}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </article>
+          <aside className="pm-side">
+            <section>
+              <h3>
+                <BookOpen size={16} aria-hidden /> Dokumente
+              </h3>
+              {p.documents.length ? (
+                <ul className="pm-list">
+                  {p.documents.map((d) => (
+                    <li key={d.id}>
+                      <Link to={`/qm/${d.id}`}>
+                        {d.number} {d.title}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted">Keine gültigen Dokumente verknüpft.</p>
+              )}
+            </section>
+            <section>
+              <h3>
+                <GraduationCap size={16} aria-hidden /> Schulungen
+              </h3>
+              {p.courses.length ? (
+                <ul className="pm-list">
+                  {p.courses.map((c) => (
+                    <li key={c.id}>{['online', 'scorm'].includes(c.kind) ? <Link to={`/schulungen/kurs/${c.id}`}>{c.title}</Link> : c.title}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted">Keine Schulungen verknüpft.</p>
+              )}
+            </section>
+            {!!p.assessments.length && (
+              <section>
+                <h3>
+                  <ShieldAlert size={16} aria-hidden /> Gefährdungen und Risiken
+                </h3>
+                <ul className="pm-list">
+                  {p.assessments.map((a) => {
+                    const lv = LEVEL(a.maxRisk);
+                    return (
+                      <li key={a.id}>
+                        <Link to={`/m/qm_assessment/${a.id}`}>
+                          {a.number} {a.title}
+                        </Link>
+                        {lv && <span className={`risk-pill ${lv[0]}`}>höchstes Risiko {lv[1]}</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+            {p.flowRef && (
+              <section>
+                <h3>
+                  <Workflow size={16} aria-hidden /> Automatisiert in Node-RED
+                </h3>
+                {flowUrl ? (
+                  <a href={flowUrl} target="_blank" rel="noreferrer">
+                    Ablauf im Prozess-Editor öffnen
+                  </a>
+                ) : (
+                  <p>{p.flowRef}</p>
+                )}
+              </section>
+            )}
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
