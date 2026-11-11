@@ -27,6 +27,7 @@ services:
       TZ: Europe/Berlin
       DATABASE_URL: postgres://erp:${POSTGRES_PASSWORD}@db:5432/erp
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET in .env setzen}
+      SECRET_KEY: ${SECRET_KEY:-}
       SESSION_HOURS: ${SESSION_HOURS:-12}
       COMPANY_NAME: ${COMPANY_NAME:-Mein Unternehmen GmbH}
       ADMIN_LOGIN: ${ADMIN_LOGIN:-admin@example.com}

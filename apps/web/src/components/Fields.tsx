@@ -105,7 +105,8 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
     case 'signature':
       return <SignatureInput id={id} onChange={(v) => onChange(v)} />;
     case 'password':
-      return <input id={id} type="password" autoComplete="new-password" value={str} onChange={(e) => onChange(e.target.value)} />;
+    case 'secret':
+      return <input id={id} type="password" autoComplete="new-password" value={str === '***' ? '' : str} placeholder={field.type === 'secret' ? 'unverändert' : undefined} onChange={(e) => onChange(e.target.value)} />;
     default: {
       if (field.widget === 'scan') return <ScanInput id={id} value={str} maxLength={field.maxLength} onChange={(v) => onChange(v)} />;
       const type = field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : field.type === 'url' ? 'url' : 'text';

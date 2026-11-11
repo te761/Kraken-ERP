@@ -4,6 +4,7 @@ import { and, arrayOverlaps, asc, desc, eq, gt, gte, ilike, inArray, is, isNull,
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db, Tx } from '../db/client';
 import { attachments, auditLog, messages, users } from '../db/schema';
+import { encryptSecret } from './secrets';
 import { hashPassword } from '../auth/password';
 import { UserError } from './errors';
 import { ActionContext, ActionResult, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
@@ -357,7 +358,7 @@ export class RecordsService {
       const changes: Record<string, [unknown, unknown]> = {};
       for (const [key, value] of Object.entries(data)) {
         const f = def.fields[key];
-        if (f?.type === 'password') changes[key] = ['***', '***'];
+        if (f?.type === 'password' || f?.type === 'secret') changes[key] = ['***', '***'];
         else if (f?.type === 'many2many') {
           // Reihenfolge spielt bei Mehrfachverknüpfungen keine Rolle
           const sorted = [...new Set((value as number[] | null) ?? [])].sort((a, b) => a - b);
@@ -535,6 +536,9 @@ export class RecordsService {
       else if (f.type === 'many2many') m2m[key] = (value as number[] | null) ?? [];
       else if (f.type === 'password') {
         if (value) values[f.hashColumn!] = await hashPassword(value as string);
+      } else if (f.type === 'secret') {
+        // verschlüsselt in die Speicherspalte; leer = unverändert lassen
+        if (value) values[f.hashColumn!] = encryptSecret(value as string);
       } else values[key] = value;
     }
     // eigene Felder: ins JSONB mischen, leere Werte entfernen (Prüfung im Trigger kraken_custom_check)
@@ -551,7 +555,7 @@ export class RecordsService {
     const out: Row = {};
     for (const [k, v] of Object.entries(data)) {
       if (k === '_display' || v === undefined || v === null) continue;
-      out[k] = def.fields[k]?.type === 'password' ? '***' : v;
+      out[k] = def.fields[k]?.type === 'password' || def.fields[k]?.type === 'secret' ? '***' : v;
     }
     return out;
   }

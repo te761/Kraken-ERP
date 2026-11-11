@@ -100,6 +100,7 @@ export function textValue(f: FieldDef, key: string, row: Row): string {
     case 'many2many':
       return ((row._display?.[key] as { name: string }[]) ?? []).map((d) => d.name).join(', ');
     case 'password':
+    case 'secret':
       return '';
     case 'json':
       return JSON.stringify(v);
@@ -248,7 +249,7 @@ export function recordSheet(
   const first = groups[0].key;
   for (const g of groups) {
     const fields = Object.entries(def.fields).filter(
-      ([, f]) => (f.group ?? first) === g.key && !['one2many', 'password'].includes(f.type) && !f.hidden && matchesCondition(f.showIf, row),
+      ([, f]) => (f.group ?? first) === g.key && !['one2many', 'password', 'secret'].includes(f.type) && !f.hidden && matchesCondition(f.showIf, row),
     );
     const pairs = fields.map(([k, f]) => [f.label, textValue(f, k, row)] as const).filter(([, v]) => v !== '');
     const sub = children.filter((c) => (def.fields[c.key]?.group ?? first) === g.key);
@@ -271,7 +272,7 @@ export function recordSheet(
 
 function childTable(c: { def: ModelDef; inverse: string; rows: Row[] }): Content {
   const cols = Object.entries(c.def.fields)
-    .filter(([k, f]) => f.list && !f.hidden && k !== c.inverse && !['one2many', 'many2many', 'password'].includes(f.type))
+    .filter(([k, f]) => f.list && !f.hidden && k !== c.inverse && !['one2many', 'many2many', 'password', 'secret'].includes(f.type))
     .slice(0, 4);
   if (!c.rows.length) return { text: '—', color: GREY };
   return {

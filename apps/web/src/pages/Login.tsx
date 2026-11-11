@@ -1,13 +1,28 @@
 import { KrakenMascot } from '../components/AppIcon';
-import { FormEvent, useState } from 'react';
-import { useSession } from '../session';
+import { FormEvent, useEffect, useState } from 'react';
+import { ssoError, useSession } from '../session';
+
+interface LoginProvider {
+  id: number;
+  kind: 'oidc' | 'ldap';
+  label: string;
+}
 
 export function Login() {
   const { login } = useSession();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(ssoError ?? '');
   const [busy, setBusy] = useState(false);
+  const [providers, setProviders] = useState<LoginProvider[]>([]);
+  useEffect(() => {
+    fetch('/api/auth/providers')
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setProviders)
+      .catch(() => setProviders([]));
+  }, []);
+  const buttons = providers.filter((p) => p.kind === 'oidc');
+  const directory = providers.some((p) => p.kind === 'ldap');
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -32,9 +47,19 @@ export function Login() {
             <span>Bitte anmelden</span>
           </div>
         </div>
+        {buttons.length > 0 && (
+          <div className="login-sso">
+            {buttons.map((p) => (
+              <a key={p.id} className="btn wide" href={`/api/auth/oidc/${p.id}/start`}>
+                {p.label}
+              </a>
+            ))}
+            <span className="login-or">oder</span>
+          </div>
+        )}
         <label className="stack">
-          <span>E-Mail</span>
-          <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
+          <span>{directory ? 'Windows-Anmeldename oder E-Mail' : 'E-Mail'}</span>
+          <input type={directory ? 'text' : 'email'} autoComplete="username" autoCapitalize="none" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus={!buttons.length} />
         </label>
         <label className="stack">
           <span>Passwort</span>

@@ -19,6 +19,8 @@ import { db } from '../db/client';
 /** gar nicht lesbar: Zugangsdaten, Dateien, Notizen und Verläufe, Postfächer, Gesundheitsdaten, Bankdaten, Lohn */
 export const HIDDEN_TABLES = [
   'api_keys',
+  'auth_providers',
+  'auth_group_roles',
   'attachments',
   'audit_log',
   'events',
@@ -35,7 +37,7 @@ export const HIDDEN_TABLES = [
 ];
 /** Spalten, die fehlen (Rest der Tabelle lesbar) */
 export const HIDDEN_COLUMNS: Record<string, string[]> = {
-  users: ['password_hash', 'notify_email', 'last_login_at'],
+  users: ['password_hash', 'notify_email', 'last_login_at', 'external_id'],
   employees: ['private_street', 'private_house_number', 'private_zip', 'private_city', 'birthday', 'notes', 'badge'],
 };
 

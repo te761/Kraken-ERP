@@ -7,7 +7,11 @@ import {
   Get,
   HttpCode,
   Injectable,
+  Param,
+  ParseIntPipe,
   Post,
+  Req,
+  Res,
   SetMetadata,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -22,6 +26,9 @@ import { UserContext } from '../core/model';
 import { verifyPassword } from './password';
 import { issueToken, verifyToken } from './token';
 import { isModuleOn, moduleCodes } from '../core/modules';
+import type { Request, Response } from 'express';
+import { authProviders } from '../db/schema';
+import { appUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser } from './sso';
 
 export const PUBLIC = 'isPublic';
 /** Route ohne Anmeldung erreichbar. */
@@ -123,15 +130,60 @@ export class AuthController {
     if (f && f.until > Date.now() && f.count >= 10) {
       throw new UserError('Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.', 429);
     }
-    const [u] = await db.select().from(users).where(and(eq(users.login, login), eq(users.active, true)));
-    if (!u || !(await verifyPassword(password, u.passwordHash))) {
+    const fail = () => {
       const cur = f && f.until > Date.now() ? f : { count: 0, until: Date.now() + WINDOW_MS };
       failures.set(login, { count: cur.count + 1, until: cur.until });
-      throw new UserError('E-Mail oder Passwort falsch', 401);
+      return new UserError('Anmeldename oder Passwort falsch', 401);
+    };
+    const [u] = await db.select().from(users).where(and(eq(users.login, login), eq(users.active, true)));
+    let userId: number | null = null;
+    if (u && !u.authProviderId && u.passwordHash) {
+      // lokaler Benutzer mit Kraken-Passwort (z. B. Administrator als Notzugang)
+      if (await verifyPassword(password, u.passwordHash)) userId = u.id;
+    } else {
+      if (u?.authProviderId) {
+        const [p] = await db.select({ kind: authProviders.kind, name: authProviders.name, label: authProviders.buttonLabel }).from(authProviders).where(eq(authProviders.id, u.authProviderId));
+        if (p?.kind === 'oidc') throw new UserError(`Bitte über „${p.label || p.name}“ anmelden`, 400);
+      }
+      // Verzeichnisdienst (Active Directory / LDAP); unbekannte Anmeldenamen ebenso (z. B. Windows-Anmeldename)
+      userId = await ldapLogin(login, password, u?.authProviderId ? u : undefined);
     }
+    if (!userId) throw fail();
     failures.delete(login);
-    await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, u.id));
-    return { token: issueToken(u.id), user: await this.describe(u.id) };
+    await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
+    return { token: issueToken(userId), user: await this.describe(userId) };
+  }
+
+  /** Anmeldedienste für die Anmeldeseite (Schaltflächen „Mit Microsoft anmelden“ …) */
+  @Public()
+  @Get('providers')
+  async providers() {
+    return (await listLoginProviders()).map((p) => ({ id: p.id, kind: p.kind, label: p.buttonLabel || (p.kind === 'oidc' ? `Mit ${p.name} anmelden` : p.name) }));
+  }
+
+  @Public()
+  @Get('oidc/:id/start')
+  async oidcStart(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const [p] = await db.select().from(authProviders).where(and(eq(authProviders.id, id), eq(authProviders.kind, 'oidc'), eq(authProviders.active, true)));
+    if (!p) return res.redirect(`${appUrl()}/#ssoerror=${encodeURIComponent('Anmeldedienst nicht gefunden')}`);
+    try {
+      res.redirect(await oidcStart(p));
+    } catch (e) {
+      res.redirect(`${appUrl()}/#ssoerror=${encodeURIComponent(`Anmeldedienst nicht erreichbar: ${(e as Error).message}`)}`);
+    }
+  }
+
+  /** Rückkehr vom Anmeldedienst: Kraken-Sitzung im Adress-Fragment (wird nicht an Server übertragen) */
+  @Public()
+  @Get('oidc/callback')
+  async oidcCallback(@Req() req: Request, @Res() res: Response) {
+    try {
+      const { provider, identity } = await oidcFinish(new URL(req.originalUrl, 'http://kraken.invalid'));
+      const userId = await provisionUser(provider, identity);
+      res.redirect(`${appUrl()}/#sso=${issueToken(userId)}`);
+    } catch (e) {
+      res.redirect(`${appUrl()}/#ssoerror=${encodeURIComponent((e as Error).message)}`);
+    }
   }
 
   @Get('me')

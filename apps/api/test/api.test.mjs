@@ -4808,3 +4808,197 @@ describe('Ticket-Teams je Abteilung: interne Anliegen (IT) über Meine Tickets, 
     assert.equal(mt.partnerId, null);
   });
 });
+
+describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID Connect', () => {
+  const require = createRequire(import.meta.url);
+  const ldap = require('ldapjs');
+  const crypto = require('node:crypto');
+  const http = require('node:http');
+  const LDAP_PORT = 3899;
+  const IDP_PORT = 3898;
+  let ldapServer, idp, ldapProv, oidcProv, roles;
+
+  // Verzeichnis zum Testen (OpenLDAP-Art): Dienstkonto, Mia (Disposition), Otto (ohne Gruppe), Paul (hat schon lokalen Benutzer)
+  const people = {
+    'uid=mia,ou=people,dc=test': { pw: 'mia-ad-1', attrs: { objectClass: ['inetOrgPerson'], uid: 'mia', mail: 'mia.muster@test.example', displayName: 'Mia Muster', entryUUID: 'u-mia', memberOf: ['cn=kraken-dispo,ou=groups,dc=test'] } },
+    'uid=otto,ou=people,dc=test': { pw: 'otto-ad-1', attrs: { objectClass: ['inetOrgPerson'], uid: 'otto', mail: 'otto@test.example', displayName: 'Otto Ohnegruppe', entryUUID: 'u-otto', memberOf: [] } },
+    'uid=paul,ou=people,dc=test': { pw: 'paul-ad-1', attrs: { objectClass: ['inetOrgPerson'], uid: 'paul', mail: 'paul.lokal@test.example', displayName: 'Paul Lokal', entryUUID: 'u-paul', memberOf: ['cn=kraken-dispo,ou=groups,dc=test'] } },
+  };
+
+  // kleiner OIDC-Anbieter: meldet „Olga“ sofort an, signiert id_token (RS256), prüft PKCE und Client-Geheimnis
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
+  const codes = new Map();
+  const ISS = `http://127.0.0.1:${IDP_PORT}`;
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const sign = (claims) => {
+    const head = b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' });
+    const body = b64(claims);
+    return `${head}.${body}.${crypto.sign('sha256', Buffer.from(`${head}.${body}`), privateKey).toString('base64url')}`;
+  };
+  function idpHandler(req, res) {
+    const u = new URL(req.url, ISS);
+    const json = (o, s = 200) => (res.writeHead(s, { 'content-type': 'application/json' }), res.end(JSON.stringify(o)));
+    if (u.pathname === '/.well-known/openid-configuration')
+      return json({ issuer: ISS, authorization_endpoint: `${ISS}/authorize`, token_endpoint: `${ISS}/token`, jwks_uri: `${ISS}/jwks`, userinfo_endpoint: `${ISS}/userinfo`, response_types_supported: ['code'], subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'], code_challenge_methods_supported: ['S256'] });
+    if (u.pathname === '/jwks') return json({ keys: [jwk] });
+    if (u.pathname === '/authorize') {
+      const code = crypto.randomBytes(12).toString('hex');
+      codes.set(code, { nonce: u.searchParams.get('nonce'), challenge: u.searchParams.get('code_challenge'), redirect: u.searchParams.get('redirect_uri') });
+      res.writeHead(302, { location: `${u.searchParams.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(u.searchParams.get('state'))}` });
+      return res.end();
+    }
+    if (u.pathname === '/token') {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        const f = new URLSearchParams(body);
+        const c = codes.get(f.get('code'));
+        codes.delete(f.get('code'));
+        const pkce = crypto.createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url');
+        if (!c || pkce !== c.challenge || f.get('client_secret') !== 'oidc-geheim-1' || f.get('redirect_uri') !== c.redirect) return json({ error: 'invalid_grant' }, 400);
+        const now = Math.floor(Date.now() / 1000);
+        json({
+          access_token: 'at-olga',
+          token_type: 'Bearer',
+          expires_in: 300,
+          id_token: sign({ iss: ISS, aud: 'kraken', sub: 'olga-123', iat: now, exp: now + 300, nonce: c.nonce, email: 'olga@test.example', name: 'Olga Oidc', groups: ['g-it'] }),
+        });
+      });
+      return;
+    }
+    json({ error: 'not_found' }, 404);
+  }
+
+  before(async () => {
+    ldapServer = ldap.createServer();
+    ldapServer.bind('dc=test', (req, res, next) => {
+      const dn = req.dn.toString().replace(/\s/g, '');
+      const pw = req.credentials;
+      if (dn === 'cn=svc,dc=test' && pw === 'svc-geheim-1') return (req.connection.krakenSvc = true), res.end();
+      if (people[dn] && pw && people[dn].pw === pw) return res.end();
+      return next(new ldap.InvalidCredentialsError());
+    });
+    ldapServer.search('dc=test', (req, res, next) => {
+      if (!req.connection.krakenSvc) return next(new ldap.InsufficientAccessRightsError());
+      // ldapjs leert bei einer Attributliste die Werte gemischt geschriebener Namen – immer alle senden
+      res.attributes = [];
+      for (const [dn, p] of Object.entries(people)) if (req.filter.matches(p.attrs)) res.send({ dn, attributes: p.attrs });
+      res.end();
+    });
+    await new Promise((r) => ldapServer.listen(LDAP_PORT, '127.0.0.1', r));
+    idp = http.createServer(idpHandler);
+    await new Promise((r) => idp.listen(IDP_PORT, '127.0.0.1', r));
+    roles = Object.fromEntries((await admin.get('/models/role?limit=100')).data.items.map((r) => [r.name, r.id]));
+  });
+  after(() => {
+    ldapServer?.close();
+    idp?.close();
+  });
+
+  test('LDAP-Dienst anlegen: Geheimnis verschlüsselt und nie zurückgegeben, Verbindungstest', async () => {
+    const r = await admin.post('/models/auth_provider', {
+      name: 'Firmen-Verzeichnis', kind: 'ldap', directory: 'openldap', url: `ldap://127.0.0.1:${LDAP_PORT}`, bindDn: 'cn=svc,dc=test', bindPassword: 'svc-geheim-1',
+      baseDn: 'dc=test', requireGroup: true, syncRoles: true, createUsers: true,
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ldapProv = r.data;
+    for (const [group, role] of [['kraken-dispo', 'Disposition'], ['*', 'Nur Lesen']])
+      assert.equal((await admin.post('/models/auth_group_role', { providerId: ldapProv.id, group, roleId: roles[role] })).status, 201);
+    const got = (await admin.get(`/models/auth_provider/${ldapProv.id}`)).data;
+    assert.ok(!JSON.stringify(got).includes('svc-geheim-1'), 'Passwort taucht nicht auf');
+    assert.equal(got.bindPasswordEnc, undefined);
+    const c = new pg.Client(DB);
+    await c.connect();
+    const enc = (await c.query('SELECT bind_password_enc FROM auth_providers WHERE id = $1', [ldapProv.id])).rows[0].bind_password_enc;
+    await c.end();
+    assert.match(enc, /^v1:/);
+    assert.ok(!enc.includes('svc-geheim'));
+    const t = await admin.post(`/models/auth_provider/${ldapProv.id}/actions/test`, {});
+    assert.equal(t.status, 200, JSON.stringify(t.data));
+    assert.match(t.data.message, /Verbindung und Dienstkonto in Ordnung/);
+    const tl = await admin.post(`/models/auth_provider/${ldapProv.id}/actions/try_login`, { login: 'mia', password: 'mia-ad-1' });
+    assert.match(tl.data.message, /Mia Muster.*passende Zuordnungen: kraken-dispo, \*/);
+    // Pflichtangaben
+    assert.equal((await admin.post('/models/auth_provider', { name: 'Kaputt', kind: 'ldap', url: 'dc1.firma.local' })).status, 400);
+    const prov = (await call(null, 'GET', '/auth/providers')).data;
+    assert.ok(prov.some((p) => p.kind === 'ldap'));
+  });
+
+  test('LDAP-Anmeldung: Benutzer wird angelegt, Rollen aus Gruppen, Anmeldename oder E-Mail; falsche Eingaben scheitern', async () => {
+    assert.equal((await call(null, 'POST', '/auth/login', { login: 'mia', password: 'falsch' })).status, 401);
+    assert.equal((await call(null, 'POST', '/auth/login', { login: 'mi*', password: 'mia-ad-1' })).status, 401, 'Platzhalter im Namen werden maskiert');
+    const r = await call(null, 'POST', '/auth/login', { login: 'Mia', password: 'mia-ad-1' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.user.login, 'mia.muster@test.example');
+    assert.equal(r.data.user.name, 'Mia Muster');
+    const u = (await admin.get(`/models/user/${r.data.user.id}`)).data;
+    assert.equal(u.authProviderId, ldapProv.id);
+    assert.equal(u.externalId, 'u-mia');
+    assert.deepEqual([...u.roleIds].sort(), [roles['Disposition'], roles['Nur Lesen']].sort());
+    const again = await call(null, 'POST', '/auth/login', { login: 'mia.muster@test.example', password: 'mia-ad-1' });
+    assert.equal(again.data.user.id, r.data.user.id, 'derselbe Benutzer');
+    // nicht in einer freigegebenen Gruppe
+    const otto = await call(null, 'POST', '/auth/login', { login: 'otto', password: 'otto-ad-1' });
+    assert.equal(otto.status, 403);
+    assert.match(otto.data.message, /keiner freigegebenen Gruppe/);
+    // gesperrt in Kraken → kein Zugang, auch mit gültigem Verzeichnis-Passwort
+    await admin.patch(`/models/user/${r.data.user.id}`, { active: false });
+    assert.equal((await call(null, 'POST', '/auth/login', { login: 'mia', password: 'mia-ad-1' })).status, 403);
+    await admin.patch(`/models/user/${r.data.user.id}`, { active: true });
+    // lokaler Administrator bleibt Notzugang
+    assert.equal((await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).status, 200);
+  });
+
+  test('Vorhandener lokaler Benutzer: erst nach Umstellung durch die Verwaltung über das Verzeichnis', async () => {
+    const paul = (await admin.post('/models/user', { name: 'Paul', login: 'paul.lokal@test.example', password: 'paul-lokal-1', companyId: 1 })).data;
+    const r1 = await call(null, 'POST', '/auth/login', { login: 'paul', password: 'paul-ad-1' });
+    assert.equal(r1.status, 409);
+    assert.match(r1.data.message, /eigenem Passwort/);
+    assert.equal((await admin.patch(`/models/user/${paul.id}`, { authProviderId: ldapProv.id, password: 'neu-12345' })).status, 400, 'kein Passwort bei Verzeichnis');
+    assert.equal((await admin.patch(`/models/user/${paul.id}`, { authProviderId: ldapProv.id })).status, 200);
+    assert.equal((await call(null, 'POST', '/auth/login', { login: 'paul.lokal@test.example', password: 'paul-lokal-1' })).status, 401, 'altes Kraken-Passwort gilt nicht mehr');
+    const r2 = await call(null, 'POST', '/auth/login', { login: 'paul', password: 'paul-ad-1' });
+    assert.equal(r2.status, 200, JSON.stringify(r2.data));
+    assert.equal(r2.data.user.id, paul.id);
+    // eigene Anmeldung umstellen geht nicht (Notzugang)
+    const me = (await admin.get('/auth/me')).data;
+    assert.equal((await admin.patch(`/models/user/${me.id}`, { authProviderId: ldapProv.id })).status, 400);
+  });
+
+  test('OpenID Connect: Schaltfläche, Weiterleitung mit PKCE, Benutzer mit Rolle aus Gruppen-ID', async () => {
+    const r = await admin.post('/models/auth_provider', {
+      name: 'Microsoft', kind: 'oidc', buttonLabel: 'Mit Microsoft anmelden', issuer: ISS, clientId: 'kraken', clientSecret: 'oidc-geheim-1',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    oidcProv = r.data;
+    assert.equal((await admin.post('/models/auth_group_role', { providerId: oidcProv.id, group: 'g-it', roleId: roles['Tickets bearbeiten'] })).status, 201);
+    const t = await admin.post(`/models/auth_provider/${oidcProv.id}/actions/test`, {});
+    assert.match(t.data.message, /kraken\.test\/api\/auth\/oidc\/callback/);
+    assert.ok((await call(null, 'GET', '/auth/providers')).data.some((p) => p.label === 'Mit Microsoft anmelden'));
+
+    const start = await fetch(`${BASE}/auth/oidc/${oidcProv.id}/start`, { redirect: 'manual' });
+    assert.equal(start.status, 302);
+    const authUrl = new URL(start.headers.get('location'));
+    assert.equal(authUrl.origin, ISS);
+    assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+    const back = await fetch(authUrl, { redirect: 'manual' });
+    const cb = new URL(back.headers.get('location'));
+    assert.equal(cb.origin + cb.pathname, 'https://kraken.test/api/auth/oidc/callback');
+    const done = await fetch(`${BASE}/auth/oidc/callback${cb.search}`, { redirect: 'manual' });
+    const target = done.headers.get('location');
+    assert.match(target, /^https:\/\/kraken\.test\/#sso=/, target);
+    const token = target.split('#sso=')[1];
+    const me = await fetch(`${BASE}/auth/me`, { headers: { authorization: `Bearer ${token}` } }).then((x) => x.json());
+    assert.equal(me.login, 'olga@test.example');
+    assert.equal(me.name, 'Olga Oidc');
+    assert.ok(me.permissions.includes('ticket.write'), 'Rolle aus Gruppe g-it');
+    // derselbe Rückweg ein zweites Mal: abgelehnt
+    const replay = await fetch(`${BASE}/auth/oidc/callback${cb.search}`, { redirect: 'manual' });
+    assert.match(replay.headers.get('location'), /#ssoerror=/);
+    // mit Passwort geht es für diesen Benutzer nicht
+    const pw = await call(null, 'POST', '/auth/login', { login: 'olga@test.example', password: 'irgendwas' });
+    assert.equal(pw.status, 400);
+    assert.match(pw.data.message, /Mit Microsoft anmelden/);
+  });
+});

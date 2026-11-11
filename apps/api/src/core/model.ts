@@ -30,6 +30,8 @@ export type FieldType =
   | 'many2many'
   | 'one2many'
   | 'password'
+  /** Geheimnis (z. B. Client-Secret): verschlüsselt in hashColumn, nie zurückgegeben */
+  | 'secret'
   | 'signature'
   | 'json';
 
@@ -53,7 +55,7 @@ export interface FieldDef {
   inverse?: string;
   /** many2many: Verknüpfungstabelle und ihre Spalten. */
   through?: { table: PgTable; from: string; to: string };
-  /** password: Spalte, in die der Hash geschrieben wird. */
+  /** password: Spalte, in die der Hash geschrieben wird; secret: Spalte für den verschlüsselten Wert. */
   hashColumn?: string;
   /** In der Listenansicht als Spalte zeigen. */
   list?: boolean;
@@ -239,7 +241,7 @@ export const TEXT_TYPES: FieldType[] = ['char', 'text', 'email', 'phone', 'url']
 
 /** Felder, die eine eigene Spalte in der Tabelle haben. */
 export function isColumnField(f: FieldDef) {
-  return !['one2many', 'many2many', 'password', 'signature'].includes(f.type);
+  return !['one2many', 'many2many', 'password', 'secret', 'signature'].includes(f.type);
 }
 
 export function resolveOptions(f: FieldDef): Options {

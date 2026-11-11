@@ -104,11 +104,17 @@ export const companies = pgTable('companies', {
   ...tracking,
 });
 
-export const users = pgTable('users', {
+export const users = pgTable(
+  'users',
+  {
   id: serial('id').primaryKey(),
   login: varchar('login', { length: 200 }).notNull().unique(),
   name: varchar('name', { length: 200 }).notNull(),
   passwordHash: text('password_hash'),
+  /** Anmeldung über einen Verzeichnisdienst (OIDC, LDAP/Active Directory) statt Kraken-Passwort */
+  authProviderId: integer('auth_provider_id').references((): AnyPgColumn => authProviders.id),
+  /** Kennung beim Verzeichnisdienst (OIDC „sub“, AD objectGUID, sonst DN) */
+  externalId: varchar('external_id', { length: 300 }),
   companyId: integer('company_id').notNull().references(() => companies.id),
   active: boolean('active').notNull().default(true),
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
@@ -119,7 +125,66 @@ export const users = pgTable('users', {
   /** abweichende Adresse für Benachrichtigungen (leer = Login) */
   notifyEmail: varchar('notify_email', { length: 200 }),
   ...tracking,
+  },
+  (t) => [uniqueIndex('users_external_uq').on(t.authProviderId, t.externalId)],
+);
+
+/**
+ * Anmeldung über Verzeichnisdienste: OIDC (Microsoft Entra ID, Keycloak, Authentik, Google …) oder
+ * LDAP (Active Directory, OpenLDAP). Geheimnisse liegen verschlüsselt (AES-256-GCM, Schlüssel aus SECRET_KEY/JWT_SECRET).
+ */
+export const authProviders = pgTable('auth_providers', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  /** oidc | ldap */
+  kind: varchar('kind', { length: 4 }).notNull(),
+  buttonLabel: varchar('button_label', { length: 100 }),
+  sequence: integer('sequence').notNull().default(10),
+  // OIDC
+  issuer: varchar('issuer', { length: 300 }),
+  clientId: varchar('client_id', { length: 200 }),
+  clientSecretEnc: text('client_secret_enc'),
+  scopes: varchar('scopes', { length: 300 }).notNull().default('openid profile email'),
+  groupsClaim: varchar('groups_claim', { length: 100 }).notNull().default('groups'),
+  // LDAP
+  /** ad | openldap: Vorgabe für Suchfilter und Attribute */
+  directory: varchar('directory', { length: 10 }).notNull().default('ad'),
+  url: varchar('url', { length: 300 }),
+  startTls: boolean('start_tls').notNull().default(false),
+  tlsVerify: boolean('tls_verify').notNull().default(true),
+  bindDn: varchar('bind_dn', { length: 300 }),
+  bindPasswordEnc: text('bind_password_enc'),
+  baseDn: varchar('base_dn', { length: 300 }),
+  userFilter: varchar('user_filter', { length: 500 }),
+  nestedGroups: boolean('nested_groups').notNull().default(true),
+  // gemeinsam
+  /** nur Anmeldungen mit diesen E-Mail-Domains (Komma-Liste, leer = alle) */
+  emailDomains: varchar('email_domains', { length: 300 }),
+  createUsers: boolean('create_users').notNull().default(true),
+  requireGroup: boolean('require_group').notNull().default(false),
+  syncRoles: boolean('sync_roles').notNull().default(true),
+  companyId: integer('company_id').references(() => companies.id),
+  lastTestAt: timestamp('last_test_at', { withTimezone: true }),
+  lastTestResult: text('last_test_result'),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
 });
+
+/** Gruppe im Verzeichnis → Rolle (und optional Unternehmen); Gruppe „*“ = alle, die sich anmelden */
+export const authGroupRoles = pgTable(
+  'auth_group_roles',
+  {
+    id: serial('id').primaryKey(),
+    providerId: integer('provider_id')
+      .notNull()
+      .references(() => authProviders.id, { onDelete: 'cascade' }),
+    group: varchar('group_name', { length: 500 }).notNull(),
+    roleId: integer('role_id').references(() => roles.id, { onDelete: 'cascade' }),
+    companyId: integer('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+    ...tracking,
+  },
+  (t) => [index('auth_group_roles_provider_idx').on(t.providerId)],
+);
 
 export const roles = pgTable('roles', {
   id: serial('id').primaryKey(),

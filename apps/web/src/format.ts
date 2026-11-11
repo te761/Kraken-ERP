@@ -55,6 +55,7 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
     case 'many2one':
       return display !== undefined ? String(display) : `#${value}`;
     case 'password':
+    case 'secret':
       return '••••••';
     default:
       return String(value);

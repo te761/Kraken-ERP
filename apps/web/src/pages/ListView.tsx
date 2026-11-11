@@ -80,7 +80,7 @@ function savePrefs(model: string, prefs: Prefs) {
   }
 }
 
-const COLUMN_TYPES = (f: FieldMeta) => !f.hidden && !['one2many', 'many2many', 'password', 'json'].includes(f.type);
+const COLUMN_TYPES = (f: FieldMeta) => !f.hidden && !['one2many', 'many2many', 'password', 'secret', 'json'].includes(f.type);
 
 function List({ def }: { def: ModelMeta }) {
   const model = def.name;

@@ -2,6 +2,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, getToken, Me, ModelMeta, setToken } from './api';
 
+/** Rückkehr vom Anmeldedienst (OIDC): Sitzung oder Fehler steht im Adress-Fragment; danach aus der Adresse entfernen */
+export let ssoError: string | null = null;
+(function consumeSsoFragment() {
+  const h = window.location.hash;
+  if (!h.startsWith('#sso=') && !h.startsWith('#ssoerror=')) return;
+  const [k, v] = h.slice(1).split('=');
+  if (k === 'sso') setToken(v);
+  else ssoError = decodeURIComponent(v ?? '');
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+})();
+
 interface Session {
   me: Me | null;
   loading: boolean;

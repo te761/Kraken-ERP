@@ -23,8 +23,10 @@
     "drizzle-orm": "^0.45.4",
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.11.2",
+    "ldapts": "9.2.0",
     "mailparser": "^3.10.0",
     "nodemailer": "10.1.7",
+    "openid-client": "6.8.8",
     "pdf-lib": "^1.17.1",
     "pdfmake": "^0.3.13",
     "pg": "^8.23.1",
@@ -45,6 +47,7 @@
     "@types/pngjs": "^6.0.5",
     "@types/smtp-server": "^3.5.13",
     "drizzle-kit": "^0.31.11",
+    "ldapjs": "3.0.7",
     "tsx": "^4.23.15",
     "typescript": "~5.9"
   }

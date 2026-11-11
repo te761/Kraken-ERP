@@ -182,6 +182,15 @@ export const userModel = defineModel({
       help: 'Leer lassen, um das Passwort nicht zu ändern',
       group: 'main',
     },
+    authProviderId: {
+      label: 'Anmeldung über',
+      type: 'many2one',
+      relation: 'auth_provider',
+      list: true,
+      group: 'main',
+      help: 'Leer = Kraken-Passwort. Mit Verzeichnisdienst (Active Directory, Microsoft …) gilt dessen Passwort; ein Kraken-Passwort wird dabei gelöscht.',
+    },
+    externalId: { label: 'Kennung im Verzeichnis', type: 'char', readonly: true, group: 'main' },
     lastLoginAt: { label: 'Letzte Anmeldung', type: 'datetime', readonly: true, list: true, group: 'main' },
     notifyChannel: {
       label: 'Benachrichtigen',
@@ -253,6 +262,17 @@ export const userModel = defineModel({
   hooks: {
     beforeWrite(data, old, { user }) {
       if (old.id === user.id && data.active === false) throw new UserError('Sie können sich nicht selbst archivieren');
+      if ('authProviderId' in data && (data.authProviderId ?? null) !== (old.authProviderId ?? null)) {
+        // eigene Anmeldung nicht umstellen – sonst sperrt man sich bei einem Fehler im Verzeichnis selbst aus
+        if (old.id === user.id) throw new UserError('Die eigene Anmeldung kann man nicht umstellen (Notzugang bleibt)', 400, { authProviderId: 'Eigener Benutzer' });
+        // mit Verzeichnisdienst gilt dessen Passwort; Verknüpfung entsteht bei der nächsten Anmeldung über die E-Mail
+        if (data.authProviderId) data.passwordHash = null;
+        data.externalId = null;
+      }
+      if (data.password && (data.authProviderId ?? old.authProviderId)) throw new UserError('Benutzer mit Verzeichnisdienst haben kein Kraken-Passwort', 400, { password: 'Nicht möglich' });
+    },
+    beforeCreate(data) {
+      if (data.authProviderId && data.password) throw new UserError('Benutzer mit Verzeichnisdienst haben kein Kraken-Passwort', 400, { password: 'Nicht möglich' });
     },
   },
 });

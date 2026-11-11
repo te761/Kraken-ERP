@@ -5,7 +5,7 @@ type Row = Record<string, unknown> & { _display?: Record<string, unknown> };
 
 /** Felder, die sich als Spalte exportieren lassen. */
 export function exportableFields(def: ModelDef, keys?: string[]): [string, FieldDef][] {
-  const all = Object.entries(def.fields).filter(([, f]) => !['one2many', 'many2many', 'password'].includes(f.type));
+  const all = Object.entries(def.fields).filter(([, f]) => !['one2many', 'many2many', 'password', 'secret'].includes(f.type));
   if (!keys?.length) return all.filter(([, f]) => f.list);
   const byKey = new Map(all);
   return keys.filter((k) => byKey.has(k)).map((k) => [k, byKey.get(k)!]);

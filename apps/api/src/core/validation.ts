@@ -86,6 +86,9 @@ export function fieldSchema(f: FieldDef): z.ZodType {
     case 'many2many':
       s = z.array(z.number().int().positive());
       break;
+    case 'secret':
+      s = z.string().max(4000);
+      break;
     case 'password':
       s = z.string().min(8, 'Mindestens 8 Zeichen');
       break;

@@ -17,7 +17,7 @@ export function registerModels(defs: ModelDef[]) {
       if (['many2one', 'many2many', 'one2many'].includes(f.type) && !models.has(f.relation ?? '')) {
         throw new Error(`${def.name}.${key}: Zielmodell ${f.relation} unbekannt`);
       }
-      if (f.type === 'password' && !cols[f.hashColumn ?? '']) throw new Error(`${def.name}.${key}: hashColumn fehlt`);
+      if ((f.type === 'password' || f.type === 'secret') && !cols[f.hashColumn ?? '']) throw new Error(`${def.name}.${key}: hashColumn fehlt`);
     }
     if (!cols[def.displayField]) throw new Error(`${def.name}: displayField ${def.displayField} fehlt`);
   }

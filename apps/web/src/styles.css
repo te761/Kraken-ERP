@@ -5664,3 +5664,8 @@ button.fb-badge {
 .mt-files { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .mt-files label.btn { cursor: pointer; display: inline-flex; gap: 0.35rem; align-items: center; }
 .mt-file { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.88rem; padding: 0.1rem 0.2rem 0.1rem 0.6rem; border: 1px solid var(--line); border-radius: 999px; }
+
+.login-sso { display: grid; gap: 0.5rem; }
+.login-sso .btn { justify-content: center; text-decoration: none; }
+.login-or { display: flex; align-items: center; gap: 0.6rem; color: var(--ink-3); font-size: 0.85rem; margin: 0.3rem 0; }
+.login-or::before, .login-or::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
