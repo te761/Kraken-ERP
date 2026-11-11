@@ -62,6 +62,8 @@ export const companies = pgTable('companies', {
   managingDirectors: varchar('managing_directors', { length: 300 }),
   iban: varchar('iban', { length: 34 }),
   bic: varchar('bic', { length: 11 }),
+  /** Gläubiger-Identifikationsnummer für SEPA-Lastschriften (Bundesbank), z. B. DE98ZZZ09999999999 */
+  creditorId: varchar('creditor_id', { length: 35 }),
   bankName: varchar('bank_name', { length: 100 }),
   /** Hinweis unter jeder Rechnung, z. B. Factoring-Abtretung */
   invoiceNote: text('invoice_note'),
@@ -167,6 +169,12 @@ export const partners = pgTable(
     isCustomer: boolean('is_customer').notNull().default(false),
     isSupplier: boolean('is_supplier').notNull().default(false),
     debitorNumber: integer('debitor_number'),
+    /** transfer = Überweisung, debit = SEPA-Basislastschrift */
+    paymentMethod: varchar('payment_method', { length: 10 }).notNull().default('transfer'),
+    mandateRef: varchar('mandate_ref', { length: 35 }),
+    mandateDate: date('mandate_date'),
+    /** Konto, von dem eingezogen wird (leer = erstes aktives Bankkonto) */
+    mandateBankId: integer('mandate_bank_id').references((): AnyPgColumn => partnerBanks.id),
     creditorNumber: integer('creditor_number'),
     paymentTermDays: integer('payment_term_days'),
     /** Bauleistungen nach § 13b UStG: Leistungsempfänger schuldet die Steuer */
@@ -807,6 +815,9 @@ export const invoices = pgTable(
     /** Zahlungen (Datenbank: Summe der Zahlungen, offener Rest) */
     amountPaid: amount('amount_paid'),
     amountResidual: amount('amount_residual'),
+    /** aus dem Kunden übernommen; debit = wird per Lastschrift eingezogen */
+    paymentMethod: varchar('payment_method', { length: 10 }).notNull().default('transfer'),
+    debitRunId: integer('debit_run_id').references((): AnyPgColumn => debitRuns.id),
     /** zuletzt per E-Mail versendet */
     sentAt: timestamp('sent_at', { withTimezone: true }),
     sentTo: varchar('sent_to', { length: 300 }),
@@ -1800,6 +1811,58 @@ export const payrollExports = pgTable(
 /* ───────────── Zahlungen, Kontoauszüge, E-Mail-Ausgang, Aufmaßblätter ───────────── */
 
 /** Zahlungseingang (oder Erstattung bei Gutschriften) zu einer Rechnung; Skonto/Ausbuchung als writeoff */
+/* ───────────── SEPA-Lastschrift: Einzugsläufe über fällige Rechnungen ───────────── */
+
+export const debitRuns = pgTable(
+  'debit_runs',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    /** draft = zusammenstellen, done = Datei erzeugt und Zahlungen verbucht */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    /** Tag, an dem die Bank einzieht (Fälligkeit der Lastschrift) */
+    executionDate: date('execution_date').notNull(),
+    amountTotal: amount('amount_total'),
+    lineCount: integer('line_count').notNull().default(0),
+    /** erzeugte pain.008-Datei */
+    fileId: integer('file_id').references((): AnyPgColumn => attachments.id),
+    notes: text('notes'),
+    companyId: integer('company_id')
+      .notNull()
+      .references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('debit_runs_state_idx').on(t.state)],
+);
+
+export const debitRunLines = pgTable(
+  'debit_run_lines',
+  {
+    id: serial('id').primaryKey(),
+    runId: integer('run_id')
+      .notNull()
+      .references(() => debitRuns.id, { onDelete: 'cascade' }),
+    invoiceId: integer('invoice_id')
+      .notNull()
+      .references(() => invoices.id),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    amount: amount('amount'),
+    mandateRef: varchar('mandate_ref', { length: 35 }).notNull(),
+    mandateDate: date('mandate_date').notNull(),
+    iban: varchar('iban', { length: 34 }).notNull(),
+    bic: varchar('bic', { length: 11 }),
+    accountHolder: varchar('account_holder', { length: 70 }).notNull(),
+    /** Verwendungszweck (Rechnungsnummer) */
+    remittance: varchar('remittance', { length: 140 }).notNull(),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('debit_run_lines_uq').on(t.runId, t.invoiceId)],
+);
+
 export const invoicePayments = pgTable(
   'invoice_payments',
   {
@@ -2226,6 +2289,9 @@ export const serviceContracts = pgTable(
     /** Summe der Positionen je Abrechnungszeitraum und aufs Jahr (Datenbank) */
     amountPerPeriod: amount('amount_per_period'),
     amountPerYear: amount('amount_per_year'),
+    /** jährliche Preisanpassung: Prozent und nächster Stichtag (leer = keine) */
+    priceAdjustPercent: numeric('price_adjust_percent', { precision: 5, scale: 2 }),
+    priceAdjustOn: date('price_adjust_on'),
     /** Termin vor Ort alle … Monate (0 = keine Termine) */
     serviceMonths: integer('service_months').notNull().default(12),
     nextServiceOn: date('next_service_on'),

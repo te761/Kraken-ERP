@@ -5,6 +5,15 @@ import { COUNTRIES } from './base';
 
 const COUNTRY_NAME = (code: string) => (COUNTRIES.find(([k]) => k === code)?.[1] ?? code).toUpperCase();
 import { normalizeIban } from './iban';
+import { validMandateRef } from '../billing/sepa';
+
+/** Mandatsreferenz: nur SEPA-Zeichen (sonst lehnt die Bank die Datei ab) */
+function checkMandate(data: Record<string, unknown>) {
+  if (typeof data.mandateRef === 'string' && data.mandateRef.trim() && !validMandateRef(data.mandateRef.trim())) {
+    throw new UserError('Die Mandatsreferenz darf nur Buchstaben, Ziffern und + ? / - : ( ) . , \' enthalten (höchstens 35 Zeichen)', 400, { mandateRef: 'Unerlaubte Zeichen' });
+  }
+  if (typeof data.mandateRef === 'string') data.mandateRef = data.mandateRef.trim() || null;
+}
 
 /** DATEV-Personenkonten: Debitoren 10000–69999, Kreditoren 70000–99999 (SKR03/04-Standard). */
 async function assignDatevNumbers(data: Record<string, unknown>, old: Record<string, unknown>, ctx: HookContext) {
@@ -37,6 +46,7 @@ export const partnerModel = defineModel({
     { key: 'sales', label: 'Verkauf & Einkauf' },
     { key: 'contacts', label: 'Ansprechpartner' },
     { key: 'banks', label: 'Bankverbindungen' },
+    { key: 'payment', label: 'Zahlung (Lastschrift)' },
     { key: 'devices', label: 'Geräte beim Kunden' },
     { key: 'leads', label: 'Vertrieb' },
     { key: 'notes', label: 'Notizen' },
@@ -103,12 +113,26 @@ export const partnerModel = defineModel({
       showIf: { isCompany: true },
     },
     bankIds: { label: 'Bankkonten', type: 'one2many', relation: 'partner_bank', inverse: 'partnerId', group: 'banks' },
+    paymentMethod: {
+      label: 'Zahlart',
+      type: 'selection',
+      options: [
+        ['transfer', 'Überweisung'],
+        ['debit', 'SEPA-Lastschrift'],
+      ],
+      group: 'payment',
+      help: 'Neue Rechnungen übernehmen die Zahlart; Lastschrift braucht Mandat und Bankkonto',
+    },
+    mandateRef: { label: 'Mandatsreferenz', type: 'char', maxLength: 35, group: 'payment', showIf: { paymentMethod: 'debit' }, help: 'Steht auf dem unterschriebenen SEPA-Mandat, z. B. die Kundennummer' },
+    mandateDate: { label: 'Mandat unterschrieben am', type: 'date', group: 'payment', showIf: { paymentMethod: 'debit' } },
+    mandateBankId: { label: 'Einzug vom Konto', type: 'many2one', relation: 'partner_bank', group: 'payment', showIf: { paymentMethod: 'debit' }, domain: { partnerId: '$id' }, help: 'Leer = erstes aktives Bankkonto' },
     deviceIds: { label: 'Geräte beim Kunden', type: 'one2many', relation: 'device', inverse: 'partnerId', group: 'devices' },
     leadIds: { label: 'Leads', type: 'one2many', relation: 'lead', inverse: 'partnerId', group: 'leads' },
     notes: { label: 'Notizen', type: 'text', group: 'notes' },
   },
   hooks: {
     async beforeCreate(data, ctx) {
+      checkMandate(data);
       data.isCompany ??= !data.parentId;
       if (!data.ref) data.ref = await ctx.nextSequence('partner');
       await assignDatevNumbers(data, {}, ctx);
@@ -118,6 +142,7 @@ export const partnerModel = defineModel({
         throw new UserError('Ein Kontakt kann nicht zu sich selbst gehören', 400, { parentId: 'Ungültig' });
       }
       if (data.ref === null) data.ref = await ctx.nextSequence('partner');
+      checkMandate(data);
       await assignDatevNumbers(data, old, ctx);
     },
   },

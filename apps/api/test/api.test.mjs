@@ -4237,3 +4237,154 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
     assert.match(row.d, /Fällig/);
   });
 });
+
+describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit pain.008, Vertragspreise', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const today = (d = 0) => new Date(Date.now() + d * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  let kunde, bank, uom;
+
+  before(async () => {
+    const r = await admin.patch('/models/company/1', {
+      iban: 'DE02120300000000202051', bic: 'BYLADEM1001', creditorId: 'DE98ZZZ09999999999',
+      street: 'Industriestr. 5', zip: '44147', city: 'Dortmund', vatId: 'DE123456789', phone: '0231 123', email: 'info@testfirma.example',
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    uom = (await admin.get('/models/uom?limit=1')).data.items[0];
+  });
+
+  const invoice = async (partnerId, extra = {}) => {
+    const inv = (await admin.post('/models/invoice', { partnerId, invoiceDate: today(), paymentTermDays: 0, ...extra })).data;
+    assert.ok(inv.id, JSON.stringify(inv));
+    const l = await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Pauschale', quantity: '1', uomId: uom.id, unitPrice: '100', taxRate: '19' });
+    assert.equal(l.status, 201, JSON.stringify(l.data));
+    const po = await act('invoice', inv.id, 'post');
+    assert.equal(po.status, 200, JSON.stringify(po.data));
+    return (await admin.get(`/models/invoice/${inv.id}`)).data;
+  };
+
+  test('Mandat: Lastschrift nur vollständig (Referenz, Datum, Konto); Zeichen und Zugehörigkeit geprüft', async () => {
+    let r = await admin.post('/models/partner', { name: 'Bäckerei Müller & Söhne KG', isCompany: true, paymentMethod: 'debit' });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.mandateRef, JSON.stringify(r.data));
+    kunde = (await admin.post('/models/partner', { name: 'Bäckerei Müller & Söhne KG', isCompany: true, street: 'Backweg 1', zip: '44225', city: 'Dortmund' })).data;
+    bank = (await admin.post('/models/partner_bank', { partnerId: kunde.id, iban: 'DE89 3704 0044 0532 0130 00', accountHolder: 'Bäckerei Müller & Söhne KG' })).data;
+    assert.equal(bank.iban, 'DE89370400440532013000', 'IBAN normalisiert');
+    r = await admin.patch(`/models/partner/${kunde.id}`, { paymentMethod: 'debit', mandateRef: 'MÜLLER-001', mandateDate: today() });
+    assert.equal(r.status, 400, 'Umlaut in der Mandatsreferenz');
+    assert.ok(r.data.fields?.mandateRef);
+    r = await admin.patch(`/models/partner/${kunde.id}`, { paymentMethod: 'debit', mandateRef: 'K-100042', mandateDate: today(-30) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    // fremdes Konto geht nicht
+    const andere = (await admin.post('/models/partner', { name: 'Andere GmbH', isCompany: true })).data;
+    const fremd = (await admin.post('/models/partner_bank', { partnerId: andere.id, iban: 'DE02100100100006820101' })).data;
+    assert.equal((await admin.patch(`/models/partner/${kunde.id}`, { mandateBankId: fremd.id })).status, 400);
+  });
+
+  test('Rechnung übernimmt die Zahlart; PDF kündigt den Einzug an (Vorabankündigung)', async () => {
+    const inv = await invoice(kunde.id);
+    assert.equal(inv.paymentMethod, 'debit');
+    const tok = (await admin.post('/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const pdf = await fetch(`${BASE}/models/invoice/${inv.id}/pdf`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(pdf.status, 200);
+    const text = await pdfText(Buffer.from(await pdf.arrayBuffer()));
+    assert.match(text, /SEPA-Basislastschrift/);
+    assert.match(text, /K-100042/);
+    assert.match(text, /DE98ZZZ09999999999/);
+    assert.doesNotMatch(text, /Bitte überweisen/);
+  });
+
+  test('Einzugslauf: einsammeln, Datei erzeugen, Zahlungen verbucht, danach unveränderlich', async () => {
+    // zweite fällige und eine noch nicht fällige Rechnung
+    await invoice(kunde.id);
+    const spaeter = await invoice(kunde.id, { paymentTermDays: 30 });
+    const rr = await admin.post('/models/debit_run', {});
+    assert.equal(rr.status, 201, JSON.stringify(rr.data));
+    const run = rr.data;
+    assert.match(run.number, /^LL-\d{5}$/);
+    assert.equal(run.executionDate, today(2), 'Einzugstag mit Vorlauf');
+    let r = await act('debit_run', run.id, 'collect');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^2 Rechnungen übernommen/);
+    const lines = (await admin.get(`/models/debit_run_line?f.runId=${run.id}`)).data.items;
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].mandateRef, 'K-100042');
+    assert.equal(lines[0].iban, 'DE89370400440532013000');
+    assert.ok(!lines.some((l) => l.invoiceId === spaeter.id), 'noch nicht fällig → nicht dabei');
+    // Teilzahlung zwischendurch: Einzug schrumpft beim Ausführen
+    const teil = lines[0].invoiceId;
+    assert.equal((await act('invoice', teil, 'pay', { date: today(), amount: '19', rest: 'open' })).status, 200);
+    // nichts doppelt einsammeln
+    const run2 = (await admin.post('/models/debit_run', {})).data;
+    assert.match((await act('debit_run', run2.id, 'collect')).data.message, /^0 Rechnungen/);
+
+    r = await act('debit_run', run.id, 'execute');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /2 Einzug\/Einzüge über 219,00\s€/);
+    const done = (await admin.get(`/models/debit_run/${run.id}`)).data;
+    assert.equal(done.state, 'done');
+    assert.equal(Number(done.amountTotal), 219);
+    assert.ok(done.fileId, 'Datei am Lauf');
+    // Datei prüfen
+    assert.equal(r.data.download, done.fileId, 'Datei wird gleich heruntergeladen');
+    const dl = await act('debit_run', run.id, 'download');
+    assert.equal(dl.status, 200);
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const file = await fetch(`${BASE}/attachments/${dl.data.download}`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(file.status, 200);
+    const xml = await file.text();
+    assert.match(xml, /pain\.008\.001\.08/);
+    assert.match(xml, /<SeqTp>RCUR<\/SeqTp>/);
+    assert.match(xml, /<CtrlSum>219\.00<\/CtrlSum>/);
+    assert.match(xml, /<Id>DE98ZZZ09999999999<\/Id>/);
+    assert.match(xml, /<Nm>Baeckerei Mueller \+ Soehne KG<\/Nm>/, 'SEPA-Zeichensatz');
+    assert.match(xml, /<Ustrd>Rechnung RE-/);
+    assert.match(xml, /<InstdAmt Ccy="EUR">100\.00<\/InstdAmt>/, 'Teilzahlung abgezogen');
+    // Zahlungen verbucht, Rechnungen ausgeglichen
+    const inv = (await admin.get(`/models/invoice/${teil}`)).data;
+    assert.equal(inv.state, 'paid');
+    assert.equal(Number(inv.amountResidual), 0);
+    assert.equal(inv.debitRunId ?? null, null, 'Verweis nur über Zahlungsnotiz');
+    // unveränderlich
+    assert.equal((await admin.patch(`/models/debit_run/${run.id}`, { executionDate: today(5) })).status, 409);
+    assert.equal((await admin.del(`/models/debit_run_line/${lines[0].id}`)).status, 409);
+  });
+
+  test('Ohne Gläubiger-ID keine Datei; ungültige Gläubiger-ID wird abgelehnt', async () => {
+    await invoice(kunde.id);
+    const run = (await admin.post('/models/debit_run', {})).data;
+    await act('debit_run', run.id, 'collect');
+    await admin.patch('/models/company/1', { creditorId: null });
+    let r = await act('debit_run', run.id, 'execute');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Gläubiger-ID/);
+    await admin.patch('/models/company/1', { creditorId: 'DE97ZZZ09999999999' });
+    r = await act('debit_run', run.id, 'execute');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /ungültig/);
+    await admin.patch('/models/company/1', { creditorId: 'DE98ZZZ09999999999' });
+    assert.equal((await act('debit_run', run.id, 'execute')).status, 200);
+  });
+
+  test('Vertrag: Preisanpassung zum Stichtag erhöht Positionen, vermerkt und verschiebt den Stichtag', async () => {
+    const c = (await admin.post('/models/service_contract', {
+      name: 'Wartung mit Preisgleitklausel', partnerId: kunde.id, startDate: '2026-01-01', minTermMonths: 12, renewMonths: 12, noticeDays: 90,
+      billingMonths: '12', billingMode: 'advance', serviceMonths: '0', priceAdjustPercent: '3.5', priceAdjustOn: today(-1),
+    })).data;
+    assert.ok(c.id, JSON.stringify(c));
+    await admin.post('/models/service_contract_line', { contractId: c.id, description: 'Pauschale', quantity: '2', unitPrice: '100', taxRate: '19' });
+    assert.equal((await act('service_contract', c.id, 'activate')).status, 200);
+    const r = await admin.post('/models/service_contract/list-actions/run_due', {});
+    assert.match(r.data.message, /1 Preis\(e\) angepasst/);
+    const line = (await admin.get(`/models/service_contract_line?f.contractId=${c.id}`)).data.items[0];
+    assert.equal(Number(line.unitPrice), 103.5);
+    const after = (await admin.get(`/models/service_contract/${c.id}`)).data;
+    assert.equal(Number(after.amountPerYear), 207);
+    assert.equal(after.priceAdjustOn, (() => { const d = new Date(`${today(-1)}T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() + 12); return d.toISOString().slice(0, 10); })());
+    assert.ok(JSON.stringify((await admin.get(`/models/service_contract/${c.id}/history`)).data).includes('Preisanpassung 3,5 %'));
+    const n = (await admin.get('/notifications')).data.items.find((i) => i.title.startsWith(`Preisanpassung ${after.number}`));
+    assert.ok(n, 'Verantwortliche/r erfährt davon');
+    assert.match(n.body, /rechtzeitig informieren/);
+    // zweiter Lauf am selben Tag ändert nichts mehr
+    assert.doesNotMatch((await admin.post('/models/service_contract/list-actions/run_due', {})).data.message, /Preis/);
+  });
+});

@@ -16,6 +16,7 @@ import {
   serviceContracts,
   tasks,
   taskStages,
+  messages,
 } from '../db/schema';
 import { nextSequence } from '../core/sequences';
 
@@ -209,6 +210,36 @@ export async function runContractJobs(tx: Tx, asOf = today()) {
     );
   let scheduled = 0;
   for (const c of visits) if (await scheduleContract(tx, c.id, asOf, null)) scheduled++;
+
+  // Preisanpassung am Stichtag: alle Positionen um den Prozentsatz, Vermerk, nächster Stichtag +12 Monate
+  const adjust = await tx
+    .select()
+    .from(serviceContracts)
+    .where(and(inArray(serviceContracts.state, ['active', 'notice']), isNotNull(serviceContracts.priceAdjustOn), lte(serviceContracts.priceAdjustOn, asOf)));
+  for (const c of adjust) {
+    const pct = Number(c.priceAdjustPercent ?? 0);
+    if (pct) {
+      await tx.execute(sql`UPDATE service_contract_lines SET unit_price = round(unit_price * ${1 + pct / 100}, 2), updated_at = now()
+        WHERE contract_id = ${c.id} AND active`);
+    }
+    await tx
+      .update(serviceContracts)
+      .set({ priceAdjustOn: addMonths(c.priceAdjustOn!, 12), updatedAt: new Date() })
+      .where(eq(serviceContracts.id, c.id));
+    const [after] = await tx.select({ y: serviceContracts.amountPerYear }).from(serviceContracts).where(eq(serviceContracts.id, c.id));
+    await tx.insert(messages).values({
+      model: 'service_contract',
+      recordId: c.id,
+      body: pct
+        ? `Preisanpassung ${pct.toLocaleString('de-DE')} % zum ${de(c.priceAdjustOn!)}: neuer Jahresbetrag ${Number(after.y).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}. Nächster Stichtag ${de(addMonths(c.priceAdjustOn!, 12))}.`
+        : `Preisanpassung zum ${de(c.priceAdjustOn!)} übersprungen (0 %).`,
+      createdBy: null,
+    });
+    if (c.userId && pct) {
+      await tx.execute(sql`SELECT kraken_notify(ARRAY[${c.userId}::int], ${`Preisanpassung ${c.number}: ${pct.toLocaleString('de-DE')} %`},
+        ${`${c.name} – Kunden rechtzeitig informieren (Textform, § 315 BGB bzw. Vertragsklausel).`}, ${`/m/service_contract/${c.id}`}, 'service_contract_end', 'service_contract', ${c.id})`);
+    }
+  }
   if (invoiced.length) {
     // Faktura Bescheid geben: Entwürfe prüfen und buchen
     await tx.execute(sql`SELECT kraken_notify(u.ids, ${`${invoiced.length} Vertragsrechnung${invoiced.length === 1 ? '' : 'en'} als Entwurf erstellt`},
@@ -216,5 +247,5 @@ export async function runContractJobs(tx: Tx, asOf = today()) {
       FROM (SELECT array_agg(DISTINCT x) AS ids FROM (SELECT unnest(kraken_users_with('invoice.write', c.company_id)) x FROM service_contracts c WHERE c.id IN (SELECT service_contract_id FROM invoices WHERE id = ANY(${`{${invoiced.join(',')}}`}::int[]))) y) u
       WHERE u.ids IS NOT NULL`);
   }
-  return { ...status.r, invoiced: invoiced.length, scheduled };
+  return { ...status.r, invoiced: invoiced.length, scheduled, adjusted: adjust.length };
 }

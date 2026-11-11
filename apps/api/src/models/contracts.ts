@@ -95,6 +95,8 @@ export const serviceContractModel = defineModel({
     nextInvoiceOn: { label: 'Nächste Rechnung am', type: 'date', list: true, group: 'billing', help: 'Leer = beim Aktivieren aus Beginn und Abrechnung' },
     amountPerPeriod: { label: 'Betrag je Zeitraum (netto)', type: 'money', readonly: true, list: true, group: 'billing' },
     amountPerYear: { label: 'Betrag im Jahr (netto)', type: 'money', readonly: true, group: 'billing' },
+    priceAdjustPercent: { label: 'Preisanpassung % pro Jahr', type: 'decimal', group: 'billing', help: 'Positiv = Erhöhung; wird am Stichtag auf alle Positionen angewandt' },
+    priceAdjustOn: { label: 'Nächste Preisanpassung am', type: 'date', group: 'billing', help: 'Leer = keine automatische Anpassung; danach automatisch +12 Monate' },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'billing', help: 'Leer = vom Kunden' },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'service_contract_line', inverse: 'contractId', group: 'lines' },
     serviceMonths: { label: 'Termin vor Ort', type: 'selection', options: SERVICE, required: true, group: 'service' },
@@ -218,7 +220,7 @@ export const serviceContractModel = defineModel({
       async run(_input, ctx) {
         const r = await runContractJobs(ctx.tx);
         return {
-          message: `${r.invoiced} Rechnung${r.invoiced === 1 ? '' : 'en'} als Entwurf, ${r.scheduled} Termin${r.scheduled === 1 ? '' : 'e'} angelegt${r.renewed ? `, ${r.renewed} verlängert` : ''}${r.ended ? `, ${r.ended} beendet` : ''}`,
+          message: `${r.invoiced} Rechnung${r.invoiced === 1 ? '' : 'en'} als Entwurf, ${r.scheduled} Termin${r.scheduled === 1 ? '' : 'e'} angelegt${r.renewed ? `, ${r.renewed} verlängert` : ''}${r.ended ? `, ${r.ended} beendet` : ''}${r.adjusted ? `, ${r.adjusted} Preis(e) angepasst` : ''}`,
         };
       },
     },

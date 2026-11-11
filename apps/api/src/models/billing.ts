@@ -569,6 +569,18 @@ export const invoiceModel = defineModel({
     orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', list: true, group: 'refs' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', group: 'refs' },
     serviceContractId: { label: 'Aus Vertrag', type: 'many2one', relation: 'service_contract', readonly: true, group: 'refs' },
+    paymentMethod: {
+      label: 'Zahlart',
+      type: 'selection',
+      options: [
+        ['transfer', 'Überweisung'],
+        ['debit', 'SEPA-Lastschrift'],
+      ],
+      list: true,
+      group: 'refs',
+      help: 'Kommt vom Kunden; Lastschrift-Rechnungen sammelt der Lastschrift-Lauf ein',
+    },
+    debitRunId: { label: 'Lastschrift-Lauf', type: 'many2one', relation: 'debit_run', readonly: true, group: 'refs' },
     businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', group: 'refs', help: 'Leer = aus Auftrag oder Projekt' },
     customerRef: { label: 'Bestellnummer des Kunden', type: 'char', maxLength: 100, search: true, group: 'refs' },
     frameOrderRef: { label: 'Rahmenbestellnummer', type: 'char', maxLength: 100, group: 'refs' },

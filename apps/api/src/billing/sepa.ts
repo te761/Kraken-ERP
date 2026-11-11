@@ -1,0 +1,117 @@
+/**
+ * SEPA-Basislastschrift als pain.008.001.08 (ISO 20022, Deutsche Kreditwirtschaft ab Nov. 2025).
+ * Eine Datei je Einzugslauf: ein Sammler (CORE, SeqTp RCUR) mit allen Einzügen zum Einzugstag.
+ * Die Datei wird beim Onlinebanking bzw. über EBICS eingereicht.
+ */
+import { UserError } from '../core/errors';
+import { isValidIban } from '../models/iban';
+
+export interface DebitTransaction {
+  endToEndId: string;
+  amount: number;
+  mandateRef: string;
+  mandateDate: string;
+  debtorName: string;
+  iban: string;
+  bic?: string | null;
+  /** Verwendungszweck, z. B. Rechnungsnummer */
+  remittance: string;
+}
+
+export interface DebitFile {
+  creditor: { name: string; iban: string; bic?: string | null; creditorId: string };
+  /** Tag, an dem die Bank einzieht */
+  executionDate: string;
+  messageId: string;
+  transactions: DebitTransaction[];
+}
+
+/** SEPA-Zeichensatz: Umlaute umschreiben, alles andere Unerlaubte wird Leerzeichen */
+export function sepaText(raw: string, max: number): string {
+  const map: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae', Ö: 'Oe', Ü: 'Ue', ß: 'ss', '&': '+', '@': '(at)' };
+  const s = raw
+    .normalize('NFC')
+    .replace(/[äöüÄÖÜß&@]/g, (c) => map[c])
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^A-Za-z0-9/\-?:().,'+ ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (s || 'X').slice(0, max);
+}
+
+/** Mandatsreferenz: erlaubte Zeichen und Länge (wird so an die Bank gemeldet) */
+export function validMandateRef(ref: string): boolean {
+  return /^[A-Za-z0-9/\-?:().,'+ ]{1,35}$/.test(ref) && ref.trim().length > 0;
+}
+
+/** Gläubiger-ID prüfen (Mod 97 wie IBAN; Stellen 5–7 sind das frei wählbare Geschäftsbereichskennzeichen) */
+export function isValidCreditorId(raw: string): boolean {
+  const id = raw.replace(/\s+/g, '').toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{3}[A-Z0-9]{1,28}$/.test(id)) return false;
+  const digits = (id.slice(7) + id.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
+  let rest = 0;
+  for (const d of digits) rest = (rest * 10 + Number(d)) % 97;
+  return rest === 1;
+}
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const agent = (bic?: string | null) =>
+  bic && /^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(bic.toUpperCase())
+    ? `<FinInstnId><BICFI>${bic.toUpperCase()}</BICFI></FinInstnId>`
+    : `<FinInstnId><Othr><Id>NOTPROVIDED</Id></Othr></FinInstnId>`;
+
+export function buildPain008(f: DebitFile): string {
+  if (!f.transactions.length) throw new UserError('Keine Einzüge im Lauf', 400);
+  if (!isValidIban(f.creditor.iban)) throw new UserError('Die IBAN des Unternehmens ist ungültig', 400);
+  if (!isValidCreditorId(f.creditor.creditorId)) {
+    throw new UserError('Die Gläubiger-ID des Unternehmens ist ungültig (Einstellungen › Unternehmen)', 400, { creditorId: 'Prüfziffer stimmt nicht' });
+  }
+  const sum = f.transactions.reduce((a, t) => a + t.amount, 0);
+  const amt = (n: number) => n.toFixed(2);
+  const name = sepaText(f.creditor.name, 70);
+  const txs = f.transactions
+    .map((t) => {
+      if (!isValidIban(t.iban)) throw new UserError(`Ungültige IBAN bei ${t.debtorName}`, 400);
+      if (!validMandateRef(t.mandateRef)) throw new UserError(`Ungültige Mandatsreferenz bei ${t.debtorName}`, 400);
+      if (!(t.amount > 0)) throw new UserError(`Betrag bei ${t.debtorName} muss größer 0 sein`, 400);
+      return `      <DrctDbtTxInf>
+        <PmtId><EndToEndId>${esc(sepaText(t.endToEndId, 35))}</EndToEndId></PmtId>
+        <InstdAmt Ccy="EUR">${amt(t.amount)}</InstdAmt>
+        <DrctDbtTx><MndtRltdInf><MndtId>${esc(t.mandateRef.trim())}</MndtId><DtOfSgntr>${t.mandateDate}</DtOfSgntr></MndtRltdInf></DrctDbtTx>
+        <DbtrAgt>${agent(t.bic)}</DbtrAgt>
+        <Dbtr><Nm>${esc(sepaText(t.debtorName, 70))}</Nm></Dbtr>
+        <DbtrAcct><Id><IBAN>${t.iban.replace(/\s+/g, '').toUpperCase()}</IBAN></Id></DbtrAcct>
+        <RmtInf><Ustrd>${esc(sepaText(t.remittance, 140))}</Ustrd></RmtInf>
+      </DrctDbtTxInf>`;
+    })
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.008.001.08">
+  <CstmrDrctDbtInitn>
+    <GrpHdr>
+      <MsgId>${esc(sepaText(f.messageId, 35))}</MsgId>
+      <CreDtTm>${new Date().toISOString().slice(0, 19)}</CreDtTm>
+      <NbOfTxs>${f.transactions.length}</NbOfTxs>
+      <CtrlSum>${amt(sum)}</CtrlSum>
+      <InitgPty><Nm>${esc(name)}</Nm></InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>${esc(sepaText(f.messageId, 35))}</PmtInfId>
+      <PmtMtd>DD</PmtMtd>
+      <BtchBookg>true</BtchBookg>
+      <NbOfTxs>${f.transactions.length}</NbOfTxs>
+      <CtrlSum>${amt(sum)}</CtrlSum>
+      <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl><LclInstrm><Cd>CORE</Cd></LclInstrm><SeqTp>RCUR</SeqTp></PmtTpInf>
+      <ReqdColltnDt>${f.executionDate}</ReqdColltnDt>
+      <Cdtr><Nm>${esc(name)}</Nm></Cdtr>
+      <CdtrAcct><Id><IBAN>${f.creditor.iban.replace(/\s+/g, '').toUpperCase()}</IBAN></Id></CdtrAcct>
+      <CdtrAgt>${agent(f.creditor.bic)}</CdtrAgt>
+      <ChrgBr>SLEV</ChrgBr>
+      <CdtrSchmeId><Id><PrvtId><Othr><Id>${esc(f.creditor.creditorId.replace(/\s+/g, '').toUpperCase())}</Id><SchmeNm><Prtry>SEPA</Prtry></SchmeNm></Othr></PrvtId></Id></CdtrSchmeId>
+${txs}
+    </PmtInf>
+  </CstmrDrctDbtInitn>
+</Document>
+`;
+}

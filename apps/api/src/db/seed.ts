@@ -62,6 +62,7 @@ export async function seed() {
           .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete'])
           .concat(['business_area.read', 'project_template.read', 'device.read', 'lead.read', 'lead_stage.read', 'lead_source.read', 'lead_lost_reason.read'])
           .concat(['service_contract', 'service_contract_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]).concat(['service_contract_line.delete']))
+          .concat(['debit_run', 'debit_run_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read']),
       },
@@ -151,6 +152,7 @@ export async function seed() {
       { code: 'sale_order', name: 'Auftrag', prefix: 'AU-', padding: 5, nextNumber: 1 },
       { code: 'lead', name: 'Lead', prefix: 'LD-', padding: 5, nextNumber: 1 },
       { code: 'service_contract', name: 'Servicevertrag', prefix: 'SV-', padding: 5, nextNumber: 1 },
+      { code: 'debit_run', name: 'Lastschrift-Lauf', prefix: 'LL-', padding: 5, nextNumber: 1 },
       { code: 'form_entry', name: 'Außendienst-Formular', prefix: 'FB-', padding: 5, nextNumber: 1 },
       { code: 'measurement', name: 'Aufmaß', prefix: 'AM-', padding: 5, nextNumber: 1 },
       { code: 'measurement_sheet', name: 'Aufmaßblatt', prefix: 'AB-', padding: 5, nextNumber: 1 },

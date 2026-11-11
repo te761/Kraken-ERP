@@ -442,6 +442,20 @@
       "when": 1794349485575,
       "tag": "0062_dashboards_seed",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1794395048510,
+      "tag": "0063_sepa_debit",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1794395049837,
+      "tag": "0064_sepa_debit_logic",
+      "breakpoints": true
     }
   ]
 }

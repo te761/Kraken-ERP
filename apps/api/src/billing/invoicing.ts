@@ -576,13 +576,21 @@ export function invoiceDocument(d: Loaded) {
   if (!period) notes.push('Das Leistungsdatum entspricht dem Rechnungsdatum.');
   if (inv.kind === 'invoice') {
     const iban = d.company?.iban ? ` auf das Konto IBAN ${formatIban(d.company.iban)}${d.company.bic ? ` (BIC ${d.company.bic})` : ''}` : '';
-    notes.push(
-      inv.dueDate
-        ? `Bitte überweisen Sie den Betrag bis zum ${formatDate(inv.dueDate)} ohne Abzug${iban} unter Angabe der Rechnungsnummer.`
-        : inv.paymentTermDays
-          ? `Bitte überweisen Sie den Betrag innerhalb von ${inv.paymentTermDays} Tagen ohne Abzug${iban} unter Angabe der Rechnungsnummer.`
-          : `Zahlbar sofort ohne Abzug${iban}.`,
-    );
+    if (inv.paymentMethod === 'debit' && d.partner.mandateRef) {
+      // SEPA-Vorabankündigung (Pre-Notification) direkt auf der Rechnung
+      notes.push(
+        `Den Betrag ziehen wir ${inv.dueDate ? `zum ${formatDate(inv.dueDate)}` : 'zur Fälligkeit'} per SEPA-Basislastschrift ein ` +
+          `(Mandatsreferenz ${d.partner.mandateRef}${d.company?.creditorId ? `, Gläubiger-ID ${d.company.creditorId}` : ''}). Bitte sorgen Sie für Deckung.`,
+      );
+    } else {
+      notes.push(
+        inv.dueDate
+          ? `Bitte überweisen Sie den Betrag bis zum ${formatDate(inv.dueDate)} ohne Abzug${iban} unter Angabe der Rechnungsnummer.`
+          : inv.paymentTermDays
+            ? `Bitte überweisen Sie den Betrag innerhalb von ${inv.paymentTermDays} Tagen ohne Abzug${iban} unter Angabe der Rechnungsnummer.`
+            : `Zahlbar sofort ohne Abzug${iban}.`,
+      );
+    }
     if (inv.skontoDays && inv.skontoPercent) {
       const pct = num(inv.skontoPercent).toLocaleString('de-DE', { maximumFractionDigits: 2 });
       // gebucht: Datum und Betrag stehen fest; Entwurf: Frist in Tagen

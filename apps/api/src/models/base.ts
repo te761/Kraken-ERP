@@ -55,6 +55,7 @@ export const companyModel = defineModel({
     registerNumber: { label: 'Registernummer', type: 'char', maxLength: 30, group: 'legal', help: 'z. B. HRB 12345' },
     managingDirectors: { label: 'Geschäftsführung', type: 'char', maxLength: 300, group: 'legal' },
     iban: { label: 'IBAN', type: 'char', maxLength: 34, group: 'legal' },
+    creditorId: { label: 'Gläubiger-ID (SEPA-Lastschrift)', type: 'char', maxLength: 35, group: 'legal', help: 'Gläubiger-Identifikationsnummer der Bundesbank, z. B. DE98ZZZ09999999999 – nötig für Einzugsläufe' },
     bic: { label: 'BIC', type: 'char', maxLength: 11, group: 'legal' },
     bankName: { label: 'Bank', type: 'char', group: 'legal' },
     invoiceNote: { label: 'Hinweis auf Rechnungen', type: 'text', group: 'legal', help: 'z. B. Factoring-Abtretung; erscheint unter jeder Rechnung' },
