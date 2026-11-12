@@ -2678,6 +2678,171 @@ describe('Lohnexport DATEV LODAS: Monatsdatei mit Stunden und Abwesenheiten', ()
   });
 });
 
+describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const listAct = (body) => admin.post('/models/payroll_export/list-actions/lodas', body);
+  const textOf = (r) => new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+  const linesOf = (text, pnr) => text.split('\r\n').filter((l) => new RegExp(`^2[12];01\\.\\d\\d\\.20\\d\\d;${pnr};`).test(l));
+  const add = async (employeeId, a, b) => {
+    const r = await admin.post('/models/attendance', { employeeId, checkIn: a, checkOut: b, note: 'Test Lohn' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+  };
+  let night, surplus, split, rules;
+
+  before(async () => {
+    assert.equal((await admin.patch('/models/company/1', { datevConsultantNumber: '1234567', datevClientNumber: '12345', lodasHoursWageType: '100', lodasHoursMode: 'sum', lodasOvertimeWageType: null, lodasCostCenters: false, lodasDefaultCostCenter: null })).status, 200);
+    const mk = async (n, pnr) => (await admin.post('/models/employee', { firstName: n, lastName: 'Lohnblock', personnelNumber: pnr, weeklyHours: '40', entryDate: '2020-01-01', wageType: 'hourly' })).data;
+    night = await mk('Nora', '5001');
+    surplus = await mk('Uwe', '5002');
+    split = await mk('Kai', '5003');
+    rules = (await admin.get('/models/payroll_surcharge?limit=50')).data.items;
+  });
+
+  after(async () => {
+    await admin.patch('/models/company/1', { lodasCostCenters: false, lodasDefaultCostCenter: null, lodasHoursMode: 'sum', lodasOvertimeWageType: null });
+  });
+
+  test('Standard-Zuschlagsregeln sind angelegt und frei bearbeitbar; fehlerhafte Werte lehnt die Datenbank ab', async () => {
+    const names = rules.map((r) => r.name);
+    for (const n of ['Nachtarbeit', 'Sonntagsarbeit', 'Feiertagsarbeit']) assert.ok(names.some((x) => x.startsWith(n)), n);
+    const r = rules[0];
+    assert.equal((await admin.patch(`/models/payroll_surcharge/${r.id}`, { timeFrom: '25:00' })).status, 400);
+    assert.equal((await admin.patch(`/models/payroll_surcharge/${r.id}`, { weekdays: '8' })).status, 400);
+    assert.equal((await admin.patch(`/models/payroll_surcharge/${r.id}`, { percent: '-5' })).status, 400);
+  });
+
+  test('Zuschlagsstunden: Nacht über Mitternacht, Sonntag, Feiertag, Heiligabend – als Monatssumme je Lohnart', async () => {
+    const wt = { Nachtarbeit: '910', Sonntagsarbeit: '911', Feiertagsarbeit: '912', Heiligabend: '913' };
+    for (const r of rules) {
+      const key = Object.keys(wt).find((k) => r.name.startsWith(k));
+      if (key) assert.equal((await admin.patch(`/models/payroll_surcharge/${r.id}`, { wageType: wt[key] })).status, 200);
+    }
+    await add(night.id, '2025-12-07T08:00:00+01:00', '2025-12-07T12:00:00+01:00'); // Sonntag 4 Std.
+    await add(night.id, '2025-12-09T22:00:00+01:00', '2025-12-10T02:00:00+01:00'); // 23–02 Uhr = 3 Std. Nacht
+    await add(night.id, '2025-12-24T15:00:00+01:00', '2025-12-24T19:00:00+01:00'); // Heiligabend ab 14 Uhr: 4 Std.
+    await add(night.id, '2025-12-25T08:00:00+01:00', '2025-12-25T12:00:00+01:00'); // Feiertag: 4 Std.
+    const r = await listAct({ month: '2025-12-15' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const l = linesOf(textOf(r), '5001');
+    assert.ok(l.includes('21;01.12.2025;5001;4,00;01;911;'), l.join('\n'));
+    assert.ok(l.includes('21;01.12.2025;5001;3,00;01;910;'), l.join('\n'));
+    assert.ok(l.includes('21;01.12.2025;5001;4,00;01;912;'), l.join('\n'));
+    assert.ok(l.includes('21;01.12.2025;5001;4,00;01;913;'), l.join('\n'));
+    assert.ok(Number(r.data.record?.surchargeHours ?? 0) >= 0);
+    const rec = (await admin.get('/models/payroll_export?limit=1')).data.items[0];
+    assert.ok(Number(rec.surchargeHours) >= 15, JSON.stringify(rec));
+  });
+
+  test('Mitarbeiter ohne Zuschläge (Haken aus) und Regeln ohne Lohnart: keine Zeile bzw. Hinweis', async () => {
+    const heil = rules.find((r) => r.name.startsWith('Heiligabend'));
+    assert.equal((await admin.patch(`/models/payroll_surcharge/${heil.id}`, { wageType: null })).status, 200);
+    let r = await listAct({ month: '2025-12-15' });
+    assert.match(textOf(r), /\* Hinweis: Zuschlagsart „Heiligabend[^“]*“ hat keine LODAS-Lohnart/);
+    assert.ok(!linesOf(textOf(r), '5001').some((x) => x.endsWith(';913;')));
+    assert.equal((await admin.patch(`/models/employee/${night.id}`, { surchargeEligible: false })).status, 200);
+    r = await listAct({ month: '2025-12-15' });
+    assert.ok(!linesOf(textOf(r), '5001').some((x) => /;91\d;$/.test(x)));
+    assert.equal((await admin.patch(`/models/employee/${night.id}`, { surchargeEligible: true })).status, 200);
+  });
+
+  test('Lohnvorschau: gleiche Zahlen ohne zu speichern; nur mit Berechtigung', async () => {
+    const before = (await admin.get('/models/payroll_export?limit=100')).data.total;
+    const p = await admin.get('/payroll/preview?month=2025-12');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    assert.equal((await admin.get('/models/payroll_export?limit=100')).data.total, before, 'nichts gespeichert');
+    assert.equal((await admin.get('/payroll/preview?month=12-2025')).status, 400);
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    await admin.post('/models/user', { name: 'Vorschau Monteur', login: 'vorschau@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((x) => x.name === 'Monteur').id] });
+    const m = await login('vorschau@example.com', 'geheim-1234');
+    assert.equal((await m.get('/payroll/preview?month=2025-12')).status, 403);
+  });
+
+  test('Überstundenauszahlung: Antrag, Freigabe kürzt das Zeitkonto, mehr als vorhanden wird abgelehnt, Stornieren stellt zurück', async () => {
+    await add(surplus.id, '2025-11-03T06:00:00+01:00', '2025-11-03T18:00:00+01:00');
+    await add(surplus.id, '2025-11-04T06:00:00+01:00', '2025-11-04T18:00:00+01:00');
+    const minutes = async () => Number((await admin.get(`/models/employee/${surplus.id}`)).data.overtimeMinutes);
+    const start = await minutes();
+    assert.ok(start >= 240, `Zeitkonto ${start}`);
+    const p = await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '1.5' });
+    assert.equal(p.status, 201, JSON.stringify(p.data));
+    assert.match(p.data.name, /Überstundenauszahlung Uwe Lohnblock 11\/2025/);
+    assert.equal(p.data.state, 'requested');
+    assert.equal(await minutes(), start, 'Antrag allein ändert nichts');
+    assert.equal((await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '0' })).status, 400);
+    // zu viel
+    const big = (await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '150' })).data;
+    const bad = await act('overtime_payout', big.id, 'approve');
+    assert.equal(bad.status, 409);
+    assert.match(JSON.stringify(bad.data), /Zeitkonto reicht nicht/);
+    assert.equal((await act('overtime_payout', big.id, 'reject', { reason: 'zu viel' })).status, 200);
+    // Freigabe
+    assert.equal((await act('overtime_payout', p.data.id, 'approve')).status, 200);
+    assert.equal(await minutes(), start - 90);
+    assert.equal((await admin.del(`/models/overtime_payout/${p.data.id}`)).status, 409, 'freigegebene Auszahlung bleibt');
+    { const c = await act('overtime_payout', p.data.id, 'cancel'); assert.equal(c.status, 200, JSON.stringify(c.data)); }
+    assert.equal(await minutes(), start);
+    // storniert ist endgültig – neuer Antrag
+    assert.equal((await act('overtime_payout', p.data.id, 'approve')).status, 409);
+    const again = (await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '1.5' })).data;
+    assert.equal((await act('overtime_payout', again.id, 'approve')).status, 200);
+    assert.equal(await minutes(), start - 90);
+  });
+
+  test('Lohnexport: Auszahlung als Stunden mit eigener Lohnart, ohne Lohnart Hinweis; danach gesperrt', async () => {
+    let r = await listAct({ month: '2025-11-20' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(textOf(r), /Für ausgezahlte Überstunden fehlt die LODAS-Lohnart/);
+    assert.ok(!linesOf(textOf(r), '5002').some((l) => l.endsWith(';920;')));
+    assert.equal((await admin.patch('/models/company/1', { lodasOvertimeWageType: '920' })).status, 200);
+    r = await listAct({ month: '2025-11-20' });
+    assert.ok(linesOf(textOf(r), '5002').includes('21;01.11.2025;5002;1,50;01;920;'), linesOf(textOf(r), '5002').join('\n'));
+    const pay = (await admin.get(`/models/overtime_payout?employeeId=${surplus.id}&limit=10`)).data.items.find((x) => x.state === 'approved');
+    assert.ok(pay.exportedIn, 'als übergeben markiert');
+    assert.equal((await act('overtime_payout', pay.id, 'cancel')).status >= 400, true, 'nach Export gesperrt');
+    // nicht noch einmal exportieren
+    r = await listAct({ month: '2025-11-20' });
+    assert.ok(!linesOf(textOf(r), '5002').some((l) => l.endsWith(';920;')));
+  });
+
+  test('Kostenstellen: Stunden nach Einsätzen auf die Kostenstelle des Projekts, Rest auf die Standard-Kostenstelle; nur bei Monatssumme', async () => {
+    const pa = (await admin.post('/models/project', { name: 'KST Projekt A', state: 'active', costCenter: '4100' })).data;
+    const pb = (await admin.post('/models/project', { name: 'KST Projekt B', state: 'active', costCenter: '4200' })).data;
+    for (const [p, a, b] of [[pa, '2025-10-13T08:00:00+02:00', '2025-10-13T12:00:00+02:00'], [pb, '2025-10-13T12:00:00+02:00', '2025-10-13T16:00:00+02:00']]) {
+      const x = await admin.post('/models/assignment', { employeeId: split.id, projectId: p.id, start: a, end: b });
+      assert.equal(x.status, 201, JSON.stringify(x.data));
+    }
+    await add(split.id, '2025-10-13T08:00:00+02:00', '2025-10-13T16:00:00+02:00');
+    await add(split.id, '2025-10-14T08:00:00+02:00', '2025-10-14T12:00:00+02:00'); // kein Einsatz
+    const days = (await admin.get('/models/attendance_day?limit=500')).data.items.filter((x) => x.employeeId === split.id || x.employeeId?.id === split.id);
+    const net = (d) => days.find((x) => x.day === d).netMinutes;
+    const h = (m) => (Math.round(m / 0.6) / 100).toFixed(2).replace('.', ',');
+
+    // aus: keine Satzart 22
+    let r = await listAct({ month: '2025-10-20' });
+    assert.ok(!textOf(r).includes('\r\n22;'));
+    assert.ok(!textOf(r).includes('kostenstelle#bwd'));
+
+    assert.equal((await admin.patch('/models/company/1', { lodasCostCenters: true, lodasDefaultCostCenter: '4000' })).status, 200);
+    r = await listAct({ month: '2025-10-20' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const t = textOf(r);
+    assert.ok(t.includes('kostenstelle#bwd'));
+    const l = linesOf(t, '5003');
+    const half = net('2025-10-13') / 2;
+    assert.ok(l.includes(`22;01.10.2025;5003;${h(half)};01;100;4100;`), l.join('\n'));
+    assert.ok(l.includes(`22;01.10.2025;5003;${h(half)};01;100;4200;`), l.join('\n'));
+    assert.ok(l.includes(`22;01.10.2025;5003;${h(net('2025-10-14'))};01;100;4000;`), l.join('\n'));
+    assert.ok(!l.some((x) => x.startsWith('21;') && x.endsWith(';100;')), 'keine doppelte Stundenzeile');
+
+    // je Tag: Hinweis, keine Kostenstellen
+    assert.equal((await admin.patch('/models/company/1', { lodasHoursMode: 'daily' })).status, 200);
+    r = await listAct({ month: '2025-10-20' });
+    assert.match(textOf(r), /Kostenstellen werden nur bei „Stunden als Monatssumme“ übergeben/);
+    assert.ok(!textOf(r).includes('\r\n22;'));
+    assert.equal((await admin.patch('/models/company/1', { lodasHoursMode: 'sum', lodasCostCenters: false })).status, 200);
+  });
+});
+
 describe('Monatsliste (Arbeitszeitnachweis) als PDF', () => {
   const raw = async (token, url) => {
     const res = await fetch(BASE + url, { headers: { authorization: `Bearer ${token}` } });

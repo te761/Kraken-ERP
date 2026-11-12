@@ -9,6 +9,11 @@
  *       als Monatssumme (Bearbeitungsschlüssel 01 = Stunden) oder je Tag im Kalendarium
  *     - alle: genehmigte, noch nicht übergebene Spesen (Verpflegung, Auslöse, Fahrten, Auslagen) als Beträge je Lohnart,
  *       steuerfreier Teil und steuerpflichtiger Rest getrennt (Satzart 21, Bearbeitungsschlüssel 02 = Betrag)
+ *     - alle (außer „Erhält Zuschläge“ abgewählt): Zuschlagsstunden je Zuschlagsart (Nacht, Sonntag, Feiertag … aus den Stempelzeiten,
+ *       um die Pause gekürzt) auf die Lohnart der Zuschlagsart (Satzart 21, Bearbeitungsschlüssel 01 = Stunden)
+ *     - alle: genehmigte, noch nicht übergebene Überstundenauszahlungen als Stunden auf die Lohnart „ausgezahlte Überstunden“
+ *     - mit „Stunden und Spesen je Kostenstelle“: Stunden der Stundenlöhner nach den Einsätzen der Einsatzplanung und Spesen nach
+ *       dem Projekt auf die Kostenstellen der Projekte verteilt (Satzart 22 mit Feld kostenstelle)
  *     - alle: genehmigte Abwesenheiten je Arbeitstag im Kalendarium mit dem Ausfallschlüssel der Abwesenheitsart und den
  *       ausgefallenen Sollstunden; bei Stundenlöhnern zusätzlich die Lohnart der Abwesenheitsart (bezahlte Ausfallzeit)
  * Eine Datei = ein Mandant, ein Abrechnungsmonat. Zeichensatz Windows-1252, Zeilenende CR LF. Hinweise stehen als
@@ -51,6 +56,20 @@ export interface LodasResult {
   advancePaidIds: number[];
   advanceSettledIds: number[];
   advanceAmount: number;
+  /** Zuschlagsstunden (alle Arten) und ausgezahlte Überstunden; Auszahlungen werden nach dem Speichern als übergeben markiert */
+  surchargeHours: number;
+  payoutHours: number;
+  payoutIds: number[];
+  /** je Mitarbeiter, was in die Datei geht (für die Vorschau) */
+  summary: {
+    employee: string;
+    pnr: string;
+    hours: number;
+    surcharges: { name: string; hours: number }[];
+    payoutHours: number;
+    centers: { center: string; hours: number }[];
+    expenses: number;
+  }[];
   warnings: string[];
 }
 
@@ -62,7 +81,8 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
   const q = async (s: ReturnType<typeof sql>) => (await tx.execute(s)).rows as Row[];
   const [company] = await q(sql`
     SELECT name, datev_consultant_number AS berater, datev_client_number AS mandant, lodas_hours_wage_type AS la_hours,
-           lodas_hours_mode AS mode, (${month}::date + interval '1 month' - interval '1 day')::date::text AS last
+           lodas_hours_mode AS mode, lodas_overtime_wage_type AS la_overtime, lodas_cost_centers AS cost_centers,
+           lodas_default_cost_center AS default_center, (${month}::date + interval '1 month' - interval '1 day')::date::text AS last
     FROM companies WHERE id = ${companyId}`);
   if (!company) throw new UserError('Unternehmen nicht gefunden', 404);
   const berater = String(company.berater ?? '').trim();
@@ -73,13 +93,18 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
   const last = String(company.last);
   const mode = company.mode === 'daily' ? 'daily' : 'sum';
   const laHours = company.la_hours ? String(company.la_hours) : null;
+  const laOvertime = company.la_overtime ? String(company.la_overtime) : null;
+  const defaultCenter = company.default_center ? String(company.default_center) : null;
+  // Kostenstellen gehen nur mit Monatssumme (im Kalendarium gibt es kein Kostenstellenfeld)
+  const centers = Boolean(company.cost_centers) && mode === 'sum';
   const warnings: string[] = [];
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  if (company.cost_centers && mode === 'daily') warnings.push('Kostenstellen werden nur bei „Stunden als Monatssumme“ übergeben – bei „Je Tag“ bleiben sie weg.');
   if (last >= today) warnings.push(`Der Monat ist noch nicht abgeschlossen (bis ${de(last)}) – Zeiten und Abwesenheiten können sich noch ändern.`);
 
   // beschäftigt im Monat
   const emps = await q(sql`
-    SELECT id, full_name AS name, personnel_number AS pnr, wage_type, weekly_hours::float AS weekly, work_days
+    SELECT id, full_name AS name, personnel_number AS pnr, wage_type, weekly_hours::float AS weekly, work_days, surcharge_eligible
     FROM employees
     WHERE company_id = ${companyId} AND (entry_date IS NULL OR entry_date <= ${last}::date) AND (exit_date IS NULL OR exit_date >= ${month}::date)
       AND (active OR exit_date >= ${month}::date)
@@ -106,14 +131,24 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
   // Spesen: genehmigt und noch nicht übergeben (auch Nachzügler aus früheren Monaten)
   const expenseRows = await q(sql`
     SELECT x.id, x.employee_id, x.name, x.day::text AS day, x.amount::float AS amount, x.taxfree_amount::float AS taxfree,
-           r.name AS rate, r.wage_type, r.wage_type_taxable
-    FROM expenses x LEFT JOIN expense_rates r ON r.id = x.rate_id
+           r.name AS rate, r.wage_type, r.wage_type_taxable, pr.cost_center AS center
+    FROM expenses x LEFT JOIN expense_rates r ON r.id = x.rate_id LEFT JOIN projects pr ON pr.id = x.project_id
     WHERE x.company_id = ${companyId} AND x.active AND x.state = 'approved' AND x.exported_in IS NULL AND x.day <= ${last}::date
     ORDER BY x.day, x.id`);
   const openExpenses = await q(sql`
     SELECT e.full_name AS name, x.name AS expense FROM expenses x JOIN employees e ON e.id = x.employee_id
     WHERE x.company_id = ${companyId} AND x.active AND x.state = 'submitted' AND x.day <= ${last}::date`);
   for (const o of openExpenses) warnings.push(`Noch nicht geprüft: ${o.expense} (${o.name}) – nicht übergeben.`);
+
+  // Zuschlagsarten und Überstundenauszahlungen
+  const rules = await q(sql`
+    SELECT id, name, wage_type FROM payroll_surcharges WHERE active AND (company_id IS NULL OR company_id = ${companyId}) ORDER BY sequence, id`);
+  const payouts = await q(sql`
+    SELECT p.id, p.employee_id, p.hours::float AS hours FROM overtime_payouts p
+    WHERE p.company_id = ${companyId} AND p.active AND p.state = 'approved' AND p.exported_in IS NULL AND p.month <= ${month}::date ORDER BY p.id`);
+  const openPayouts = await q(sql`
+    SELECT name FROM overtime_payouts WHERE company_id = ${companyId} AND active AND state = 'requested' AND month <= ${month}::date`);
+  for (const o of openPayouts) warnings.push(`Noch nicht entschieden: ${o.name} – nicht übergeben.`);
 
   // Reisekostenvorschüsse: genehmigt und noch nicht ausgezahlt; ausgezahlte noch nicht verrechnete samt Stand der Reise
   const advRates = await q(sql`
@@ -135,6 +170,7 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
 
   const SATZ_KAL = '20';
   const SATZ_STD = '21';
+  const SATZ_KST = '22';
   const period = de(month);
   const body: string[] = [];
   const missingKey = new Map<string, number>();
@@ -148,6 +184,13 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
   const advanceSettledIds: number[] = [];
   let advanceAmount = 0;
   const noWage = new Map<string, number>();
+  let surchargeMinutes = 0;
+  let payoutHours = 0;
+  const payoutIds: number[] = [];
+  const noSurchargeWage = new Map<string, number>();
+  const summary: LodasResult['summary'] = [];
+  let noCenter = 0;
+  let noPayoutWage = 0;
 
   for (const e of emps) {
     const id = Number(e.id);
@@ -157,7 +200,12 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const hourly = e.wage_type === 'hourly';
     const myExp = expenseRows.filter((x) => Number(x.employee_id) === id);
     const myAdv = advances.filter((a) => Number(a.employee_id) === id);
-    if (!(hourly && worked.length) && !myAbs.length && !myExp.length && !myAdv.length) continue;
+    const myPay = payouts.filter((p) => Number(p.employee_id) === id);
+    let mySur: { id: number; minutes: number }[] = [];
+    if (rules.length && e.surcharge_eligible !== false) {
+      mySur = (await q(sql`SELECT surcharge_id AS id, sum(minutes)::int AS minutes FROM payroll_surcharge_minutes(${id}, ${month}::date, ${last}::date) GROUP BY 1`)).map((r) => ({ id: Number(r.id), minutes: Number(r.minutes) }));
+    }
+    if (!(hourly && worked.length) && !myAbs.length && !myExp.length && !myAdv.length && !mySur.length && !myPay.length) continue;
 
     const pnr = String(e.pnr ?? '').trim();
     if (!/^\d{1,5}$/.test(pnr)) {
@@ -165,13 +213,37 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       continue;
     }
     const lines: string[] = [];
+    const centerSummary: { center: string; hours: number }[] = [];
+    const surSummary: { name: string; hours: number }[] = [];
+    let payoutSummary = 0;
+    let expenseSummary = 0;
 
     // Arbeitsstunden (nur Stundenlöhner)
     if (hourly && worked.length) {
       if (!laHours) throw new UserError('Für LODAS fehlt die Lohnart für Arbeitsstunden (Einstellungen › Unternehmen › „LODAS: Lohnart Arbeitsstunden“)', 400);
       const sum = worked.reduce((n, d) => n + Number(d.net_minutes), 0);
       totalMinutes += sum;
-      if (mode === 'sum') {
+      if (centers) {
+        const split = (await q(sql`SELECT cost_center, minutes::float AS minutes FROM payroll_cost_center_minutes(${id}, ${month}::date, ${last}::date)`)).map((r) => ({
+          center: (r.cost_center as string | null) ?? defaultCenter,
+          minutes: Number(r.minutes),
+        }));
+        // je Kostenstelle auf ganze Minuten runden; die Rundungsdifferenz bekommt die größte
+        const byCenter = new Map<string | null, number>();
+        for (const x of split) byCenter.set(x.center, (byCenter.get(x.center) ?? 0) + x.minutes);
+        const rounded = [...byCenter].map(([center, m]) => ({ center, m: Math.round(m) }));
+        const diff = sum - rounded.reduce((n, x) => n + x.m, 0);
+        if (rounded.length && diff) rounded.sort((a, b) => b.m - a.m)[0].m += diff;
+        for (const x of rounded) {
+          if (x.m <= 0) continue;
+          if (x.center) lines.push([SATZ_KST, period, pnr, hoursDe(x.m), '01', laHours, x.center].join(';') + ';');
+          else {
+            noCenter++;
+            lines.push([SATZ_STD, period, pnr, hoursDe(x.m), '01', laHours].join(';') + ';');
+          }
+          centerSummary.push({ center: x.center ?? 'ohne', hours: Math.round(x.m / 0.6) / 100 });
+        }
+      } else if (mode === 'sum') {
         lines.push([SATZ_STD, period, pnr, hoursDe(sum), '01', laHours].join(';') + ';');
       } else {
         for (const d of worked) {
@@ -208,14 +280,43 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
         noWage.set(key, (noWage.get(key) ?? 0) + 1);
         continue;
       }
-      if (free > 0) sums.set(String(x.wage_type), (sums.get(String(x.wage_type)) ?? 0) + free);
-      if (rest > 0) sums.set(String(x.wage_type_taxable), (sums.get(String(x.wage_type_taxable)) ?? 0) + rest);
+      const center = centers ? ((x.center as string | null) || defaultCenter) : null;
+      const key = (la: string) => `${la}|${center ?? ''}`;
+      if (free > 0) sums.set(key(String(x.wage_type)), (sums.get(key(String(x.wage_type))) ?? 0) + free);
+      if (rest > 0) sums.set(key(String(x.wage_type_taxable)), (sums.get(key(String(x.wage_type_taxable))) ?? 0) + rest);
       expenseIds.push(Number(x.id));
       expenseAmount += Number(x.amount);
+      expenseSummary += Number(x.amount);
     }
-    for (const [la, sum] of sums) {
-      lines.push([SATZ_STD, period, pnr, eurDe(sum), '02', la].join(';') + ';');
+    for (const [k, sum] of sums) {
+      const [la, center] = k.split('|');
+      lines.push((center ? [SATZ_KST, period, pnr, eurDe(sum), '02', la, center] : [SATZ_STD, period, pnr, eurDe(sum), '02', la]).join(';') + ';');
       expenseLines++;
+    }
+    // Zuschläge (Stunden je Zuschlagsart, Monatssumme)
+    const surByWage = new Map<string, number>();
+    for (const sx of mySur) {
+      const rule = rules.find((r) => Number(r.id) === sx.id);
+      if (!rule) continue;
+      surSummary.push({ name: String(rule.name), hours: Math.round(sx.minutes / 0.6) / 100 });
+      if (!rule.wage_type) {
+        noSurchargeWage.set(String(rule.name), (noSurchargeWage.get(String(rule.name)) ?? 0) + sx.minutes);
+        continue;
+      }
+      surByWage.set(String(rule.wage_type), (surByWage.get(String(rule.wage_type)) ?? 0) + sx.minutes);
+      surchargeMinutes += sx.minutes;
+    }
+    for (const [la, m] of surByWage) lines.push([SATZ_STD, period, pnr, hoursDe(m), '01', la].join(';') + ';');
+    // Überstundenauszahlung
+    for (const pay of myPay) {
+      if (!laOvertime) {
+        noPayoutWage++;
+        continue;
+      }
+      lines.push([SATZ_STD, period, pnr, Number(pay.hours).toFixed(2).replace('.', ','), '01', laOvertime].join(';') + ';');
+      payoutIds.push(Number(pay.id));
+      payoutHours += Number(pay.hours);
+      payoutSummary += Number(pay.hours);
     }
     // Vorschüsse: Auszahlung (einmal) und – wenn die Reise vollständig genehmigt und übergeben ist – Verrechnung
     for (const a of myAdv) {
@@ -254,10 +355,24 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       body.push(...lines);
       exported++;
     }
+    summary.push({
+      employee: String(e.name),
+      pnr,
+      hours: hourly ? Math.round(worked.reduce((n, d) => n + Number(d.net_minutes), 0) / 0.6) / 100 : 0,
+      surcharges: surSummary,
+      payoutHours: payoutSummary,
+      centers: centerSummary,
+      expenses: Math.round(expenseSummary * 100) / 100,
+    });
   }
   for (const [rate, n] of noWage) {
     warnings.push(`Spesensatz „${rate}“ hat keine LODAS-Lohnart – ${n} ${n === 1 ? 'Eintrag' : 'Einträge'} nicht übergeben (Spesen › Sätze); sie bleiben für den nächsten Export offen.`);
   }
+  for (const [name, m] of noSurchargeWage) {
+    warnings.push(`Zuschlagsart „${name}“ hat keine LODAS-Lohnart – ${hoursDe(m).replace(',00', '')} Std. nicht übergeben (Zeiterfassung › Zuschläge).`);
+  }
+  if (noPayoutWage) warnings.push(`Für ausgezahlte Überstunden fehlt die LODAS-Lohnart (Einstellungen › Unternehmen) – ${noPayoutWage} ${noPayoutWage === 1 ? 'Auszahlung' : 'Auszahlungen'} nicht übergeben, sie bleiben offen.`);
+  if (noCenter) warnings.push(`${noCenter} ${noCenter === 1 ? 'Stundenbuchung' : 'Stundenbuchungen'} ohne Kostenstelle (kein Einsatz auf einem Projekt mit Kostenstelle, keine Standard-Kostenstelle) – ohne Kostenstelle übergeben.`);
   for (const [type, n] of missingKey) {
     warnings.push(`Abwesenheitsart „${type}“ hat keinen LODAS-Ausfallschlüssel – ${String(n).replace('.', ',')} Tage nicht übergeben (Zeiterfassung › Abwesenheitsarten).`);
   }
@@ -277,12 +392,13 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       '[Satzbeschreibung]',
       `${SATZ_KAL};u_lod_bwd_buchung_kalendarium;abrechnung_zeitraum#bwd;pnr#bwd;kalendertag#bwd;kalenderwoche#bwd;wochentag#kal;stunden_pro_tag#bwd;la_eigene#bwd;as_kal#bwd;`,
       `${SATZ_STD};u_lod_bwd_buchung_standard;abrechnung_zeitraum#bwd;pnr#bwd;bs_wert_butab#bwd;bs_nr#bwd;la_eigene#bwd;`,
+      ...(centers ? [`${SATZ_KST};u_lod_bwd_buchung_standard;abrechnung_zeitraum#bwd;pnr#bwd;bs_wert_butab#bwd;bs_nr#bwd;la_eigene#bwd;kostenstelle#bwd;`] : []),
       '',
       '[Bewegungsdaten]',
       ...body,
       '',
       `* Kraken – ${String(company.name)} – Abrechnungsmonat ${month.slice(5, 7)}/${month.slice(0, 4)}`,
-      `* ${exported} Mitarbeiter, Spesen ${eurDe(expenseAmount)} EUR (${expenseIds.length} ${expenseIds.length === 1 ? 'Eintrag' : 'Einträge'})${advancePaidIds.length || advanceSettledIds.length ? `, Vorschüsse: ${advancePaidIds.length} ausgezahlt (${eurDe(advanceAmount)} EUR), ${advanceSettledIds.length} verrechnet` : ''}, Arbeitsstunden ${hoursDe(totalMinutes)} (${mode === 'sum' ? 'Monatssumme' : 'je Tag'}), Abwesenheitstage ${String(absenceDays).replace('.', ',')}`,
+      `* ${exported} Mitarbeiter, Spesen ${eurDe(expenseAmount)} EUR (${expenseIds.length} ${expenseIds.length === 1 ? 'Eintrag' : 'Einträge'})${advancePaidIds.length || advanceSettledIds.length ? `, Vorschüsse: ${advancePaidIds.length} ausgezahlt (${eurDe(advanceAmount)} EUR), ${advanceSettledIds.length} verrechnet` : ''}, Arbeitsstunden ${hoursDe(totalMinutes)} (${mode === 'sum' ? 'Monatssumme' : 'je Tag'}), Zuschlagsstunden ${hoursDe(surchargeMinutes)}, ausgezahlte Überstunden ${payoutHours.toFixed(2).replace('.', ',')}, Abwesenheitstage ${String(absenceDays).replace('.', ',')}`,
       ...warnings.map((w) => `* Hinweis: ${w}`),
     ].join('\r\n') + '\r\n';
 
@@ -301,6 +417,10 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     advancePaidIds,
     advanceSettledIds,
     advanceAmount: Math.round(advanceAmount * 100) / 100,
+    surchargeHours: Math.round(surchargeMinutes / 0.6) / 100,
+    payoutHours: Math.round(payoutHours * 100) / 100,
+    payoutIds,
+    summary,
     warnings,
   };
 }

@@ -76,6 +76,7 @@ export function useApps(): AppDef[] {
       app('Zeiterfassung').entries.push({ to: '/urlaub', label: 'Mein Urlaub', icon: 'calendar' });
     }
     if (mayExpense) app(field ? 'Außendienst' : 'Zeiterfassung').entries.push({ to: '/spesen', label: 'Meine Spesen', icon: 'receipt' });
+    if (me?.modules?.includes('payroll') && (admin || me.permissions.includes('payroll_export.create'))) app('Zeiterfassung').entries.push({ to: '/lohn/vorschau', label: 'Lohnvorschau', icon: 'file-text' });
     if (mayFleet) app('Fuhrpark').entries.unshift({ to: '/fuhrpark', label: 'Tanken und Kilometer', icon: 'truck' });
     if (has('stock_location')) app('Lager').entries.push({ to: '/scan', label: 'Scannen', icon: 'scan' });
     // Anliegen an interne Teams (IT …) – für alle mit ticket.self, auch ohne Zugriff auf die Ticket-Listen

@@ -722,6 +722,27 @@
       "when": 1794482434431,
       "tag": "0102_fleet_fuel_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1794518801004,
+      "tag": "0103_payroll_surcharges",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1794518803450,
+      "tag": "0104_payroll_surcharges_logic",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1794519161120,
+      "tag": "0105_payroll_surcharge_percent",
+      "breakpoints": true
     }
   ]
 }

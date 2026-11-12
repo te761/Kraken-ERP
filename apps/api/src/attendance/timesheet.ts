@@ -68,8 +68,7 @@ async function loadSheet(tx: Tx, employeeId: number, month: string): Promise<She
     ORDER BY g`);
   const year = Number(month.slice(0, 4));
   const [acc] = await q(sql`
-    SELECT coalesce(sum(balance_minutes), 0)::int AS account FROM attendance_days
-    WHERE employee_id = ${employeeId} AND day <= (${month}::date + interval '1 month' - interval '1 day') AND day < kraken_local_day(now())`);
+    SELECT attendance_account(${employeeId}, least((${month}::date + interval '1 month')::date, kraken_local_day(now()))) AS account`);
   const [abs] = await q(sql`
     SELECT coalesce(sum(d.fraction) FILTER (WHERE t.deducts_vacation), 0)::float AS vacation,
            coalesce(sum(d.fraction) FILTER (WHERE t.kind IN ('sick', 'child_sick')), 0)::float AS sick

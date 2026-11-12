@@ -42,7 +42,7 @@ export const MODULES: ModuleDef[] = [
   { code: 'helpdesk', label: 'Tickets', description: 'Tickets für Kunden und intern (z. B. IT) mit Teams je Abteilung, Fristen, Antwort per E-Mail, Meine Tickets und Einsatz vor Ort', models: ['ticket', 'ticket_category', 'ticket_stage', 'ticket_team'] },
   { code: 'qm', label: 'Qualitätsmanagement', description: 'Dokumentenlenkung mit Prüfung, Freigabe, Lesebestätigung und Wiedervorlage; QM-Handbuch für alle; Prozesslandkarte; Gefährdungsbeurteilungen und Risiken mit Maßnahmen', models: ['qm_document', 'qm_doc_version', 'qm_read_receipt', 'qm_doc_type', 'qm_chapter', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure'] },
   { code: 'lms', label: 'Schulungen', description: 'Kurse online, SCORM, Präsenz und extern; Schulungspflichten mit Fälligkeit, Unterschriftenliste, Qualifikationsmatrix', models: ['lms_course', 'lms_lesson', 'lms_question', 'lms_requirement', 'lms_assignment', 'lms_session', 'lms_session_participant', 'lms_completion', 'employee_function'] },
-  { code: 'payroll', label: 'Lohnexport', description: 'Monatsexport nach DATEV LODAS', models: ['payroll_export'], requires: ['attendance', 'leave'] },
+  { code: 'payroll', label: 'Lohnexport', description: 'Monatsexport nach DATEV LODAS mit Zuschlägen, Überstundenauszahlung und Kostenstellen', models: ['payroll_export', 'payroll_surcharge', 'overtime_payout'], requires: ['attendance', 'leave'] },
 ];
 
 const moduleOfModel = new Map(MODULES.flatMap((m) => m.models.map((n) => [n, m.code] as const)));

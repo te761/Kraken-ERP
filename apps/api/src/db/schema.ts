@@ -98,6 +98,12 @@ export const companies = pgTable('companies', {
     lodasHoursWageType: varchar('lodas_hours_wage_type', { length: 10 }),
     /** DATEV LODAS: Stunden als Monatssumme (sum) oder je Tag im Kalendarium (daily) */
     lodasHoursMode: varchar('lodas_hours_mode', { length: 5 }).notNull().default('sum'),
+    /** DATEV LODAS: Lohnart für ausgezahlte Überstunden */
+    lodasOvertimeWageType: varchar('lodas_overtime_wage_type', { length: 10 }),
+    /** DATEV LODAS: Stunden und Spesen je Kostenstelle (am Projekt) übergeben */
+    lodasCostCenters: boolean('lodas_cost_centers').notNull().default(false),
+    /** Kostenstelle für Stunden ohne Einsatz auf einem Projekt */
+    lodasDefaultCostCenter: varchar('lodas_default_cost_center', { length: 20 }),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -350,6 +356,8 @@ export const employees = pgTable(
     workDays: varchar('work_days', { length: 7 }).notNull().default('12345'),
     /** Überstunden-Saldo in Minuten (aus der Tagesübersicht, von der Datenbank gepflegt) */
     overtimeMinutes: integer('overtime_minutes').notNull().default(0),
+    /** erhält Zuschläge (Nacht, Sonn-/Feiertag); abwählen z. B. für Leitende */
+    surchargeEligible: boolean('surcharge_eligible').notNull().default(true),
     /** eigener Urlaubsanspruch im Jahr (leer = Unternehmen, anteilig nach Arbeitstagen) */
     vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }),
     /** genehmigt Abwesenheiten (leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal) */
@@ -1896,6 +1904,9 @@ export const payrollExports = pgTable(
     /** übergebene Spesen: Einträge und Summe */
     expenseLines: integer('expense_lines').notNull().default(0),
     expenseAmount: numeric('expense_amount', { precision: 10, scale: 2 }).notNull().default('0'),
+    /** übergebene Zuschlagsstunden und ausgezahlte Überstunden */
+    surchargeHours: numeric('surcharge_hours', { precision: 10, scale: 2 }).notNull().default('0'),
+    payoutHours: numeric('payout_hours', { precision: 10, scale: 2 }).notNull().default('0'),
     /** Hinweise beim Erzeugen, eine Zeile je Hinweis */
     warnings: text('warnings'),
     companyId: integer('company_id').references(() => companies.id),
@@ -3485,4 +3496,52 @@ export const vehicleReminders = pgTable(
     sentOn: date('sent_on').notNull(),
   },
   (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
+);
+
+
+/* ───────────── Lohn: Zuschläge und Überstundenauszahlung ───────────── */
+
+/** Zuschlagsarten: Zeitfenster, Wochentage, Feiertag, Datum – je mit eigener LODAS-Lohnart (Stunden) */
+export const payrollSurcharges = pgTable('payroll_surcharges', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull(),
+  sequence: integer('sequence').notNull().default(10),
+  /** Wochentage als Ziffern 1 = Montag … 7 = Sonntag */
+  weekdays: varchar('weekdays', { length: 7 }).notNull().default('1234567'),
+  /** any = auch an Feiertagen, exclude = nicht an Feiertagen, only = nur an Feiertagen */
+  holidayMode: varchar('holiday_mode', { length: 7 }).notNull().default('any'),
+  /** nur an diesem Tag im Jahr (MM-TT), z. B. 12-24 */
+  monthDay: varchar('month_day', { length: 5 }),
+  timeFrom: varchar('time_from', { length: 5 }).notNull().default('00:00'),
+  /** 24:00 = Tagesende; kleiner als „von“ = über Mitternacht */
+  timeTo: varchar('time_to', { length: 5 }).notNull().default('24:00'),
+  percent: numeric('percent', { precision: 5, scale: 1 }),
+  wageType: varchar('wage_type', { length: 10 }),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const overtimePayouts = pgTable(
+  'overtime_payouts',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    /** Abrechnungsmonat (erster Tag) */
+    month: date('month').notNull(),
+    hours: numeric('hours', { precision: 6, scale: 2 }).notNull(),
+    /** requested | approved | rejected | cancelled */
+    state: varchar('state', { length: 10 }).notNull().default('requested'),
+    note: varchar('note', { length: 300 }),
+    decidedBy: integer('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    exportedIn: integer('exported_in').references(() => payrollExports.id),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('overtime_payouts_employee_idx').on(t.employeeId, t.month)],
 );

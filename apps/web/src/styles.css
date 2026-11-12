@@ -6192,3 +6192,44 @@ button.fb-badge {
   padding-left: 1.1rem;
   font-size: 0.9rem;
 }
+
+/* Lohnvorschau */
+.payprev-month {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 14rem;
+  margin: 0.5rem 0 1rem;
+}
+.payprev-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.6rem;
+  margin: 0 0 1rem;
+}
+.payprev-totals div {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+}
+.payprev-totals dt {
+  font-size: 0.82rem;
+  color: var(--muted, #667);
+}
+.payprev-totals dd {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.payprev-warn {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+}
+.payprev-warn h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+}
+.payprev-warn ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.92rem;
+}

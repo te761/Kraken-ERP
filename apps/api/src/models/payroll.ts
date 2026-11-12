@@ -2,7 +2,7 @@
  * Lohnexporte (DATEV LODAS): jeder erzeugte Monatsexport wird mit Datei als Nachweis abgelegt und bleibt unverändert.
  */
 import { sql } from 'drizzle-orm';
-import { attachments, payrollExports } from '../db/schema';
+import { attachments, overtimePayouts, payrollExports, payrollSurcharges } from '../db/schema';
 import { buildLodasExport } from '../attendance/lodas';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
@@ -36,6 +36,8 @@ export const payrollExportModel = defineModel({
     absenceDays: { label: 'Abwesenheitstage', type: 'decimal', readonly: true, list: true },
     expenseLines: { label: 'Spesen-Zeilen', type: 'int', readonly: true },
     expenseAmount: { label: 'Spesen', type: 'money', readonly: true, list: true },
+    surchargeHours: { label: 'Zuschlagsstunden', type: 'decimal', readonly: true },
+    payoutHours: { label: 'Ausgezahlte Überstunden', type: 'decimal', readonly: true },
     lines: { label: 'Buchungszeilen', type: 'int', readonly: true },
     warnings: { label: 'Hinweise', type: 'text', readonly: true },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
@@ -73,6 +75,8 @@ export const payrollExportModel = defineModel({
             absenceDays: String(res.absenceDays),
             expenseLines: res.expenseLines,
             expenseAmount: String(res.expenseAmount),
+            surchargeHours: String(res.surchargeHours),
+            payoutHours: String(res.payoutHours),
             warnings: res.warnings.join('\n') || null,
             companyId: ctx.user.companyId,
             createdBy: ctx.user.id,
@@ -82,6 +86,7 @@ export const payrollExportModel = defineModel({
         if (res.expenseIds.length) {
           await ctx.tx.execute(sql`UPDATE expenses SET exported_in = ${rec.id} WHERE id = ANY (${sql.raw(`ARRAY[${res.expenseIds.map(Number).join(',')}]::int[]`)})`);
         }
+        if (res.payoutIds.length) await ctx.tx.execute(sql`UPDATE overtime_payouts SET exported_in = ${rec.id} WHERE id = ANY (${sql.raw(`ARRAY[${res.payoutIds.map(Number).join(',')}]::int[]`)})`);
         const ids = (xs: number[]) => sql.raw(`ARRAY[${xs.map(Number).join(',')}]::int[]`);
         if (res.advancePaidIds.length) await ctx.tx.execute(sql`UPDATE expense_advances SET exported_in = ${rec.id} WHERE id = ANY (${ids(res.advancePaidIds)})`);
         if (res.advanceSettledIds.length) await ctx.tx.execute(sql`UPDATE expense_advances SET settled_in = ${rec.id} WHERE id = ANY (${ids(res.advanceSettledIds)})`);
@@ -96,9 +101,126 @@ export const payrollExportModel = defineModel({
         });
         const hint = res.warnings.length ? ` – ${res.warnings.length} ${res.warnings.length === 1 ? 'Hinweis' : 'Hinweise'} im Export (bitte ansehen)` : '';
         return {
-          message: `LODAS-Datei für ${month.slice(5, 7)}/${month.slice(0, 4)}: ${res.employees} Mitarbeiter, ${res.hours.toLocaleString('de-DE')} Arbeitsstunden, ${res.absenceDays.toLocaleString('de-DE')} Abwesenheitstage${res.expenseIds.length ? `, Spesen ${res.expenseAmount.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}` : ''}${res.advancePaidIds.length || res.advanceSettledIds.length ? `, Vorschüsse: ${res.advancePaidIds.length} ausgezahlt, ${res.advanceSettledIds.length} verrechnet` : ''}${hint}`,
+          message: `LODAS-Datei für ${month.slice(5, 7)}/${month.slice(0, 4)}: ${res.employees} Mitarbeiter, ${res.hours.toLocaleString('de-DE')} Arbeitsstunden, ${res.absenceDays.toLocaleString('de-DE')} Abwesenheitstage${res.expenseIds.length ? `, Spesen ${res.expenseAmount.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}` : ''}${res.surchargeHours ? `, Zuschläge ${res.surchargeHours.toLocaleString('de-DE')} Std.` : ''}${res.payoutIds.length ? `, ${res.payoutHours.toLocaleString('de-DE')} Überstunden ausgezahlt` : ''}${res.advancePaidIds.length || res.advanceSettledIds.length ? `, Vorschüsse: ${res.advancePaidIds.length} ausgezahlt, ${res.advanceSettledIds.length} verrechnet` : ''}${hint}`,
           file: { name: res.fileName, mimeType: 'text/plain', data: res.data },
         };
+      },
+    },
+  ],
+});
+
+
+/** Zuschlagsarten: wann gelten sie (Uhrzeit, Wochentage, Feiertag, Datum) und welche LODAS-Lohnart bekommt die Stunden */
+export const payrollSurchargeModel = defineModel({
+  name: 'payroll_surcharge',
+  label: 'Zuschlagsart',
+  labelPlural: 'Zuschläge (Lohn)',
+  app: 'Zeiterfassung',
+  icon: 'clock',
+  table: payrollSurcharges,
+  displayField: 'name',
+  order: 'sequence',
+  companyField: 'companyId',
+  fields: {
+    name: { label: 'Bezeichnung', type: 'char', required: true, maxLength: 100, list: true, search: true, help: 'z. B. Nachtarbeit, Sonntagsarbeit, Feiertagsarbeit' },
+    timeFrom: { label: 'Von (Uhrzeit)', type: 'char', required: true, maxLength: 5, list: true, help: 'HH:MM, z. B. 23:00' },
+    timeTo: { label: 'Bis (Uhrzeit)', type: 'char', required: true, maxLength: 5, list: true, help: 'HH:MM oder 24:00; kleiner als „Von“ = über Mitternacht (23:00 bis 06:00)' },
+    weekdays: { label: 'Wochentage', type: 'char', required: true, maxLength: 7, list: true, help: 'Ziffern: 1 = Montag … 7 = Sonntag, z. B. 1234567 (alle) oder 7 (Sonntag)' },
+    holidayMode: {
+      label: 'Feiertage',
+      type: 'selection',
+      required: true,
+      list: true,
+      options: [
+        ['any', 'egal (gilt auch an Feiertagen)'],
+        ['exclude', 'nicht an Feiertagen'],
+        ['only', 'nur an Feiertagen'],
+      ],
+    },
+    monthDay: { label: 'Nur am Tag im Jahr', type: 'char', maxLength: 5, help: 'MM-TT, z. B. 12-24 für Heiligabend' },
+    percent: { label: 'Zuschlag in % (zur Info)', type: 'decimal', digits: 1, list: true, help: 'LODAS rechnet mit der Lohnart; der Satz steht dort' },
+    wageType: { label: 'LODAS-Lohnart (Stunden)', type: 'char', maxLength: 10, list: true, help: 'Ohne Lohnart werden die Stunden nicht übergeben' },
+    sequence: { label: 'Reihenfolge', type: 'int' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', help: 'Leer = für alle Unternehmen' },
+  },
+  hooks: {
+    beforeCreate(data) {
+      data.timeFrom ??= '00:00';
+      data.timeTo ??= '24:00';
+      data.weekdays ??= '1234567';
+      data.holidayMode ??= 'any';
+    },
+  },
+});
+
+const PAYOUT_STATES: [string, string][] = [
+  ['requested', 'Beantragt'],
+  ['approved', 'Genehmigt'],
+  ['rejected', 'Abgelehnt'],
+  ['cancelled', 'Storniert'],
+];
+
+const mayApprovePayout = (user: { permissions: Set<string> }) => user.permissions.has('*') || user.permissions.has('payout.approve');
+
+/** Überstundenauszahlung: Stunden aus dem Zeitkonto werden mit der Abrechnung ausgezahlt (Freigabe nötig, Zeitkonto wird gekürzt) */
+export const overtimePayoutModel = defineModel({
+  name: 'overtime_payout',
+  label: 'Überstundenauszahlung',
+  labelPlural: 'Überstundenauszahlungen',
+  app: 'Zeiterfassung',
+  icon: 'clock',
+  table: overtimePayouts,
+  displayField: 'name',
+  order: '-month',
+  companyField: 'companyId',
+  readonlyIf: { state: ['approved', 'rejected', 'cancelled'] },
+  fields: {
+    name: { label: 'Bezeichnung', type: 'char', readonly: true, search: true },
+    employeeId: { label: 'Mitarbeiter', type: 'many2one', relation: 'employee', required: true, list: true, search: true },
+    month: { label: 'Abrechnungsmonat', type: 'date', required: true, list: true, help: 'Ein beliebiger Tag im Monat, in dem ausgezahlt wird' },
+    hours: { label: 'Stunden', type: 'decimal', digits: 2, required: true, list: true, help: 'Muss im Zeitkonto vorhanden sein' },
+    state: { label: 'Status', type: 'selection', options: PAYOUT_STATES, readonly: true, list: true },
+    note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
+    decidedBy: { label: 'Entschieden von', type: 'many2one', relation: 'user', readonly: true },
+    decidedAt: { label: 'Entschieden am', type: 'datetime', readonly: true },
+    exportedIn: { label: 'Übergeben im Lohnexport', type: 'many2one', relation: 'payroll_export', readonly: true },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
+  },
+  actions: [
+    {
+      key: 'approve',
+      label: 'Genehmigen',
+      primary: true,
+      permission: 'read',
+      visibleIf: { state: 'requested' },
+      async run(_record, _input, ctx) {
+        if (!mayApprovePayout(ctx.user)) throw new UserError('Überstundenauszahlungen genehmigt nur die Personalverwaltung', 403);
+        await ctx.set({ state: 'approved', decidedBy: ctx.user.id });
+        await ctx.note(`Genehmigt von ${ctx.user.name} – das Zeitkonto ist um die Stunden gekürzt.`);
+        return 'Genehmigt – wird mit dem nächsten Lohnexport übergeben';
+      },
+    },
+    {
+      key: 'reject',
+      label: 'Ablehnen',
+      permission: 'read',
+      visibleIf: { state: 'requested' },
+      input: { reason: { label: 'Grund', type: 'char', required: true, maxLength: 300 } },
+      async run(_record, input, ctx) {
+        if (!mayApprovePayout(ctx.user)) throw new UserError('Überstundenauszahlungen entscheidet nur die Personalverwaltung', 403);
+        await ctx.set({ state: 'rejected', decidedBy: ctx.user.id, note: input.reason });
+        await ctx.note(`Abgelehnt von ${ctx.user.name}: ${input.reason}`);
+        return 'Abgelehnt';
+      },
+    },
+    {
+      key: 'cancel',
+      label: 'Stornieren',
+      visibleIf: { state: ['requested', 'approved'], exportedIn: [null] },
+      async run(_record, _input, ctx) {
+        await ctx.set({ state: 'cancelled', decidedBy: ctx.user.id });
+        await ctx.note(`Storniert von ${ctx.user.name} – das Zeitkonto ist wieder um die Stunden erhöht.`);
+        return 'Storniert';
       },
     },
   ],
