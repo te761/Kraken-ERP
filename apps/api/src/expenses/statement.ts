@@ -46,7 +46,7 @@ export async function buildExpenseStatement(tx: Tx, employeeId: number, month: s
       r.kind === 'meal'
         ? `${TRIP[String(r.trip)] ?? ''}${r.trip === 'day' ? ` ${r.time_from}–${r.time_to} Uhr (${Number(r.hours).toLocaleString('de-DE')} Std.)` : ''}${meals ? ` · gestellt: ${meals}` : ''}`
         : r.kind === 'mileage'
-          ? `${r.from_place} → ${r.to_place}, ${km(Number(r.quantity))} km`
+          ? `${r.from_place} – ${r.to_place}, ${km(Number(r.quantity))} km`
           : r.kind === 'receipt'
             ? `${CAT[String(r.category)] ?? ''}${r.merchant ? ` bei ${r.merchant}` : ''}${r.description ? ` – ${r.description}` : ''}`
             : `${String(r.name).replace(/ \d\d\.\d\d\.\d{4}$/, '')}, ${km(Number(r.quantity))} ${Number(r.quantity) === 1 ? 'Tag' : 'Tage'}`;
