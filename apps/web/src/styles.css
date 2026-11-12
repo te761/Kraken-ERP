@@ -6108,3 +6108,87 @@ button.fb-badge {
   color: var(--ink-2, inherit);
   font-size: 0.9rem;
 }
+
+/* Fuhrpark: Tanken und Kilometer */
+.fleet-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0 0 1.5rem;
+  padding: 0;
+  list-style: none;
+}
+.fleet-list > li {
+  padding: 0.75rem 0.9rem;
+}
+.fleet-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+}
+.fleet-warn {
+  margin: 0.35rem 0 0;
+  font-size: 0.9rem;
+  color: var(--warn, #8a5a00);
+}
+.fleet-due {
+  margin-bottom: 1rem;
+  padding: 0.75rem 0.9rem;
+}
+.fleet-due h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+}
+.fleet-due ul {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fleet-badge {
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.8rem;
+  border-radius: 999px;
+  background: var(--accent-soft, var(--paper));
+  border: 1px solid var(--line);
+}
+.fleet-badge.overdue {
+  border-color: var(--danger, #b3261e);
+  color: var(--danger, #b3261e);
+}
+.fleet-table-wrap {
+  overflow-x: auto;
+  margin-bottom: 1.5rem;
+}
+.fleet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.fleet-table th,
+.fleet-table td {
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.fleet-table th.num,
+.fleet-table td.num {
+  text-align: right;
+}
+.fleet-import {
+  padding: 0.9rem 1rem;
+  display: grid;
+  gap: 0.6rem;
+}
+.fleet-import h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.fleet-import-rows {
+  margin: 0 0 0.6rem;
+  padding-left: 1.1rem;
+  font-size: 0.9rem;
+}

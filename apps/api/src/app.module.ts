@@ -13,6 +13,7 @@ import { InboxController } from './inbox/inbox.controller';
 import { AttendanceController } from './attendance/attendance.controller';
 import { LeaveController } from './attendance/leave.controller';
 import { ExpenseController } from './expenses/expense.controller';
+import { FleetController } from './fleet/fleet.controller';
 import { MyTicketsController } from './helpdesk/mine';
 import { QmController } from './qm/qm.controller';
 import { LmsController } from './lms/lms.controller';
@@ -41,7 +42,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
   providers: [
     RecordsService,
     EventsService,

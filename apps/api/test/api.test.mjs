@@ -6168,3 +6168,287 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     await assert.rejects(pgc.query(`UPDATE expenses SET description = 'x' WHERE id = $1`, [e.id]), /Lohnabrechnung übergeben/);
   });
 });
+
+describe('Fuhrpark: Tankungen mit Verbrauch und Kosten je km, Kilometerstand, Wartungsintervalle, Verträge, Kartenabrechnung', () => {
+  let pgc, worker, other, boss, vehicle, card, workerEmp;
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const ago = (n) => berlin(new Date(Date.now() - n * 86_400_000));
+  const inDays = (n) => berlin(new Date(Date.now() + n * 86_400_000));
+  const dmy = (iso) => iso.split('-').reverse().join('.');
+  const titles = async (login) => (await pgc.query(`SELECT n.title, n.body FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.login = $1 ORDER BY n.id`, [login])).rows;
+  const fuel = (w, day, liters, amount, km, extra = {}) => w.post('/fleet/self/fueling', { vehicleId: vehicle.id, day, liters, amount, km, ...extra });
+  const row = async (id) => (await pgc.query(`SELECT * FROM vehicle_fuelings WHERE id = $1`, [id])).rows[0];
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const mk = async (name, login, roleName) => (await admin.post('/models/user', { name, login, password: 'geheim-1234', companyId: 1, roleIds: [role(roleName)] })).data;
+    const uW = await mk('Frieda Fahrerin', 'frieda.fuhrpark@example.com', 'Monteur');
+    const uO = await mk('Otto Fahrer', 'otto.fuhrpark@example.com', 'Monteur');
+    await mk('Dora Disposition', 'dora.fuhrpark@example.com', 'Disposition');
+    workerEmp = (await admin.post('/models/employee', { firstName: 'Frieda', lastName: 'Fahrerin', weeklyHours: '40', userId: uW.id, entryDate: '2020-01-01' })).data;
+    await admin.post('/models/employee', { firstName: 'Otto', lastName: 'Fahrer', weeklyHours: '40', userId: uO.id, entryDate: '2020-01-01' });
+    worker = await login('frieda.fuhrpark@example.com', 'geheim-1234');
+    other = await login('otto.fuhrpark@example.com', 'geheim-1234');
+    boss = await login('dora.fuhrpark@example.com', 'geheim-1234');
+    const v = await admin.post('/models/vehicle', { name: 'Crafter Fuhrpark', licensePlate: 'ab-cd 123', type: 'van', fuelType: 'diesel', driverId: workerEmp.id });
+    assert.equal(v.status, 201, JSON.stringify(v.data));
+    vehicle = v.data;
+    const c = await admin.post('/models/vehicle_card', { vehicleId: vehicle.id, kind: 'fuel', provider: 'DKV', number: '7002 1234 5678', validUntil: inDays(200) });
+    assert.equal(c.status, 201, JSON.stringify(c.data));
+    card = c.data;
+  });
+  after(() => pgc.end());
+
+  test('Fahrzeug, Karte und Selbstbedienung: Fahrzeuge mit Karten und Stand', async () => {
+    assert.equal(vehicle.licensePlate, 'AB-CD 123');
+    const me = await worker.get('/fleet/self');
+    assert.equal(me.status, 200, JSON.stringify(me.data));
+    assert.equal(me.data.myVehicle, vehicle.id);
+    assert.ok(me.data.vehicles.find((x) => x.id === vehicle.id).cards.some((x) => x.provider === 'DKV'));
+    assert.equal(me.data.manager, false);
+  });
+
+  test('Verbrauch je 100 km und Kosten je km zwischen zwei Volltankungen; Teilbetankungen zählen mit', async () => {
+    const a = await fuel(worker, ago(40), 60, 100, 50000, { cardId: card.id, files: [{ name: 'beleg.png', mimeType: 'image/png', data: PNG }] });
+    assert.equal(a.status, 201, JSON.stringify(a.data));
+    assert.equal((await row(a.data.id)).consumption, null, 'erste Tankung: noch kein Vergleich');
+    const b = await fuel(worker, ago(30), 70, 119, 51000);
+    assert.equal(Number((await row(b.data.id)).consumption), 7);
+    assert.equal(Number((await row(b.data.id)).cost_per_km), 0.119);
+    const c = await fuel(worker, ago(20), 65, 110.5, 52000);
+    assert.equal(Number((await row(c.data.id)).consumption), 6.5);
+    // Teilbetankung ohne Vollstand: 30 + 40 Liter auf 600 km
+    const d = await fuel(worker, ago(15), 30, 50, 52300, { fullTank: false });
+    assert.equal((await row(d.data.id)).consumption, null);
+    const e = await fuel(worker, ago(10), 40, 68, 52600);
+    assert.equal(Number((await row(e.data.id)).consumption), 11.67);
+    const odo = (await admin.get(`/models/vehicle/${vehicle.id}`)).data;
+    assert.equal(odo.odometer, 52600);
+    assert.equal(odo.odometerDay, ago(10));
+    const mine = (await worker.get('/fleet/self')).data;
+    assert.equal(mine.fuelings.length, 5);
+    assert.equal(mine.fuelings.find((f) => f.id === a.data.id).fileIds.length, 1);
+  });
+
+  test('Auffälligkeiten: Verbrauch weicht ab, km rückwärts, Preis, abgelaufene Karte → Hinweis an die Fuhrparkverwaltung', async () => {
+    const before = (await titles('dora.fuhrpark@example.com')).length;
+    const f = await fuel(worker, ago(5), 66, 112, 53600);
+    assert.equal(f.status, 201, JSON.stringify(f.data));
+    // jetzt gibt es genug Vergleichswerte: die 11,7 l von vorhin fallen auf
+    const e = (await pgc.query(`SELECT warning FROM vehicle_fuelings WHERE km = 52600`)).rows[0];
+    assert.match(e.warning, /weicht um \d+ % vom üblichen ab/);
+    const mail = await titles('dora.fuhrpark@example.com');
+    assert.ok(mail.length > before);
+    assert.ok(mail.some((m) => /Auffällige Tankung: Crafter Fuhrpark/.test(m.title)));
+    // Kilometerstand niedriger als bei der Tankung davor
+    const back = await fuel(worker, ago(3), 50, 85, 53000);
+    assert.equal(back.status, 201);
+    assert.match(back.data.message, /auffällig/);
+    assert.match((await row(back.data.id)).warning, /Kilometerstand nicht höher/);
+    // Preis je Liter 9 € ist ein Tippfehler
+    const price = await fuel(worker, ago(2), 50, 450, 54000);
+    assert.match((await row(price.data.id)).warning, /Preis je Liter/);
+    // Karte war am Tankdatum abgelaufen
+    await pgc.query(`UPDATE vehicle_cards SET valid_until = $2 WHERE id = $1`, [card.id, ago(2)]);
+    const exp = await fuel(worker, ago(1), 40, 68, 54500, { cardId: card.id });
+    assert.equal(exp.status, 201, JSON.stringify(exp.data));
+    assert.match((await row(exp.data.id)).warning, /Karte war am Tankdatum abgelaufen/);
+    await pgc.query(`UPDATE vehicle_cards SET valid_until = $2 WHERE id = $1`, [card.id, inDays(200)]);
+    await pgc.query(`DELETE FROM vehicle_fuelings WHERE id = ANY($1)`, [[back.data.id, price.data.id, exp.data.id]]);
+  });
+
+  test('Eingaben prüfen: Duplikat, Zukunft, Menge, Karte eines anderen Fahrzeugs', async () => {
+    const dup = await fuel(worker, ago(30), 70, 119, 51000);
+    assert.equal(dup.status, 409);
+    assert.match(dup.data.message, /schon erfasst/);
+    assert.equal((await fuel(worker, inDays(2), 40, 60, 54100)).status, 400);
+    assert.equal((await fuel(worker, ago(4), 0, 60, 53700)).status, 400);
+    assert.equal((await fuel(worker, ago(4), 40, -5, 53700)).status, 400);
+    const v2 = (await admin.post('/models/vehicle', { name: 'Zweitwagen', type: 'car' })).data;
+    const c2 = (await admin.post('/models/vehicle_card', { vehicleId: v2.id, provider: 'Shell', number: '9999 0000', kind: 'fuel' })).data;
+    const wrong = await fuel(worker, ago(4), 40, 60, 53700, { cardId: c2.id });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.data.message, /anderen Fahrzeug/);
+    assert.equal((await fuel(worker, ago(4), 40, 60, 53700, { vehicleId: 999999 })).status, 404);
+  });
+
+  test('Kilometerstand melden: rückwärts wird markiert und zählt nicht als aktueller Stand', async () => {
+    const ok = await worker.post('/fleet/self/odometer', { vehicleId: vehicle.id, day: ago(4), km: 53800 });
+    assert.equal(ok.status, 201, JSON.stringify(ok.data));
+    assert.equal(ok.data.warning, null);
+    const bad = await worker.post('/fleet/self/odometer', { vehicleId: vehicle.id, day: ago(1), km: 43800 });
+    assert.equal(bad.status, 201);
+    assert.match(bad.data.warning, /Niedriger als der Stand vom/);
+    const v = (await admin.get(`/models/vehicle/${vehicle.id}`)).data;
+    assert.equal(v.odometer, 53800);
+    assert.ok((await titles('dora.fuhrpark@example.com')).some((m) => /Auffälliger Kilometerstand/.test(m.title)));
+    const jump = await worker.post('/fleet/self/odometer', { vehicleId: vehicle.id, day: ago(4), km: 99999999 });
+    assert.equal(jump.status, 400, 'unrealistisch hoch');
+    await pgc.query(`DELETE FROM vehicle_odometer WHERE id = $1`, [bad.data.id]);
+  });
+
+  test('Wartungsintervall nach km und Zeit: Vorwarnung, überfällig, Erinnerung, „Erledigt“ rechnet neu', async () => {
+    const p = await admin.post('/models/vehicle_service_plan', { name: 'Inspektion', vehicleId: vehicle.id, maintenanceType: 'inspection', intervalKm: 5000, lastKm: 49500, intervalDays: 365, lastDay: ago(300) });
+    assert.equal(p.status, 201, JSON.stringify(p.data));
+    assert.equal(p.data.nextKm, 54500);
+    assert.equal(p.data.nextDay, inDays(65));
+    assert.equal(p.data.state, 'due', '700 km vor der Fälligkeit (Vorwarnung 1.500 km)');
+    const fresh = await admin.post('/models/vehicle_service_plan', { name: 'Ölwechsel', vehicleId: vehicle.id, intervalKm: 30000 });
+    assert.equal(fresh.data.lastKm, 53800, 'ohne Angabe ab dem aktuellen Stand');
+    assert.equal(fresh.data.state, 'ok');
+    assert.equal((await admin.post('/models/vehicle_service_plan', { name: 'Ohne Abstand', vehicleId: vehicle.id })).status, 400);
+    // Stand meldet 54.600 km → überfällig und sofort gemeldet (Fahrerin und Verwaltung)
+    const m = await worker.post('/fleet/self/odometer', { vehicleId: vehicle.id, day: ago(0), km: 54600 });
+    assert.equal(m.status, 201);
+    assert.equal((await admin.get(`/models/vehicle_service_plan/${p.data.id}`)).data.state, 'overdue');
+    assert.ok((await titles('frieda.fuhrpark@example.com')).some((t) => /Überfällig: Inspektion – Crafter Fuhrpark/.test(t.title)));
+    assert.ok((await titles('dora.fuhrpark@example.com')).some((t) => /Überfällig: Inspektion/.test(t.title)));
+    const due = (await worker.get('/fleet/self')).data.due;
+    assert.ok(due.some((d) => d.name === 'Inspektion' && d.state === 'overdue'));
+    // nicht mehrfach täglich
+    const n = (await titles('frieda.fuhrpark@example.com')).length;
+    await pgc.query('SELECT fleet_remind()');
+    assert.equal((await titles('frieda.fuhrpark@example.com')).length, n);
+    // erledigt bei 54.700 km: nächste Fälligkeit 59.700 km, Wartungstermin im Verlauf
+    const done = await admin.post(`/models/vehicle_service_plan/${p.data.id}/actions/done`, { doneDate: ago(0), km: 54700 });
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    const after = (await admin.get(`/models/vehicle_service_plan/${p.data.id}`)).data;
+    assert.equal(after.nextKm, 59700);
+    assert.equal(after.nextDay, inDays(365));
+    assert.equal(after.state, 'ok');
+    const hist = await pgc.query(`SELECT state FROM vehicle_maintenances WHERE vehicle_id = $1 AND name = 'Inspektion'`, [vehicle.id]);
+    assert.equal(hist.rows[0].state, 'done');
+  });
+
+  test('Verträge aller Art: Leasing, Versicherung, Kfz-Steuer, eigene Art – Jahreskosten und Erinnerung vor Ablauf der Kündigungsfrist', async () => {
+    const types = (await admin.get('/models/vehicle_contract_type?limit=50')).data.items;
+    for (const n of ['Leasing', 'Kfz-Haftpflicht', 'Kfz-Steuer', 'Service- / Wartungsvertrag']) assert.ok(types.some((t) => t.name === n), n);
+    const leasing = types.find((t) => t.name === 'Leasing');
+    const lc = await admin.post('/models/vehicle_contract', { name: 'Leasing Crafter', vehicleId: vehicle.id, typeId: leasing.id, cost: '420', costPeriod: 'month', startDate: ago(700), endDate: inDays(100), kmPerYear: 30000, startKm: 20000, number: 'L-4711' });
+    assert.equal(lc.status, 201, JSON.stringify(lc.data));
+    assert.equal(Number(lc.data.yearlyCost), 5040);
+    assert.equal(lc.data.noticeDays, 90, 'Kündigungsfrist aus der Vertragsart');
+    const tax = await admin.post('/models/vehicle_contract', { name: 'Kfz-Steuer', vehicleId: vehicle.id, typeId: types.find((t) => t.name === 'Kfz-Steuer').id, cost: '310', costPeriod: 'year' });
+    assert.equal(Number(tax.data.yearlyCost), 310);
+    const custom = await admin.post('/models/vehicle_contract_type', { name: 'Standheizung-Wartung', noticeDays: 14 });
+    assert.equal(custom.status, 201);
+    const sc = await admin.post('/models/vehicle_contract', { name: 'Standheizung', vehicleId: vehicle.id, typeId: custom.data.id, cost: '99', costPeriod: 'once' });
+    assert.equal(sc.status, 201);
+    assert.equal(sc.data.yearlyCost, null, 'Einmalzahlung hat keine Jahreskosten');
+    const bad = await admin.post('/models/vehicle_contract', { name: 'Falsch', vehicleId: vehicle.id, typeId: leasing.id, startDate: ago(1), endDate: ago(10) });
+    assert.equal(bad.status, 400);
+    assert.match(bad.data.message, /Vertragsende/);
+    // Erinnerung ab Kündigungsfrist + 30 Tage vor dem Ende (hier 120 Tage): bei 200 Tagen noch Ruhe
+    await pgc.query(`UPDATE vehicle_contracts SET end_date = current_date + 200 WHERE id = $1`, [lc.data.id]);
+    await pgc.query('SELECT fleet_remind()');
+    const none = (await titles('dora.fuhrpark@example.com')).filter((t) => /Leasing läuft aus/.test(t.title));
+    assert.equal(none.length, 0, 'noch nicht im Erinnerungsfenster');
+    await pgc.query(`UPDATE vehicle_contracts SET end_date = current_date + 60 WHERE id = $1`, [lc.data.id]);
+    await pgc.query('SELECT fleet_remind()');
+    const mail = (await titles('dora.fuhrpark@example.com')).filter((t) => /Leasing läuft aus: Leasing Crafter/.test(t.title));
+    assert.equal(mail.length, 1);
+    assert.match(mail[0].body, /kündigen bis/);
+    await pgc.query('SELECT fleet_remind()');
+    assert.equal((await titles('dora.fuhrpark@example.com')).filter((t) => /Leasing läuft aus/.test(t.title)).length, 1, 'eine Erinnerung je 14 Tage');
+  });
+
+  test('Karte läuft ab → Erinnerung an Fahrerin und Verwaltung', async () => {
+    await pgc.query(`UPDATE vehicle_cards SET valid_until = current_date + 12 WHERE id = $1`, [card.id]);
+    await pgc.query(`DELETE FROM vehicle_reminders WHERE kind = 'card'`);
+    await pgc.query('SELECT fleet_remind()');
+    assert.ok((await titles('frieda.fuhrpark@example.com')).some((t) => /Karte läuft ab: DKV – Crafter Fuhrpark/.test(t.title)));
+    assert.ok((await titles('dora.fuhrpark@example.com')).some((t) => /Karte läuft ab: DKV/.test(t.title)));
+  });
+
+  test('Kartenabrechnung (CSV): Spalten erkennen, Vorschau, Duplikate, Zusammenführen mit Handeintrag, Kennzeichen-Zuordnung', async () => {
+    const d1 = ago(8);
+    const d2 = ago(7);
+    const manual = await fuel(worker, d1, 55.2, 98.5, null, { station: 'Zapfsäule 4' });
+    assert.equal(manual.status, 201);
+    const csv = [
+      'Abrechnung Juli;;;;;;;;',
+      'Datum;Kartennummer;Kennzeichen;Produkt;Menge;Betrag brutto;Kilometerstand;Belegnummer;Tankstelle',
+      `${dmy(d1)};7002 1234 5678;;Diesel;55,20;98,50;;B-1001;Shell Hannover`,
+      `${dmy(d2)};;ab cd123;Diesel;48,30;1.086,25;54100;B-1002;Aral Nord`,
+      `${dmy(d2)};;ab cd123;Diesel;48,30;1.086,25;54100;B-1002;Aral Nord`,
+      `${dmy(d2)};5555 0000;XY 999;Diesel;40,00;70,00;;B-1003;Unbekannt`,
+      `${dmy(d2)};7002 1234 5678;;Autowäsche;;12,00;;B-1004;Shell Hannover`,
+      `31.02.2026;7002 1234 5678;;Diesel;10,00;17,00;;B-1005;Shell`,
+    ].join('\n');
+    const countBefore = Number((await pgc.query(`SELECT count(*) FROM vehicle_fuelings`)).rows[0].count);
+    assert.equal((await worker.post('/fleet/import', { csv })).status, 403, 'Fahrer dürfen nicht importieren');
+    const dry = await boss.post('/fleet/import', { csv, dryRun: true });
+    assert.equal(dry.status, 201, JSON.stringify(dry.data));
+    assert.equal(dry.data.dryRun, true);
+    assert.deepEqual([dry.data.imported, dry.data.merged, dry.data.duplicates, dry.data.unmatched, dry.data.invalid], [1, 1, 1, 1, 2]);
+    assert.equal(dry.data.columns.card, 'Kartennummer');
+    assert.equal(Number((await pgc.query(`SELECT count(*) FROM vehicle_fuelings`)).rows[0].count), countBefore, 'Vorschau schreibt nichts');
+    const real = await boss.post('/fleet/import', { csv });
+    assert.equal(real.status, 201, JSON.stringify(real.data));
+    assert.equal(real.data.imported, 1);
+    // Handeintrag um Karte und Beleg ergänzt, keine zweite Tankung
+    const m = await row(manual.data.id);
+    assert.equal(m.source, 'both');
+    assert.equal(m.external_ref, 'B-1001');
+    assert.equal(m.card_id, card.id);
+    assert.equal(m.station, 'Zapfsäule 4');
+    const imp = (await pgc.query(`SELECT * FROM vehicle_fuelings WHERE external_ref = 'B-1002'`)).rows;
+    assert.equal(imp.length, 1);
+    assert.equal(imp[0].source, 'import');
+    assert.equal(imp[0].km, 54100);
+    assert.equal(Number(imp[0].amount), 1086.25);
+    assert.match(imp[0].warning, /Preis je Liter/);
+    assert.ok((await titles('dora.fuhrpark@example.com')).some((t) => /Tankkarten-Abrechnung importiert/.test(t.title)));
+    // noch einmal: alles doppelt
+    const again = await boss.post('/fleet/import', { csv });
+    assert.deepEqual([again.data.imported, again.data.merged, again.data.duplicates], [0, 0, 3]);
+    assert.equal(Number((await pgc.query(`SELECT count(*) FROM vehicle_fuelings WHERE external_ref = 'B-1002'`)).rows[0].count), 1);
+    // keine erkennbaren Spalten → verständliche Meldung
+    const junk = await boss.post('/fleet/import', { csv: 'a;b\n1;2' });
+    assert.equal(junk.status, 400);
+    assert.match(junk.data.message, /Spalten/);
+    // aus der Kartenabrechnung stammende Tankungen lassen sich nicht von Hand ändern
+    const edit = await worker.post(`/fleet/self/fueling/${imp[0].id}`, { liters: 1 });
+    assert.equal(edit.status, 404, 'gehört nicht der Fahrerin');
+  });
+
+  test('Rechte: Übersicht nur für die Verwaltung; fremde Tankungen unantastbar; Änderungsfrist 14 Tage', async () => {
+    assert.equal((await other.get('/fleet/overview')).status, 403);
+    const ov = await boss.get('/fleet/overview');
+    assert.equal(ov.status, 200, JSON.stringify(ov.data));
+    const v = ov.data.vehicles.find((x) => x.id === vehicle.id);
+    assert.ok(Number(v.consumption) > 0);
+    assert.ok(Number(v.costPerKm) > 0);
+    assert.equal(Number(v.contractCost), 5350, 'Leasing 5.040 + Kfz-Steuer 310');
+    assert.ok(v.warnings > 0);
+    assert.ok(ov.data.warnings.length > 0);
+    const mine = (await worker.get('/fleet/self')).data.fuelings.find((f) => f.source === 'manual' && f.km === 52000);
+    assert.equal((await other.post(`/fleet/self/fueling/${mine.id}`, { liters: 1 })).status, 404);
+    assert.equal((await other.del(`/fleet/self/fueling/${mine.id}`)).status, 404);
+    // eigene Tankung ändern: Verbrauch wird neu berechnet
+    const upd = await worker.post(`/fleet/self/fueling/${mine.id}`, { liters: 62 });
+    assert.equal(upd.status, 201, JSON.stringify(upd.data));
+    assert.equal(Number((await row(mine.id)).consumption), 6.2);
+    // nach 14 Tagen nur noch die Verwaltung
+    await pgc.query(`UPDATE vehicle_fuelings SET created_at = now() - interval '15 days' WHERE id = $1`, [mine.id]);
+    const late = await worker.post(`/fleet/self/fueling/${mine.id}`, { liters: 65 });
+    assert.equal(late.status, 409);
+    assert.match(late.data.message, /14 Tagen/);
+    // Beleg: nur die Fahrerin und die Verwaltung
+    const first = (await worker.get('/fleet/self')).data.fuelings.find((f) => f.fileIds.length);
+    const url = `/fleet/files/${first.fileIds[0]}`;
+    const tk = async (l) => (await call(null, 'POST', '/auth/login', { login: `${l}.fuhrpark@example.com`, password: 'geheim-1234' })).data.token;
+    const get = async (t) => (await fetch(BASE + url, { headers: { authorization: `Bearer ${t}` } })).status;
+    assert.equal(await get(await tk('frieda')), 200);
+    assert.equal(await get(await tk('otto')), 403);
+    assert.equal(await get(await tk('dora')), 200);
+    // löschen (frisch): Tankung weg, Verbrauch der Nachbarn neu berechnet
+    const fresh = await fuel(worker, ago(0), 10, 17, 54800);
+    assert.equal((await worker.del(`/fleet/self/fueling/${fresh.data.id}`)).status, 200);
+    assert.equal((await pgc.query(`SELECT 1 FROM vehicle_fuelings WHERE id = $1`, [fresh.data.id])).rowCount, 0);
+  });
+});

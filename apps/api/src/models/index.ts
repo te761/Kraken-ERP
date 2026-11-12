@@ -5,7 +5,7 @@ import { departmentModel, employeeModel } from './hr';
 import { productCategoryModel, productModel, uomModel } from './products';
 import { projectModel, taskModel, taskStageModel } from './projects';
 import { assignmentModel } from './planning';
-import { maintenanceTagModel, vehicleAccidentModel, vehicleMaintenanceModel, vehicleModel } from './fleet';
+import { maintenanceTagModel, vehicleAccidentModel, vehicleCardModel, vehicleContractModel, vehicleContractTypeModel, vehicleFuelingModel, vehicleMaintenanceModel, vehicleModel, vehicleOdometerModel, vehicleServicePlanModel } from './fleet';
 import { cableCutModel, cablePieceModel, stockInventoryLineModel, stockInventoryModel, stockLocationModel, stockMoveModel, stockQuantModel } from './stock';
 import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel, purchaseOrderModel } from './purchase';
 import { inboxMessageModel, vendorBillLineModel, vendorBillModel } from './vendorbills';
@@ -113,6 +113,12 @@ export function registerAllModels() {
     leaveModel,
     leaveTypeModel,
     leaveAdjustmentModel,
+    vehicleCardModel,
+    vehicleFuelingModel,
+    vehicleOdometerModel,
+    vehicleServicePlanModel,
+    vehicleContractModel,
+    vehicleContractTypeModel,
     expenseModel,
     expenseTripModel,
     expenseCountryModel,

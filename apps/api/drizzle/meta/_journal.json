@@ -708,6 +708,20 @@
       "when": 1794481828860,
       "tag": "0100_expense_advance_reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1794482322937,
+      "tag": "0101_fleet_fuel",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1794482434431,
+      "tag": "0102_fleet_fuel_logic",
+      "breakpoints": true
     }
   ]
 }

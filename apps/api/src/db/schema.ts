@@ -479,6 +479,12 @@ export const vehicles = pgTable('vehicles', {
   companyId: integer('company_id').references(() => companies.id),
   odooRef: varchar('odoo_ref', { length: 150 }).unique(),
   active: boolean('active').notNull().default(true),
+  /** Fahrer/in, der/dem das Fahrzeug überwiegend zugeordnet ist (Vorbelegung bei Tankungen) */
+  driverId: integer('driver_id').references((): AnyPgColumn => employees.id),
+  fuelType: varchar('fuel_type', { length: 10 }),
+  /** letzter bekannter Kilometerstand (hält die Datenbank aus den Meldungen aktuell) */
+  odometer: integer('odometer'),
+  odometerDay: date('odometer_day'),
   ...custom,
   ...tracking,
 });
@@ -3325,4 +3331,158 @@ export const lmsScormFiles = pgTable(
     data: bytea('data').notNull(),
   },
   (t) => [primaryKey({ columns: [t.packageId, t.path] })],
+);
+
+
+/* ───────────── Fuhrpark: Karten, Tankungen, Kilometerstand, Wartungsintervalle, Verträge ───────────── */
+
+/** Vertragsarten (Leasing, Versicherung, Kfz-Steuer …) – frei erweiterbar */
+export const vehicleContractTypes = pgTable('vehicle_contract_types', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 100 }).notNull().unique(),
+  sequence: integer('sequence').notNull().default(10),
+  /** Kündigungsfrist zur Vorbelegung (Tage vor Vertragsende) */
+  noticeDays: integer('notice_days'),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+export const vehicleContracts = pgTable(
+  'vehicle_contracts',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    vehicleId: integer('vehicle_id')
+      .notNull()
+      .references(() => vehicles.id),
+    typeId: integer('type_id')
+      .notNull()
+      .references(() => vehicleContractTypes.id),
+    /** Leasinggeber, Versicherung, Werkstatt, Zulassungsstelle … */
+    partnerId: integer('partner_id').references(() => partners.id),
+    number: varchar('number', { length: 60 }),
+    startDate: date('start_date'),
+    endDate: date('end_date'),
+    noticeDays: integer('notice_days'),
+    autoRenew: boolean('auto_renew').notNull().default(false),
+    cost: numeric('cost', { precision: 12, scale: 2 }),
+    costPeriod: varchar('cost_period', { length: 10 }).notNull().default('month'),
+    /** Jahreskosten (aus Betrag und Zahlweise) */
+    yearlyCost: numeric('yearly_cost', { precision: 12, scale: 2 }),
+    /** Leasing/Service: erlaubte Kilometer je Jahr und Startstand */
+    kmPerYear: integer('km_per_year'),
+    startKm: integer('start_km'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('vehicle_contracts_vehicle_idx').on(t.vehicleId), index('vehicle_contracts_end_idx').on(t.endDate)],
+);
+
+/** Tank-, Service-, Lade- und Mautkarten je Fahrzeug */
+export const vehicleCards = pgTable(
+  'vehicle_cards',
+  {
+    id: serial('id').primaryKey(),
+    vehicleId: integer('vehicle_id')
+      .notNull()
+      .references(() => vehicles.id),
+    kind: varchar('kind', { length: 10 }).notNull().default('fuel'),
+    provider: varchar('provider', { length: 60 }).notNull(),
+    number: varchar('number', { length: 60 }).notNull(),
+    validUntil: date('valid_until'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('vehicle_cards_number_uq').on(t.provider, t.number), index('vehicle_cards_vehicle_idx').on(t.vehicleId)],
+);
+
+/** Kilometerstände (Meldung durch Fahrer/in, aus Tankung oder Service) */
+export const vehicleOdometer = pgTable(
+  'vehicle_odometer',
+  {
+    id: serial('id').primaryKey(),
+    vehicleId: integer('vehicle_id')
+      .notNull()
+      .references(() => vehicles.id),
+    day: date('day').notNull().default(sql`current_date`),
+    km: integer('km').notNull(),
+    source: varchar('source', { length: 10 }).notNull().default('manual'),
+    employeeId: integer('employee_id').references(() => employees.id),
+    fuelingId: integer('fueling_id'),
+    warning: varchar('warning', { length: 200 }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('vehicle_odometer_vehicle_idx').on(t.vehicleId, t.day), uniqueIndex('vehicle_odometer_fueling_uq').on(t.fuelingId)],
+);
+
+export const vehicleFuelings = pgTable(
+  'vehicle_fuelings',
+  {
+    id: serial('id').primaryKey(),
+    vehicleId: integer('vehicle_id')
+      .notNull()
+      .references(() => vehicles.id),
+    cardId: integer('card_id').references(() => vehicleCards.id),
+    employeeId: integer('employee_id').references(() => employees.id),
+    day: date('day').notNull().default(sql`current_date`),
+    fuel: varchar('fuel', { length: 10 }),
+    liters: numeric('liters', { precision: 8, scale: 2 }).notNull(),
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+    km: integer('km'),
+    fullTank: boolean('full_tank').notNull().default(true),
+    station: varchar('station', { length: 120 }),
+    source: varchar('source', { length: 10 }).notNull().default('manual'),
+    /** Beleg-Nr. / Transaktionsnummer der Kartenabrechnung */
+    externalRef: varchar('external_ref', { length: 80 }),
+    /** Verbrauch je 100 km (Liter bzw. kWh) und Kosten je km, berechnet von der Datenbank */
+    consumption: numeric('consumption', { precision: 6, scale: 2 }),
+    costPerKm: numeric('cost_per_km', { precision: 8, scale: 3 }),
+    warning: varchar('warning', { length: 200 }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('vehicle_fuelings_vehicle_idx').on(t.vehicleId, t.day), index('vehicle_fuelings_ref_idx').on(t.externalRef)],
+);
+
+/** Wartungsintervalle: fällig nach Kilometern und/oder Zeit */
+export const vehicleServicePlans = pgTable(
+  'vehicle_service_plans',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    vehicleId: integer('vehicle_id')
+      .notNull()
+      .references(() => vehicles.id),
+    maintenanceType: varchar('maintenance_type', { length: 20 }).notNull().default('inspection'),
+    intervalKm: integer('interval_km'),
+    intervalDays: integer('interval_days'),
+    lastKm: integer('last_km'),
+    lastDay: date('last_day'),
+    nextKm: integer('next_km'),
+    nextDay: date('next_day'),
+    warnKm: integer('warn_km').notNull().default(1500),
+    warnDays: integer('warn_days').notNull().default(30),
+    state: varchar('state', { length: 10 }).notNull().default('ok'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('vehicle_service_plans_vehicle_idx').on(t.vehicleId)],
+);
+
+export const vehicleReminders = pgTable(
+  'vehicle_reminders',
+  {
+    kind: varchar('kind', { length: 10 }).notNull(), // plan | card | contract | warn
+    targetId: integer('target_id').notNull(),
+    sentOn: date('sent_on').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
 );
