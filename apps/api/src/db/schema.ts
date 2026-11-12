@@ -1929,6 +1929,17 @@ export const expenseRates = pgTable(
   (t) => [index('expense_rates_code_idx').on(t.code, t.validFrom)],
 );
 
+/** Wann zuletzt an offene Spesen erinnert wurde (je Person und Art; Sammelmeldung höchstens einmal pro Woche) */
+export const expenseReminders = pgTable(
+  'expense_reminders',
+  {
+    kind: varchar('kind', { length: 10 }).notNull(), // draft (Mitarbeiter/in) | review (Prüfer/in, user_id)
+    targetId: integer('target_id').notNull(),
+    sentOn: date('sent_on').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
+);
+
 export const expenses = pgTable(
   'expenses',
   {

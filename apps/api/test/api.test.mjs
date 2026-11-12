@@ -5938,6 +5938,28 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     assert.equal((await get('mario', 'month=abc')).status, 400);
   });
 
+  test('Erinnerungen: nicht eingereichte und lange ungeprüfte Spesen, je Person eine Sammelmeldung pro Woche', async () => {
+    const titles = async (login) => (await pgc.query(`SELECT title FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.login = $1 AND n.topic = 'expense' AND n.title ~ '(nicht eingereicht|Prüfung)' ORDER BY n.id`, [login])).rows.map((r) => r.title);
+    const mk = async (day, submit) => (await meal(worker, day, { trip: 'day', timeFrom: '06:00', timeTo: '16:00', submit })).data;
+    const old1 = await mk(ago(70), false), old2 = await mk(ago(71), false), fresh = await mk(ago(0), false);
+    const sub = await mk(ago(72), true);
+    const before = (await titles('mario.spesen@example.com')).length;
+    await pgc.query('SELECT expense_remind()');
+    const mario = await titles('mario.spesen@example.com');
+    assert.equal(mario.length, before + 1);
+    assert.match(mario.at(-1), /Spesenpositionen sind noch nicht eingereicht|Spesenposition ist noch nicht eingereicht/);
+    const chefMsgs = await titles('sabine.spesen@example.com');
+    assert.ok(chefMsgs.some((t) => /warte(n|t) auf Prüfung/.test(t)), JSON.stringify(chefMsgs));
+    // sofort nochmal: keine Doppelmeldung
+    await pgc.query('SELECT expense_remind()');
+    assert.equal((await titles('mario.spesen@example.com')).length, before + 1);
+    // nach einer Woche wieder
+    await pgc.query(`UPDATE expense_reminders SET sent_on = sent_on - 8`);
+    await pgc.query('SELECT expense_remind()');
+    assert.equal((await titles('mario.spesen@example.com')).length, before + 2);
+    for (const e of [old1, old2, fresh]) await pgc.query(`UPDATE expenses SET state = 'cancelled' WHERE id = $1`, [e.id]);
+  });
+
   test('Personal prüft alle; Satzwechsel gilt ab dem Datum; nach dem Lohnexport nichts mehr ändern', async () => {
     // neuer Satz ab gestern: frühere Tage bleiben bei 14 €
     const r2 = await admin.post('/models/expense_rate', { name: 'Verpflegung 8h neu', code: 'meal_8h', kind: 'meal', unit: 'day', amount: '16', validFrom: ago(1) });
