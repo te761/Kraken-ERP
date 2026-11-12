@@ -6059,3 +6059,48 @@ button.fb-badge {
 .exp-pdf select {
   min-height: 2.2rem;
 }
+
+/* Spesen: Dienstreisen */
+.exp-trip {
+  margin: 0 0 1rem;
+  padding: 0.75rem 0.9rem;
+}
+.exp-trip-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+.exp-trip-head > div:first-child {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.exp-trip .leave-list {
+  margin: 0.4rem 0 0;
+}
+.exp-trip .leave-item.in-trip {
+  border-left: 0;
+  box-shadow: none;
+}
+.exp-trip-lines {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+.exp-trip-lines li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: baseline;
+}
+.exp-trip-lines li > span:first-child {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}

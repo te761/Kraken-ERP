@@ -652,6 +652,20 @@
       "when": 1794473553119,
       "tag": "0092_expense_reminders_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1794477949037,
+      "tag": "0093_expense_trips",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1794477950921,
+      "tag": "0094_expense_trips_logic",
+      "breakpoints": true
     }
   ]
 }

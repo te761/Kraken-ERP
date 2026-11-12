@@ -130,7 +130,7 @@ export async function seed() {
         description: 'Mitarbeiter, Zeiterfassung (Anwesenheiten korrigieren, Tagesübersicht prüfen), Ausweise zuordnen, Urlaub und Abwesenheiten (alle Anträge genehmigen, Urlaubskonto)',
         permissions: ['employee', 'department', 'attendance', 'attendance_day', 'leave', 'leave_type', 'leave_adjustment']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['attendance.delete', 'leave_adjustment.delete', 'company.read', 'user.read', 'attendance.self', 'leave.self', 'expense.self', 'leave.approve', 'expense.read', 'expense.create', 'expense.write', 'expense.delete', 'expense.approve', 'expense_rate.read', 'expense_rate.create', 'expense_rate.write', 'expense_rate.delete', 'payroll_export.read', 'payroll_export.create']),
+          .concat(['attendance.delete', 'leave_adjustment.delete', 'company.read', 'user.read', 'attendance.self', 'leave.self', 'expense.self', 'leave.approve', 'expense.read', 'expense.create', 'expense.write', 'expense.delete', 'expense.approve', 'expense_rate.read', 'expense_rate.create', 'expense_rate.write', 'expense_rate.delete', 'expense_trip.read', 'expense_trip.create', 'expense_trip.write', 'expense_trip.delete', 'payroll_export.read', 'payroll_export.create']),
       },
       {
         name: 'Zeiterfassung (Terminal)',

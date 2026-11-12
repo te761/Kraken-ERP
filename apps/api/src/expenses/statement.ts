@@ -12,8 +12,8 @@ const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'A
 const WEEKDAY = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const STATE: Record<string, string> = { draft: 'Entwurf', submitted: 'zur Prüfung', approved: 'genehmigt', rejected: 'abgelehnt', cancelled: 'storniert' };
 const TRIP: Record<string, string> = { day: 'eintägig', arrival: 'Anreise', departure: 'Abreise', full: 'ganztägig' };
-const CAT: Record<string, string> = { fuel: 'Tanken', parking: 'Parken/Maut', material: 'Material/Werkzeug', purchase: 'Einkauf für die Firma', other: 'Sonstiges' };
-const KIND: Record<string, string> = { meal: 'Verpflegung', tariff: 'Auslöse', mileage: 'Fahrt', receipt: 'Beleg' };
+const CAT: Record<string, string> = { fuel: 'Tanken', parking: 'Parken/Maut', material: 'Material/Werkzeug', purchase: 'Einkauf für die Firma', train: 'Bahn', flight: 'Flug', taxi: 'Taxi/ÖPNV', rental: 'Mietwagen', other: 'Sonstiges' };
+const KIND: Record<string, string> = { meal: 'Verpflegung', tariff: 'Auslöse', mileage: 'Fahrt', receipt: 'Beleg', lodging: 'Übernachtung', lodging_flat: 'Übernachtung' };
 const eur = (n: number) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
 const km = (n: number) => n.toLocaleString('de-DE', { maximumFractionDigits: 1 });
 
@@ -28,8 +28,8 @@ export async function buildExpenseStatement(tx: Tx, employeeId: number, month: s
   const rows = await q(sql`
     SELECT x.day::text AS day, x.kind, x.state, x.name, x.trip, x.hours::float AS hours, x.time_from, x.time_to, x.breakfast, x.lunch, x.dinner,
            x.quantity::float AS quantity, x.from_place, x.to_place, x.category, x.merchant, x.description, x.amount::float AS amount,
-           x.taxfree_amount::float AS taxfree, p.name AS project, u.name AS decided_by, x.exported_in
-    FROM expenses x LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN users u ON u.id = x.decided_by
+           x.taxfree_amount::float AS taxfree, p.name AS project, u.name AS decided_by, x.exported_in, x.paid_by, tr.name AS trip_name
+    FROM expenses x LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN users u ON u.id = x.decided_by LEFT JOIN expense_trips tr ON tr.id = x.trip_id
     WHERE x.employee_id = ${employeeId} AND x.active AND x.state <> 'cancelled' AND x.state <> 'draft'
       AND x.day >= ${month}::date AND x.day < (${month}::date + interval '1 month')
     ORDER BY x.day, x.id`);
@@ -42,14 +42,23 @@ export async function buildExpenseStatement(tx: Tx, employeeId: number, month: s
   for (const r of rows) {
     const day = String(r.day);
     const meals = [r.breakfast && 'Frühstück', r.lunch && 'Mittag', r.dinner && 'Abend'].filter(Boolean).join(', ');
-    const info =
-      r.kind === 'meal'
+    const nights = `${km(Number(r.quantity))} ${Number(r.quantity) === 1 ? 'Nacht' : 'Nächte'}`;
+    const info0 =
+      r.kind === 'lodging'
+        ? `Unterkunft${r.merchant ? `: ${r.merchant}` : ''}, ${nights}${r.paid_by === 'company' ? ' – von der Firma gebucht' : ''}`
+        : r.kind === 'lodging_flat'
+          ? `Pauschale, ${nights}`
+          : null;
+    const info1 =
+      info0 ??
+      (r.kind === 'meal'
         ? `${TRIP[String(r.trip)] ?? ''}${r.trip === 'day' ? ` ${r.time_from}–${r.time_to} Uhr (${Number(r.hours).toLocaleString('de-DE')} Std.)` : ''}${meals ? ` · gestellt: ${meals}` : ''}`
         : r.kind === 'mileage'
           ? `${r.from_place} – ${r.to_place}, ${km(Number(r.quantity))} km`
           : r.kind === 'receipt'
             ? `${CAT[String(r.category)] ?? ''}${r.merchant ? ` bei ${r.merchant}` : ''}${r.description ? ` – ${r.description}` : ''}`
-            : `${String(r.name).replace(/ \d\d\.\d\d\.\d{4}$/, '')}, ${km(Number(r.quantity))} ${Number(r.quantity) === 1 ? 'Tag' : 'Tage'}`;
+            : `${String(r.name).replace(/ \d\d\.\d\d\.\d{4}$/, '')}, ${km(Number(r.quantity))} ${Number(r.quantity) === 1 ? 'Tag' : 'Tage'}`);
+    const info = `${r.trip_name ? `Reise „${r.trip_name}“: ` : ''}${info1}`;
     const state = String(r.state);
     if (state === 'approved') {
       approved += Number(r.amount);

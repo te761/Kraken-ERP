@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useState } from 'react';
-import { Camera, Car, Receipt, Utensils, Wrench } from 'lucide-react';
+import { Briefcase, Camera, Car, Receipt, Utensils, Wrench } from 'lucide-react';
 import { api, ApiError, fileToUpload, fileUrl, openPdf } from '../api';
 import { PageHead } from '../components/PageHead';
 
@@ -8,7 +8,7 @@ import { PageHead } from '../components/PageHead';
  * „Meine Spesen“ (mobil zuerst): Verpflegung, Fahrten, Auslöse und Belege eintragen und einreichen –
  * und für Projektleitung und Vorgesetzte die Spesen, die sie prüfen.
  */
-type Kind = 'meal' | 'tariff' | 'mileage' | 'receipt';
+type Kind = 'meal' | 'tariff' | 'mileage' | 'receipt' | 'lodging' | 'lodging_flat';
 type Trip = 'day' | 'arrival' | 'departure' | 'full';
 type State = 'draft' | 'submitted' | 'approved' | 'rejected' | 'cancelled';
 
@@ -25,6 +25,8 @@ interface Entry {
   files: number;
   approverName: string | null;
   projectId: number | null;
+  tripId: number | null;
+  paidBy: string;
   trip: Trip | null;
   timeFrom: string | null;
   timeTo: string | null;
@@ -40,11 +42,25 @@ interface Entry {
   receiptAmount: number | null;
   description: string | null;
 }
+interface TripInfo {
+  id: number;
+  name: string;
+  destination: string | null;
+  startDay: string;
+  endDay: string;
+  projectName: string | null;
+}
 interface SelfData {
   employee: { id: number; name: string };
   entries: Entry[];
+  trips: TripInfo[];
   tariffs: { id: number; name: string; amount: number }[];
-  rates: { meal8h: number; meal24h: number; mealTravel: number; mileage: number };
+  rates: {
+    meal8h: number;
+    meal24h: number;
+    mealTravel: number;
+    mileage: number;
+  };
   month: { approved: number; open: number };
   approvalsPending: number;
 }
@@ -70,6 +86,9 @@ interface Approval {
   lunch: boolean;
   dinner: boolean;
   receiptAmount: string | null;
+  tripId: number | null;
+  tripName: string | null;
+  paidBy: string;
   files: { id: number; name: string; mimeType: string }[];
   sameDay: { name: string; state: string; amount: number }[];
   standInFor: string | null;
@@ -93,8 +112,23 @@ interface Form {
   category: string;
   merchant: string;
   receiptAmount: string;
+  tripId?: number;
   files: File[];
   existingFiles: number;
+}
+interface TripForm {
+  name: string;
+  destination: string;
+  startDay: string;
+  endDay: string;
+  projectId: string;
+  timeFrom: string;
+  timeTo: string;
+  mode: 'none' | 'receipt' | 'flat' | 'company';
+  amount: string;
+  hotel: string;
+  breakfastIncluded: boolean;
+  files: File[];
 }
 
 const TRIPS: [Trip, string, string][] = [
@@ -108,14 +142,42 @@ const CATEGORIES: [string, string][] = [
   ['parking', 'Parken / Maut'],
   ['material', 'Material / Werkzeug'],
   ['purchase', 'Einkauf für die Firma'],
+  ['train', 'Bahn'],
+  ['flight', 'Flug'],
+  ['taxi', 'Taxi / ÖPNV'],
+  ['rental', 'Mietwagen'],
   ['other', 'Sonstiges'],
 ];
-const KIND_LABEL: Record<Kind, string> = { meal: 'Verpflegung', tariff: 'Auslöse', mileage: 'Fahrt mit Privat-Pkw', receipt: 'Beleg / Einkauf' };
-const STATE_LABEL: Record<State, string> = { draft: 'Entwurf', submitted: 'Zur Prüfung', approved: 'Genehmigt', rejected: 'Abgelehnt', cancelled: 'Storniert' };
-const STATE_CLASS: Record<State, string> = { draft: '', submitted: 'state-requested', approved: 'state-approved', rejected: 'state-rejected', cancelled: '' };
+const KIND_LABEL: Record<Kind, string> = {
+  meal: 'Verpflegung',
+  tariff: 'Auslöse',
+  mileage: 'Fahrt mit Privat-Pkw',
+  receipt: 'Beleg / Einkauf',
+  lodging: 'Übernachtung',
+  lodging_flat: 'Übernachtungspauschale',
+};
+const STATE_LABEL: Record<State, string> = {
+  draft: 'Entwurf',
+  submitted: 'Zur Prüfung',
+  approved: 'Genehmigt',
+  rejected: 'Abgelehnt',
+  cancelled: 'Storniert',
+};
+const STATE_CLASS: Record<State, string> = {
+  draft: '',
+  submitted: 'state-requested',
+  approved: 'state-approved',
+  rejected: 'state-rejected',
+  cancelled: '',
+};
 
 const euro = (n: number) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
-const dateFmt = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+const dateFmt = new Intl.DateTimeFormat('de-DE', {
+  weekday: 'short',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+});
 const de = (iso: string) => dateFmt.format(new Date(`${iso.slice(0, 10)}T12:00:00`));
 const todayIso = () => new Date().toLocaleDateString('sv-SE');
 const num = (s: string) => {
@@ -123,20 +185,68 @@ const num = (s: string) => {
   return Number.isFinite(n) ? n : NaN;
 };
 const km = (n: number) => n.toLocaleString('de-DE', { maximumFractionDigits: 1 });
+const blankTrip = (): TripForm => ({
+  name: '',
+  destination: '',
+  startDay: todayIso(),
+  endDay: todayIso(),
+  projectId: '',
+  timeFrom: '06:30',
+  timeTo: '17:00',
+  mode: 'receipt',
+  amount: '',
+  hotel: '',
+  breakfastIncluded: false,
+  files: [],
+});
 const catLabel = (c: string | null) => CATEGORIES.find(([v]) => v === c)?.[1] ?? '';
 
 function blank(kind: Kind): Form {
   return {
-    kind, day: todayIso(), projectId: '', description: '', trip: 'day', timeFrom: '06:30', timeTo: '16:30', breakfast: false, lunch: false, dinner: false,
-    rateId: '', quantity: kind === 'tariff' ? '1' : '', fromPlace: '', toPlace: '', category: 'fuel', merchant: '', receiptAmount: '', files: [], existingFiles: 0,
+    kind,
+    day: todayIso(),
+    projectId: '',
+    description: '',
+    trip: 'day',
+    timeFrom: '06:30',
+    timeTo: '16:30',
+    breakfast: false,
+    lunch: false,
+    dinner: false,
+    rateId: '',
+    quantity: kind === 'tariff' ? '1' : '',
+    fromPlace: '',
+    toPlace: '',
+    category: 'fuel',
+    merchant: '',
+    receiptAmount: '',
+    files: [],
+    existingFiles: 0,
   };
 }
 function fromEntry(e: Entry): Form {
   return {
-    id: e.id, kind: e.kind, day: e.day.slice(0, 10), projectId: e.projectId ? String(e.projectId) : '', description: e.description ?? '', trip: e.trip ?? 'day',
-    timeFrom: e.timeFrom ?? '06:30', timeTo: e.timeTo ?? '16:30', breakfast: e.breakfast, lunch: e.lunch, dinner: e.dinner, rateId: e.rateId ? String(e.rateId) : '',
-    quantity: e.quantity != null ? String(e.quantity).replace('.', ',') : '', fromPlace: e.fromPlace ?? '', toPlace: e.toPlace ?? '', category: e.category ?? 'fuel',
-    merchant: e.merchant ?? '', receiptAmount: e.receiptAmount != null ? String(e.receiptAmount).replace('.', ',') : '', files: [], existingFiles: e.files,
+    tripId: e.tripId ?? undefined,
+    id: e.id,
+    kind: e.kind,
+    day: e.day.slice(0, 10),
+    projectId: e.projectId ? String(e.projectId) : '',
+    description: e.description ?? '',
+    trip: e.trip ?? 'day',
+    timeFrom: e.timeFrom ?? '06:30',
+    timeTo: e.timeTo ?? '16:30',
+    breakfast: e.breakfast,
+    lunch: e.lunch,
+    dinner: e.dinner,
+    rateId: e.rateId ? String(e.rateId) : '',
+    quantity: e.quantity != null ? String(e.quantity).replace('.', ',') : '',
+    fromPlace: e.fromPlace ?? '',
+    toPlace: e.toPlace ?? '',
+    category: e.category ?? 'fuel',
+    merchant: e.merchant ?? '',
+    receiptAmount: e.receiptAmount != null ? String(e.receiptAmount).replace('.', ',') : '',
+    files: [],
+    existingFiles: e.files,
   };
 }
 
@@ -149,14 +259,24 @@ function preview(f: Form, d: SelfData): { amount: number | null; hint?: string }
       const [h2, m2] = f.timeTo.split(':').map(Number);
       const hours = (h2 * 60 + m2 - (h1 * 60 + m1)) / 60;
       if (!(hours > 0)) return { amount: null, hint: 'Die Rückkehr liegt vor der Abfahrt.' };
-      if (hours <= 8) return { amount: null, hint: 'Bei höchstens 8 Stunden Abwesenheit gibt es keine Pauschale.' };
+      if (hours <= 8)
+        return {
+          amount: null,
+          hint: 'Bei höchstens 8 Stunden Abwesenheit gibt es keine Pauschale.',
+        };
     }
     const cut = ((f.breakfast ? 0.2 : 0) + (f.lunch ? 0.4 : 0) + (f.dinner ? 0.4 : 0)) * d.rates.meal24h;
-    return { amount: Math.max(Math.round((base - cut) * 100) / 100, 0), hint: cut > 0 ? `abzüglich ${euro(cut)} für gestellte Mahlzeiten` : undefined };
+    return {
+      amount: Math.max(Math.round((base - cut) * 100) / 100, 0),
+      hint: cut > 0 ? `abzüglich ${euro(cut)} für gestellte Mahlzeiten` : undefined,
+    };
   }
   if (f.kind === 'mileage') {
     const k = num(f.quantity);
-    return { amount: k > 0 ? Math.round(k * d.rates.mileage * 100) / 100 : null, hint: `${d.rates.mileage.toLocaleString('de-DE', { minimumFractionDigits: 2 })} € je Kilometer` };
+    return {
+      amount: k > 0 ? Math.round(k * d.rates.mileage * 100) / 100 : null,
+      hint: `${d.rates.mileage.toLocaleString('de-DE', { minimumFractionDigits: 2 })} € je Kilometer`,
+    };
   }
   if (f.kind === 'tariff') {
     const t = d.tariffs.find((x) => x.id === Number(f.rateId));
@@ -169,8 +289,16 @@ function preview(f: Form, d: SelfData): { amount: number | null; hint?: string }
 
 export function MyExpenses() {
   const qc = useQueryClient();
-  const self = useQuery({ queryKey: ['expense-self'], queryFn: () => api<SelfData>('/expenses/self'), retry: false });
-  const approvals = useQuery({ queryKey: ['expense-approvals'], queryFn: () => api<Approval[]>('/expenses/approvals'), retry: false });
+  const self = useQuery({
+    queryKey: ['expense-self'],
+    queryFn: () => api<SelfData>('/expenses/self'),
+    retry: false,
+  });
+  const approvals = useQuery({
+    queryKey: ['expense-approvals'],
+    queryFn: () => api<Approval[]>('/expenses/approvals'),
+    retry: false,
+  });
   const projects = useQuery({
     queryKey: ['expense-projects'],
     queryFn: () => api<{ items: { id: number; name: string; code: string | null }[] }>('/models/project?limit=200&f.state=active'),
@@ -178,7 +306,12 @@ export function MyExpenses() {
     staleTime: 5 * 60_000,
   });
   const [form, setForm] = useState<Form | null>(null);
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string; fields?: Record<string, string> } | null>(null);
+  const [tripForm, setTripForm] = useState<TripForm | null>(null);
+  const [message, setMessage] = useState<{
+    kind: 'ok' | 'error';
+    text: string;
+    fields?: Record<string, string>;
+  } | null>(null);
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['expense-self'] });
     qc.invalidateQueries({ queryKey: ['expense-approvals'] });
@@ -194,30 +327,129 @@ export function MyExpenses() {
         day: f.day,
         projectId: f.projectId ? Number(f.projectId) : null,
         description: f.description.trim() || null,
-        ...(f.kind === 'meal' ? { trip: f.trip, timeFrom: f.trip === 'day' ? f.timeFrom : null, timeTo: f.trip === 'day' ? f.timeTo : null, breakfast: f.breakfast, lunch: f.lunch, dinner: f.dinner } : {}),
-        ...(f.kind === 'tariff' ? { rateId: f.rateId ? Number(f.rateId) : null, quantity: q > 0 ? q : null } : {}),
-        ...(f.kind === 'mileage' ? { quantity: q > 0 ? q : null, fromPlace: f.fromPlace.trim() || null, toPlace: f.toPlace.trim() || null } : {}),
-        ...(f.kind === 'receipt' ? { category: f.category, merchant: f.merchant.trim() || null, receiptAmount: num(f.receiptAmount) > 0 ? num(f.receiptAmount) : null } : {}),
+        ...(f.tripId ? { tripId: f.tripId } : {}),
+        ...(f.kind === 'meal'
+          ? {
+              trip: f.trip,
+              timeFrom: f.trip === 'day' ? f.timeFrom : null,
+              timeTo: f.trip === 'day' ? f.timeTo : null,
+              breakfast: f.breakfast,
+              lunch: f.lunch,
+              dinner: f.dinner,
+            }
+          : {}),
+        ...(f.kind === 'tariff'
+          ? {
+              rateId: f.rateId ? Number(f.rateId) : null,
+              quantity: q > 0 ? q : null,
+            }
+          : {}),
+        ...(f.kind === 'mileage'
+          ? {
+              quantity: q > 0 ? q : null,
+              fromPlace: f.fromPlace.trim() || null,
+              toPlace: f.toPlace.trim() || null,
+            }
+          : {}),
+        ...(f.kind === 'receipt'
+          ? {
+              category: f.category,
+              merchant: f.merchant.trim() || null,
+              receiptAmount: num(f.receiptAmount) > 0 ? num(f.receiptAmount) : null,
+            }
+          : {}),
       };
       if (f.id) {
         // vorhandenen Entwurf ändern, Belege nachreichen, dann ggf. einreichen
-        await api(`/expenses/self/${f.id}`, { method: 'POST', body });
-        for (const file of files) await api(`/expenses/self/${f.id}/attachments`, { method: 'POST', body: file });
-        if (submit) return api<{ message: string }>(`/expenses/self/${f.id}/submit`, { method: 'POST', body: {} });
+        if (f.kind !== 'lodging') await api(`/expenses/self/${f.id}`, { method: 'POST', body });
+        for (const file of files)
+          await api(`/expenses/self/${f.id}/attachments`, {
+            method: 'POST',
+            body: file,
+          });
+        if (submit)
+          return api<{ message: string }>(`/expenses/self/${f.id}/submit`, {
+            method: 'POST',
+            body: {},
+          });
         return { message: 'Entwurf gespeichert' };
       }
-      return api<{ message: string }>('/expenses/self', { method: 'POST', body: { ...body, files, submit } });
+      return api<{ message: string }>('/expenses/self', {
+        method: 'POST',
+        body: { ...body, files, submit },
+      });
     },
     onSuccess: (r) => {
       setForm(null);
       setMessage({ kind: 'ok', text: r.message });
       refresh();
     },
-    onError: (e) => setMessage({ kind: 'error', text: (e as Error).message, fields: (e as ApiError).fields }),
+    onError: (e) =>
+      setMessage({
+        kind: 'error',
+        text: (e as Error).message,
+        fields: (e as ApiError).fields,
+      }),
+  });
+  const saveTrip = useMutation({
+    mutationFn: async (t: TripForm) => {
+      const files = await Promise.all(t.files.map((x) => fileToUpload(x)));
+      const one = t.startDay === t.endDay;
+      const amount = num(t.amount);
+      return api<{ message: string }>('/expenses/trips', {
+        method: 'POST',
+        body: {
+          name: t.name.trim(),
+          destination: t.destination.trim() || null,
+          startDay: t.startDay,
+          endDay: t.endDay,
+          projectId: t.projectId ? Number(t.projectId) : null,
+          ...(one ? { timeFrom: t.timeFrom, timeTo: t.timeTo } : {}),
+          lodging: one
+            ? { mode: 'none' }
+            : {
+                mode: t.mode,
+                amount: amount > 0 ? amount : null,
+                hotel: t.hotel.trim() || null,
+                breakfastIncluded: t.breakfastIncluded,
+              },
+          files,
+        },
+      });
+    },
+    onSuccess: (r) => {
+      setTripForm(null);
+      setMessage({ kind: 'ok', text: r.message });
+      refresh();
+    },
+    onError: (e) =>
+      setMessage({
+        kind: 'error',
+        text: (e as Error).message,
+        fields: (e as ApiError).fields,
+      }),
+  });
+  const tripAct = useMutation({
+    mutationFn: ({ id, what }: { id: number; what: 'submit' | 'withdraw' | 'delete' }) =>
+      what === 'delete'
+        ? api<{ message: string }>(`/expenses/trips/${id}`, {
+            method: 'DELETE',
+          })
+        : api<{ message: string }>(`/expenses/trips/${id}/${what}`, {
+            method: 'POST',
+            body: {},
+          }),
+    onSuccess: (r) => (setMessage({ kind: 'ok', text: r.message }), refresh()),
+    onError: (e) => setMessage({ kind: 'error', text: (e as Error).message }),
   });
   const act = useMutation({
     mutationFn: ({ id, what }: { id: number; what: 'submit' | 'withdraw' | 'delete' }) =>
-      what === 'delete' ? api<{ message: string }>(`/expenses/self/${id}`, { method: 'DELETE' }) : api<{ message: string }>(`/expenses/self/${id}/${what}`, { method: 'POST', body: {} }),
+      what === 'delete'
+        ? api<{ message: string }>(`/expenses/self/${id}`, { method: 'DELETE' })
+        : api<{ message: string }>(`/expenses/self/${id}/${what}`, {
+            method: 'POST',
+            body: {},
+          }),
     onSuccess: (r) => (setMessage({ kind: 'ok', text: r.message }), refresh()),
     onError: (e) => setMessage({ kind: 'error', text: (e as Error).message }),
   });
@@ -231,6 +463,48 @@ export function MyExpenses() {
   useEffect(() => {
     if (window.location.pathname.endsWith('/pruefen') && pending.length) document.getElementById('spesen-pruefen')?.scrollIntoView({ block: 'start' });
   }, [pending.length]);
+
+  const entryRow = (e: Entry) => (
+    <li key={e.id} className={`leave-item${e.tripId ? ' in-trip' : ''} is-${e.state === 'submitted' ? 'requested' : e.state}`}>
+      <div>
+        <strong>{e.name}</strong>
+        <span className="muted">
+          {de(e.day)}
+          {e.projectName ? ` · ${e.projectName}` : ''}
+        </span>
+        {e.state === 'submitted' && e.approverName && <span className="muted">wird geprüft von {e.approverName}</span>}
+        {e.state === 'rejected' && e.rejectReason && <span className="leave-reason">Grund: {e.rejectReason}</span>}
+        {e.state === 'draft' && (e.kind === 'receipt' || (e.kind === 'lodging' && e.paidBy === 'employee')) && e.files === 0 && (
+          <span className="leave-reason">Beleg fehlt noch</span>
+        )}
+        {e.exported && <span className="muted">an die Lohnabrechnung übergeben</span>}
+      </div>
+      <div className="leave-item-side">
+        <strong className="num">{euro(e.amount)}</strong>
+        <span className={`chip ${STATE_CLASS[e.state]}`}>{STATE_LABEL[e.state]}</span>
+        {e.state === 'draft' && (
+          <span className="exp-row-actions">
+            <button type="button" className="btn small primary" disabled={act.isPending} onClick={() => act.mutate({ id: e.id, what: 'submit' })}>
+              Einreichen
+            </button>
+            {(e.kind !== 'lodging' && e.kind !== 'lodging_flat') || e.files === 0 ? (
+              <button type="button" className="btn small" onClick={() => (setMessage(null), setForm(fromEntry(e)), window.scrollTo({ top: 0, behavior: 'smooth' }))}>
+                {e.kind === 'lodging' ? 'Beleg ergänzen' : 'Ändern'}
+              </button>
+            ) : null}
+            <button type="button" className="btn small" disabled={act.isPending} onClick={() => confirm('Entwurf löschen?') && act.mutate({ id: e.id, what: 'delete' })}>
+              Löschen
+            </button>
+          </span>
+        )}
+        {(e.state === 'submitted' || e.state === 'rejected') && !e.exported && (
+          <button type="button" className="btn small" disabled={act.isPending} onClick={() => act.mutate({ id: e.id, what: 'withdraw' })}>
+            {e.state === 'rejected' ? 'Überarbeiten' : 'Zurückziehen'}
+          </button>
+        )}
+      </div>
+    </li>
+  );
 
   return (
     <div className="page myexp">
@@ -257,8 +531,13 @@ export function MyExpenses() {
         </section>
       )}
 
-      {data && !form && (
+      {data && !form && !tripForm && (
         <div className="exp-kinds">
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setTripForm(blankTrip()))}>
+            <Briefcase size={22} aria-hidden />
+            <strong>Dienstreise</strong>
+            <span>Verpflegung, Hotel, Fahrkarten</span>
+          </button>
           <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank('meal')))}>
             <Utensils size={22} aria-hidden />
             <strong>Verpflegung</strong>
@@ -272,7 +551,12 @@ export function MyExpenses() {
           <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank('mileage')))}>
             <Car size={22} aria-hidden />
             <strong>Fahrt mit Privat-Pkw</strong>
-            <span>{data.rates.mileage.toLocaleString('de-DE', { minimumFractionDigits: 2 })} € je Kilometer</span>
+            <span>
+              {data.rates.mileage.toLocaleString('de-DE', {
+                minimumFractionDigits: 2,
+              })}{' '}
+              € je Kilometer
+            </span>
           </button>
           {data.tariffs.length > 0 && (
             <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank('tariff')))}>
@@ -284,6 +568,170 @@ export function MyExpenses() {
         </div>
       )}
 
+      {tripForm && data && (
+        <form
+          className="leave-form card exp-form"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            saveTrip.mutate(tripForm);
+          }}
+        >
+          <h2>Dienstreise</h2>
+          <p className="muted">Wir legen die Verpflegung für jeden Tag und die Übernachtung an. Belege (Bahn, Taxi …) ergänzen Sie danach bei der Reise.</p>
+          <label>
+            Wofür war die Reise?
+            <input required value={tripForm.name} maxLength={160} placeholder="z. B. Montage Hamburg" onChange={(e) => setTripForm({ ...tripForm, name: e.target.value })} />
+          </label>
+          <div className="leave-dates">
+            <label>
+              <span>
+                Reiseziel <span className="muted">(optional)</span>
+              </span>
+              <input value={tripForm.destination} maxLength={100} onChange={(e) => setTripForm({ ...tripForm, destination: e.target.value })} />
+            </label>
+            {projects.data && (
+              <label>
+                <span>
+                  Projekt <span className="muted">(optional)</span>
+                </span>
+                <select value={tripForm.projectId} onChange={(e) => setTripForm({ ...tripForm, projectId: e.target.value })}>
+                  <option value="">–</option>
+                  {projects.data.items.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code ? `${p.code} – ` : ''}
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="leave-dates">
+            <label>
+              Abreise (Tag)
+              <input
+                type="date"
+                required
+                max={todayIso()}
+                value={tripForm.startDay}
+                onChange={(e) =>
+                  setTripForm({
+                    ...tripForm,
+                    startDay: e.target.value,
+                    endDay: e.target.value > tripForm.endDay ? e.target.value : tripForm.endDay,
+                  })
+                }
+              />
+            </label>
+            <label>
+              Rückkehr (Tag)
+              <input
+                type="date"
+                required
+                min={tripForm.startDay}
+                max={todayIso()}
+                value={tripForm.endDay}
+                aria-invalid={!!fieldErr('endDay')}
+                onChange={(e) => setTripForm({ ...tripForm, endDay: e.target.value })}
+              />
+              {fieldErr('endDay') && <span className="field-error">{fieldErr('endDay')}</span>}
+            </label>
+          </div>
+          {tripForm.startDay === tripForm.endDay ? (
+            <div className="leave-dates">
+              <label>
+                Abfahrt
+                <input type="time" required value={tripForm.timeFrom} onChange={(e) => setTripForm({ ...tripForm, timeFrom: e.target.value })} />
+              </label>
+              <label>
+                Rückkehr
+                <input type="time" required value={tripForm.timeTo} onChange={(e) => setTripForm({ ...tripForm, timeTo: e.target.value })} />
+              </label>
+            </div>
+          ) : (
+            <>
+              <fieldset className="exp-trips">
+                <legend>Übernachtung</legend>
+                {(
+                  [
+                    ['receipt', 'Hotelrechnung', 'Sie haben bezahlt – Rechnung wird erstattet'],
+                    ['flat', 'Übernachtungspauschale', 'ohne Beleg, je Nacht'],
+                    ['company', 'Von der Firma gebucht', 'z. B. vom Einkauf – nichts zu erstatten'],
+                    ['none', 'Keine Übernachtungskosten', 'z. B. bei Bekannten'],
+                  ] as const
+                ).map(([v, l, sub]) => (
+                  <label key={v} className={tripForm.mode === v ? 'on' : ''}>
+                    <input type="radio" name="lodging" value={v} checked={tripForm.mode === v} onChange={() => setTripForm({ ...tripForm, mode: v })} />
+                    <span>
+                      <strong>{l}</strong>
+                      <small>{sub}</small>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              {(tripForm.mode === 'receipt' || tripForm.mode === 'company') && (
+                <>
+                  <div className="leave-dates">
+                    <label>
+                      <span>
+                        Hotel <span className="muted">(optional)</span>
+                      </span>
+                      <input value={tripForm.hotel} maxLength={100} onChange={(e) => setTripForm({ ...tripForm, hotel: e.target.value })} />
+                    </label>
+                    {tripForm.mode === 'receipt' && (
+                      <label>
+                        Betrag der Rechnung, alle Nächte (€)
+                        <input required inputMode="decimal" value={tripForm.amount} placeholder="150,00" onChange={(e) => setTripForm({ ...tripForm, amount: e.target.value })} />
+                      </label>
+                    )}
+                  </div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={tripForm.breakfastIncluded}
+                      onChange={(e) =>
+                        setTripForm({
+                          ...tripForm,
+                          breakfastIncluded: e.target.checked,
+                        })
+                      }
+                    />{' '}
+                    Frühstück ist im Hotelpreis enthalten (kürzt die Verpflegung ab dem zweiten Tag)
+                  </label>
+                  {tripForm.mode === 'receipt' && (
+                    <label className="exp-photo">
+                      <span>
+                        <Camera size={18} aria-hidden /> Foto der Hotelrechnung
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*,application/pdf"
+                        multiple
+                        onChange={(e) =>
+                          setTripForm({
+                            ...tripForm,
+                            files: Array.from(e.target.files ?? []),
+                          })
+                        }
+                      />
+                      {tripForm.files.length > 0 && <span className="muted">{tripForm.files.map((x) => x.name).join(', ')}</span>}
+                    </label>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          <div className="leave-form-actions">
+            <button type="submit" className="btn primary" disabled={saveTrip.isPending}>
+              Reise anlegen
+            </button>
+            <button type="button" className="btn" onClick={() => setTripForm(null)}>
+              Abbrechen
+            </button>
+          </div>
+        </form>
+      )}
+
       {form && data && (
         <form
           className="leave-form card exp-form"
@@ -293,6 +741,8 @@ export function MyExpenses() {
           }}
         >
           <h2>{form.id ? `${KIND_LABEL[form.kind]} ändern` : KIND_LABEL[form.kind]}</h2>
+          {form.tripId && <p className="muted">Gehört zur Dienstreise „{data.trips.find((t) => t.id === form.tripId)?.name}“.</p>}
+          {form.kind === 'lodging' && <p className="muted">Bitte das Foto der Hotelrechnung ergänzen.</p>}
           <div className="leave-dates">
             <label>
               Tag
@@ -376,7 +826,14 @@ export function MyExpenses() {
               </div>
               <label>
                 Gefahrene Kilometer (hin und zurück zusammen)
-                <input required inputMode="decimal" value={form.quantity} placeholder="48,5" aria-invalid={!!fieldErr('quantity')} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
+                <input
+                  required
+                  inputMode="decimal"
+                  value={form.quantity}
+                  placeholder="48,5"
+                  aria-invalid={!!fieldErr('quantity')}
+                  onChange={(e) => setForm({ ...form, quantity: e.target.value })}
+                />
                 {fieldErr('quantity') && <span className="field-error">{fieldErr('quantity')}</span>}
               </label>
             </>
@@ -417,7 +874,14 @@ export function MyExpenses() {
                 </label>
                 <label>
                   Betrag laut Beleg (€)
-                  <input required inputMode="decimal" value={form.receiptAmount} placeholder="23,99" aria-invalid={!!fieldErr('receiptAmount')} onChange={(e) => setForm({ ...form, receiptAmount: e.target.value })} />
+                  <input
+                    required
+                    inputMode="decimal"
+                    value={form.receiptAmount}
+                    placeholder="23,99"
+                    aria-invalid={!!fieldErr('receiptAmount')}
+                    onChange={(e) => setForm({ ...form, receiptAmount: e.target.value })}
+                  />
                   {fieldErr('receiptAmount') && <span className="field-error">{fieldErr('receiptAmount')}</span>}
                 </label>
               </div>
@@ -427,22 +891,32 @@ export function MyExpenses() {
                 </span>
                 <input value={form.merchant} maxLength={100} placeholder="z. B. Baumarkt" onChange={(e) => setForm({ ...form, merchant: e.target.value })} />
               </label>
-              <label className="exp-photo">
-                <span>
-                  <Camera size={18} aria-hidden /> Foto vom Beleg {form.existingFiles > 0 && <span className="muted">({form.existingFiles} schon angehängt)</span>}
-                </span>
-                <input type="file" accept="image/*,application/pdf" multiple onChange={(e) => setForm({ ...form, files: Array.from(e.target.files ?? []) })} />
-                {form.files.length > 0 && <span className="muted">{form.files.map((x) => x.name).join(', ')}</span>}
-              </label>
             </>
           )}
 
-          <label>
-            <span>
-              Bemerkung <span className="muted">(optional)</span>
-            </span>
-            <input value={form.description} maxLength={300} placeholder={form.kind === 'receipt' ? 'z. B. Schrauben für Baustelle' : ''} onChange={(e) => setForm({ ...form, description: e.target.value })} />
-          </label>
+          {(form.kind === 'receipt' || form.kind === 'lodging') && (
+            <label className="exp-photo">
+              <span>
+                <Camera size={18} aria-hidden /> Foto vom Beleg {form.existingFiles > 0 && <span className="muted">({form.existingFiles} schon angehängt)</span>}
+              </span>
+              <input type="file" accept="image/*,application/pdf" multiple onChange={(e) => setForm({ ...form, files: Array.from(e.target.files ?? []) })} />
+              {form.files.length > 0 && <span className="muted">{form.files.map((x) => x.name).join(', ')}</span>}
+            </label>
+          )}
+
+          {form.kind !== 'lodging' && form.kind !== 'lodging_flat' && (
+            <label>
+              <span>
+                Bemerkung <span className="muted">(optional)</span>
+              </span>
+              <input
+                value={form.description}
+                maxLength={300}
+                placeholder={form.kind === 'receipt' ? 'z. B. Schrauben für Baustelle' : ''}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+              />
+            </label>
+          )}
 
           {(() => {
             const p = preview(form, data);
@@ -482,45 +956,77 @@ export function MyExpenses() {
             <MonthPdf />
           </div>
           {!data.entries.length && <p className="empty">Noch nichts eingetragen.</p>}
-          <ul className="leave-list">
-            {data.entries.map((e) => (
-              <li key={e.id} className={`leave-item is-${e.state === 'submitted' ? 'requested' : e.state}`}>
-                <div>
-                  <strong>{e.name}</strong>
-                  <span className="muted">
-                    {de(e.day)}
-                    {e.projectName ? ` · ${e.projectName}` : ''}
-                  </span>
-                  {e.state === 'submitted' && e.approverName && <span className="muted">wird geprüft von {e.approverName}</span>}
-                  {e.state === 'rejected' && e.rejectReason && <span className="leave-reason">Grund: {e.rejectReason}</span>}
-                  {e.state === 'draft' && e.kind === 'receipt' && e.files === 0 && <span className="leave-reason">Beleg fehlt noch</span>}
-                  {e.exported && <span className="muted">an die Lohnabrechnung übergeben</span>}
+          {data.trips
+            .filter((t) => data.entries.some((e) => e.tripId === t.id))
+            .map((t) => {
+              const rows = data.entries.filter((e) => e.tripId === t.id);
+              const total = rows.filter((e) => e.state !== 'cancelled').reduce((n, e) => n + e.amount, 0);
+              const drafts = rows.filter((e) => e.state === 'draft').length;
+              const open = rows.filter((e) => e.state === 'submitted' || e.state === 'rejected').length;
+              const locked = rows.some((e) => e.exported);
+              return (
+                <div key={t.id} className="exp-trip card">
+                  <div className="exp-trip-head">
+                    <div>
+                      <strong>
+                        <Briefcase size={16} aria-hidden /> {t.name}
+                      </strong>
+                      <span className="muted">
+                        {de(t.startDay)}
+                        {t.endDay !== t.startDay ? ` – ${de(t.endDay)}` : ''}
+                        {t.destination ? ` · ${t.destination}` : ''}
+                        {t.projectName ? ` · ${t.projectName}` : ''}
+                      </span>
+                    </div>
+                    <div className="leave-item-side">
+                      <strong className="num">{euro(total)}</strong>
+                      <span className="exp-row-actions">
+                        {drafts > 0 && (
+                          <button type="button" className="btn small primary" disabled={tripAct.isPending} onClick={() => tripAct.mutate({ id: t.id, what: 'submit' })}>
+                            Reise einreichen
+                          </button>
+                        )}
+                        {drafts > 0 && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            onClick={() => (
+                              setMessage(null),
+                              setForm({
+                                ...blank('receipt'),
+                                tripId: t.id,
+                                day: t.endDay.slice(0, 10),
+                                category: 'train',
+                              }),
+                              window.scrollTo({ top: 0, behavior: 'smooth' })
+                            )}
+                          >
+                            Beleg zur Reise
+                          </button>
+                        )}
+                        {open > 0 && !locked && (
+                          <button type="button" className="btn small" disabled={tripAct.isPending} onClick={() => tripAct.mutate({ id: t.id, what: 'withdraw' })}>
+                            Zurückziehen
+                          </button>
+                        )}
+                        {rows.every((e) => e.state === 'draft') && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            disabled={tripAct.isPending}
+                            onClick={() => confirm('Dienstreise mit allen Einträgen löschen?') && tripAct.mutate({ id: t.id, what: 'delete' })}
+                          >
+                            Löschen
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  <ul className="leave-list">{rows.map((e) => entryRow(e))}</ul>
                 </div>
-                <div className="leave-item-side">
-                  <strong className="num">{euro(e.amount)}</strong>
-                  <span className={`chip ${STATE_CLASS[e.state]}`}>{STATE_LABEL[e.state]}</span>
-                  {e.state === 'draft' && (
-                    <span className="exp-row-actions">
-                      <button type="button" className="btn small primary" disabled={act.isPending} onClick={() => act.mutate({ id: e.id, what: 'submit' })}>
-                        Einreichen
-                      </button>
-                      <button type="button" className="btn small" onClick={() => (setMessage(null), setForm(fromEntry(e)), window.scrollTo({ top: 0, behavior: 'smooth' }))}>
-                        Ändern
-                      </button>
-                      <button type="button" className="btn small" disabled={act.isPending} onClick={() => confirm('Entwurf löschen?') && act.mutate({ id: e.id, what: 'delete' })}>
-                        Löschen
-                      </button>
-                    </span>
-                  )}
-                  {(e.state === 'submitted' || e.state === 'rejected') && !e.exported && (
-                    <button type="button" className="btn small" disabled={act.isPending} onClick={() => act.mutate({ id: e.id, what: 'withdraw' })}>
-                      {e.state === 'rejected' ? 'Überarbeiten' : 'Zurückziehen'}
-                    </button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
+              );
+            })}
+          <ul className="leave-list">{data.entries.filter((e) => !e.tripId).map((e) => entryRow(e))}</ul>
         </section>
       )}
 
@@ -536,7 +1042,10 @@ function MonthPdf() {
     const d = new Date();
     d.setDate(1);
     d.setMonth(d.getMonth() - i);
-    return { value: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, label: d.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' }) };
+    return {
+      value: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`,
+      label: d.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' }),
+    };
   });
   const [month, setMonth] = useState(months[0].value);
   const [error, setError] = useState('');
@@ -602,6 +1111,11 @@ function detail(a: Approval) {
   }
   if (a.kind === 'mileage') return `${a.fromPlace} → ${a.toPlace}, ${km(a.quantity ?? 0)} km`;
   if (a.kind === 'receipt') return `${catLabel(a.category)}${a.merchant ? ` bei ${a.merchant}` : ''}`;
+  if (a.kind === 'lodging' || a.kind === 'lodging_flat') {
+    const n = a.quantity ? `${km(a.quantity)} ${a.quantity === 1 ? 'Nacht' : 'Nächte'}` : '';
+    if (a.kind === 'lodging_flat') return `Übernachtungspauschale, ${n}`;
+    return `Unterkunft${a.merchant ? `: ${a.merchant}` : ''}, ${n}${a.paidBy === 'company' ? ' – von der Firma gebucht, keine Erstattung' : ''}`;
+  }
   return a.quantity ? `${km(a.quantity)} ${a.quantity === 1 ? 'Tag' : 'Tage'}` : '';
 }
 
@@ -610,61 +1124,145 @@ function ApprovalList({ items, onDone }: { items: Approval[]; onDone: (text: str
   const [reason, setReason] = useState('');
   const decide = useMutation({
     mutationFn: ({ id, decision }: { id: number; decision: 'approve' | 'reject' }) =>
-      api<{ message: string }>(`/expenses/approvals/${id}`, { method: 'POST', body: { decision, reason: decision === 'reject' ? reason : undefined } }),
+      api<{ message: string }>(`/expenses/approvals/${id}`, {
+        method: 'POST',
+        body: { decision, reason: decision === 'reject' ? reason : undefined },
+      }),
     onSuccess: (r) => (setRejecting(null), setReason(''), onDone(r.message, true)),
     onError: (e) => onDone((e as Error).message, false),
   });
   return (
     <section id="spesen-pruefen" aria-label="Zu prüfen" className="exp-approvals">
       <h2 className="section-title">Zu prüfen ({items.length})</h2>
+      {[...new Set(items.filter((a) => a.tripId).map((a) => a.tripId as number))].map((id) => (
+        <TripApproval key={id} items={items.filter((a) => a.tripId === id)} onDone={onDone} />
+      ))}
       <ul className="leave-list">
+        {items
+          .filter((a) => !a.tripId)
+          .map((a) => (
+            <li key={a.id} className="leave-item approval">
+              <div>
+                <strong>
+                  {a.employeeName} – {a.name}
+                </strong>
+                <span className="muted">
+                  {de(a.day)}
+                  {a.projectName ? ` · ${a.projectName}` : ''}
+                </span>
+                <span>{detail(a)}</span>
+                {a.description && <span className="muted">„{a.description}“</span>}
+                {a.standInFor && <span className="pill tone-info">in Vertretung für {a.standInFor}</span>}
+                {a.sameDay.length > 0 && <span className="muted">Am selben Tag außerdem: {a.sameDay.map((x) => `${x.name} (${euro(x.amount)})`).join(', ')}</span>}
+                <Receipts files={a.files} />
+                {rejecting === a.id && (
+                  <label className="leave-reject">
+                    Grund der Ablehnung
+                    <input autoFocus value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+                  </label>
+                )}
+              </div>
+              <div className="leave-item-side">
+                <strong className="num">{euro(a.amount)}</strong>
+                {rejecting === a.id ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn small danger"
+                      disabled={!reason.trim() || decide.isPending}
+                      onClick={() => decide.mutate({ id: a.id, decision: 'reject' })}
+                    >
+                      Ablehnen
+                    </button>
+                    <button type="button" className="btn small" onClick={() => setRejecting(null)}>
+                      Abbrechen
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="btn small primary" disabled={decide.isPending} onClick={() => decide.mutate({ id: a.id, decision: 'approve' })}>
+                      Genehmigen
+                    </button>
+                    <button type="button" className="btn small" onClick={() => (setRejecting(a.id), setReason(''))}>
+                      Ablehnen …
+                    </button>
+                  </>
+                )}
+              </div>
+            </li>
+          ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Dienstreise prüfen: alle Einträge der Reise zusammen genehmigen oder ablehnen */
+function TripApproval({ items, onDone }: { items: Approval[]; onDone: (text: string, ok: boolean) => void }) {
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState('');
+  const first = items[0];
+  const total = items.reduce((n, a) => n + a.amount, 0);
+  const decide = useMutation({
+    mutationFn: (decision: 'approve' | 'reject') =>
+      api<{ message: string }>(`/expenses/approvals/trip/${first.tripId}`, { method: 'POST', body: { decision, reason: decision === 'reject' ? reason : undefined } }),
+    onSuccess: (r) => (setRejecting(false), setReason(''), onDone(r.message, true)),
+    onError: (e) => onDone((e as Error).message, false),
+  });
+  return (
+    <div className="exp-trip card approval">
+      <div className="exp-trip-head">
+        <div>
+          <strong>
+            <Briefcase size={16} aria-hidden /> {first.employeeName} – Dienstreise „{first.tripName}“
+          </strong>
+          <span className="muted">
+            {de(items[0].day)}
+            {items[items.length - 1].day !== items[0].day ? ` – ${de(items[items.length - 1].day)}` : ''}
+            {first.projectName ? ` · ${first.projectName}` : ''}
+          </span>
+          {first.standInFor && <span className="pill tone-info">in Vertretung für {first.standInFor}</span>}
+          {rejecting && (
+            <label className="leave-reject">
+              Grund der Ablehnung
+              <input autoFocus value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+            </label>
+          )}
+        </div>
+        <div className="leave-item-side">
+          <strong className="num">{euro(total)}</strong>
+          {rejecting ? (
+            <>
+              <button type="button" className="btn small danger" disabled={!reason.trim() || decide.isPending} onClick={() => decide.mutate('reject')}>
+                Alles ablehnen
+              </button>
+              <button type="button" className="btn small" onClick={() => setRejecting(false)}>
+                Abbrechen
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn small primary" disabled={decide.isPending} onClick={() => decide.mutate('approve')}>
+                Alles genehmigen
+              </button>
+              <button type="button" className="btn small" onClick={() => (setRejecting(true), setReason(''))}>
+                Ablehnen …
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      <ul className="exp-trip-lines">
         {items.map((a) => (
-          <li key={a.id} className="leave-item approval">
-            <div>
-              <strong>
-                {a.employeeName} – {a.name}
-              </strong>
-              <span className="muted">
-                {de(a.day)}
-                {a.projectName ? ` · ${a.projectName}` : ''}
-              </span>
-              <span>{detail(a)}</span>
-              {a.description && <span className="muted">„{a.description}“</span>}
-              {a.standInFor && <span className="pill tone-info">in Vertretung für {a.standInFor}</span>}
-              {a.sameDay.length > 0 && <span className="muted">Am selben Tag außerdem: {a.sameDay.map((x) => `${x.name} (${euro(x.amount)})`).join(', ')}</span>}
+          <li key={a.id}>
+            <span>
+              <strong>{a.name}</strong>
+              <span className="muted"> – {detail(a)}</span>
               <Receipts files={a.files} />
-              {rejecting === a.id && (
-                <label className="leave-reject">
-                  Grund der Ablehnung
-                  <input autoFocus value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
-                </label>
-              )}
-            </div>
-            <div className="leave-item-side">
-              <strong className="num">{euro(a.amount)}</strong>
-              {rejecting === a.id ? (
-                <>
-                  <button type="button" className="btn small danger" disabled={!reason.trim() || decide.isPending} onClick={() => decide.mutate({ id: a.id, decision: 'reject' })}>
-                    Ablehnen
-                  </button>
-                  <button type="button" className="btn small" onClick={() => setRejecting(null)}>
-                    Abbrechen
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button type="button" className="btn small primary" disabled={decide.isPending} onClick={() => decide.mutate({ id: a.id, decision: 'approve' })}>
-                    Genehmigen
-                  </button>
-                  <button type="button" className="btn small" onClick={() => (setRejecting(a.id), setReason(''))}>
-                    Ablehnen …
-                  </button>
-                </>
-              )}
-            </div>
+            </span>
+            <span className="num">{euro(a.amount)}</span>
           </li>
         ))}
       </ul>
-    </section>
+    </div>
   );
 }

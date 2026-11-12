@@ -1910,8 +1910,8 @@ export const expenseRates = pgTable(
     id: serial('id').primaryKey(),
     code: varchar('code', { length: 20 }).notNull(),
     name: varchar('name', { length: 100 }).notNull(),
-    /** meal / tariff / mileage / receipt */
-    kind: varchar('kind', { length: 10 }).notNull(),
+    /** meal / tariff / mileage / receipt / lodging / lodging_flat */
+    kind: varchar('kind', { length: 12 }).notNull(),
     /** day / km / eur */
     unit: varchar('unit', { length: 4 }).notNull().default('day'),
     amount: numeric('amount', { precision: 10, scale: 4 }).notNull().default('0'),
@@ -1940,6 +1940,26 @@ export const expenseReminders = pgTable(
   (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
 );
 
+/** Dienstreise: bündelt die Einträge einer mehrtägigen (oder eintägigen) Reise */
+export const expenseTrips = pgTable(
+  'expense_trips',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    name: varchar('name', { length: 160 }).notNull(),
+    destination: varchar('destination', { length: 100 }),
+    startDay: date('start_day').notNull(),
+    endDay: date('end_day').notNull(),
+    projectId: integer('project_id').references(() => projects.id),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('expense_trips_employee_idx').on(t.employeeId, t.startDay)],
+);
+
 export const expenses = pgTable(
   'expenses',
   {
@@ -1949,8 +1969,8 @@ export const expenses = pgTable(
     employeeId: integer('employee_id')
       .notNull()
       .references(() => employees.id),
-    /** meal / tariff / mileage / receipt */
-    kind: varchar('kind', { length: 10 }).notNull(),
+    /** meal / tariff / mileage / receipt / lodging / lodging_flat */
+    kind: varchar('kind', { length: 12 }).notNull(),
     day: date('day').notNull(),
     projectId: integer('project_id').references(() => projects.id),
     description: varchar('description', { length: 300 }),
@@ -1974,7 +1994,7 @@ export const expenses = pgTable(
     quantity: numeric('quantity', { precision: 8, scale: 2 }),
     fromPlace: varchar('from_place', { length: 100 }),
     toPlace: varchar('to_place', { length: 100 }),
-    /** Beleg: fuel / parking / material / purchase / other */
+    /** Beleg: fuel / parking / material / purchase / train / flight / taxi / rental / other */
     category: varchar('category', { length: 10 }),
     merchant: varchar('merchant', { length: 100 }),
     receiptAmount: numeric('receipt_amount', { precision: 10, scale: 2 }),
@@ -1983,6 +2003,10 @@ export const expenses = pgTable(
     taxfreeAmount: numeric('taxfree_amount', { precision: 10, scale: 2 }).notNull().default('0'),
     /** Lohnexport, in dem der Eintrag übergeben wurde; danach unveränderlich */
     exportedIn: integer('exported_in').references(() => payrollExports.id),
+    /** Dienstreise, zu der der Eintrag gehört */
+    tripId: integer('trip_id').references(() => expenseTrips.id),
+    /** Übernachtung: employee (selbst bezahlt) | company (von der Firma gebucht, z. B. vom Einkauf) */
+    paidBy: varchar('paid_by', { length: 10 }).notNull().default('employee'),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,

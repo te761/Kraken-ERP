@@ -6,7 +6,7 @@
 import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel, Options, UserContext } from '../core/model';
-import { expenseRates, expenses } from '../db/schema';
+import { expenseRates, expenseTrips, expenses } from '../db/schema';
 import type { Tx } from '../db/client';
 
 const APP = 'Zeiterfassung';
@@ -24,6 +24,8 @@ export const EXPENSE_KINDS: Options = [
   ['tariff', 'Auslöse'],
   ['mileage', 'Fahrt mit Privat-Pkw'],
   ['receipt', 'Beleg / Einkauf'],
+  ['lodging', 'Übernachtung'],
+  ['lodging_flat', 'Übernachtungspauschale'],
 ];
 
 export const TRIPS: Options = [
@@ -38,6 +40,10 @@ export const RECEIPT_CATEGORIES: Options = [
   ['parking', 'Parken / Maut'],
   ['material', 'Material / Werkzeug'],
   ['purchase', 'Einkauf für die Firma'],
+  ['train', 'Bahn'],
+  ['flight', 'Flug'],
+  ['taxi', 'Taxi / ÖPNV'],
+  ['rental', 'Mietwagen'],
   ['other', 'Sonstiges'],
 ];
 
@@ -79,6 +85,7 @@ export const expenseRateModel = defineModel({
         ['tariff', 'Auslöse'],
         ['mileage', 'Kilometer'],
         ['receipt', 'Auslagenersatz'],
+        ['lodging', 'Übernachtungspauschale'],
       ],
       list: true,
     },
@@ -100,6 +107,27 @@ export const expenseRateModel = defineModel({
     validFrom: { label: 'Gilt ab', type: 'date', required: true, list: true, help: 'Pauschalen ändern sich; neuer Satz = neue Zeile mit neuem Datum' },
     sequence: { label: 'Reihenfolge', type: 'int' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', help: 'Leer = für alle' },
+  },
+});
+
+export const expenseTripModel = defineModel({
+  name: 'expense_trip',
+  label: 'Dienstreise',
+  labelPlural: 'Dienstreisen',
+  app: APP,
+  icon: 'file-text',
+  table: expenseTrips,
+  displayField: 'name',
+  order: '-startDay',
+  companyField: 'companyId',
+  fields: {
+    name: { label: 'Reisezweck', type: 'char', required: true, maxLength: 160, list: true, search: true },
+    employeeId: { label: 'Mitarbeiter', type: 'many2one', relation: 'employee', required: true, list: true, search: true },
+    destination: { label: 'Reiseziel', type: 'char', maxLength: 100, list: true },
+    startDay: { label: 'Von', type: 'date', required: true, list: true },
+    endDay: { label: 'Bis', type: 'date', required: true, list: true },
+    projectId: { label: 'Projekt', type: 'many2one', relation: 'project' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
   },
 });
 
@@ -134,12 +162,14 @@ export const expenseModel = defineModel({
     lunch: { label: 'Mittagessen gestellt', type: 'bool', group: 'main', showIf: { kind: 'meal' }, help: 'Kürzt um 40 %' },
     dinner: { label: 'Abendessen gestellt', type: 'bool', group: 'main', showIf: { kind: 'meal' }, help: 'Kürzt um 40 %' },
     rateId: { label: 'Auslöse', type: 'many2one', relation: 'expense_rate', group: 'main', showIf: { kind: 'tariff' } },
-    quantity: { label: 'Anzahl / Kilometer', type: 'decimal', group: 'main', showIf: { kind: ['tariff', 'mileage'] }, help: 'Auslöse: Tage; Fahrt: gefahrene Kilometer' },
+    quantity: { label: 'Anzahl / Kilometer', type: 'decimal', group: 'main', showIf: { kind: ['tariff', 'mileage', 'lodging', 'lodging_flat'] }, help: 'Auslöse: Tage; Fahrt: gefahrene Kilometer; Übernachtung: Nächte' },
     fromPlace: { label: 'Von', type: 'char', maxLength: 100, group: 'main', showIf: { kind: 'mileage' } },
     toPlace: { label: 'Nach', type: 'char', maxLength: 100, group: 'main', showIf: { kind: 'mileage' } },
     category: { label: 'Wofür', type: 'selection', options: RECEIPT_CATEGORIES, group: 'main', showIf: { kind: 'receipt' } },
-    merchant: { label: 'Gekauft bei', type: 'char', maxLength: 100, group: 'main', showIf: { kind: 'receipt' } },
-    receiptAmount: { label: 'Betrag laut Beleg', type: 'money', group: 'main', showIf: { kind: 'receipt' }, help: 'Beleg als Anhang unten hinzufügen' },
+    merchant: { label: 'Gekauft bei / Hotel', type: 'char', maxLength: 100, group: 'main', showIf: { kind: ['receipt', 'lodging'] } },
+    receiptAmount: { label: 'Betrag laut Beleg', type: 'money', group: 'main', showIf: { kind: ['receipt', 'lodging'] }, help: 'Beleg als Anhang unten hinzufügen' },
+    paidBy: { label: 'Bezahlt von', type: 'selection', options: [['employee', 'Mitarbeiter (wird erstattet)'], ['company', 'Firma (z. B. vom Einkauf gebucht)']], group: 'main', showIf: { kind: 'lodging' } },
+    tripId: { label: 'Dienstreise', type: 'many2one', relation: 'expense_trip', group: 'main' },
     description: { label: 'Bemerkung', type: 'char', maxLength: 300, group: 'main' },
     amount: { label: 'Erstattung', type: 'money', readonly: true, list: true, group: 'amount' },
     taxfreeAmount: { label: 'Davon steuerfrei', type: 'money', readonly: true, group: 'amount' },

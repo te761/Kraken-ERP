@@ -7,6 +7,11 @@
  *  - POST /api/expenses/self/:id/submit      einreichen
  *  - POST /api/expenses/self/:id/withdraw    zurückziehen (zur Prüfung oder abgelehnt)
  *  - DELETE /api/expenses/self/:id           Entwurf löschen
+ *  - POST /api/expenses/trips                Dienstreise anlegen: Verpflegung je Tag, Übernachtung (Beleg, Pauschale, von der Firma gebucht) als Entwürfe
+ *  - POST /api/expenses/trips/:id/submit     alle Entwürfe der Reise einreichen (Belege müssen dabei sein)
+ *  - POST /api/expenses/trips/:id/withdraw   alle eingereichten/abgelehnten Einträge der Reise zurückziehen
+ *  - DELETE /api/expenses/trips/:id          Reise mit lauter Entwürfen löschen
+ *  - POST /api/expenses/approvals/trip/:id   { decision, reason? } – alle zu prüfenden Einträge der Reise auf einmal
  *  - GET  /api/expenses/approvals            Spesen, die ich prüfe (als Projektleitung/Vorgesetzte oder mit Recht expense.approve)
  *  - POST /api/expenses/approvals/:id        { decision: 'approve' | 'reject', reason? }
  *  - GET  /api/expenses/statement?month=JJJJ-MM[&employeeId=]  Spesenabrechnung als PDF (eigene; fremde mit Recht expense.read)
@@ -24,14 +29,14 @@ import { ModuleOn } from '../core/modules';
 import { RecordsService } from '../core/records.service';
 import { getModel } from '../core/registry';
 import { db } from '../db/client';
-import { attachments, employees, expenseRates, expenses, projects } from '../db/schema';
+import { attachments, employees, expenseRates, expenseTrips, expenses, projects } from '../db/schema';
 import { mayDecideExpense } from '../models/expense';
 import { buildExpenseStatement } from './statement';
 
 const MAX_FILE = 15 * 1024 * 1024;
 const FILE = z.object({ name: z.string().trim().min(1).max(255), mimeType: z.string().max(100), data: z.string().min(1) });
 const ENTRY = z.object({
-  kind: z.enum(['meal', 'tariff', 'mileage', 'receipt']),
+  kind: z.enum(['meal', 'tariff', 'mileage', 'receipt', 'lodging', 'lodging_flat']),
   day: z.iso.date(),
   projectId: z.number().int().nullish(),
   description: z.string().trim().max(300).nullish(),
@@ -45,11 +50,35 @@ const ENTRY = z.object({
   quantity: z.number().positive().nullish(),
   fromPlace: z.string().trim().max(100).nullish(),
   toPlace: z.string().trim().max(100).nullish(),
-  category: z.enum(['fuel', 'parking', 'material', 'purchase', 'other']).nullish(),
+  category: z.enum(['fuel', 'parking', 'material', 'purchase', 'train', 'flight', 'taxi', 'rental', 'other']).nullish(),
+  paidBy: z.enum(['employee', 'company']).optional(),
+  tripId: z.number().int().nullish(),
   merchant: z.string().trim().max(100).nullish(),
   receiptAmount: z.number().positive().nullish(),
   files: z.array(FILE).max(5).optional(),
   submit: z.boolean().default(true),
+});
+const TRIP = z.object({
+  name: z.string().trim().min(1).max(160),
+  destination: z.string().trim().max(100).nullish(),
+  startDay: z.iso.date(),
+  endDay: z.iso.date(),
+  projectId: z.number().int().nullish(),
+  /** eintägig: Abfahrt und Rückkehr (mehr als 8 Stunden) */
+  timeFrom: z.string().max(5).nullish(),
+  timeTo: z.string().max(5).nullish(),
+  /** Übernachtung: keine / Hotelrechnung (Betrag für alle Nächte) / Pauschale / von der Firma gebucht */
+  lodging: z
+    .object({
+      mode: z.enum(['none', 'receipt', 'flat', 'company']),
+      amount: z.number().positive().max(50000).nullish(),
+      hotel: z.string().trim().max(100).nullish(),
+      breakfastIncluded: z.boolean().optional(),
+    })
+    .default({ mode: 'none' }),
+  /** gestellte Mahlzeiten je Tag (kürzen die Verpflegungspauschale) */
+  provided: z.array(z.object({ day: z.iso.date(), breakfast: z.boolean().optional(), lunch: z.boolean().optional(), dinner: z.boolean().optional() })).max(62).default([]),
+  files: z.array(FILE).max(5).optional(),
 });
 const DECISION = z.object({ decision: z.enum(['approve', 'reject']), reason: z.string().trim().max(500).optional() });
 
@@ -64,12 +93,12 @@ export class ExpenseController {
   async self(@CurrentUser() user: UserContext) {
     const emp = await this.employeeOf(user);
     const from = new Date(Date.now() - 100 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
-    const [mine, rates, pending] = await Promise.all([
+    const [mine, rates, pending, trips] = await Promise.all([
       db
         .select({
           id: expenses.id, name: expenses.name, kind: expenses.kind, day: expenses.day, state: expenses.state, amount: expenses.amount,
           projectName: projects.name, rejectReason: expenses.rejectReason, trip: expenses.trip, category: expenses.category,
-          projectId: expenses.projectId, timeFrom: expenses.timeFrom, timeTo: expenses.timeTo, breakfast: expenses.breakfast, lunch: expenses.lunch,
+          projectId: expenses.projectId, tripId: expenses.tripId, paidBy: expenses.paidBy, timeFrom: expenses.timeFrom, timeTo: expenses.timeTo, breakfast: expenses.breakfast, lunch: expenses.lunch,
           dinner: expenses.dinner, rateId: expenses.rateId, quantity: expenses.quantity, fromPlace: expenses.fromPlace, toPlace: expenses.toPlace,
           merchant: expenses.merchant, receiptAmount: expenses.receiptAmount, description: expenses.description, hours: expenses.hours,
           exported: sql<boolean>`${expenses.exportedIn} IS NOT NULL`,
@@ -83,6 +112,13 @@ export class ExpenseController {
         .limit(150),
       db.select().from(expenseRates).where(eq(expenseRates.active, true)).orderBy(asc(expenseRates.sequence), desc(expenseRates.validFrom)),
       this.pendingFor(user, true),
+      db
+        .select({ id: expenseTrips.id, name: expenseTrips.name, destination: expenseTrips.destination, startDay: expenseTrips.startDay, endDay: expenseTrips.endDay, projectName: projects.name })
+        .from(expenseTrips)
+        .leftJoin(projects, eq(projects.id, expenseTrips.projectId))
+        .where(and(eq(expenseTrips.employeeId, emp.id), eq(expenseTrips.active, true), gte(expenseTrips.endDay, from)))
+        .orderBy(desc(expenseTrips.startDay), desc(expenseTrips.id))
+        .limit(50),
     ]);
     const now = today();
     const current = (code: string) => rates.find((r) => r.code === code && r.validFrom <= now && (r.companyId === null || r.companyId === user.companyId));
@@ -90,6 +126,7 @@ export class ExpenseController {
     const sumOf = (states: string[]) => mine.filter((e) => String(e.day).slice(0, 7) === month && states.includes(e.state)).reduce((n, e) => n + Number(e.amount), 0);
     return {
       employee: emp,
+      trips,
       entries: mine.map((e) => ({
         ...e,
         amount: Number(e.amount),
@@ -117,6 +154,7 @@ export class ExpenseController {
     const r = ENTRY.safeParse(body);
     if (!r.success) throw new UserError('Bitte die Angaben vervollständigen', 400);
     const { files, submit, ...values } = r.data;
+    if (values.tripId) await this.ownTrip(user, values.tripId);
     const data = (files ?? []).map((f) => ({ name: f.name, mimeType: f.mimeType || 'application/octet-stream', data: Buffer.from(f.data, 'base64') }));
     if (data.some((f) => f.data.length > MAX_FILE)) throw new UserError(`Datei zu groß (höchstens ${MAX_FILE / 1024 / 1024} MB)`, 413);
     const def = getModel('expense')!;
@@ -186,13 +224,136 @@ export class ExpenseController {
     return { message: 'Gelöscht' };
   }
 
+  /** Dienstreise: Verpflegung je Tag (An-/Abreise 14 €, ganze Tage 28 €), Übernachtung – alles als Entwurf, damit Belege ergänzt werden können */
+  @Post('trips')
+  async createTrip(@CurrentUser() user: UserContext, @Body() body: unknown) {
+    const emp = await this.employeeOf(user);
+    const r = TRIP.safeParse(body);
+    if (!r.success) throw new UserError('Bitte die Angaben vervollständigen', 400);
+    const t = r.data;
+    const days = Math.round((Date.parse(t.endDay) - Date.parse(t.startDay)) / 86_400_000) + 1;
+    if (days < 1) throw new UserError('Das Ende liegt vor dem Beginn', 400, { endDay: 'Vor dem Beginn' });
+    if (days > 60) throw new UserError('Eine Reise darf höchstens 60 Tage dauern', 400, { endDay: 'Zu lang' });
+    if (t.endDay > today()) throw new UserError('Die Reise ist noch nicht zu Ende – bitte nach der Rückkehr erfassen', 400, { endDay: 'In der Zukunft' });
+    const nights = days - 1;
+    if (t.lodging.mode !== 'none' && nights === 0) throw new UserError('Bei einer eintägigen Reise gibt es keine Übernachtung', 400, { lodging: 'Keine Nacht' });
+    if (t.lodging.mode === 'receipt' && !t.lodging.amount) throw new UserError('Bitte den Betrag der Hotelrechnung angeben', 400, { lodging: 'Betrag fehlt' });
+    const files = (t.files ?? []).map((f) => ({ name: f.name, mimeType: f.mimeType || 'application/octet-stream', data: Buffer.from(f.data, 'base64') }));
+    if (files.some((f) => f.data.length > MAX_FILE)) throw new UserError(`Datei zu groß (höchstens ${MAX_FILE / 1024 / 1024} MB)`, 413);
+    const def = getModel('expense')!;
+    const [trip] = await db
+      .insert(expenseTrips)
+      .values({ employeeId: emp.id, name: t.name, destination: t.destination ?? null, startDay: t.startDay, endDay: t.endDay, projectId: t.projectId ?? null, companyId: user.companyId, createdBy: user.id, updatedBy: user.id })
+      .returning({ id: expenseTrips.id });
+    const made: number[] = [];
+    const add = async (values: Record<string, unknown>) => {
+      const rec = await this.records.create(def, user, { ...values, employeeId: emp.id, tripId: trip.id, projectId: t.projectId ?? null });
+      made.push(rec.id as number);
+      return rec.id as number;
+    };
+    try {
+      const addDays = (d: string, n: number) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
+      for (let i = 0; i < days; i++) {
+        const day = addDays(t.startDay, i);
+        const given = t.provided.find((p) => p.day === day);
+        // Frühstück im Hotelpreis: ab dem zweiten Tag gestellt
+        const breakfast = !!given?.breakfast || (i > 0 && t.lodging.mode !== 'none' && !!t.lodging.breakfastIncluded);
+        const base = { kind: 'meal', day, breakfast, lunch: !!given?.lunch, dinner: !!given?.dinner };
+        if (days === 1) await add({ ...base, trip: 'day', timeFrom: t.timeFrom, timeTo: t.timeTo });
+        else await add({ ...base, trip: i === 0 ? 'arrival' : i === days - 1 ? 'departure' : 'full' });
+      }
+      if (t.lodging.mode === 'receipt') {
+        const id = await add({ kind: 'lodging', day: t.startDay, quantity: nights, paidBy: 'employee', receiptAmount: t.lodging.amount, merchant: t.lodging.hotel ?? null });
+        for (const f of files) await this.records.addAttachment(def, user, id, f);
+      } else if (t.lodging.mode === 'flat') await add({ kind: 'lodging_flat', day: t.startDay, quantity: nights });
+      else if (t.lodging.mode === 'company') {
+        const id = await add({ kind: 'lodging', day: t.startDay, quantity: nights, paidBy: 'company', receiptAmount: t.lodging.amount ?? null, merchant: t.lodging.hotel ?? null });
+        for (const f of files) await this.records.addAttachment(def, user, id, f);
+      }
+    } catch (err) {
+      await this.dropTrip(trip.id);
+      throw err;
+    }
+    const total = (await db.select({ n: sql<string>`coalesce(sum(amount), 0)` }).from(expenses).where(eq(expenses.tripId, trip.id)))[0].n;
+    return { id: trip.id, entries: made.length, amount: Number(total), message: `Dienstreise „${t.name}“ angelegt – ${made.length} Einträge, ${euro(Number(total))}. Bitte Belege ergänzen und einreichen.` };
+  }
+
+  @Post('trips/:id/submit')
+  @HttpCode(200)
+  async submitTrip(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    await this.ownTrip(user, id);
+    const drafts = await db.select().from(expenses).where(and(eq(expenses.tripId, id), eq(expenses.state, 'draft'), eq(expenses.active, true)));
+    if (!drafts.length) throw new UserError('Es gibt nichts einzureichen', 409);
+    // erst prüfen, damit nicht die Hälfte eingereicht ist
+    for (const e of drafts) {
+      if (e.kind !== 'receipt' && !(e.kind === 'lodging' && e.paidBy === 'employee')) continue;
+      const n = await db.$count(attachments, and(eq(attachments.model, 'expense'), eq(attachments.recordId, e.id)));
+      if (!n) throw new UserError(`Es fehlt noch der Beleg: ${e.name}`, 400);
+    }
+    const def = getModel('expense')!;
+    for (const e of drafts) await this.records.runAction(def, user, e.id, 'submit', {});
+    return { message: `${drafts.length} ${drafts.length === 1 ? 'Eintrag' : 'Einträge'} der Dienstreise eingereicht` };
+  }
+
+  @Post('trips/:id/withdraw')
+  @HttpCode(200)
+  async withdrawTrip(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    await this.ownTrip(user, id);
+    const rows = await db.select().from(expenses).where(and(eq(expenses.tripId, id), inArray(expenses.state, ['submitted', 'rejected']), eq(expenses.active, true)));
+    if (rows.some((e) => e.exportedIn)) throw new UserError('Teile der Reise sind schon an die Lohnabrechnung übergeben – bitte im Büro melden', 409);
+    if (!rows.length) throw new UserError('Es gibt nichts zurückzuziehen', 409);
+    const def = getModel('expense')!;
+    for (const e of rows) await this.records.runAction(def, user, e.id, 'withdraw', {});
+    return { message: 'Zurückgezogen – Sie können die Einträge ändern und neu einreichen' };
+  }
+
+  @Delete('trips/:id')
+  @HttpCode(200)
+  async deleteTrip(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    await this.ownTrip(user, id);
+    const other = await db.$count(expenses, and(eq(expenses.tripId, id), eq(expenses.active, true), sql`${expenses.state} <> 'draft'`));
+    if (other) throw new UserError('Nur Reisen mit lauter Entwürfen lassen sich löschen – eingereichte bitte erst zurückziehen', 409);
+    await this.dropTrip(id);
+    return { message: 'Dienstreise gelöscht' };
+  }
+
+  @Post('approvals/trip/:id')
+  @HttpCode(200)
+  async decideTrip(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const r = DECISION.safeParse(body);
+    if (!r.success) throw new UserError('Entscheidung fehlt', 400);
+    if (r.data.decision === 'reject' && !r.data.reason) throw new UserError('Bitte einen Grund angeben', 400, { reason: 'Pflicht bei Ablehnung' });
+    const rows = await db.select().from(expenses).where(and(eq(expenses.tripId, id), eq(expenses.state, 'submitted'), eq(expenses.active, true), inArray(expenses.companyId, user.companyIds)));
+    if (!rows.length) throw new UserError('Nichts zu prüfen', 404);
+    for (const e of rows) if (!(await mayDecideExpense(db, user, e))) throw new ForbiddenException('Diese Dienstreise prüft jemand anderes');
+    const def = getModel('expense')!;
+    for (const e of rows) await this.records.runAction(def, user, e.id, r.data.decision, r.data.decision === 'reject' ? { reason: r.data.reason } : {});
+    return { message: `${rows.length} ${rows.length === 1 ? 'Eintrag' : 'Einträge'} ${r.data.decision === 'approve' ? 'genehmigt' : 'abgelehnt'}` };
+  }
+
+  private async ownTrip(user: UserContext, id: number) {
+    const emp = await this.employeeOf(user);
+    const [t] = await db.select().from(expenseTrips).where(and(eq(expenseTrips.id, id), eq(expenseTrips.employeeId, emp.id), eq(expenseTrips.active, true)));
+    if (!t) throw new UserError('Nicht gefunden', 404);
+    return t;
+  }
+
+  private async dropTrip(id: number) {
+    const ids = (await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.tripId, id), eq(expenses.state, 'draft')))).map((x) => x.id);
+    if (ids.length) {
+      await db.delete(attachments).where(and(eq(attachments.model, 'expense'), inArray(attachments.recordId, ids)));
+      await db.delete(expenses).where(inArray(expenses.id, ids));
+    }
+    await db.delete(expenseTrips).where(and(eq(expenseTrips.id, id), sql`NOT EXISTS (SELECT 1 FROM expenses WHERE trip_id = ${id})`));
+  }
+
   @Get('approvals')
   async approvals(@CurrentUser() user: UserContext) {
     const rows = (await this.pendingFor(user, false)) as {
       id: number; name: string; employeeId: number; employeeName: string; projectName: string | null; kind: string; day: string; amount: string;
       description: string | null; trip: string | null; hours: string | null; category: string | null; merchant: string | null; quantity: string | null;
       fromPlace: string | null; toPlace: string | null; timeFrom: string | null; timeTo: string | null; breakfast: boolean; lunch: boolean; dinner: boolean;
-      receiptAmount: string | null; createdAt: Date; standInFor: string | null;
+      receiptAmount: string | null; createdAt: Date; standInFor: string | null; tripId: number | null; tripName: string | null; paidBy: string;
     }[];
     const out = [];
     for (const e of rows) {
@@ -281,7 +442,8 @@ export class ExpenseController {
         kind: expenses.kind, day: expenses.day, amount: expenses.amount, description: expenses.description, trip: expenses.trip, hours: expenses.hours,
         category: expenses.category, merchant: expenses.merchant, quantity: expenses.quantity, fromPlace: expenses.fromPlace, toPlace: expenses.toPlace,
         timeFrom: expenses.timeFrom, timeTo: expenses.timeTo, breakfast: expenses.breakfast, lunch: expenses.lunch, dinner: expenses.dinner,
-        receiptAmount: expenses.receiptAmount, createdAt: expenses.createdAt,
+        receiptAmount: expenses.receiptAmount, createdAt: expenses.createdAt, tripId: expenses.tripId, paidBy: expenses.paidBy,
+        tripName: sql<string | null>`(SELECT name FROM expense_trips WHERE id = ${expenses.tripId})`,
         standInFor: sql<string | null>`CASE WHEN ${expenses.approverId} IS NOT NULL AND ${expenses.approverId} <> ${user.id} AND kraken_stand_in(${expenses.approverId}) = ${user.id}
           THEN (SELECT name FROM users WHERE id = ${expenses.approverId}) END`,
       })

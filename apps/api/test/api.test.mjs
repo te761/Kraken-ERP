@@ -5960,6 +5960,63 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     for (const e of [old1, old2, fresh]) await pgc.query(`UPDATE expenses SET state = 'cancelled' WHERE id = $1`, [e.id]);
   });
 
+  test('Dienstreise: Verpflegung je Tag, Hotel mit Beleg (Frühstück kürzt), Fahrkarte, Einreichen und Prüfen als Ganzes', async () => {
+    const png = [{ name: 'rechnung.png', mimeType: 'image/png', data: PNG }];
+    const mk = (body) => worker.post('/expenses/trips', body);
+    const t1 = await mk({ name: 'Montage Hamburg', destination: 'Hamburg', startDay: ago(122), endDay: ago(120), lodging: { mode: 'receipt', amount: 150, hotel: 'Hotel Nord', breakfastIncluded: true }, files: png });
+    assert.equal(t1.status, 201, JSON.stringify(t1.data));
+    // Anreise 14 + Tag 2 ganztägig 28 − Frühstück 5,60 + Abreise 14 − Frühstück 5,60 = 44,80; Hotel 150
+    assert.deepEqual([t1.data.entries, t1.data.amount], [4, 194.8]);
+    const ticket = await worker.post('/expenses/self', { kind: 'receipt', category: 'train', day: ago(121), receiptAmount: 59.9, merchant: 'Bahn', tripId: t1.data.id, files: png, submit: false });
+    assert.equal(ticket.status, 201, JSON.stringify(ticket.data));
+    // fremde Reise tabu
+    assert.equal((await other.post(`/expenses/trips/${t1.data.id}/submit`)).status, 404);
+    assert.equal((await other.post('/expenses/self', { kind: 'receipt', category: 'taxi', day: ago(121), receiptAmount: 10, tripId: t1.data.id, files: png })).status, 404);
+    const sub = await worker.post(`/expenses/trips/${t1.data.id}/submit`);
+    assert.equal(sub.status, 200, JSON.stringify(sub.data));
+    const rows = (await pgc.query(`SELECT kind, state, amount::float AS amount, breakfast FROM expenses WHERE trip_id = $1 ORDER BY id`, [t1.data.id])).rows;
+    assert.deepEqual(rows.map((r) => r.state), Array(5).fill('submitted'));
+    assert.deepEqual(rows.filter((r) => r.kind === 'meal').map((r) => r.amount), [14, 22.4, 8.4]);
+    assert.equal(rows.find((r) => r.kind === 'lodging').amount, 150);
+    // Prüfung als Ganzes
+    const pend = (await chef.get('/expenses/approvals')).data.filter((e) => e.tripId === t1.data.id);
+    assert.equal(pend.length, 5);
+    assert.equal(pend[0].tripName, 'Montage Hamburg');
+    assert.equal((await other.post(`/expenses/approvals/trip/${t1.data.id}`, { decision: 'approve' })).status, 403);
+    assert.equal((await chef.post(`/expenses/approvals/trip/${t1.data.id}`, { decision: 'reject' })).status, 400);
+    assert.equal((await chef.post(`/expenses/approvals/trip/${t1.data.id}`, { decision: 'approve' })).status, 200);
+    assert.deepEqual((await pgc.query(`SELECT DISTINCT state FROM expenses WHERE trip_id = $1`, [t1.data.id])).rows, [{ state: 'approved' }]);
+    // Hotelrechnung ohne Datei: nichts wird eingereicht
+    const t2 = await mk({ name: 'Ohne Beleg', startDay: ago(130), endDay: ago(129), lodging: { mode: 'receipt', amount: 90 } });
+    assert.equal(t2.status, 201, JSON.stringify(t2.data));
+    const miss = await worker.post(`/expenses/trips/${t2.data.id}/submit`);
+    assert.equal(miss.status, 400);
+    assert.match(miss.data.message, /Beleg/);
+    assert.deepEqual((await pgc.query(`SELECT DISTINCT state FROM expenses WHERE trip_id = $1`, [t2.data.id])).rows, [{ state: 'draft' }]);
+    assert.equal((await worker.del(`/expenses/trips/${t2.data.id}`)).status, 200);
+    assert.equal((await pgc.query(`SELECT 1 FROM expenses WHERE trip_id = $1`, [t2.data.id])).rowCount, 0);
+    // Pauschale: 2 Nächte × 20 €; von der Firma gebucht: nichts zu erstatten, kein Beleg nötig
+    const t3 = await mk({ name: 'Pauschale', startDay: ago(140), endDay: ago(138), lodging: { mode: 'flat' } });
+    assert.deepEqual([t3.data.entries, t3.data.amount], [4, 96]); // 14 + 28 + 14 + 40
+    const t4 = await mk({ name: 'Einkauf hat Hotel gebucht', startDay: ago(150), endDay: ago(149), lodging: { mode: 'company', hotel: 'Hotel Süd', breakfastIncluded: true } });
+    assert.deepEqual([t4.data.entries, t4.data.amount], [3, 22.4]); // 14 + (14 − 5,60) + 0
+    assert.equal((await worker.post(`/expenses/trips/${t4.data.id}/submit`)).status, 200);
+    assert.equal((await worker.post(`/expenses/trips/${t4.data.id}/withdraw`)).status, 200);
+    // zu lang, Ende vor Beginn, Zukunft, eintägig braucht Zeiten und mehr als 8 Stunden
+    assert.equal((await mk({ name: 'x', startDay: ago(200), endDay: ago(100) })).status, 400);
+    assert.equal((await mk({ name: 'x', startDay: ago(5), endDay: ago(7) })).status, 400);
+    assert.equal((await mk({ name: 'x', startDay: ago(5), endDay: berlin(new Date(Date.now() + 3 * 86_400_000)) })).status, 400);
+    assert.equal((await mk({ name: 'x', startDay: ago(160), endDay: ago(160), timeFrom: '08:00', timeTo: '12:00' })).status, 400);
+    assert.equal((await mk({ name: 'Tagesfahrt', startDay: ago(160), endDay: ago(160), timeFrom: '06:00', timeTo: '17:30' })).data.amount, 14);
+    assert.equal((await mk({ name: 'x', startDay: ago(161), endDay: ago(161), timeFrom: '06:00', timeTo: '17:30', lodging: { mode: 'flat' } })).status, 400);
+    // nichts bleibt halb angelegt liegen
+    assert.equal((await pgc.query(`SELECT 1 FROM expense_trips WHERE name = 'x'`)).rowCount, 0);
+    // PDF nennt die Reise
+    const month = ago(120).slice(0, 7);
+    const pdf = await fetch(`${BASE}/expenses/statement?month=${month}`, { headers: { authorization: `Bearer ${tokens.mario}` } });
+    assert.equal(pdf.status, 200);
+  });
+
   test('Personal prüft alle; Satzwechsel gilt ab dem Datum; nach dem Lohnexport nichts mehr ändern', async () => {
     // neuer Satz ab gestern: frühere Tage bleiben bei 14 €
     const r2 = await admin.post('/models/expense_rate', { name: 'Verpflegung 8h neu', code: 'meal_8h', kind: 'meal', unit: 'day', amount: '16', validFrom: ago(1) });
