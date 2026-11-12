@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useState } from 'react';
-import { Briefcase, Camera, Car, Receipt, Utensils, Wrench } from 'lucide-react';
+import { Banknote, Briefcase, Camera, Car, Receipt, Utensils, Wrench } from 'lucide-react';
 import { api, ApiError, fileToUpload, fileUrl, openPdf } from '../api';
 import { PageHead } from '../components/PageHead';
 
@@ -52,6 +52,14 @@ interface Country {
 }
 interface TripInfo {
   countryName: string | null;
+  countryId: number | null;
+  projectId: number | null;
+  planned: boolean;
+  advanceId: number | null;
+  advanceAmount: number | null;
+  advanceState: 'requested' | 'approved' | null;
+  advancePaid: boolean | null;
+  advanceSettled: boolean | null;
   id: number;
   name: string;
   destination: string | null;
@@ -127,7 +135,31 @@ interface Form {
   files: File[];
   existingFiles: number;
 }
+interface AdvanceForm {
+  name: string;
+  destination: string;
+  countryId: string;
+  projectId: string;
+  startDay: string;
+  endDay: string;
+  amount: string;
+  reason: string;
+}
+interface AdvanceApproval {
+  id: number;
+  employeeName: string;
+  tripName: string;
+  destination: string | null;
+  countryName: string | null;
+  startDay: string;
+  endDay: string;
+  projectName: string | null;
+  amount: number;
+  reason: string | null;
+  standInFor: string | null;
+}
 interface TripForm {
+  tripId?: number;
   name: string;
   destination: string;
   startDay: string;
@@ -197,6 +229,7 @@ const num = (s: string) => {
   return Number.isFinite(n) ? n : NaN;
 };
 const km = (n: number) => n.toLocaleString('de-DE', { maximumFractionDigits: 1 });
+const blankAdvance = (): AdvanceForm => ({ name: '', destination: '', countryId: '', projectId: '', startDay: todayIso(), endDay: todayIso(), amount: '', reason: '' });
 const blankTrip = (): TripForm => ({
   countryId: '',
   name: '',
@@ -323,6 +356,8 @@ export function MyExpenses() {
   });
   const [form, setForm] = useState<Form | null>(null);
   const [tripForm, setTripForm] = useState<TripForm | null>(null);
+  const [advForm, setAdvForm] = useState<AdvanceForm | null>(null);
+  const advApprovals = useQuery({ queryKey: ['expense-advance-approvals'], queryFn: () => api<AdvanceApproval[]>('/expenses/advance-approvals'), retry: false });
   const [message, setMessage] = useState<{
     kind: 'ok' | 'error';
     text: string;
@@ -331,6 +366,7 @@ export function MyExpenses() {
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['expense-self'] });
     qc.invalidateQueries({ queryKey: ['expense-approvals'] });
+    qc.invalidateQueries({ queryKey: ['expense-advance-approvals'] });
     qc.invalidateQueries({ queryKey: ['list', 'expense'] });
   };
 
@@ -408,6 +444,33 @@ export function MyExpenses() {
         fields: (e as ApiError).fields,
       }),
   });
+  const saveAdvance = useMutation({
+    mutationFn: (a: AdvanceForm) =>
+      api<{ message: string }>('/expenses/advances', {
+        method: 'POST',
+        body: {
+          name: a.name.trim(),
+          destination: a.destination.trim() || null,
+          countryId: a.countryId ? Number(a.countryId) : null,
+          projectId: a.projectId ? Number(a.projectId) : null,
+          startDay: a.startDay,
+          endDay: a.endDay,
+          amount: num(a.amount),
+          reason: a.reason.trim() || null,
+        },
+      }),
+    onSuccess: (r) => {
+      setAdvForm(null);
+      setMessage({ kind: 'ok', text: r.message });
+      refresh();
+    },
+    onError: (e) => setMessage({ kind: 'error', text: (e as Error).message, fields: (e as ApiError).fields }),
+  });
+  const cancelAdvance = useMutation({
+    mutationFn: (id: number) => api<{ message: string }>(`/expenses/advances/${id}/cancel`, { method: 'POST', body: {} }),
+    onSuccess: (r) => (setMessage({ kind: 'ok', text: r.message }), refresh()),
+    onError: (e) => setMessage({ kind: 'error', text: (e as Error).message }),
+  });
   const saveTrip = useMutation({
     mutationFn: async (t: TripForm) => {
       const files = await Promise.all(t.files.map((x) => fileToUpload(x)));
@@ -416,6 +479,7 @@ export function MyExpenses() {
       return api<{ message: string }>('/expenses/trips', {
         method: 'POST',
         body: {
+          ...(t.tripId ? { tripId: t.tripId } : {}),
           name: t.name.trim(),
           destination: t.destination.trim() || null,
           startDay: t.startDay,
@@ -534,7 +598,9 @@ export function MyExpenses() {
         </p>
       )}
 
-      {pending.length > 0 && <ApprovalList items={pending} onDone={(text, ok) => (setMessage({ kind: ok ? 'ok' : 'error', text }), refresh())} />}
+      {(pending.length > 0 || (advApprovals.data ?? []).length > 0) && (
+        <ApprovalList items={pending} advances={advApprovals.data ?? []} onDone={(text, ok) => (setMessage({ kind: ok ? 'ok' : 'error', text }), refresh())} />
+      )}
 
       {data && (
         <section className="exp-sum" aria-label="Diesen Monat">
@@ -549,8 +615,13 @@ export function MyExpenses() {
         </section>
       )}
 
-      {data && !form && !tripForm && (
+      {data && !form && !tripForm && !advForm && (
         <div className="exp-kinds">
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setAdvForm(blankAdvance()))}>
+            <Banknote size={22} aria-hidden />
+            <strong>Vorschuss</strong>
+            <span>für eine geplante Dienstreise</span>
+          </button>
           <button type="button" className="exp-kind" onClick={() => (setMessage(null), setTripForm(blankTrip()))}>
             <Briefcase size={22} aria-hidden />
             <strong>Dienstreise</strong>
@@ -584,6 +655,100 @@ export function MyExpenses() {
             </button>
           )}
         </div>
+      )}
+
+      {advForm && data && (
+        <form
+          className="leave-form card exp-form"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            saveAdvance.mutate(advForm);
+          }}
+        >
+          <h2>Reisekostenvorschuss</h2>
+          <p className="muted">Nach der Genehmigung wird der Vorschuss mit der nächsten Lohnabrechnung ausgezahlt und bei der Abrechnung der Reise verrechnet.</p>
+          <label>
+            Wofür ist die Reise?
+            <input required value={advForm.name} maxLength={160} placeholder="z. B. Messe München" onChange={(e) => setAdvForm({ ...advForm, name: e.target.value })} />
+          </label>
+          <div className="leave-dates">
+            <label>
+              <span>
+                Reiseziel <span className="muted">(optional)</span>
+              </span>
+              <input value={advForm.destination} maxLength={100} onChange={(e) => setAdvForm({ ...advForm, destination: e.target.value })} />
+            </label>
+            {projects.data && (
+              <label>
+                <span>
+                  Projekt <span className="muted">(optional)</span>
+                </span>
+                <select value={advForm.projectId} onChange={(e) => setAdvForm({ ...advForm, projectId: e.target.value })}>
+                  <option value="">–</option>
+                  {projects.data.items.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code ? `${p.code} – ` : ''}
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          <CountryPick countries={data.countries} value={advForm.countryId} onChange={(id) => setAdvForm({ ...advForm, countryId: id })} />
+          <div className="leave-dates">
+            <label>
+              Abreise (Tag)
+              <input
+                type="date"
+                required
+                min={todayIso()}
+                value={advForm.startDay}
+                onChange={(e) => setAdvForm({ ...advForm, startDay: e.target.value, endDay: e.target.value > advForm.endDay ? e.target.value : advForm.endDay })}
+              />
+            </label>
+            <label>
+              Rückkehr (Tag)
+              <input
+                type="date"
+                required
+                min={advForm.startDay}
+                value={advForm.endDay}
+                aria-invalid={!!fieldErr('endDay')}
+                onChange={(e) => setAdvForm({ ...advForm, endDay: e.target.value })}
+              />
+              {fieldErr('endDay') && <span className="field-error">{fieldErr('endDay')}</span>}
+            </label>
+          </div>
+          <div className="leave-dates">
+            <label>
+              Gewünschter Vorschuss (€)
+              <input
+                required
+                inputMode="decimal"
+                value={advForm.amount}
+                placeholder="200,00"
+                aria-invalid={!!fieldErr('amount')}
+                onChange={(e) => setAdvForm({ ...advForm, amount: e.target.value })}
+              />
+              {fieldErr('amount') && <span className="field-error">{fieldErr('amount')}</span>}
+            </label>
+            <label>
+              <span>
+                Begründung <span className="muted">(optional)</span>
+              </span>
+              <input value={advForm.reason} maxLength={300} placeholder="z. B. Standaufbau" onChange={(e) => setAdvForm({ ...advForm, reason: e.target.value })} />
+            </label>
+          </div>
+          <div className="leave-form-actions">
+            <button type="submit" className="btn primary" disabled={saveAdvance.isPending}>
+              Vorschuss beantragen
+            </button>
+            <button type="button" className="btn" onClick={() => setAdvForm(null)}>
+              Abbrechen
+            </button>
+          </div>
+        </form>
       )}
 
       {tripForm && data && (
@@ -977,7 +1142,7 @@ export function MyExpenses() {
           </div>
           {!data.entries.length && <p className="empty">Noch nichts eingetragen.</p>}
           {data.trips
-            .filter((t) => data.entries.some((e) => e.tripId === t.id))
+            .filter((t) => t.planned || data.entries.some((e) => e.tripId === t.id))
             .map((t) => {
               const rows = data.entries.filter((e) => e.tripId === t.id);
               const total = rows.filter((e) => e.state !== 'cancelled').reduce((n, e) => n + e.amount, 0);
@@ -998,10 +1163,52 @@ export function MyExpenses() {
                         {t.countryName ? ` · ${t.countryName}` : ''}
                         {t.projectName ? ` · ${t.projectName}` : ''}
                       </span>
+                      {t.advanceAmount != null && (
+                        <span className="exp-advance">
+                          Vorschuss {euro(t.advanceAmount)}:{' '}
+                          {t.advanceSettled
+                            ? 'mit der Reiseabrechnung verrechnet'
+                            : t.advanceState === 'requested'
+                              ? 'wird geprüft'
+                              : t.advancePaid
+                                ? 'ausgezahlt – wird bei der Abrechnung verrechnet'
+                                : 'genehmigt – wird mit der nächsten Lohnabrechnung ausgezahlt'}
+                        </span>
+                      )}
+                      {t.planned && <span className="chip">geplant</span>}
                     </div>
                     <div className="leave-item-side">
                       <strong className="num">{euro(total)}</strong>
                       <span className="exp-row-actions">
+                        {t.planned && (
+                          <button
+                            type="button"
+                            className="btn small primary"
+                            disabled={t.advanceState === 'requested'}
+                            title={t.advanceState === 'requested' ? 'Der Vorschuss ist noch nicht entschieden' : undefined}
+                            onClick={() => (
+                              setMessage(null),
+                              setTripForm({
+                                ...blankTrip(),
+                                tripId: t.id,
+                                name: t.name,
+                                destination: t.destination ?? '',
+                                countryId: t.countryId ? String(t.countryId) : '',
+                                projectId: t.projectId ? String(t.projectId) : '',
+                                startDay: t.startDay.slice(0, 10),
+                                endDay: t.endDay.slice(0, 10) > todayIso() ? todayIso() : t.endDay.slice(0, 10),
+                              }),
+                              window.scrollTo({ top: 0, behavior: 'smooth' })
+                            )}
+                          >
+                            Reise abrechnen
+                          </button>
+                        )}
+                        {t.advanceId != null && !t.advancePaid && (
+                          <button type="button" className="btn small" disabled={cancelAdvance.isPending} onClick={() => cancelAdvance.mutate(t.advanceId as number)}>
+                            Vorschuss zurückziehen
+                          </button>
+                        )}
                         {drafts > 0 && (
                           <button type="button" className="btn small primary" disabled={tripAct.isPending} onClick={() => tripAct.mutate({ id: t.id, what: 'submit' })}>
                             Reise einreichen
@@ -1030,7 +1237,7 @@ export function MyExpenses() {
                             Zurückziehen
                           </button>
                         )}
-                        {rows.every((e) => e.state === 'draft') && (
+                        {rows.every((e) => e.state === 'draft') && t.advanceId == null && (
                           <button
                             type="button"
                             className="btn small"
@@ -1140,7 +1347,7 @@ function detail(a: Approval) {
   return a.quantity ? `${km(a.quantity)} ${a.quantity === 1 ? 'Tag' : 'Tage'}` : '';
 }
 
-function ApprovalList({ items, onDone }: { items: Approval[]; onDone: (text: string, ok: boolean) => void }) {
+function ApprovalList({ items, advances, onDone }: { items: Approval[]; advances: AdvanceApproval[]; onDone: (text: string, ok: boolean) => void }) {
   const [rejecting, setRejecting] = useState<number | null>(null);
   const [reason, setReason] = useState('');
   const decide = useMutation({
@@ -1154,7 +1361,10 @@ function ApprovalList({ items, onDone }: { items: Approval[]; onDone: (text: str
   });
   return (
     <section id="spesen-pruefen" aria-label="Zu prüfen" className="exp-approvals">
-      <h2 className="section-title">Zu prüfen ({items.length})</h2>
+      <h2 className="section-title">Zu prüfen ({items.length + advances.length})</h2>
+      {advances.map((a) => (
+        <AdvanceApprovalCard key={`adv${a.id}`} a={a} onDone={onDone} />
+      ))}
       {[...new Set(items.filter((a) => a.tripId).map((a) => a.tripId as number))].map((id) => (
         <TripApproval key={id} items={items.filter((a) => a.tripId === id)} onDone={onDone} />
       ))}
@@ -1319,5 +1529,65 @@ function CountryPick({ countries, value, onChange }: { countries: Country[]; val
       )}
       {text && !chosen && <span className="field-error">Bitte einen Eintrag aus der Liste wählen</span>}
     </label>
+  );
+}
+
+/** Reisekostenvorschuss prüfen */
+function AdvanceApprovalCard({ a, onDone }: { a: AdvanceApproval; onDone: (text: string, ok: boolean) => void }) {
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState('');
+  const decide = useMutation({
+    mutationFn: (decision: 'approve' | 'reject') =>
+      api<{ message: string }>(`/expenses/advance-approvals/${a.id}`, { method: 'POST', body: { decision, reason: decision === 'reject' ? reason : undefined } }),
+    onSuccess: (r) => (setRejecting(false), setReason(''), onDone(r.message, true)),
+    onError: (e) => onDone((e as Error).message, false),
+  });
+  return (
+    <div className="exp-trip card approval">
+      <div className="exp-trip-head">
+        <div>
+          <strong>
+            <Banknote size={16} aria-hidden /> {a.employeeName} – Vorschuss für „{a.tripName}“
+          </strong>
+          <span className="muted">
+            {de(a.startDay)}
+            {a.endDay !== a.startDay ? ` – ${de(a.endDay)}` : ''}
+            {a.destination ? ` · ${a.destination}` : ''}
+            {a.countryName ? ` · ${a.countryName}` : ''}
+            {a.projectName ? ` · ${a.projectName}` : ''}
+          </span>
+          {a.reason && <span className="muted">„{a.reason}“</span>}
+          {a.standInFor && <span className="pill tone-info">in Vertretung für {a.standInFor}</span>}
+          {rejecting && (
+            <label className="leave-reject">
+              Grund der Ablehnung
+              <input autoFocus value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+            </label>
+          )}
+        </div>
+        <div className="leave-item-side">
+          <strong className="num">{euro(a.amount)}</strong>
+          {rejecting ? (
+            <>
+              <button type="button" className="btn small danger" disabled={!reason.trim() || decide.isPending} onClick={() => decide.mutate('reject')}>
+                Ablehnen
+              </button>
+              <button type="button" className="btn small" onClick={() => setRejecting(false)}>
+                Abbrechen
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn small primary" disabled={decide.isPending} onClick={() => decide.mutate('approve')}>
+                Genehmigen
+              </button>
+              <button type="button" className="btn small" onClick={() => (setRejecting(true), setReason(''))}>
+                Ablehnen …
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

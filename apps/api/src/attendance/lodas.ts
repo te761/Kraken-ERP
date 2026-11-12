@@ -47,6 +47,10 @@ export interface LodasResult {
   expenseLines: number;
   expenseAmount: number;
   expenseIds: number[];
+  /** Reisekostenvorschüsse: ausgezahlt / mit der Reiseabrechnung verrechnet in diesem Export */
+  advancePaidIds: number[];
+  advanceSettledIds: number[];
+  advanceAmount: number;
   warnings: string[];
 }
 
@@ -111,6 +115,19 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     WHERE x.company_id = ${companyId} AND x.active AND x.state = 'submitted' AND x.day <= ${last}::date`);
   for (const o of openExpenses) warnings.push(`Noch nicht geprüft: ${o.expense} (${o.name}) – nicht übergeben.`);
 
+  // Reisekostenvorschüsse: genehmigt und noch nicht ausgezahlt; ausgezahlte noch nicht verrechnete samt Stand der Reise
+  const advRates = await q(sql`
+    SELECT DISTINCT ON (code) code, wage_type FROM expense_rates
+    WHERE code IN ('advance', 'advance_offset') AND active AND valid_from <= current_date AND (company_id IS NULL OR company_id = ${companyId})
+    ORDER BY code, (company_id IS NULL), valid_from DESC`);
+  const advWage = (code: string) => (advRates.find((r) => r.code === code)?.wage_type as string | null) ?? null;
+  const advances = await q(sql`
+    SELECT a.id, a.employee_id, a.amount::float AS amount, a.name, a.exported_in IS NOT NULL AS paid, t.planned,
+           coalesce((SELECT jsonb_agg(jsonb_build_object('id', x.id, 'state', x.state, 'exported', x.exported_in IS NOT NULL)) FROM expenses x
+                     WHERE x.trip_id = a.trip_id AND x.active AND x.state <> 'cancelled'), '[]'::jsonb) AS entries
+    FROM expense_advances a JOIN expense_trips t ON t.id = a.trip_id
+    WHERE a.company_id = ${companyId} AND a.active AND a.state = 'approved' AND a.settled_in IS NULL`);
+
   const previous = await q(sql`
     SELECT to_char(created_at AT TIME ZONE 'Europe/Berlin', 'DD.MM.YYYY HH24:MI') AS at FROM payroll_exports
     WHERE company_id = ${companyId} AND month = ${month}::date ORDER BY id DESC LIMIT 1`);
@@ -127,6 +144,9 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
   let expenseLines = 0;
   let expenseAmount = 0;
   const expenseIds: number[] = [];
+  const advancePaidIds: number[] = [];
+  const advanceSettledIds: number[] = [];
+  let advanceAmount = 0;
   const noWage = new Map<string, number>();
 
   for (const e of emps) {
@@ -136,7 +156,8 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const worked = myDays.filter((d) => Number(d.net_minutes) > 0);
     const hourly = e.wage_type === 'hourly';
     const myExp = expenseRows.filter((x) => Number(x.employee_id) === id);
-    if (!(hourly && worked.length) && !myAbs.length && !myExp.length) continue;
+    const myAdv = advances.filter((a) => Number(a.employee_id) === id);
+    if (!(hourly && worked.length) && !myAbs.length && !myExp.length && !myAdv.length) continue;
 
     const pnr = String(e.pnr ?? '').trim();
     if (!/^\d{1,5}$/.test(pnr)) {
@@ -196,6 +217,32 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       lines.push([SATZ_STD, period, pnr, eurDe(sum), '02', la].join(';') + ';');
       expenseLines++;
     }
+    // Vorschüsse: Auszahlung (einmal) und – wenn die Reise vollständig genehmigt und übergeben ist – Verrechnung
+    for (const a of myAdv) {
+      const pay = advWage('advance');
+      const off = advWage('advance_offset');
+      let paid = Boolean(a.paid);
+      if (!paid) {
+        if (!pay) {
+          warnings.push(`${e.name}: ${a.name} nicht übergeben – für den Satz „Reisekostenvorschuss: Auszahlung“ fehlt die LODAS-Lohnart (Spesen › Sätze).`);
+          continue;
+        }
+        lines.push([SATZ_STD, period, pnr, eurDe(Number(a.amount)), '02', pay].join(';') + ';');
+        advancePaidIds.push(Number(a.id));
+        advanceAmount += Number(a.amount);
+        paid = true;
+      }
+      const entries = a.entries as { id: number; state: string; exported: boolean }[];
+      const settled = !a.planned && entries.length > 0 && entries.every((x) => x.state === 'approved' && (x.exported || expenseIds.includes(Number(x.id))));
+      if (paid && settled) {
+        if (!off) {
+          warnings.push(`${e.name}: ${a.name} nicht verrechnet – für den Satz „Reisekostenvorschuss: Verrechnung“ fehlt die LODAS-Lohnart (Spesen › Sätze).`);
+          continue;
+        }
+        lines.push([SATZ_STD, period, pnr, eurDe(Number(a.amount)), '02', off].join(';') + ';');
+        advanceSettledIds.push(Number(a.id));
+      }
+    }
 
     const cert = [...new Set(myAbs.filter((a) => a.cert_missing).map((a) => String(a.leave)))];
     for (const c of cert) warnings.push(`${e.name}: ${c} – AU noch nicht eingegangen.`);
@@ -235,7 +282,7 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       ...body,
       '',
       `* Kraken – ${String(company.name)} – Abrechnungsmonat ${month.slice(5, 7)}/${month.slice(0, 4)}`,
-      `* ${exported} Mitarbeiter, Spesen ${eurDe(expenseAmount)} EUR (${expenseIds.length} ${expenseIds.length === 1 ? 'Eintrag' : 'Einträge'}), Arbeitsstunden ${hoursDe(totalMinutes)} (${mode === 'sum' ? 'Monatssumme' : 'je Tag'}), Abwesenheitstage ${String(absenceDays).replace('.', ',')}`,
+      `* ${exported} Mitarbeiter, Spesen ${eurDe(expenseAmount)} EUR (${expenseIds.length} ${expenseIds.length === 1 ? 'Eintrag' : 'Einträge'})${advancePaidIds.length || advanceSettledIds.length ? `, Vorschüsse: ${advancePaidIds.length} ausgezahlt (${eurDe(advanceAmount)} EUR), ${advanceSettledIds.length} verrechnet` : ''}, Arbeitsstunden ${hoursDe(totalMinutes)} (${mode === 'sum' ? 'Monatssumme' : 'je Tag'}), Abwesenheitstage ${String(absenceDays).replace('.', ',')}`,
       ...warnings.map((w) => `* Hinweis: ${w}`),
     ].join('\r\n') + '\r\n';
 
@@ -251,6 +298,9 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     expenseLines,
     expenseAmount: Math.round(expenseAmount * 100) / 100,
     expenseIds,
+    advancePaidIds,
+    advanceSettledIds,
+    advanceAmount: Math.round(advanceAmount * 100) / 100,
     warnings,
   };
 }

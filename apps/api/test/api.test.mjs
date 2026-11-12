@@ -6021,6 +6021,8 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     const id = async (name) => (await pgc.query(`SELECT id FROM expense_countries WHERE name = $1`, [name])).rows[0].id;
     const at = await id('Österreich'), paris = await id('Frankreich – Paris (inkl. Departments 77, 78, 91–95)');
     assert.ok((await pgc.query(`SELECT count(*)::int AS n FROM expense_countries`)).rows[0].n > 200);
+    const lux = (await pgc.query(`SELECT meal_24h::float AS a, meal_8h::float AS b, lodging::float AS c FROM expense_countries WHERE name LIKE 'Luxemburg%' OR name LIKE 'Sonstige Länder%' ORDER BY name`)).rows;
+    assert.deepEqual(lux, [{ a: 63, b: 42, c: 139 }, { a: 63, b: 42, c: 139 }]);
     const mk = (body) => worker.post('/expenses/trips', body);
     // Österreich 50 / 33 / Übernachtung 117: Anreise 33 + ganzer Tag 50 + Abreise 33 + 2 Nächte × 117
     const t1 = await mk({ name: 'Wien', startDay: ago(170), endDay: ago(168), countryId: at, lodging: { mode: 'flat' } });
@@ -6050,6 +6052,73 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     // PDF nennt das Reiseziel
     const pdf = await fetch(`${BASE}/expenses/statement?month=${ago(170).slice(0, 7)}`, { headers: { authorization: `Bearer ${tokens.mario}` } });
     assert.equal(pdf.status, 200);
+  });
+
+  test('Reisekostenvorschuss: beantragen, prüfen, über den Lohnexport auszahlen und mit der Reiseabrechnung verrechnen', async () => {
+    const addDays = (n) => berlin(new Date(Date.now() + n * 86_400_000));
+    const listAct = (body) => admin.post('/models/payroll_export/list-actions/lodas', body);
+    const lodas = async () => {
+      const r = await listAct({ month: `${ago(0).slice(0, 7)}-15` });
+      if (r.status === 400 && /nichts zu übergeben/.test(r.data.message)) return '';
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      return new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+    };
+    const adv = await worker.post('/expenses/advances', { name: 'Messe München', destination: 'München', startDay: ago(0), endDay: addDays(2), amount: 200, reason: 'Standaufbau' });
+    assert.equal(adv.status, 201, JSON.stringify(adv.data));
+    const row = () => pgc.query(`SELECT a.*, t.id AS trip, t.planned FROM expense_advances a JOIN expense_trips t ON t.id = a.trip_id WHERE a.id = $1`, [adv.data.id]).then((r) => r.rows[0]);
+    assert.deepEqual([(await row()).state, (await row()).planned], ['requested', true]);
+    // Vorschuss zu hoch / ohne Betrag, Vergangenheit
+    assert.equal((await worker.post('/expenses/advances', { name: 'x', startDay: ago(0), endDay: addDays(1), amount: 20000 })).status, 400);
+    assert.equal((await worker.post('/expenses/advances', { name: 'x', startDay: ago(9), endDay: ago(8), amount: 50 })).status, 400);
+    // Prüfung: nur die zuständige Person
+    const mine = (await chef.get('/expenses/advance-approvals')).data;
+    assert.equal(mine.filter((x) => x.id === adv.data.id).length, 1);
+    assert.equal((await other.post(`/expenses/advance-approvals/${adv.data.id}`, { decision: 'approve' })).status, 403);
+    assert.equal((await worker.post(`/expenses/advance-approvals/${adv.data.id}`, { decision: 'approve' })).status, 403);
+    // abrechnen, solange der Vorschuss offen ist: nein
+    const early = await worker.post('/expenses/trips', { tripId: (await row()).trip, name: 'Messe München', startDay: ago(212), endDay: ago(210), lodging: { mode: 'none' } });
+    assert.equal(early.status, 409, JSON.stringify(early.data));
+    assert.equal((await chef.post(`/expenses/advance-approvals/${adv.data.id}`, { decision: 'reject' })).status, 400);
+    assert.equal((await chef.post(`/expenses/advance-approvals/${adv.data.id}`, { decision: 'approve' })).status, 200);
+    assert.equal((await row()).state, 'approved');
+    const t = (await worker.get('/expenses/self')).data.trips.find((x) => x.id === adv.data.id ? false : x.name === 'Messe München');
+    assert.deepEqual([t.planned, t.advanceState, t.advanceAmount], [true, 'approved', 200]);
+    // ohne Lohnart keine Auszahlung (Hinweis), danach mit Lohnart genau einmal
+    const noWage = await lodas();
+    assert.doesNotMatch(noWage, /;200,00;02;/);
+    assert.match(noWage, /Vorschuss Messe München nicht übergeben/);
+    const rates = (await admin.get('/models/expense_rate?limit=50')).data.items;
+    for (const [code, la] of [['advance', '2400'], ['advance_offset', '2401']]) assert.equal((await admin.patch(`/models/expense_rate/${rates.find((r) => r.code === code).id}`, { wageType: la })).status, 200);
+    const pay = await lodas();
+    assert.equal((pay.match(/;4801;200,00;02;2400;/g) ?? []).length, 1, pay);
+    assert.notEqual((await row()).exported_in, null);
+    assert.equal((await row()).settled_in, null);
+    assert.doesNotMatch(await lodas(), /;200,00;02;2400;/);
+    // ausgezahlt: nicht mehr zurückziehbar
+    assert.equal((await worker.post(`/expenses/advances/${adv.data.id}/cancel`)).status, 409);
+    // Reise abrechnen (Daten ändern sich auf die tatsächlichen Tage), einreichen, genehmigen
+    const settle = await worker.post('/expenses/trips', { tripId: (await row()).trip, name: 'Messe München', startDay: ago(212), endDay: ago(210), lodging: { mode: 'none' } });
+    assert.equal(settle.status, 201, JSON.stringify(settle.data));
+    assert.equal(settle.data.amount, 56);
+    assert.equal((await row()).planned, false);
+    assert.equal((await worker.post('/expenses/trips', { tripId: (await row()).trip, name: 'nochmal', startDay: ago(212), endDay: ago(210) })).status, 409);
+    // vor der Genehmigung keine Verrechnung
+    assert.doesNotMatch(await lodas(), /;2401;/);
+    assert.equal((await worker.post(`/expenses/trips/${settle.data.id}/submit`)).status, 200);
+    assert.equal((await chef.post(`/expenses/approvals/trip/${settle.data.id}`, { decision: 'approve' })).status, 200);
+    const fin = await lodas();
+    assert.equal((fin.match(/;4801;200,00;02;2401;/g) ?? []).length, 1, fin);
+    assert.match(fin, /;4801;56,00;02;2300;/);
+    assert.match(fin, /Vorschüsse: 0 ausgezahlt \(0,00 EUR\), 1 verrechnet/);
+    assert.notEqual((await row()).settled_in, null);
+    assert.doesNotMatch(await lodas(), /;2401;/);
+    // abgelehnter Vorschuss: Reise bleibt geplant und lässt sich trotzdem abrechnen
+    const adv2 = await worker.post('/expenses/advances', { name: 'Schulung Köln', startDay: ago(0), endDay: addDays(1), amount: 80 });
+    assert.equal((await chef.post(`/expenses/advance-approvals/${adv2.data.id}`, { decision: 'reject', reason: 'Firmenkarte vorhanden' })).status, 200);
+    assert.deepEqual((await pgc.query(`SELECT state, reject_reason FROM expense_advances WHERE id = $1`, [adv2.data.id])).rows, [{ state: 'rejected', reject_reason: 'Firmenkarte vorhanden' }]);
+    const t2 = (await pgc.query(`SELECT trip_id FROM expense_advances WHERE id = $1`, [adv2.data.id])).rows[0].trip_id;
+    assert.equal((await worker.del(`/expenses/trips/${t2}`)).status, 200);
+    await assert.rejects(pgc.query(`DELETE FROM expense_advances WHERE id = $1`, [adv.data.id]), /nicht löschen/);
   });
 
   test('Personal prüft alle; Satzwechsel gilt ab dem Datum; nach dem Lohnexport nichts mehr ändern', async () => {

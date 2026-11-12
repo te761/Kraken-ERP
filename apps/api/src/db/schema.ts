@@ -1972,11 +1972,48 @@ export const expenseTrips = pgTable(
     projectId: integer('project_id').references(() => projects.id),
     /** Reiseziel im Ausland (leer = Inland) */
     countryId: integer('country_id').references(() => expenseCountries.id),
+    /** geplant (Vorschuss beantragt, Reise noch nicht abgerechnet) */
+    planned: boolean('planned').notNull().default(false),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
   (t) => [index('expense_trips_employee_idx').on(t.employeeId, t.startDay)],
+);
+
+/** Reisekostenvorschuss zu einer geplanten Dienstreise: Auszahlung und Verrechnung laufen über die Lohnabrechnung (DATEV LODAS) */
+export const expenseAdvances = pgTable(
+  'expense_advances',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    tripId: integer('trip_id')
+      .notNull()
+      .references(() => expenseTrips.id),
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+    reason: varchar('reason', { length: 300 }),
+    /** requested / approved / rejected / cancelled */
+    state: varchar('state', { length: 12 }).notNull().default('requested'),
+    approverId: integer('approver_id').references(() => users.id),
+    decidedBy: integer('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    rejectReason: varchar('reject_reason', { length: 500 }),
+    /** Lohnexport der Auszahlung und der Verrechnung mit der Reiseabrechnung */
+    exportedIn: integer('exported_in').references(() => payrollExports.id),
+    settledIn: integer('settled_in').references(() => payrollExports.id),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('expense_advances_employee_idx').on(t.employeeId),
+    uniqueIndex('expense_advances_trip_uq')
+      .on(t.tripId)
+      .where(sql`${t.state} IN ('requested', 'approved') AND ${t.active}`),
+  ],
 );
 
 export const expenses = pgTable(

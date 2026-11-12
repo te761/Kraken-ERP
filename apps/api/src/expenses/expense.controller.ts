@@ -29,7 +29,7 @@ import { ModuleOn } from '../core/modules';
 import { RecordsService } from '../core/records.service';
 import { getModel } from '../core/registry';
 import { db } from '../db/client';
-import { attachments, employees, expenseCountries, expenseRates, expenseTrips, expenses, projects } from '../db/schema';
+import { attachments, employees, expenseAdvances, expenseCountries, expenseRates, expenseTrips, expenses, projects } from '../db/schema';
 import { mayDecideExpense } from '../models/expense';
 import { buildExpenseStatement } from './statement';
 
@@ -67,6 +67,8 @@ const TRIP = z.object({
   projectId: z.number().int().nullish(),
   /** Reiseziel im Ausland (Satz aus den Auslandssätzen); leer = Inland */
   countryId: z.number().int().nullish(),
+  /** geplante Reise (Vorschuss beantragt) jetzt abrechnen */
+  tripId: z.number().int().optional(),
   /** eintägig: Abfahrt und Rückkehr (mehr als 8 Stunden) */
   timeFrom: z.string().max(5).nullish(),
   timeTo: z.string().max(5).nullish(),
@@ -82,6 +84,16 @@ const TRIP = z.object({
   /** gestellte Mahlzeiten je Tag (kürzen die Verpflegungspauschale) */
   provided: z.array(z.object({ day: z.iso.date(), breakfast: z.boolean().optional(), lunch: z.boolean().optional(), dinner: z.boolean().optional() })).max(62).default([]),
   files: z.array(FILE).max(5).optional(),
+});
+const ADVANCE = z.object({
+  name: z.string().trim().min(1).max(160),
+  destination: z.string().trim().max(100).nullish(),
+  startDay: z.iso.date(),
+  endDay: z.iso.date(),
+  projectId: z.number().int().nullish(),
+  countryId: z.number().int().nullish(),
+  amount: z.number().min(1).max(10000),
+  reason: z.string().trim().max(300).nullish(),
 });
 const DECISION = z.object({ decision: z.enum(['approve', 'reject']), reason: z.string().trim().max(500).optional() });
 
@@ -116,7 +128,14 @@ export class ExpenseController {
       db.select().from(expenseRates).where(eq(expenseRates.active, true)).orderBy(asc(expenseRates.sequence), desc(expenseRates.validFrom)),
       this.pendingFor(user, true),
       db
-        .select({ id: expenseTrips.id, name: expenseTrips.name, destination: expenseTrips.destination, startDay: expenseTrips.startDay, endDay: expenseTrips.endDay, projectName: projects.name, countryName: sql<string | null>`(SELECT name FROM expense_countries WHERE id = ${expenseTrips.countryId})` })
+        .select({ id: expenseTrips.id, name: expenseTrips.name, destination: expenseTrips.destination, startDay: expenseTrips.startDay, endDay: expenseTrips.endDay, projectName: projects.name, countryName: sql<string | null>`(SELECT name FROM expense_countries WHERE id = ${expenseTrips.countryId})`,
+          planned: expenseTrips.planned, countryId: expenseTrips.countryId, projectId: expenseTrips.projectId,
+          advanceId: sql<number | null>`(SELECT a.id FROM expense_advances a WHERE a.trip_id = ${expenseTrips.id} AND a.active AND a.state IN ('requested', 'approved') LIMIT 1)`,
+          advanceAmount: sql<string | null>`(SELECT a.amount FROM expense_advances a WHERE a.trip_id = ${expenseTrips.id} AND a.active AND a.state IN ('requested', 'approved') LIMIT 1)`,
+          advanceState: sql<string | null>`(SELECT a.state FROM expense_advances a WHERE a.trip_id = ${expenseTrips.id} AND a.active AND a.state IN ('requested', 'approved') LIMIT 1)`,
+          advancePaid: sql<boolean | null>`(SELECT a.exported_in IS NOT NULL FROM expense_advances a WHERE a.trip_id = ${expenseTrips.id} AND a.active AND a.state IN ('requested', 'approved') LIMIT 1)`,
+          advanceSettled: sql<boolean | null>`(SELECT a.settled_in IS NOT NULL FROM expense_advances a WHERE a.trip_id = ${expenseTrips.id} AND a.active AND a.state IN ('requested', 'approved') LIMIT 1)`,
+        })
         .from(expenseTrips)
         .leftJoin(projects, eq(projects.id, expenseTrips.projectId))
         .where(and(eq(expenseTrips.employeeId, emp.id), eq(expenseTrips.active, true), gte(expenseTrips.endDay, from)))
@@ -134,7 +153,7 @@ export class ExpenseController {
     const sumOf = (states: string[]) => mine.filter((e) => String(e.day).slice(0, 7) === month && states.includes(e.state)).reduce((n, e) => n + Number(e.amount), 0);
     return {
       employee: emp,
-      trips,
+      trips: trips.map((t) => ({ ...t, advanceAmount: t.advanceAmount === null ? null : Number(t.advanceAmount) })),
       countries: countries.map((c) => ({ id: c.id, name: c.name, meal24h: Number(c.meal24h), meal8h: Number(c.meal8h), lodging: Number(c.lodging) })),
       entries: mine.map((e) => ({
         ...e,
@@ -153,7 +172,7 @@ export class ExpenseController {
         mileage: Number(current('mileage_car')?.amount ?? 0),
       },
       month: { approved: sumOf(['approved']), open: sumOf(['draft', 'submitted']) },
-      approvalsPending: pending as number,
+      approvalsPending: (pending as number) + ((await this.pendingAdvances(user, true)) as number),
     };
   }
 
@@ -250,10 +269,23 @@ export class ExpenseController {
     const files = (t.files ?? []).map((f) => ({ name: f.name, mimeType: f.mimeType || 'application/octet-stream', data: Buffer.from(f.data, 'base64') }));
     if (files.some((f) => f.data.length > MAX_FILE)) throw new UserError(`Datei zu groß (höchstens ${MAX_FILE / 1024 / 1024} MB)`, 413);
     const def = getModel('expense')!;
-    const [trip] = await db
-      .insert(expenseTrips)
-      .values({ employeeId: emp.id, name: t.name, destination: t.destination ?? null, startDay: t.startDay, endDay: t.endDay, projectId: t.projectId ?? null, countryId: t.countryId ?? null, companyId: user.companyId, createdBy: user.id, updatedBy: user.id })
-      .returning({ id: expenseTrips.id });
+    let trip: { id: number };
+    if (t.tripId) {
+      const planned = await this.ownTrip(user, t.tripId);
+      if (!planned.planned) throw new UserError('Diese Reise ist schon abgerechnet', 409);
+      const [adv] = await db.select().from(expenseAdvances).where(and(eq(expenseAdvances.tripId, planned.id), eq(expenseAdvances.active, true), inArray(expenseAdvances.state, ['requested'])));
+      if (adv) throw new UserError('Der Vorschuss ist noch nicht entschieden – bitte warten oder ihn zurückziehen', 409);
+      await db
+        .update(expenseTrips)
+        .set({ name: t.name, destination: t.destination ?? null, startDay: t.startDay, endDay: t.endDay, projectId: t.projectId ?? null, countryId: t.countryId ?? null, planned: false, updatedBy: user.id, updatedAt: new Date() })
+        .where(eq(expenseTrips.id, planned.id));
+      trip = { id: planned.id };
+    } else {
+      [trip] = await db
+        .insert(expenseTrips)
+        .values({ employeeId: emp.id, name: t.name, destination: t.destination ?? null, startDay: t.startDay, endDay: t.endDay, projectId: t.projectId ?? null, countryId: t.countryId ?? null, companyId: user.companyId, createdBy: user.id, updatedBy: user.id })
+        .returning({ id: expenseTrips.id });
+    }
     const made: number[] = [];
     const add = async (values: Record<string, unknown> & { kind: string }) => {
       const rec = await this.records.create(def, user, { ...values, employeeId: emp.id, tripId: trip.id, projectId: t.projectId ?? null, ...(values.kind === 'meal' || values.kind === 'lodging_flat' ? { countryId: t.countryId ?? null } : {}) });
@@ -280,7 +312,11 @@ export class ExpenseController {
         for (const f of files) await this.records.addAttachment(def, user, id, f);
       }
     } catch (err) {
-      await this.dropTrip(trip.id);
+      if (t.tripId) {
+        // geplante Reise bleibt geplant, die angelegten Entwürfe verschwinden wieder
+        await this.dropDrafts(trip.id);
+        await db.update(expenseTrips).set({ planned: true }).where(eq(expenseTrips.id, trip.id));
+      } else await this.dropTrip(trip.id);
       throw err;
     }
     const total = (await db.select({ n: sql<string>`coalesce(sum(amount), 0)` }).from(expenses).where(eq(expenses.tripId, trip.id)))[0].n;
@@ -322,6 +358,8 @@ export class ExpenseController {
     await this.ownTrip(user, id);
     const other = await db.$count(expenses, and(eq(expenses.tripId, id), eq(expenses.active, true), sql`${expenses.state} <> 'draft'`));
     if (other) throw new UserError('Nur Reisen mit lauter Entwürfen lassen sich löschen – eingereichte bitte erst zurückziehen', 409);
+    const adv = await db.$count(expenseAdvances, and(eq(expenseAdvances.tripId, id), eq(expenseAdvances.active, true), inArray(expenseAdvances.state, ['requested', 'approved'])));
+    if (adv) throw new UserError('Zu dieser Reise gibt es einen Vorschuss – bitte erst den Vorschuss zurückziehen', 409);
     await this.dropTrip(id);
     return { message: 'Dienstreise gelöscht' };
   }
@@ -347,13 +385,76 @@ export class ExpenseController {
     return t;
   }
 
+  private async dropDrafts(id: number) {
+    const ids = (await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.tripId, id), eq(expenses.state, 'draft')))).map((x) => x.id);
+    if (ids.length) {
+      await db.delete(attachments).where(and(eq(attachments.model, 'expense'), inArray(attachments.recordId, ids)));
+      await db.delete(expenses).where(inArray(expenses.id, ids));
+    }
+  }
+
   private async dropTrip(id: number) {
     const ids = (await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.tripId, id), eq(expenses.state, 'draft')))).map((x) => x.id);
     if (ids.length) {
       await db.delete(attachments).where(and(eq(attachments.model, 'expense'), inArray(attachments.recordId, ids)));
       await db.delete(expenses).where(inArray(expenses.id, ids));
     }
-    await db.delete(expenseTrips).where(and(eq(expenseTrips.id, id), sql`NOT EXISTS (SELECT 1 FROM expenses WHERE trip_id = ${id})`));
+    // Reisen mit (abgelehntem oder zurückgezogenem) Vorschuss bleiben als Beleg erhalten und werden nur ausgeblendet
+    const kept = await db.$count(expenseAdvances, eq(expenseAdvances.tripId, id));
+    if (kept) await db.update(expenseTrips).set({ active: false }).where(eq(expenseTrips.id, id));
+    else await db.delete(expenseTrips).where(and(eq(expenseTrips.id, id), sql`NOT EXISTS (SELECT 1 FROM expenses WHERE trip_id = ${id})`));
+  }
+
+  /** Reisekostenvorschuss beantragen: legt die geplante Reise und den Vorschuss an */
+  @Post('advances')
+  async requestAdvance(@CurrentUser() user: UserContext, @Body() body: unknown) {
+    const emp = await this.employeeOf(user);
+    const r = ADVANCE.safeParse(body);
+    if (!r.success) throw new UserError('Bitte die Angaben vervollständigen', 400);
+    const a = r.data;
+    const days = Math.round((Date.parse(a.endDay) - Date.parse(a.startDay)) / 86_400_000) + 1;
+    if (days < 1) throw new UserError('Das Ende liegt vor dem Beginn', 400, { endDay: 'Vor dem Beginn' });
+    if (days > 60) throw new UserError('Eine Reise darf höchstens 60 Tage dauern', 400, { endDay: 'Zu lang' });
+    if (a.endDay < today()) throw new UserError('Ein Vorschuss ist nur vor oder während der Reise sinnvoll – bitte die Reise direkt abrechnen', 400, { endDay: 'In der Vergangenheit' });
+    const [trip] = await db
+      .insert(expenseTrips)
+      .values({ employeeId: emp.id, name: a.name, destination: a.destination ?? null, startDay: a.startDay, endDay: a.endDay, projectId: a.projectId ?? null, countryId: a.countryId ?? null, planned: true, companyId: user.companyId, createdBy: user.id, updatedBy: user.id })
+      .returning({ id: expenseTrips.id });
+    try {
+      const rec = await this.records.create(getModel('expense_advance')!, user, { employeeId: emp.id, tripId: trip.id, amount: a.amount, reason: a.reason ?? null });
+      return { id: rec.id, message: `Vorschuss von ${euro(a.amount)} beantragt – nach der Genehmigung wird er mit der Lohnabrechnung ausgezahlt` };
+    } catch (err) {
+      await db.delete(expenseTrips).where(eq(expenseTrips.id, trip.id));
+      throw err;
+    }
+  }
+
+  @Post('advances/:id/cancel')
+  @HttpCode(200)
+  async cancelAdvance(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    const emp = await this.employeeOf(user);
+    const [adv] = await db.select().from(expenseAdvances).where(and(eq(expenseAdvances.id, id), eq(expenseAdvances.employeeId, emp.id)));
+    if (!adv) throw new UserError('Nicht gefunden', 404);
+    if (adv.exportedIn) throw new UserError('Der Vorschuss ist schon ausgezahlt – bitte im Büro melden', 409);
+    return { message: (await this.records.runAction(getModel('expense_advance')!, user, id, 'cancel', {})).message };
+  }
+
+  @Get('advance-approvals')
+  async advanceApprovals(@CurrentUser() user: UserContext) {
+    return this.pendingAdvances(user, false);
+  }
+
+  @Post('advance-approvals/:id')
+  @HttpCode(200)
+  async decideAdvance(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    const r = DECISION.safeParse(body);
+    if (!r.success) throw new UserError('Entscheidung fehlt', 400);
+    const [a] = await db.select().from(expenseAdvances).where(eq(expenseAdvances.id, id));
+    if (!a || !user.companyIds.includes(a.companyId ?? user.companyId)) throw new UserError('Nicht gefunden', 404);
+    if (!(await mayDecideExpense(db, user, a))) throw new ForbiddenException('Diesen Vorschuss prüft jemand anderes');
+    if (r.data.decision === 'reject' && !r.data.reason) throw new UserError('Bitte einen Grund angeben', 400, { reason: 'Pflicht bei Ablehnung' });
+    const res = await this.records.runAction(getModel('expense_advance')!, user, id, r.data.decision, r.data.decision === 'reject' ? { reason: r.data.reason } : {});
+    return { message: res.message };
   }
 
   @Get('approvals')
@@ -463,6 +564,30 @@ export class ExpenseController {
       .where(where)
       .orderBy(asc(expenses.day), asc(expenses.id))
       .limit(200);
+  }
+
+  /** zu prüfende Vorschüsse dieser Person (count = nur Anzahl) */
+  private async pendingAdvances(user: UserContext, count: boolean) {
+    const all = user.permissions.has('*') || user.permissions.has('expense.approve');
+    const mine = or(eq(expenseAdvances.approverId, user.id), sql`kraken_stand_in(${expenseAdvances.approverId}) = ${user.id}`, all ? isNull(expenseAdvances.approverId) : sql`false`);
+    const where = and(eq(expenseAdvances.state, 'requested'), eq(expenseAdvances.active, true), inArray(expenseAdvances.companyId, user.companyIds), all ? undefined : mine);
+    if (count) return db.$count(expenseAdvances, where);
+    const rows = await db
+      .select({
+        id: expenseAdvances.id, name: expenseAdvances.name, amount: expenseAdvances.amount, reason: expenseAdvances.reason, employeeName: employees.fullName,
+        tripName: expenseTrips.name, destination: expenseTrips.destination, startDay: expenseTrips.startDay, endDay: expenseTrips.endDay, projectName: projects.name,
+        countryName: sql<string | null>`(SELECT name FROM expense_countries WHERE id = ${expenseTrips.countryId})`,
+        standInFor: sql<string | null>`CASE WHEN ${expenseAdvances.approverId} IS NOT NULL AND ${expenseAdvances.approverId} <> ${user.id} AND kraken_stand_in(${expenseAdvances.approverId}) = ${user.id}
+          THEN (SELECT name FROM users WHERE id = ${expenseAdvances.approverId}) END`,
+      })
+      .from(expenseAdvances)
+      .innerJoin(employees, eq(employees.id, expenseAdvances.employeeId))
+      .innerJoin(expenseTrips, eq(expenseTrips.id, expenseAdvances.tripId))
+      .leftJoin(projects, eq(projects.id, expenseTrips.projectId))
+      .where(where)
+      .orderBy(asc(expenseAdvances.id))
+      .limit(100);
+    return rows.map((r) => ({ ...r, amount: Number(r.amount) }));
   }
 
   private async own(user: UserContext, id: number) {

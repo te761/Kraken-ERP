@@ -82,6 +82,9 @@ export const payrollExportModel = defineModel({
         if (res.expenseIds.length) {
           await ctx.tx.execute(sql`UPDATE expenses SET exported_in = ${rec.id} WHERE id = ANY (${sql.raw(`ARRAY[${res.expenseIds.map(Number).join(',')}]::int[]`)})`);
         }
+        const ids = (xs: number[]) => sql.raw(`ARRAY[${xs.map(Number).join(',')}]::int[]`);
+        if (res.advancePaidIds.length) await ctx.tx.execute(sql`UPDATE expense_advances SET exported_in = ${rec.id} WHERE id = ANY (${ids(res.advancePaidIds)})`);
+        if (res.advanceSettledIds.length) await ctx.tx.execute(sql`UPDATE expense_advances SET settled_in = ${rec.id} WHERE id = ANY (${ids(res.advanceSettledIds)})`);
         await ctx.tx.insert(attachments).values({
           model: 'payroll_export',
           recordId: rec.id,
@@ -93,7 +96,7 @@ export const payrollExportModel = defineModel({
         });
         const hint = res.warnings.length ? ` – ${res.warnings.length} ${res.warnings.length === 1 ? 'Hinweis' : 'Hinweise'} im Export (bitte ansehen)` : '';
         return {
-          message: `LODAS-Datei für ${month.slice(5, 7)}/${month.slice(0, 4)}: ${res.employees} Mitarbeiter, ${res.hours.toLocaleString('de-DE')} Arbeitsstunden, ${res.absenceDays.toLocaleString('de-DE')} Abwesenheitstage${res.expenseIds.length ? `, Spesen ${res.expenseAmount.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}` : ''}${hint}`,
+          message: `LODAS-Datei für ${month.slice(5, 7)}/${month.slice(0, 4)}: ${res.employees} Mitarbeiter, ${res.hours.toLocaleString('de-DE')} Arbeitsstunden, ${res.absenceDays.toLocaleString('de-DE')} Abwesenheitstage${res.expenseIds.length ? `, Spesen ${res.expenseAmount.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}` : ''}${res.advancePaidIds.length || res.advanceSettledIds.length ? `, Vorschüsse: ${res.advancePaidIds.length} ausgezahlt, ${res.advanceSettledIds.length} verrechnet` : ''}${hint}`,
           file: { name: res.fileName, mimeType: 'text/plain', data: res.data },
         };
       },

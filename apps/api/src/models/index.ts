@@ -10,7 +10,7 @@ import { cableCutModel, cablePieceModel, stockInventoryLineModel, stockInventory
 import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel, purchaseOrderModel } from './purchase';
 import { inboxMessageModel, vendorBillLineModel, vendorBillModel } from './vendorbills';
 import { attendanceDayModel, attendanceModel } from './attendance';
-import { expenseCountryModel, expenseModel, expenseRateModel, expenseTripModel } from './expense';
+import { expenseAdvanceModel, expenseCountryModel, expenseModel, expenseRateModel, expenseTripModel } from './expense';
 import { leaveAdjustmentModel, leaveModel, leaveTypeModel } from './leave';
 import { payrollExportModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
@@ -116,6 +116,7 @@ export function registerAllModels() {
     expenseModel,
     expenseTripModel,
     expenseCountryModel,
+    expenseAdvanceModel,
     expenseRateModel,
     payrollExportModel,
     stockQuantModel,

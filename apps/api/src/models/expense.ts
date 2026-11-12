@@ -6,7 +6,7 @@
 import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel, Options, UserContext } from '../core/model';
-import { expenseCountries, expenseRates, expenseTrips, expenses } from '../db/schema';
+import { expenseAdvances, expenseCountries, expenseRates, expenseTrips, expenses } from '../db/schema';
 import type { Tx } from '../db/client';
 
 const APP = 'Zeiterfassung';
@@ -86,6 +86,7 @@ export const expenseRateModel = defineModel({
         ['mileage', 'Kilometer'],
         ['receipt', 'Auslagenersatz'],
         ['lodging', 'Übernachtungspauschale'],
+        ['advance', 'Reisekostenvorschuss'],
       ],
       list: true,
     },
@@ -147,8 +148,87 @@ export const expenseTripModel = defineModel({
     endDay: { label: 'Bis', type: 'date', required: true, list: true },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project' },
     countryId: { label: 'Reiseziel Ausland', type: 'many2one', relation: 'expense_country', help: 'Leer = Inland' },
+    planned: { label: 'Geplant (noch nicht abgerechnet)', type: 'bool', readonly: true, list: true },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
   },
+});
+
+export const expenseAdvanceModel = defineModel({
+  name: 'expense_advance',
+  label: 'Reisekostenvorschuss',
+  labelPlural: 'Reisekostenvorschüsse',
+  app: APP,
+  icon: 'file-text',
+  table: expenseAdvances,
+  displayField: 'name',
+  order: '-id',
+  companyField: 'companyId',
+  readonlyIf: { state: ['approved', 'rejected', 'cancelled'] },
+  fields: {
+    name: { label: 'Bezeichnung', type: 'char', readonly: true, search: true },
+    employeeId: { label: 'Mitarbeiter', type: 'many2one', relation: 'employee', required: true, list: true, search: true },
+    tripId: { label: 'Dienstreise', type: 'many2one', relation: 'expense_trip', required: true, list: true },
+    amount: { label: 'Betrag', type: 'money', required: true, list: true },
+    reason: { label: 'Begründung', type: 'char', maxLength: 300 },
+    state: {
+      label: 'Status',
+      type: 'selection',
+      options: [
+        ['requested', 'Zur Prüfung'],
+        ['approved', 'Genehmigt'],
+        ['rejected', 'Abgelehnt'],
+        ['cancelled', 'Zurückgezogen'],
+      ],
+      readonly: true,
+      list: true,
+    },
+    approverId: { label: 'Prüfung durch', type: 'many2one', relation: 'user', readonly: true },
+    decidedBy: { label: 'Entschieden von', type: 'many2one', relation: 'user', readonly: true },
+    decidedAt: { label: 'Entschieden am', type: 'datetime', readonly: true },
+    rejectReason: { label: 'Ablehnungsgrund', type: 'char', readonly: true },
+    exportedIn: { label: 'Ausgezahlt im Lohnexport', type: 'many2one', relation: 'payroll_export', readonly: true },
+    settledIn: { label: 'Verrechnet im Lohnexport', type: 'many2one', relation: 'payroll_export', readonly: true },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
+  },
+  actions: [
+    {
+      key: 'approve',
+      label: 'Genehmigen',
+      primary: true,
+      permission: 'read',
+      visibleIf: { state: 'requested' },
+      async run(record, _input, ctx) {
+        if (!(await mayDecideExpense(ctx.tx, ctx.user, record))) throw new UserError('Diesen Vorschuss prüft jemand anderes', 403);
+        await ctx.set({ state: 'approved', decidedBy: ctx.user.id });
+        await ctx.note(`Genehmigt von ${ctx.user.name}.`);
+        return 'Genehmigt – wird mit der nächsten Lohnabrechnung ausgezahlt';
+      },
+    },
+    {
+      key: 'reject',
+      label: 'Ablehnen',
+      permission: 'read',
+      visibleIf: { state: 'requested' },
+      input: { reason: { label: 'Grund', type: 'char', required: true, maxLength: 500 } },
+      async run(record, input, ctx) {
+        if (!(await mayDecideExpense(ctx.tx, ctx.user, record))) throw new UserError('Diesen Vorschuss prüft jemand anderes', 403);
+        await ctx.set({ state: 'rejected', decidedBy: ctx.user.id, rejectReason: input.reason });
+        await ctx.note(`Abgelehnt von ${ctx.user.name}: ${input.reason}`);
+        return 'Abgelehnt';
+      },
+    },
+    {
+      key: 'cancel',
+      label: 'Zurückziehen',
+      visibleIf: { state: ['requested', 'approved'] },
+      confirm: 'Den Vorschuss zurückziehen? Er wird dann nicht ausgezahlt.',
+      async run(_record, _input, ctx) {
+        await ctx.set({ state: 'cancelled' });
+        await ctx.note(`Zurückgezogen von ${ctx.user.name}.`);
+        return 'Zurückgezogen';
+      },
+    },
+  ],
 });
 
 export const expenseModel = defineModel({
