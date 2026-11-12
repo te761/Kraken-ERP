@@ -28,8 +28,8 @@ export async function buildExpenseStatement(tx: Tx, employeeId: number, month: s
   const rows = await q(sql`
     SELECT x.day::text AS day, x.kind, x.state, x.name, x.trip, x.hours::float AS hours, x.time_from, x.time_to, x.breakfast, x.lunch, x.dinner,
            x.quantity::float AS quantity, x.from_place, x.to_place, x.category, x.merchant, x.description, x.amount::float AS amount,
-           x.taxfree_amount::float AS taxfree, p.name AS project, u.name AS decided_by, x.exported_in, x.paid_by, tr.name AS trip_name
-    FROM expenses x LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN users u ON u.id = x.decided_by LEFT JOIN expense_trips tr ON tr.id = x.trip_id
+           x.taxfree_amount::float AS taxfree, p.name AS project, u.name AS decided_by, x.exported_in, x.paid_by, tr.name AS trip_name, ec.name AS country
+    FROM expenses x LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN users u ON u.id = x.decided_by LEFT JOIN expense_trips tr ON tr.id = x.trip_id LEFT JOIN expense_countries ec ON ec.id = x.country_id
     WHERE x.employee_id = ${employeeId} AND x.active AND x.state <> 'cancelled' AND x.state <> 'draft'
       AND x.day >= ${month}::date AND x.day < (${month}::date + interval '1 month')
     ORDER BY x.day, x.id`);
@@ -58,7 +58,7 @@ export async function buildExpenseStatement(tx: Tx, employeeId: number, month: s
           : r.kind === 'receipt'
             ? `${CAT[String(r.category)] ?? ''}${r.merchant ? ` bei ${r.merchant}` : ''}${r.description ? ` – ${r.description}` : ''}`
             : `${String(r.name).replace(/ \d\d\.\d\d\.\d{4}$/, '')}, ${km(Number(r.quantity))} ${Number(r.quantity) === 1 ? 'Tag' : 'Tage'}`);
-    const info = `${r.trip_name ? `Reise „${r.trip_name}“: ` : ''}${info1}`;
+    const info = `${r.trip_name ? `Reise „${r.trip_name}“: ` : ''}${info1}${r.country ? ` · ${r.country}` : ''}`;
     const state = String(r.state);
     if (state === 'approved') {
       approved += Number(r.amount);

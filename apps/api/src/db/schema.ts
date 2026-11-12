@@ -1940,6 +1940,23 @@ export const expenseReminders = pgTable(
   (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
 );
 
+/** Auslandspauschalen (BMF-Schreiben, jährlich neu): Verpflegung 24 Std. / An-, Abreisetag und mehr als 8 Std., Übernachtung (nur Arbeitgebererstattung) */
+export const expenseCountries = pgTable(
+  'expense_countries',
+  {
+    id: serial('id').primaryKey(),
+    /** Land oder „Land – Stadt“ */
+    name: varchar('name', { length: 120 }).notNull(),
+    meal24h: numeric('meal_24h', { precision: 8, scale: 2 }).notNull(),
+    meal8h: numeric('meal_8h', { precision: 8, scale: 2 }).notNull(),
+    lodging: numeric('lodging', { precision: 8, scale: 2 }).notNull(),
+    validFrom: date('valid_from').notNull().default('2026-01-01'),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('expense_countries_name_uq').on(t.name, t.validFrom)],
+);
+
 /** Dienstreise: bündelt die Einträge einer mehrtägigen (oder eintägigen) Reise */
 export const expenseTrips = pgTable(
   'expense_trips',
@@ -1953,6 +1970,8 @@ export const expenseTrips = pgTable(
     startDay: date('start_day').notNull(),
     endDay: date('end_day').notNull(),
     projectId: integer('project_id').references(() => projects.id),
+    /** Reiseziel im Ausland (leer = Inland) */
+    countryId: integer('country_id').references(() => expenseCountries.id),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -2005,6 +2024,8 @@ export const expenses = pgTable(
     exportedIn: integer('exported_in').references(() => payrollExports.id),
     /** Dienstreise, zu der der Eintrag gehört */
     tripId: integer('trip_id').references(() => expenseTrips.id),
+    /** Verpflegung und Übernachtungspauschale im Ausland: Satz des Reiseziels (leer = Inland) */
+    countryId: integer('country_id').references(() => expenseCountries.id),
     /** Übernachtung: employee (selbst bezahlt) | company (von der Firma gebucht, z. B. vom Einkauf) */
     paidBy: varchar('paid_by', { length: 10 }).notNull().default('employee'),
     companyId: integer('company_id').references(() => companies.id),

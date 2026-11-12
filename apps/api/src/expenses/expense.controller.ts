@@ -29,7 +29,7 @@ import { ModuleOn } from '../core/modules';
 import { RecordsService } from '../core/records.service';
 import { getModel } from '../core/registry';
 import { db } from '../db/client';
-import { attachments, employees, expenseRates, expenseTrips, expenses, projects } from '../db/schema';
+import { attachments, employees, expenseCountries, expenseRates, expenseTrips, expenses, projects } from '../db/schema';
 import { mayDecideExpense } from '../models/expense';
 import { buildExpenseStatement } from './statement';
 
@@ -53,6 +53,7 @@ const ENTRY = z.object({
   category: z.enum(['fuel', 'parking', 'material', 'purchase', 'train', 'flight', 'taxi', 'rental', 'other']).nullish(),
   paidBy: z.enum(['employee', 'company']).optional(),
   tripId: z.number().int().nullish(),
+  countryId: z.number().int().nullish(),
   merchant: z.string().trim().max(100).nullish(),
   receiptAmount: z.number().positive().nullish(),
   files: z.array(FILE).max(5).optional(),
@@ -64,6 +65,8 @@ const TRIP = z.object({
   startDay: z.iso.date(),
   endDay: z.iso.date(),
   projectId: z.number().int().nullish(),
+  /** Reiseziel im Ausland (Satz aus den Auslandssätzen); leer = Inland */
+  countryId: z.number().int().nullish(),
   /** eintägig: Abfahrt und Rückkehr (mehr als 8 Stunden) */
   timeFrom: z.string().max(5).nullish(),
   timeTo: z.string().max(5).nullish(),
@@ -93,12 +96,12 @@ export class ExpenseController {
   async self(@CurrentUser() user: UserContext) {
     const emp = await this.employeeOf(user);
     const from = new Date(Date.now() - 100 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
-    const [mine, rates, pending, trips] = await Promise.all([
+    const [mine, rates, pending, trips, countries] = await Promise.all([
       db
         .select({
           id: expenses.id, name: expenses.name, kind: expenses.kind, day: expenses.day, state: expenses.state, amount: expenses.amount,
           projectName: projects.name, rejectReason: expenses.rejectReason, trip: expenses.trip, category: expenses.category,
-          projectId: expenses.projectId, tripId: expenses.tripId, paidBy: expenses.paidBy, timeFrom: expenses.timeFrom, timeTo: expenses.timeTo, breakfast: expenses.breakfast, lunch: expenses.lunch,
+          projectId: expenses.projectId, tripId: expenses.tripId, countryId: expenses.countryId, countryName: sql<string | null>`(SELECT name FROM expense_countries WHERE id = ${expenses.countryId})`, paidBy: expenses.paidBy, timeFrom: expenses.timeFrom, timeTo: expenses.timeTo, breakfast: expenses.breakfast, lunch: expenses.lunch,
           dinner: expenses.dinner, rateId: expenses.rateId, quantity: expenses.quantity, fromPlace: expenses.fromPlace, toPlace: expenses.toPlace,
           merchant: expenses.merchant, receiptAmount: expenses.receiptAmount, description: expenses.description, hours: expenses.hours,
           exported: sql<boolean>`${expenses.exportedIn} IS NOT NULL`,
@@ -113,12 +116,17 @@ export class ExpenseController {
       db.select().from(expenseRates).where(eq(expenseRates.active, true)).orderBy(asc(expenseRates.sequence), desc(expenseRates.validFrom)),
       this.pendingFor(user, true),
       db
-        .select({ id: expenseTrips.id, name: expenseTrips.name, destination: expenseTrips.destination, startDay: expenseTrips.startDay, endDay: expenseTrips.endDay, projectName: projects.name })
+        .select({ id: expenseTrips.id, name: expenseTrips.name, destination: expenseTrips.destination, startDay: expenseTrips.startDay, endDay: expenseTrips.endDay, projectName: projects.name, countryName: sql<string | null>`(SELECT name FROM expense_countries WHERE id = ${expenseTrips.countryId})` })
         .from(expenseTrips)
         .leftJoin(projects, eq(projects.id, expenseTrips.projectId))
         .where(and(eq(expenseTrips.employeeId, emp.id), eq(expenseTrips.active, true), gte(expenseTrips.endDay, from)))
         .orderBy(desc(expenseTrips.startDay), desc(expenseTrips.id))
         .limit(50),
+      db
+        .select({ id: expenseCountries.id, name: expenseCountries.name, meal24h: expenseCountries.meal24h, meal8h: expenseCountries.meal8h, lodging: expenseCountries.lodging })
+        .from(expenseCountries)
+        .where(and(eq(expenseCountries.active, true), sql`${expenseCountries.validFrom} = (SELECT max(valid_from) FROM expense_countries x WHERE x.name = ${expenseCountries.name} AND x.active AND x.valid_from <= current_date)`))
+        .orderBy(asc(expenseCountries.name)),
     ]);
     const now = today();
     const current = (code: string) => rates.find((r) => r.code === code && r.validFrom <= now && (r.companyId === null || r.companyId === user.companyId));
@@ -127,6 +135,7 @@ export class ExpenseController {
     return {
       employee: emp,
       trips,
+      countries: countries.map((c) => ({ id: c.id, name: c.name, meal24h: Number(c.meal24h), meal8h: Number(c.meal8h), lodging: Number(c.lodging) })),
       entries: mine.map((e) => ({
         ...e,
         amount: Number(e.amount),
@@ -243,11 +252,11 @@ export class ExpenseController {
     const def = getModel('expense')!;
     const [trip] = await db
       .insert(expenseTrips)
-      .values({ employeeId: emp.id, name: t.name, destination: t.destination ?? null, startDay: t.startDay, endDay: t.endDay, projectId: t.projectId ?? null, companyId: user.companyId, createdBy: user.id, updatedBy: user.id })
+      .values({ employeeId: emp.id, name: t.name, destination: t.destination ?? null, startDay: t.startDay, endDay: t.endDay, projectId: t.projectId ?? null, countryId: t.countryId ?? null, companyId: user.companyId, createdBy: user.id, updatedBy: user.id })
       .returning({ id: expenseTrips.id });
     const made: number[] = [];
-    const add = async (values: Record<string, unknown>) => {
-      const rec = await this.records.create(def, user, { ...values, employeeId: emp.id, tripId: trip.id, projectId: t.projectId ?? null });
+    const add = async (values: Record<string, unknown> & { kind: string }) => {
+      const rec = await this.records.create(def, user, { ...values, employeeId: emp.id, tripId: trip.id, projectId: t.projectId ?? null, ...(values.kind === 'meal' || values.kind === 'lodging_flat' ? { countryId: t.countryId ?? null } : {}) });
       made.push(rec.id as number);
       return rec.id as number;
     };
@@ -275,7 +284,7 @@ export class ExpenseController {
       throw err;
     }
     const total = (await db.select({ n: sql<string>`coalesce(sum(amount), 0)` }).from(expenses).where(eq(expenses.tripId, trip.id)))[0].n;
-    return { id: trip.id, entries: made.length, amount: Number(total), message: `Dienstreise „${t.name}“ angelegt – ${made.length} Einträge, ${euro(Number(total))}. Bitte Belege ergänzen und einreichen.` };
+    return { id: trip.id, entries: made.length, amount: Number(total), message: `Dienstreise „${t.name}“ angelegt – ${made.length} ${made.length === 1 ? 'Eintrag' : 'Einträge'}, ${euro(Number(total))}. Bitte Belege ergänzen und einreichen.` };
   }
 
   @Post('trips/:id/submit')
@@ -353,7 +362,7 @@ export class ExpenseController {
       id: number; name: string; employeeId: number; employeeName: string; projectName: string | null; kind: string; day: string; amount: string;
       description: string | null; trip: string | null; hours: string | null; category: string | null; merchant: string | null; quantity: string | null;
       fromPlace: string | null; toPlace: string | null; timeFrom: string | null; timeTo: string | null; breakfast: boolean; lunch: boolean; dinner: boolean;
-      receiptAmount: string | null; createdAt: Date; standInFor: string | null; tripId: number | null; tripName: string | null; paidBy: string;
+      receiptAmount: string | null; createdAt: Date; standInFor: string | null; tripId: number | null; tripName: string | null; paidBy: string; countryName: string | null;
     }[];
     const out = [];
     for (const e of rows) {
@@ -443,6 +452,7 @@ export class ExpenseController {
         category: expenses.category, merchant: expenses.merchant, quantity: expenses.quantity, fromPlace: expenses.fromPlace, toPlace: expenses.toPlace,
         timeFrom: expenses.timeFrom, timeTo: expenses.timeTo, breakfast: expenses.breakfast, lunch: expenses.lunch, dinner: expenses.dinner,
         receiptAmount: expenses.receiptAmount, createdAt: expenses.createdAt, tripId: expenses.tripId, paidBy: expenses.paidBy,
+        countryName: sql<string | null>`(SELECT name FROM expense_countries WHERE id = ${expenses.countryId})`,
         tripName: sql<string | null>`(SELECT name FROM expense_trips WHERE id = ${expenses.tripId})`,
         standInFor: sql<string | null>`CASE WHEN ${expenses.approverId} IS NOT NULL AND ${expenses.approverId} <> ${user.id} AND kraken_stand_in(${expenses.approverId}) = ${user.id}
           THEN (SELECT name FROM users WHERE id = ${expenses.approverId}) END`,

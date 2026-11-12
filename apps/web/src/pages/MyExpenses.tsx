@@ -26,6 +26,7 @@ interface Entry {
   approverName: string | null;
   projectId: number | null;
   tripId: number | null;
+  countryId: number | null;
   paidBy: string;
   trip: Trip | null;
   timeFrom: string | null;
@@ -42,7 +43,15 @@ interface Entry {
   receiptAmount: number | null;
   description: string | null;
 }
+interface Country {
+  id: number;
+  name: string;
+  meal24h: number;
+  meal8h: number;
+  lodging: number;
+}
 interface TripInfo {
+  countryName: string | null;
   id: number;
   name: string;
   destination: string | null;
@@ -54,6 +63,7 @@ interface SelfData {
   employee: { id: number; name: string };
   entries: Entry[];
   trips: TripInfo[];
+  countries: Country[];
   tariffs: { id: number; name: string; amount: number }[];
   rates: {
     meal8h: number;
@@ -112,6 +122,7 @@ interface Form {
   category: string;
   merchant: string;
   receiptAmount: string;
+  countryId: string;
   tripId?: number;
   files: File[];
   existingFiles: number;
@@ -124,6 +135,7 @@ interface TripForm {
   projectId: string;
   timeFrom: string;
   timeTo: string;
+  countryId: string;
   mode: 'none' | 'receipt' | 'flat' | 'company';
   amount: string;
   hotel: string;
@@ -186,6 +198,7 @@ const num = (s: string) => {
 };
 const km = (n: number) => n.toLocaleString('de-DE', { maximumFractionDigits: 1 });
 const blankTrip = (): TripForm => ({
+  countryId: '',
   name: '',
   destination: '',
   startDay: todayIso(),
@@ -220,6 +233,7 @@ function blank(kind: Kind): Form {
     category: 'fuel',
     merchant: '',
     receiptAmount: '',
+    countryId: '',
     files: [],
     existingFiles: 0,
   };
@@ -227,6 +241,7 @@ function blank(kind: Kind): Form {
 function fromEntry(e: Entry): Form {
   return {
     tripId: e.tripId ?? undefined,
+    countryId: e.countryId ? String(e.countryId) : '',
     id: e.id,
     kind: e.kind,
     day: e.day.slice(0, 10),
@@ -253,7 +268,8 @@ function fromEntry(e: Entry): Form {
 /** Nur zur Anzeige vor dem Senden – die Datenbank rechnet verbindlich */
 function preview(f: Form, d: SelfData): { amount: number | null; hint?: string } {
   if (f.kind === 'meal') {
-    let base = f.trip === 'full' ? d.rates.meal24h : f.trip === 'day' ? d.rates.meal8h : d.rates.mealTravel;
+    const land = d.countries.find((c) => c.id === Number(f.countryId));
+    let base = land ? (f.trip === 'full' ? land.meal24h : land.meal8h) : f.trip === 'full' ? d.rates.meal24h : f.trip === 'day' ? d.rates.meal8h : d.rates.mealTravel;
     if (f.trip === 'day') {
       const [h1, m1] = f.timeFrom.split(':').map(Number);
       const [h2, m2] = f.timeTo.split(':').map(Number);
@@ -265,7 +281,7 @@ function preview(f: Form, d: SelfData): { amount: number | null; hint?: string }
           hint: 'Bei höchstens 8 Stunden Abwesenheit gibt es keine Pauschale.',
         };
     }
-    const cut = ((f.breakfast ? 0.2 : 0) + (f.lunch ? 0.4 : 0) + (f.dinner ? 0.4 : 0)) * d.rates.meal24h;
+    const cut = ((f.breakfast ? 0.2 : 0) + (f.lunch ? 0.4 : 0) + (f.dinner ? 0.4 : 0)) * (land?.meal24h ?? d.rates.meal24h);
     return {
       amount: Math.max(Math.round((base - cut) * 100) / 100, 0),
       hint: cut > 0 ? `abzüglich ${euro(cut)} für gestellte Mahlzeiten` : undefined,
@@ -328,6 +344,7 @@ export function MyExpenses() {
         projectId: f.projectId ? Number(f.projectId) : null,
         description: f.description.trim() || null,
         ...(f.tripId ? { tripId: f.tripId } : {}),
+        ...(f.kind === 'meal' ? { countryId: f.countryId ? Number(f.countryId) : null } : {}),
         ...(f.kind === 'meal'
           ? {
               trip: f.trip,
@@ -404,6 +421,7 @@ export function MyExpenses() {
           startDay: t.startDay,
           endDay: t.endDay,
           projectId: t.projectId ? Number(t.projectId) : null,
+          countryId: t.countryId ? Number(t.countryId) : null,
           ...(one ? { timeFrom: t.timeFrom, timeTo: t.timeTo } : {}),
           lodging: one
             ? { mode: 'none' }
@@ -606,6 +624,7 @@ export function MyExpenses() {
               </label>
             )}
           </div>
+          <CountryPick countries={data.countries} value={tripForm.countryId} onChange={(id) => setTripForm({ ...tripForm, countryId: id })} />
           <div className="leave-dates">
             <label>
               Abreise (Tag)
@@ -769,6 +788,7 @@ export function MyExpenses() {
 
           {form.kind === 'meal' && (
             <>
+              <CountryPick countries={data.countries} value={form.countryId} onChange={(id) => setForm({ ...form, countryId: id })} />
               <fieldset className="exp-trips">
                 <legend>Wie lange waren Sie unterwegs?</legend>
                 {TRIPS.map(([v, l, sub]) => (
@@ -975,6 +995,7 @@ export function MyExpenses() {
                         {de(t.startDay)}
                         {t.endDay !== t.startDay ? ` – ${de(t.endDay)}` : ''}
                         {t.destination ? ` · ${t.destination}` : ''}
+                        {t.countryName ? ` · ${t.countryName}` : ''}
                         {t.projectName ? ` · ${t.projectName}` : ''}
                       </span>
                     </div>
@@ -1264,5 +1285,39 @@ function TripApproval({ items, onDone }: { items: Approval[]; onDone: (text: str
         ))}
       </ul>
     </div>
+  );
+}
+
+/** Reiseziel im Ausland wählen (Tippen filtert); leer = Inland */
+function CountryPick({ countries, value, onChange }: { countries: Country[]; value: string; onChange: (id: string) => void }) {
+  const [text, setText] = useState(countries.find((c) => c.id === Number(value))?.name ?? '');
+  const chosen = countries.find((c) => c.id === Number(value));
+  return (
+    <label>
+      <span>
+        Reiseziel im Ausland <span className="muted">(leer = Inland)</span>
+      </span>
+      <input
+        list="exp-countries"
+        value={text}
+        placeholder="z. B. Österreich oder Frankreich – Paris"
+        onChange={(e) => {
+          setText(e.target.value);
+          const c = countries.find((x) => x.name === e.target.value);
+          onChange(c ? String(c.id) : '');
+        }}
+      />
+      <datalist id="exp-countries">
+        {countries.map((c) => (
+          <option key={c.id} value={c.name} />
+        ))}
+      </datalist>
+      {chosen && (
+        <span className="muted">
+          Pauschalen {chosen.name}: {euro(chosen.meal24h)} ganzer Tag, {euro(chosen.meal8h)} An-/Abreisetag, Übernachtung {euro(chosen.lodging)}
+        </span>
+      )}
+      {text && !chosen && <span className="field-error">Bitte einen Eintrag aus der Liste wählen</span>}
+    </label>
   );
 }

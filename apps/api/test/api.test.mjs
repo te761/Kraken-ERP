@@ -6017,6 +6017,41 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     assert.equal(pdf.status, 200);
   });
 
+  test('Ausland: Sätze des Reiseziels für Verpflegung und Übernachtungspauschale, Kürzung vom Landessatz', async () => {
+    const id = async (name) => (await pgc.query(`SELECT id FROM expense_countries WHERE name = $1`, [name])).rows[0].id;
+    const at = await id('Österreich'), paris = await id('Frankreich – Paris (inkl. Departments 77, 78, 91–95)');
+    assert.ok((await pgc.query(`SELECT count(*)::int AS n FROM expense_countries`)).rows[0].n > 200);
+    const mk = (body) => worker.post('/expenses/trips', body);
+    // Österreich 50 / 33 / Übernachtung 117: Anreise 33 + ganzer Tag 50 + Abreise 33 + 2 Nächte × 117
+    const t1 = await mk({ name: 'Wien', startDay: ago(170), endDay: ago(168), countryId: at, lodging: { mode: 'flat' } });
+    assert.equal(t1.status, 201, JSON.stringify(t1.data));
+    assert.deepEqual([t1.data.entries, t1.data.amount], [4, 350]);
+    // Hotel von der Firma gebucht, Frühstück inklusive: Kürzung 20 % von 50 € = 10 € (ab Tag 2)
+    const t2 = await mk({ name: 'Wien 2', startDay: ago(180), endDay: ago(178), countryId: at, lodging: { mode: 'company', breakfastIncluded: true } });
+    assert.deepEqual([t2.data.entries, t2.data.amount], [4, 33 + 40 + 23]);
+    // eintägig im Ausland: zweite Spalte
+    const t3 = await mk({ name: 'Tagesreise Wien', startDay: ago(190), endDay: ago(190), countryId: at, timeFrom: '06:00', timeTo: '17:00' });
+    assert.equal(t3.data.amount, 33);
+    // einzelner Tag, ganztägig, Paris 58 €
+    const one = await worker.post('/expenses/self', { kind: 'meal', day: ago(200), trip: 'full', countryId: paris });
+    assert.equal(one.status, 201, JSON.stringify(one.data));
+    assert.equal(one.data.amount, 58);
+    // Reiseziel ohne Satz und fremde Art: abgelehnt bzw. ignoriert
+    assert.equal((await worker.post('/expenses/self', { kind: 'meal', day: ago(201), trip: 'full', countryId: 999999 })).status, 400);
+    const km = await worker.post('/expenses/self', { kind: 'mileage', day: ago(202), quantity: 10, fromPlace: 'A', toPlace: 'B', countryId: at, submit: false });
+    assert.equal(km.data.amount, 3);
+    assert.equal((await pgc.query(`SELECT country_id FROM expenses WHERE id = $1`, [km.data.id])).rows[0].country_id, null);
+    // Satzänderung im neuen Jahr: neue Zeile mit neuem Datum gilt ab dann, die alte bleibt für frühere Tage
+    await pgc.query(`INSERT INTO expense_countries (name, meal_24h, meal_8h, lodging, valid_from) VALUES ('Österreich', 60, 40, 130, $1)`, [ago(0)]);
+    const t4 = await mk({ name: 'Wien neu', startDay: ago(0), endDay: ago(0), countryId: at, timeFrom: '05:00', timeTo: '15:00' });
+    assert.equal(t4.data.amount, 40);
+    assert.equal((await worker.get('/expenses/self')).data.countries.find((c) => c.name === 'Österreich').meal24h, 60);
+    await pgc.query(`DELETE FROM expense_countries WHERE name = 'Österreich' AND valid_from = $1`, [ago(0)]);
+    // PDF nennt das Reiseziel
+    const pdf = await fetch(`${BASE}/expenses/statement?month=${ago(170).slice(0, 7)}`, { headers: { authorization: `Bearer ${tokens.mario}` } });
+    assert.equal(pdf.status, 200);
+  });
+
   test('Personal prüft alle; Satzwechsel gilt ab dem Datum; nach dem Lohnexport nichts mehr ändern', async () => {
     // neuer Satz ab gestern: frühere Tage bleiben bei 14 €
     const r2 = await admin.post('/models/expense_rate', { name: 'Verpflegung 8h neu', code: 'meal_8h', kind: 'meal', unit: 'day', amount: '16', validFrom: ago(1) });

@@ -6,7 +6,7 @@
 import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel, Options, UserContext } from '../core/model';
-import { expenseRates, expenseTrips, expenses } from '../db/schema';
+import { expenseCountries, expenseRates, expenseTrips, expenses } from '../db/schema';
 import type { Tx } from '../db/client';
 
 const APP = 'Zeiterfassung';
@@ -110,6 +110,25 @@ export const expenseRateModel = defineModel({
   },
 });
 
+export const expenseCountryModel = defineModel({
+  name: 'expense_country',
+  label: 'Auslandssatz',
+  labelPlural: 'Auslandssätze',
+  app: APP,
+  icon: 'settings',
+  table: expenseCountries,
+  displayField: 'name',
+  order: 'name',
+  fields: {
+    name: { label: 'Land / Stadt', type: 'char', required: true, maxLength: 120, list: true, search: true, help: 'Wie im BMF-Schreiben, z. B. „Frankreich – Paris“ oder „Österreich“' },
+    meal24h: { label: 'Verpflegung 24 Stunden', type: 'money', required: true, list: true },
+    meal8h: { label: 'Verpflegung An-/Abreisetag, mehr als 8 Stunden', type: 'money', required: true, list: true },
+    lodging: { label: 'Übernachtung (Pauschale)', type: 'money', required: true, list: true, help: 'Nur für die steuerfreie Erstattung durch den Arbeitgeber ohne Beleg' },
+    validFrom: { label: 'Gilt ab', type: 'date', required: true, list: true, help: 'Das BMF veröffentlicht die Sätze jährlich neu: neue Zeile mit neuem Datum anlegen' },
+    active: { label: 'Aktiv', type: 'bool', list: true },
+  },
+});
+
 export const expenseTripModel = defineModel({
   name: 'expense_trip',
   label: 'Dienstreise',
@@ -127,6 +146,7 @@ export const expenseTripModel = defineModel({
     startDay: { label: 'Von', type: 'date', required: true, list: true },
     endDay: { label: 'Bis', type: 'date', required: true, list: true },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project' },
+    countryId: { label: 'Reiseziel Ausland', type: 'many2one', relation: 'expense_country', help: 'Leer = Inland' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
   },
 });
@@ -170,6 +190,7 @@ export const expenseModel = defineModel({
     receiptAmount: { label: 'Betrag laut Beleg', type: 'money', group: 'main', showIf: { kind: ['receipt', 'lodging'] }, help: 'Beleg als Anhang unten hinzufügen' },
     paidBy: { label: 'Bezahlt von', type: 'selection', options: [['employee', 'Mitarbeiter (wird erstattet)'], ['company', 'Firma (z. B. vom Einkauf gebucht)']], group: 'main', showIf: { kind: 'lodging' } },
     tripId: { label: 'Dienstreise', type: 'many2one', relation: 'expense_trip', group: 'main' },
+    countryId: { label: 'Reiseziel Ausland', type: 'many2one', relation: 'expense_country', group: 'main', showIf: { kind: ['meal', 'lodging_flat'] }, help: 'Leer = Inland' },
     description: { label: 'Bemerkung', type: 'char', maxLength: 300, group: 'main' },
     amount: { label: 'Erstattung', type: 'money', readonly: true, list: true, group: 'amount' },
     taxfreeAmount: { label: 'Davon steuerfrei', type: 'money', readonly: true, group: 'amount' },
