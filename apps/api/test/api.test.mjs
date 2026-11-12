@@ -6121,6 +6121,38 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     await assert.rejects(pgc.query(`DELETE FROM expense_advances WHERE id = $1`, [adv.data.id]), /nicht löschen/);
   });
 
+  test('Erinnerung: genehmigter Vorschuss ohne Abrechnung – nach 3 Tagen an die Person, nach 14 Tagen (ausgezahlt) auch an die Prüfenden', async () => {
+    const addDays = (n) => berlin(new Date(Date.now() + n * 86_400_000));
+    const titles = async (login) => (await pgc.query(`SELECT title FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.login = $1 AND n.topic = 'expense' AND n.title ~* 'vorschuss' ORDER BY n.id`, [login])).rows.map((r) => r.title).filter((t) => /(abgerechnet)/.test(t));
+    const adv = await worker.post('/expenses/advances', { name: 'Erinnerungsreise', startDay: ago(0), endDay: addDays(1), amount: 100 });
+    assert.equal(adv.status, 201, JSON.stringify(adv.data));
+    assert.equal((await chef.post(`/expenses/advance-approvals/${adv.data.id}`, { decision: 'approve' })).status, 200);
+    const trip = (await pgc.query(`SELECT trip_id FROM expense_advances WHERE id = $1`, [adv.data.id])).rows[0].trip_id;
+    const before = (await titles('mario.spesen@example.com')).length;
+    // Reise noch nicht zu Ende: keine Erinnerung
+    await pgc.query('SELECT expense_remind()');
+    assert.equal((await titles('mario.spesen@example.com')).length, before);
+    // Reise seit 5 Tagen zu Ende: Person erinnern, Prüfende noch nicht (nicht ausgezahlt)
+    await pgc.query(`UPDATE expense_trips SET start_day = $2::date - 2, end_day = $2 WHERE id = $1`, [trip, ago(5)]);
+    await pgc.query('SELECT expense_remind()');
+    assert.equal((await titles('mario.spesen@example.com')).length, before + 1);
+    const chefBefore = (await titles('sabine.spesen@example.com')).length;
+    await pgc.query('SELECT expense_remind()');
+    assert.equal((await titles('mario.spesen@example.com')).length, before + 1, 'keine Doppelmeldung');
+    // seit 20 Tagen und ausgezahlt: auch die Prüfenden
+    await pgc.query(`UPDATE expense_trips SET start_day = $2::date - 2, end_day = $2 WHERE id = $1`, [trip, ago(20)]);
+    const ex = await pgc.query(`INSERT INTO payroll_exports (month, hours_mode, file_name, company_id) VALUES ('2026-02-01', 'sum', 'adv.txt', 1) RETURNING id`);
+    await pgc.query(`UPDATE expense_advances SET exported_in = $2 WHERE id = $1`, [adv.data.id, ex.rows[0].id]);
+    await pgc.query('SELECT expense_remind()');
+    assert.equal((await titles('sabine.spesen@example.com')).length, chefBefore + 1);
+    // abgerechnet: Ruhe
+    await pgc.query(`UPDATE expense_reminders SET sent_on = sent_on - 8`);
+    await pgc.query(`UPDATE expense_trips SET planned = false WHERE id = $1`, [trip]);
+    const after = (await titles('mario.spesen@example.com')).length;
+    await pgc.query('SELECT expense_remind()');
+    assert.equal((await titles('mario.spesen@example.com')).length, after);
+  });
+
   test('Personal prüft alle; Satzwechsel gilt ab dem Datum; nach dem Lohnexport nichts mehr ändern', async () => {
     // neuer Satz ab gestern: frühere Tage bleiben bei 14 €
     const r2 = await admin.post('/models/expense_rate', { name: 'Verpflegung 8h neu', code: 'meal_8h', kind: 'meal', unit: 'day', amount: '16', validFrom: ago(1) });
