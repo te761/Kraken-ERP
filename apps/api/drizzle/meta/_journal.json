@@ -743,6 +743,13 @@
       "when": 1794519161120,
       "tag": "0105_payroll_surcharge_percent",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1794528505409,
+      "tag": "0106_lodas_master",
+      "breakpoints": true
     }
   ]
 }

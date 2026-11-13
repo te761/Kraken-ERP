@@ -2,10 +2,77 @@
  * Lohnexporte (DATEV LODAS): jeder erzeugte Monatsexport wird mit Datei als Nachweis abgelegt und bleibt unverändert.
  */
 import { sql } from 'drizzle-orm';
-import { attachments, overtimePayouts, payrollExports, payrollSurcharges } from '../db/schema';
+import { attachments, overtimePayouts, payrollExports, payrollMasterExports, payrollSurcharges } from '../db/schema';
 import { buildLodasExport } from '../attendance/lodas';
+import { buildLodasMaster } from '../attendance/lodas-master';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
+
+export const payrollMasterExportModel = defineModel({
+  name: 'payroll_master_export',
+  label: 'Stammdaten-Übergabe',
+  labelPlural: 'Stammdaten-Übergaben (LODAS)',
+  app: 'Zeiterfassung',
+  icon: 'users',
+  table: payrollMasterExports,
+  displayField: 'fileName',
+  order: '-id',
+  companyField: 'companyId',
+  // Nachweis: immer schreibgeschützt (auch die Datei)
+  readonlyIf: { scope: ['new', 'all'] },
+  fields: {
+    fileName: { label: 'Datei', type: 'char', readonly: true, list: true },
+    scope: {
+      label: 'Umfang',
+      type: 'selection',
+      options: [
+        ['new', 'Neue und geänderte'],
+        ['all', 'Alle Mitarbeiter'],
+      ],
+      readonly: true,
+      list: true,
+    },
+    employees: { label: 'Mitarbeiter', type: 'int', readonly: true, list: true },
+    warnings: { label: 'Hinweise', type: 'text', readonly: true },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
+  },
+  hooks: {
+    beforeCreate() {
+      throw new UserError('Übergaben entstehen über „Stammdaten übergeben“', 400);
+    },
+  },
+  listActions: [
+    {
+      key: 'master',
+      label: 'Stammdaten übergeben (LODAS)',
+      permission: 'create',
+      input: {
+        scope: {
+          label: 'Umfang',
+          type: 'selection',
+          required: true,
+          options: [
+            ['new', 'Neue und geänderte Mitarbeiter'],
+            ['all', 'Alle Mitarbeiter'],
+          ],
+        },
+      },
+      defaults: () => ({ scope: 'new' }),
+      async run(input, ctx) {
+        const scope = input.scope === 'all' ? 'all' : 'new';
+        const res = await buildLodasMaster(ctx.tx, ctx.user.companyId, scope);
+        const [rec] = await ctx.tx
+          .insert(payrollMasterExports)
+          .values({ scope, fileName: res.fileName, employees: res.employees, warnings: res.warnings.join('\n') || null, companyId: ctx.user.companyId, createdBy: ctx.user.id, updatedBy: ctx.user.id })
+          .returning({ id: payrollMasterExports.id });
+        await ctx.tx.execute(sql`UPDATE employees e SET lodas_sync_hash = lodas_master_hash(e), lodas_synced_at = now() WHERE e.id = ANY (${sql.raw(`ARRAY[${res.ids.map(Number).join(',')}]::int[]`)})`);
+        await ctx.tx.insert(attachments).values({ model: 'payroll_master_export', recordId: rec.id, name: res.fileName, mimeType: 'text/plain', size: res.data.length, data: res.data, createdBy: ctx.user.id });
+        const hint = res.warnings.length ? ` – ${res.warnings.length} ${res.warnings.length === 1 ? 'Hinweis' : 'Hinweise'} im Export (bitte ansehen)` : '';
+        return { message: `Stammdaten-Datei: ${res.employees} ${res.employees === 1 ? 'Mitarbeiter' : 'Mitarbeiter'}${hint}`, file: { name: res.fileName, mimeType: 'text/plain', data: res.data } };
+      },
+    },
+  ],
+});
 
 export const payrollExportModel = defineModel({
   name: 'payroll_export',

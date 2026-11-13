@@ -101,6 +101,7 @@ export const employeeModel = defineModel({
     entryDate: { label: 'Eintritt', type: 'date', group: 'contract' },
     exitDate: { label: 'Austritt', type: 'date', group: 'contract' },
     weeklyHours: { label: 'Wochenarbeitszeit (Std.)', type: 'decimal', group: 'time', help: 'Grundlage für Soll und Überstunden' },
+    lodasSyncedAt: { label: 'Stammdaten an Lohnbüro übergeben', type: 'datetime', readonly: true, group: 'contract', help: 'Stand der letzten Stammdaten-Übergabe (LODAS); leer = noch nie' },
     surchargeEligible: { label: 'Erhält Zuschläge', type: 'bool', help: 'Nacht-, Sonn- und Feiertagszuschläge; abwählen z. B. für Leitende' },
     workDays: {
       label: 'Arbeitstage',

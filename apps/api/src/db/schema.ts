@@ -358,6 +358,9 @@ export const employees = pgTable(
     overtimeMinutes: integer('overtime_minutes').notNull().default(0),
     /** erhält Zuschläge (Nacht, Sonn-/Feiertag); abwählen z. B. für Leitende */
     surchargeEligible: boolean('surcharge_eligible').notNull().default(true),
+    /** Stand der letzten Stammdaten-Übergabe an LODAS (Prüfsumme der übergebenen Felder) */
+    lodasSyncHash: varchar('lodas_sync_hash', { length: 32 }),
+    lodasSyncedAt: timestamp('lodas_synced_at', { withTimezone: true }),
     /** eigener Urlaubsanspruch im Jahr (leer = Unternehmen, anteilig nach Arbeitstagen) */
     vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }),
     /** genehmigt Abwesenheiten (leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal) */
@@ -1888,6 +1891,17 @@ export const notifications = pgTable(
 /* ───────────── Lohnexport (DATEV LODAS) ───────────── */
 
 /** Ein erzeugter Monatsexport – die Datei hängt als Anhang am Datensatz (Nachweis, erneut herunterladen) */
+export const payrollMasterExports = pgTable('payroll_master_exports', {
+  id: serial('id').primaryKey(),
+  /** new = nur neue/geänderte, all = alle */
+  scope: varchar('scope', { length: 3 }).notNull().default('new'),
+  fileName: varchar('file_name', { length: 120 }).notNull(),
+  employees: integer('employees').notNull().default(0),
+  warnings: text('warnings'),
+  companyId: integer('company_id').references(() => companies.id),
+  ...tracking,
+});
+
 export const payrollExports = pgTable(
   'payroll_exports',
   {

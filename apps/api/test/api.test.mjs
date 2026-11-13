@@ -2843,6 +2843,74 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
   });
 });
 
+describe('Lohn: Stammdaten-Übergabe an LODAS', () => {
+  const master = (scope) => admin.post('/models/payroll_master_export/list-actions/master', { scope });
+  const textOf = (r) => new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+  let emp;
+
+  before(async () => {
+    await admin.patch('/models/company/1', { datevConsultantNumber: '1234567', datevClientNumber: '12345' });
+    emp = (await admin.post('/models/employee', { firstName: 'Märta', lastName: 'Stamm "Neu"', personnelNumber: '6001', weeklyHours: '38.5', entryDate: '2026-11-01', birthday: '1990-03-07', privateStreet: 'Gartenweg', privateHouseNumber: '4a', privateZip: '45721', privateCity: 'Haltern am See' })).data;
+    await admin.post('/models/employee', { firstName: 'Lückenhaft', lastName: 'Daten', personnelNumber: '6002', entryDate: '2026-11-01' });
+    await admin.post('/models/employee', { firstName: 'Falsch', lastName: 'Nummer', personnelNumber: 'AB-9' });
+  });
+
+  test('Datei mit Satzbeschreibung, korrekt maskierten Texten, deutschen Datumsangaben; Hinweise bei Lücken und ungültiger Nummer', async () => {
+    const r = await master('new');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const t = textOf(r);
+    assert.ok(t.includes('[Satzbeschreibung]\r\n11;u_lod_psd_mitarbeiter;pnr#psd;'));
+    assert.ok(t.includes('11;6001;"Stamm ""Neu""";"Märta";07.03.1990;"Gartenweg";"4a";"45721";"Haltern am See";01.11.2026;;38,50;'), t);
+    assert.ok(t.includes('11;6002;"Daten";"Lückenhaft";;;;;;01.11.2026;;;'), t);
+    assert.match(t, /\* Hinweis: Lückenhaft Daten: Geburtsdatum, Anschrift fehlt/);
+    assert.match(t, /\* Hinweis: Falsch Nummer: Personalnummer „AB-9“ passt nicht zu LODAS/);
+    assert.ok(!t.includes(';AB-9;'));
+    const rec = (await admin.get('/models/payroll_master_export?limit=1')).data.items[0];
+    assert.equal(rec.scope, 'new');
+    assert.ok(rec.employees >= 2 && /Falsch Nummer/.test(rec.warnings));
+    const files = (await admin.get(`/models/payroll_master_export/${rec.id}/attachments`)).data;
+    assert.match(files[0]?.name ?? files.items?.[0]?.name, /^LODAS_Stammdaten_1234567_12345_/);
+    assert.equal((await admin.del(`/models/payroll_master_export/${rec.id}`)).status, 409, 'Nachweis bleibt');
+    assert.ok((await admin.get(`/models/employee/${emp.id}`)).data.lodasSyncedAt, 'Übergabezeitpunkt am Mitarbeiter');
+  });
+
+  test('zweiter Lauf: nur noch Geänderte; ändert sich die Anschrift, geht der Mitarbeiter wieder mit; „Alle“ übergibt jeden', async () => {
+    const again = await master('new');
+    assert.equal(again.status, 400, 'nichts Neues bis auf den Fehlerhaften');
+    assert.match(JSON.stringify(again.data), /nichts|keine neuen|Falsch|Personalnummer/);
+    assert.equal((await admin.patch(`/models/employee/${emp.id}`, { privateCity: 'Dülmen' })).status, 200);
+    const r = await master('new');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const t = textOf(r);
+    assert.ok(t.includes(';"Dülmen";'));
+    assert.ok(!t.includes('11;6002;'), 'Unveränderte nicht noch einmal');
+    const all = await master('all');
+    assert.equal(all.status, 200);
+    assert.ok(textOf(all).includes('11;6002;') && textOf(all).includes('11;6001;'));
+    // Bemerkung ändern ist keine Stammdatenänderung
+    await admin.patch(`/models/employee/${emp.id}`, { notes: 'egal' });
+    assert.equal((await master('new')).status, 400);
+  });
+
+  test('ohne DATEV-Nummern kein Export; Monteur darf nicht; Personal darf', async () => {
+    await admin.patch('/models/company/1', { datevConsultantNumber: null });
+    const r = await master('all');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Beraternummer/);
+    await admin.patch('/models/company/1', { datevConsultantNumber: '1234567' });
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const mk = async (name, login, role) => {
+      await admin.post('/models/user', { name, login, password: 'geheim-1234', companyId: 1, roleIds: [roles.find((x) => x.name === role).id] });
+      return login_(login);
+    };
+    const login_ = (l) => login(l, 'geheim-1234');
+    const m = await mk('Stamm Monteur', 'stamm.monteur@example.com', 'Monteur');
+    assert.equal((await m.post('/models/payroll_master_export/list-actions/master', { scope: 'all' })).status, 403);
+    const hr = await mk('Stamm Personal', 'stamm.personal@example.com', 'Personal');
+    assert.equal((await hr.post('/models/payroll_master_export/list-actions/master', { scope: 'all' })).status, 200);
+  });
+});
+
 describe('Monatsliste (Arbeitszeitnachweis) als PDF', () => {
   const raw = async (token, url) => {
     const res = await fetch(BASE + url, { headers: { authorization: `Bearer ${token}` } });

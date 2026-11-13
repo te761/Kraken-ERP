@@ -12,7 +12,7 @@ import { inboxMessageModel, vendorBillLineModel, vendorBillModel } from './vendo
 import { attendanceDayModel, attendanceModel } from './attendance';
 import { expenseAdvanceModel, expenseCountryModel, expenseModel, expenseRateModel, expenseTripModel } from './expense';
 import { leaveAdjustmentModel, leaveModel, leaveTypeModel } from './leave';
-import { overtimePayoutModel, payrollExportModel, payrollSurchargeModel } from './payroll';
+import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payrollSurchargeModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -125,6 +125,7 @@ export function registerAllModels() {
     expenseAdvanceModel,
     expenseRateModel,
     payrollExportModel,
+    payrollMasterExportModel,
     payrollSurchargeModel,
     overtimePayoutModel,
     stockQuantModel,
