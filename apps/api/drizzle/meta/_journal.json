@@ -750,6 +750,13 @@
       "when": 1794528505409,
       "tag": "0106_lodas_master",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1794529483933,
+      "tag": "0107_datev_payments",
+      "breakpoints": true
     }
   ]
 }

@@ -929,10 +929,10 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
   return extfFile(company, from, to, 'Ausgangsrechnungen', 'EXTF_Buchungsstapel', lines, count);
 }
 
-const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
+export const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
 
 /** DATEV-Buchungsstapel (EXTF, Version 700, Formatversion 13) aus fertigen Buchungszeilen. */
-function extfFile(company: typeof companies.$inferSelect, from: string, to: string, title: string, filePrefix: string, lines: string[], count: number) {
+export function extfFile(company: typeof companies.$inferSelect, from: string, to: string, title: string, filePrefix: string, lines: string[], count: number) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 17);
   const header = [

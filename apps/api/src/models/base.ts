@@ -92,6 +92,7 @@ export const companyModel = defineModel({
       ],
       group: 'legal',
     },
+    datevBankAccount: { label: 'DATEV-Bankkonto', type: 'char', maxLength: 9, group: 'legal', help: 'Sachkonto der Bank im Zahlungs-Buchungsstapel; leer = 1200 (SKR 03) bzw. 1800 (SKR 04)' },
     datevChart: {
       label: 'Kontenrahmen',
       type: 'selection',

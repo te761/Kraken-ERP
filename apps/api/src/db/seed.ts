@@ -92,7 +92,7 @@ export async function seed() {
         description: 'Aufträge, Aufmaße prüfen und freigeben, Rechnungen erstellen, buchen und stornieren',
         permissions: ['sale_order', 'sale_order_line', 'measurement', 'measurement_line', 'invoice', 'invoice_line', 'vendor_bill', 'vendor_bill_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
-          .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete'])
+          .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete', 'datev_payment_export.read', 'datev_payment_export.create'])
           .concat(['business_area.read', 'project_template.read', 'device.read', 'lead.read', 'lead_stage.read', 'lead_source.read', 'lead_lost_reason.read'])
           .concat(['service_contract', 'service_contract_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]).concat(['service_contract_line.delete']))
           .concat(['debit_run', 'debit_run_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))

@@ -65,6 +65,8 @@ export const companies = pgTable('companies', {
   bic: varchar('bic', { length: 11 }),
   /** Gläubiger-Identifikationsnummer für SEPA-Lastschriften (Bundesbank), z. B. DE98ZZZ09999999999 */
   creditorId: varchar('creditor_id', { length: 35 }),
+  /** DATEV-Sachkonto der Bank für den Zahlungs-Buchungsstapel (leer = 1200 bei SKR 03, 1800 bei SKR 04) */
+  datevBankAccount: varchar('datev_bank_account', { length: 9 }),
   bankName: varchar('bank_name', { length: 100 }),
   /** Hinweis unter jeder Rechnung, z. B. Factoring-Abtretung */
   invoiceNote: text('invoice_note'),
@@ -1891,6 +1893,38 @@ export const notifications = pgTable(
 /* ───────────── Lohnexport (DATEV LODAS) ───────────── */
 
 /** Ein erzeugter Monatsexport – die Datei hängt als Anhang am Datensatz (Nachweis, erneut herunterladen) */
+/** übergebene Zahlungen (Buchungsstapel „Zahlungen“ an DATEV) */
+export const datevPaymentExports = pgTable('datev_payment_exports', {
+  id: serial('id').primaryKey(),
+  dateFrom: date('date_from').notNull(),
+  dateTo: date('date_to').notNull(),
+  fileName: varchar('file_name', { length: 120 }).notNull(),
+  lines: integer('lines').notNull().default(0),
+  customerPayments: integer('customer_payments').notNull().default(0),
+  vendorPayments: integer('vendor_payments').notNull().default(0),
+  amountIn: numeric('amount_in', { precision: 14, scale: 2 }).notNull().default('0'),
+  amountOut: numeric('amount_out', { precision: 14, scale: 2 }).notNull().default('0'),
+  skontoAmount: numeric('skonto_amount', { precision: 14, scale: 2 }).notNull().default('0'),
+  warnings: text('warnings'),
+  companyId: integer('company_id').references(() => companies.id),
+  ...tracking,
+});
+
+/** welche Zahlung in welchem Stapel steckt (jede nur einmal) */
+export const datevPaymentItems = pgTable(
+  'datev_payment_items',
+  {
+    id: serial('id').primaryKey(),
+    exportId: integer('export_id')
+      .notNull()
+      .references(() => datevPaymentExports.id),
+    /** invoice_payment / vendor_bill */
+    kind: varchar('kind', { length: 20 }).notNull(),
+    refId: integer('ref_id').notNull(),
+  },
+  (t) => [uniqueIndex('datev_payment_items_uq').on(t.kind, t.refId)],
+);
+
 export const payrollMasterExports = pgTable('payroll_master_exports', {
   id: serial('id').primaryKey(),
   /** new = nur neue/geänderte, all = alle */

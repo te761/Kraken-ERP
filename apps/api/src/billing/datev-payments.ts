@@ -1,0 +1,137 @@
+/**
+ * DATEV-Buchungsstapel „Zahlungen“: Bankbuchungen zu Kunden- und Lieferantenzahlungen, Skonto getrennt.
+ *
+ *   Kundenzahlung      Bank (S) an Debitor            Belegfeld 1 = Rechnungsnummer
+ *   Erstattung         Bank (H) an Debitor            (Zahlung auf eine Gutschrift)
+ *   Skonto (Kunde)     Debitor (H) an „Gewährte Skonti“ – Automatikkonto je Steuersatz, bei gemischten Sätzen anteilig
+ *   Lieferantenzahlung Kreditor (S) an Bank           (bezahlte Eingangsrechnung, Datum = „bezahlt am“)
+ *
+ * Jede Zahlung wird nur einmal übergeben (datev_payment_items). Kleindifferenz und Forderungsausfall übergibt Kraken nicht,
+ * das entscheidet das Steuerbüro (Hinweis). Gedacht für Büros, die die Bank nicht selbst aus dem Kontoauszug buchen.
+ */
+import { eq, sql } from 'drizzle-orm';
+import { UserError } from '../core/errors';
+import type { Tx } from '../db/client';
+import { companies } from '../db/schema';
+import { extfFile, q } from './invoicing';
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const dec = (n: number) => n.toFixed(2).replace('.', ',');
+const ddmm = (iso: string) => iso.slice(8, 10) + iso.slice(5, 7);
+const de = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+
+/** Konto „Gewährte Skonti“ je Steuersatz (Automatikkonten, Standardkontenrahmen) */
+const SKONTO: Record<string, Record<string, string>> = {
+  '03': { '19': '8736', '7': '8731', '0': '8730' },
+  '04': { '19': '4736', '7': '4731', '0': '4730' },
+};
+const DEFAULT_BANK: Record<string, string> = { '03': '1200', '04': '1800' };
+
+export interface PaymentsResult {
+  fileName: string;
+  data: Buffer;
+  count: number;
+  lines: number;
+  customerPayments: number;
+  vendorPayments: number;
+  amountIn: number;
+  amountOut: number;
+  skontoAmount: number;
+  invoicePaymentIds: number[];
+  vendorBillIds: number[];
+  warnings: string[];
+  missingConsultant: boolean;
+}
+
+type Row = Record<string, string | number | boolean | null>;
+
+export async function buildDatevPayments(tx: Tx, companyId: number, from: string, to: string): Promise<PaymentsResult> {
+  const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
+  const chart = company.datevChart ?? '03';
+  const bank = company.datevBankAccount || DEFAULT_BANK[chart] || '1200';
+  const skontoAcc = SKONTO[chart] ?? SKONTO['03'];
+
+  const pays = (await tx.execute(sql`
+    SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.writeoff::float8 AS writeoff, p.writeoff_reason AS reason,
+           i.id AS invoice_id, i.number, i.kind, i.reverse_charge, pa.name AS partner, pa.debitor_number AS debitor
+    FROM invoice_payments p
+    JOIN invoices i ON i.id = p.invoice_id
+    JOIN partners pa ON pa.id = i.partner_id
+    WHERE p.company_id = ${companyId} AND p.date BETWEEN ${from} AND ${to}
+      AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'invoice_payment' AND x.ref_id = p.id)
+    ORDER BY p.date, p.id`)).rows as Row[];
+  const bills = (await tx.execute(sql`
+    SELECT b.id, b.paid_at::text AS date, b.amount_total::float8 AS total, b.number, b.vendor_ref, pa.name AS partner, pa.creditor_number AS creditor
+    FROM vendor_bills b JOIN partners pa ON pa.id = b.partner_id
+    WHERE b.company_id = ${companyId} AND b.active AND b.state = 'paid' AND b.paid_at BETWEEN ${from} AND ${to}
+      AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'vendor_bill' AND x.ref_id = b.id)
+    ORDER BY b.paid_at, b.id`)).rows as Row[];
+
+  const noDeb = [...new Set(pays.filter((p) => !p.debitor).map((p) => String(p.partner)))];
+  if (noDeb.length) throw new UserError(`Ohne Debitorennummer: ${noDeb.join(', ')} – bitte beim Kontakt „Ist Kunde“ setzen`, 400);
+  const noCred = [...new Set(bills.filter((b) => !b.creditor).map((b) => String(b.partner)))];
+  if (noCred.length) throw new UserError(`Ohne Kreditorennummer: ${noCred.join(', ')} – bitte beim Kontakt „Ist Lieferant“ setzen`, 400);
+
+  const warnings: string[] = [];
+  const lines: string[] = [];
+  let amountIn = 0;
+  let amountOut = 0;
+  let skontoTotal = 0;
+  const row = (amount: number, sh: 'S' | 'H', konto: string | number, gegen: string | number, date: string, beleg: string, text: string) =>
+    [dec(amount), q(sh), q('EUR'), '', '', '', String(konto), String(gegen), '', ddmm(date), q(beleg.slice(0, 36)), '', '', q(text.slice(0, 60))].join(';');
+
+  for (const p of pays) {
+    const isCredit = p.kind === 'credit_note';
+    const amount = Number(p.amount);
+    if (amount > 0) {
+      lines.push(row(amount, isCredit ? 'H' : 'S', bank, String(p.debitor), String(p.date), String(p.number), `${isCredit ? 'Erstattung' : 'Zahlung'} ${p.partner}`));
+      if (isCredit) amountOut = r2(amountOut + amount);
+      else amountIn = r2(amountIn + amount);
+    }
+    const wo = Number(p.writeoff);
+    if (wo > 0) {
+      if (p.reason === 'skonto') {
+        // Skonto anteilig auf die Steuersätze der Rechnung (brutto), Rest auf den größten Anteil
+        const groups = (await tx.execute(sql`SELECT tax_rate::text AS rate, sum(subtotal)::float8 AS net FROM invoice_lines WHERE invoice_id = ${Number(p.invoice_id)} AND active GROUP BY tax_rate`)).rows as Row[];
+        const parts = groups.map((g) => ({ rate: p.reverse_charge ? '0' : String(Number(g.rate)), gross: p.reverse_charge ? Number(g.net) : Number(g.net) * (1 + Number(g.rate) / 100) })).filter((g) => g.gross > 0);
+        const sum = parts.reduce((a, g) => a + g.gross, 0);
+        const split = parts.length && sum > 0 ? parts.map((g) => ({ rate: g.rate, amount: r2((wo * g.gross) / sum) })) : [{ rate: '19', amount: wo }];
+        const diff = r2(wo - split.reduce((a, g) => a + g.amount, 0));
+        split.sort((a, b) => b.amount - a.amount)[0].amount = r2(split[0].amount + diff);
+        for (const s of split) {
+          if (s.amount <= 0) continue;
+          lines.push(row(s.amount, isCredit ? 'S' : 'H', String(p.debitor), skontoAcc[s.rate] ?? skontoAcc['19'], String(p.date), String(p.number), `Skonto ${p.partner}`));
+        }
+        skontoTotal = r2(skontoTotal + wo);
+      } else {
+        warnings.push(`${p.number} (${p.partner}): ${p.reason === 'bad_debt' ? 'Forderungsausfall' : 'Kleindifferenz'} über ${dec(wo)} EUR vom ${de(String(p.date))} nicht übergeben – bitte im Steuerbüro ausbuchen lassen.`);
+      }
+    }
+  }
+  for (const b of bills) {
+    const total = Number(b.total);
+    if (!total) continue;
+    lines.push(row(Math.abs(total), total < 0 ? 'H' : 'S', String(b.creditor), bank, String(b.date), String(b.vendor_ref || b.number), `Zahlung ${b.partner}`));
+    if (total > 0) amountOut = r2(amountOut + total);
+    else amountIn = r2(amountIn + Math.abs(total));
+  }
+  if (!lines.length && !warnings.length) throw new UserError(`Im Zeitraum ${de(from)}–${de(to)} gibt es keine neuen Zahlungen zu übergeben`, 400);
+  warnings.unshift(`Alle Bankbuchungen laufen auf Konto ${bank}${company.datevBankAccount ? '' : ' (Standard – eigenes Konto unter Einstellungen › Unternehmen › DATEV-Bankkonto)'}.`);
+
+  const file = extfFile(company, from, to, 'Zahlungen', 'EXTF_Zahlungen', lines, lines.length);
+  return {
+    fileName: file.fileName,
+    data: file.data,
+    count: lines.length,
+    lines: lines.length,
+    customerPayments: pays.filter((p) => Number(p.amount) > 0).length,
+    vendorPayments: bills.length,
+    amountIn,
+    amountOut,
+    skontoAmount: skontoTotal,
+    invoicePaymentIds: pays.map((p) => Number(p.id)),
+    vendorBillIds: bills.map((b) => Number(b.id)),
+    warnings,
+    missingConsultant: !company.datevConsultantNumber || !company.datevClientNumber,
+  };
+}

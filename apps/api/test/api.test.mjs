@@ -6685,3 +6685,120 @@ describe('Fuhrpark: Tankungen mit Verbrauch und Kosten je km, Kilometerstand, Wa
     assert.equal((await pgc.query(`SELECT 1 FROM vehicle_fuelings WHERE id = $1`, [fresh.data.id])).rowCount, 0);
   });
 });
+
+describe('Zahlungen an DATEV: Bankbuchungen, Skonto, Lieferanten, nur einmal', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const out = (from, to) => admin.post('/models/datev_payment_export/list-actions/payments', { from, to });
+  const textOf = (r) => new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+  const rows = (t) => t.split('\r\n').slice(2).filter(Boolean);
+  let kunde, lieferant, inv1, inv2, bill;
+
+  const invoice = async (partnerId, lines, invoiceDate) => {
+    const o = (await admin.post('/models/sale_order', { partnerId, billingMethod: 'ordered' })).data.id;
+    for (const [net, tax] of lines) await admin.post('/models/sale_order_line', { orderId: o, description: 'Pauschale', quantity: '1', unitPrice: String(net), taxRate: String(tax) });
+    await act('sale_order', o, 'confirm');
+    const id = (await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered', invoiceDate })).data.open.id;
+    const p = await act('invoice', id, 'post');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    return p.data.record;
+  };
+
+  before(async () => {
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund', datevConsultantNumber: '1234567', datevClientNumber: '12345', datevBankAccount: null });
+    kunde = (await admin.post('/models/partner', { name: 'Zahlung DATEV Kunde', isCustomer: true, street: 'Markt 2', zip: '59425', city: 'Unna', email: 'z@dk.example', paymentTermDays: 30, skontoDays: 10, skontoPercent: '2' })).data;
+    lieferant = (await admin.post('/models/partner', { name: 'Zahlung DATEV Lieferant', isSupplier: true, street: 'Hafenstr. 3', zip: '44139', city: 'Dortmund' })).data;
+    inv1 = await invoice(kunde.id, [[1000, 19]], '2024-05-06');
+    inv2 = await invoice(kunde.id, [[1000, 19], [1000, 7]], '2024-05-06');
+    const b = (await admin.post('/models/vendor_bill', { partnerId: lieferant.id, vendorRef: 'DATEV-ZAHL-1', invoiceDate: '2024-05-02' })).data;
+    await admin.post('/models/vendor_bill_line', { billId: b.id, description: 'Material', quantity: '1', unitPrice: '100', taxRate: '19' });
+    assert.equal((await act('vendor_bill', b.id, 'approve', {})).status, 200);
+    const paid = await act('vendor_bill', b.id, 'pay', { paidAt: '2024-05-10' });
+    assert.equal(paid.status, 200, JSON.stringify(paid.data));
+    bill = paid.data.record;
+    kunde = (await admin.get(`/models/partner/${kunde.id}`)).data;
+    lieferant = (await admin.get(`/models/partner/${lieferant.id}`)).data;
+  });
+
+  test('Kundenzahlung mit Skonto: Bank an Debitor, Skonto auf das Automatikkonto; gemischte Steuersätze anteilig', async () => {
+    assert.equal((await act('invoice', inv1.id, 'pay', { date: '2024-05-08', amount: '1166.20', rest: 'skonto' })).status, 200);
+    assert.equal((await act('invoice', inv2.id, 'pay', { date: '2024-05-09', amount: '2214.80', rest: 'skonto' })).status, 200);
+    const r = await out('2024-05-01', '2024-05-31');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const t = textOf(r);
+    assert.match(t.split('\r\n')[0], /^"EXTF";700;21;"Buchungsstapel";13;/);
+    const l = rows(t);
+    const D = kunde.debitorNumber;
+    const has = (s) => assert.ok(l.some((x) => x.startsWith(s)), `${s}\n${l.join('\n')}`);
+    has(`1166,20;"S";"EUR";;;;1200;${D};;0805;"${inv1.number}";`);
+    has(`23,80;"H";"EUR";;;;${D};8736;;0805;"${inv1.number}";`);
+    has(`2214,80;"S";"EUR";;;;1200;${D};;0905;"${inv2.number}";`);
+    has(`23,80;"H";"EUR";;;;${D};8736;;0905;"${inv2.number}";`);
+    has(`21,40;"H";"EUR";;;;${D};8731;;0905;"${inv2.number}";`);
+    // Lieferant: Kreditor an Bank
+    assert.ok(l.some((x) => x.startsWith(`119,00;"S";"EUR";;;;${lieferant.creditorNumber};1200;;1005;"DATEV-ZAHL-1";`)), l.join('\n'));
+    const rec = (await admin.get('/models/datev_payment_export?limit=1')).data.items[0];
+    assert.equal(rec.customerPayments, 2);
+    assert.equal(rec.vendorPayments, 1);
+    assert.equal(rec.amountIn, '3381.00');
+    assert.equal(rec.skontoAmount, '69.00');
+    assert.match(rec.warnings, /Konto 1200/);
+    const files = (await admin.get(`/models/datev_payment_export/${rec.id}/attachments`)).data;
+    assert.match(files[0]?.name ?? files.items?.[0]?.name, /^EXTF_Zahlungen_2024-05-01_2024-05-31\.csv$/);
+    assert.equal((await admin.del(`/models/datev_payment_export/${rec.id}`)).status, 409, 'Nachweis bleibt');
+    assert.ok([400, 409].includes((await admin.patch(`/models/datev_payment_export/${rec.id}`, { warnings: 'x' })).status));
+  });
+
+  test('jede Zahlung nur einmal: zweiter Lauf leer, übergebene Zahlungen lassen sich nicht zurücknehmen, neue kommen mit', async () => {
+    const again = await out('2024-05-01', '2024-05-31');
+    assert.equal(again.status, 400);
+    assert.match(again.data.message, /keine neuen Zahlungen/);
+    const pays = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv1.id}`)).data.items;
+    const rm = await act('invoice_payment', pays[0].id, 'remove');
+    assert.equal(rm.status, 409);
+    assert.match(JSON.stringify(rm.data), /schon an DATEV übergeben/);
+    const unpay = await act('vendor_bill', bill.id, 'unpay');
+    assert.equal(unpay.status, 409);
+    // neue Zahlung im selben Zeitraum, Bankkonto anpassen
+    const inv3 = await invoice(kunde.id, [[500, 19]], '2024-05-06');
+    assert.equal((await admin.patch('/models/company/1', { datevBankAccount: '12' })).status, 400);
+    assert.equal((await admin.patch('/models/company/1', { datevBankAccount: '1810' })).status, 200);
+    assert.equal((await act('invoice', inv3.id, 'pay', { date: '2024-05-20', amount: '595', rest: 'open' })).status, 200);
+    const r = await out('2024-05-01', '2024-05-31');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const l = rows(textOf(r));
+    assert.equal(l.length, 1, l.join('\n'));
+    assert.ok(l[0].startsWith(`595,00;"S";"EUR";;;;1810;${kunde.debitorNumber};;2005;"${inv3.number}";`), l[0]);
+    // nicht übergebene Zahlung lässt sich noch zurücknehmen
+    const inv4 = await invoice(kunde.id, [[100, 19]], '2024-05-06');
+    await act('invoice', inv4.id, 'pay', { date: '2024-05-21', amount: '50', rest: 'open' });
+    const p4 = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv4.id}`)).data.items[0];
+    assert.equal((await act('invoice_payment', p4.id, 'remove')).status, 200);
+    await admin.patch('/models/company/1', { datevBankAccount: null });
+  });
+
+  test('Kleindifferenz wird nicht übergeben (Hinweis); ohne Debitorennummer klare Meldung; Monteur darf nicht', async () => {
+    const inv5 = await invoice(kunde.id, [[1000, 19]], '2024-06-03');
+    const r5 = await act('invoice', inv5.id, 'pay', { date: '2024-06-12', amount: '1189', rest: 'difference' });
+    assert.equal(r5.status, 200, JSON.stringify(r5.data));
+    const r = await out('2024-06-01', '2024-06-30');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const l = rows(textOf(r));
+    assert.equal(l.length, 1);
+    assert.ok(l[0].startsWith('1189,00;"S"'));
+    const rec = (await admin.get('/models/datev_payment_export?limit=1')).data.items[0];
+    assert.match(rec.warnings, new RegExp(`${inv5.number}.*Kleindifferenz über 1,00 EUR`));
+    assert.equal((await admin.post('/models/datev_payment_export/list-actions/payments', { from: '2024-07-01', to: '2024-06-01' })).status, 400);
+    await admin.patch('/models/company/1', { datevConsultantNumber: null });
+    // Beraternummer fehlt: Datei trotzdem, mit Hinweis in der Meldung
+    const inv6 = await invoice(kunde.id, [[100, 19]], '2024-07-01');
+    await act('invoice', inv6.id, 'pay', { date: '2024-07-03', amount: '119', rest: 'open' });
+    const r6 = await out('2024-07-01', '2024-07-31');
+    assert.equal(r6.status, 200);
+    assert.match(r6.data.message, /Beraternummer|Berater- und Mandantennummer/);
+    await admin.patch('/models/company/1', { datevConsultantNumber: '1234567' });
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    await admin.post('/models/user', { name: 'Zahl Monteur', login: 'zahl.monteur@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((x) => x.name === 'Monteur').id] });
+    const m = await login('zahl.monteur@example.com', 'geheim-1234');
+    assert.equal((await m.post('/models/datev_payment_export/list-actions/payments', { from: '2024-05-01', to: '2024-05-31' })).status, 403);
+  });
+});
