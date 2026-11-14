@@ -102,6 +102,7 @@ export const companies = pgTable('companies', {
     lodasHoursMode: varchar('lodas_hours_mode', { length: 5 }).notNull().default('sum'),
     /** DATEV LODAS: Lohnart für ausgezahlte Überstunden */
     lodasOvertimeWageType: varchar('lodas_overtime_wage_type', { length: 10 }),
+    lodasBonusWageType: varchar('lodas_bonus_wage_type', { length: 10 }),
     /** DATEV LODAS: Stunden und Spesen je Kostenstelle (am Projekt) übergeben */
     lodasCostCenters: boolean('lodas_cost_centers').notNull().default(false),
     /** Kostenstelle für Stunden ohne Einsatz auf einem Projekt */
@@ -3592,4 +3593,101 @@ export const overtimePayouts = pgTable(
     ...tracking,
   },
   (t) => [index('overtime_payouts_employee_idx').on(t.employeeId, t.month)],
+);
+
+/** Leistungsart: Was gezählt wird (z. B. Stück, Einheiten) und was eine Mehr-Einheit über der Vorgabe an Bonus bringt */
+export const workUnitTypes = pgTable('work_unit_types', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 120 }).notNull(),
+  unitLabel: varchar('unit_label', { length: 20 }).notNull().default('Stück'),
+  /** Bonus je Einheit über der Tagesvorgabe (EUR) */
+  bonusRate: numeric('bonus_rate', { precision: 10, scale: 2 }).notNull().default('0'),
+  companyId: integer('company_id').references(() => companies.id),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Kontingent: Menge, die im Projekt bis zu einem Termin zu schaffen ist */
+export const workQuotas = pgTable(
+  'work_quotas',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id),
+    unitTypeId: integer('unit_type_id')
+      .notNull()
+      .references(() => workUnitTypes.id),
+    quantity: integer('quantity').notNull(),
+    dateFrom: date('date_from').notNull(),
+    dateTo: date('date_to').notNull(),
+    /** bisher erledigt (aus den Tagesleistungen im Zeitraum) */
+    done: integer('done').notNull().default(0),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('work_quotas_project_idx').on(t.projectId, t.unitTypeId)],
+);
+
+/** Tagesvorgabe je Monteur */
+export const workTargets = pgTable(
+  'work_targets',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id),
+    unitTypeId: integer('unit_type_id')
+      .notNull()
+      .references(() => workUnitTypes.id),
+    perDay: integer('per_day').notNull(),
+    validFrom: date('valid_from').notNull(),
+    validTo: date('valid_to'),
+    /** leer = Satz der Leistungsart */
+    bonusRate: numeric('bonus_rate', { precision: 10, scale: 2 }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('work_targets_employee_idx').on(t.employeeId, t.projectId, t.unitTypeId)],
+);
+
+/** Tagesleistung: was ein Monteur an einem Tag geschafft hat – mit Vorgabe und Bonus zum Zeitpunkt der Erfassung */
+export const workOutputs = pgTable(
+  'work_outputs',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id),
+    unitTypeId: integer('unit_type_id')
+      .notNull()
+      .references(() => workUnitTypes.id),
+    day: date('day').notNull(),
+    quantity: integer('quantity').notNull(),
+    /** Vorgabe des Tages (leer = keine Vorgabe, kein Bonus) */
+    target: integer('target'),
+    bonusRate: numeric('bonus_rate', { precision: 10, scale: 2 }).notNull().default('0'),
+    bonusAmount: numeric('bonus_amount', { precision: 10, scale: 2 }).notNull().default('0'),
+    /** entered | approved */
+    state: varchar('state', { length: 10 }).notNull().default('entered'),
+    approvedBy: integer('approved_by').references(() => users.id),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    exportedIn: integer('exported_in').references(() => payrollExports.id),
+    note: varchar('note', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('work_outputs_uq').on(t.employeeId, t.projectId, t.unitTypeId, t.day), index('work_outputs_day_idx').on(t.day)],
 );

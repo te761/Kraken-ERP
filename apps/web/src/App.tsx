@@ -9,6 +9,8 @@ import { MyDay } from './pages/MyDay';
 import { MyLeave } from './pages/MyLeave';
 import { MyExpenses } from './pages/MyExpenses';
 import { MyFleet } from './pages/MyFleet';
+import { MyPerformance } from './pages/MyPerformance';
+import { PerformanceOverview } from './pages/PerformanceOverview';
 import { PayrollPreview } from './pages/PayrollPreview';
 import { MyTicket, MyTickets } from './pages/MyTickets';
 import { QmDocumentView, QmLibrary } from './pages/QmLibrary';
@@ -46,6 +48,8 @@ export function App() {
         <Route path="spesen" element={<MyExpenses />} />
         <Route path="spesen/pruefen" element={<MyExpenses />} />
         <Route path="fuhrpark" element={<MyFleet />} />
+        <Route path="leistung" element={<MyPerformance />} />
+        <Route path="leistung/uebersicht" element={<PerformanceOverview />} />
         <Route path="lohn/vorschau" element={<PayrollPreview />} />
         <Route path="tickets" element={<MyTickets />} />
         <Route path="tickets/:id" element={<MyTicket />} />

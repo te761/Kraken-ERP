@@ -30,6 +30,7 @@ export class PayrollController {
         hours: r.hours,
         surchargeHours: r.surchargeHours,
         payoutHours: r.payoutHours,
+        bonusAmount: r.bonusAmount,
         absenceDays: r.absenceDays,
         expenseAmount: r.expenseAmount,
         summary: r.summary,

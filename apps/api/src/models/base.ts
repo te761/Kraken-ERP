@@ -80,6 +80,7 @@ export const companyModel = defineModel({
       group: 'legal',
       help: 'Eigene Lohnart im LODAS-Mandanten für die Stunden der Stundenlöhner (beim Steuerbüro erfragen)',
     },
+    lodasBonusWageType: { label: 'LODAS: Lohnart Leistungsbonus', type: 'char', maxLength: 10, group: 'legal', help: 'Lohnart im LODAS-Mandanten für den Bonus aus Leistungsvorgaben (wird als Betrag übergeben)' },
     lodasOvertimeWageType: { label: 'LODAS: Lohnart ausgezahlte Überstunden', type: 'char', maxLength: 10, group: 'legal', help: 'Eigene Lohnart im LODAS-Mandanten für Überstunden, die mit der Abrechnung ausgezahlt werden' },
     lodasCostCenters: { label: 'LODAS: Stunden und Spesen je Kostenstelle', type: 'bool', group: 'legal', help: 'Stundenlöhner-Stunden werden nach den Einsätzen der Einsatzplanung auf die Kostenstellen der Projekte verteilt, Spesen nach dem Projekt des Eintrags (nur bei Monatssumme)' },
     lodasDefaultCostCenter: { label: 'LODAS: Kostenstelle ohne Projekt', type: 'char', maxLength: 20, group: 'legal', help: 'Für Stunden ohne Einsatz oder auf Projekten ohne Kostenstelle' },

@@ -6802,3 +6802,167 @@ describe('Zahlungen an DATEV: Bankbuchungen, Skonto, Lieferanten, nur einmal', (
     assert.equal((await m.post('/models/datev_payment_export/list-actions/payments', { from: '2024-05-01', to: '2024-05-31' })).status, 403);
   });
 });
+
+describe('Leistungsvorgaben: Kontingent, Tagesvorgabe, Tagesleistung, Bonus, Freigabe, Lohnexport', () => {
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const ago = (n) => berlin(new Date(Date.now() - n * 86_400_000));
+  const inDays = (n) => berlin(new Date(Date.now() + n * 86_400_000));
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const textOf = (r) => new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64'));
+  let max, mia, dieter, maxEmp, miaEmp, project, other, erh, anp, quota, tgtMax, tgtMia;
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const mk = async (name, loginName, roleName) => (await admin.post('/models/user', { name, login: loginName, password: 'geheim-1234', companyId: 1, roleIds: [role(roleName)] })).data;
+    const uMax = await mk('Max Leistung', 'max.leistung@example.com', 'Monteur');
+    const uMia = await mk('Mia Leistung', 'mia.leistung@example.com', 'Monteur');
+    await mk('Dieter Dispo', 'dieter.leistung@example.com', 'Disposition');
+    maxEmp = (await admin.post('/models/employee', { firstName: 'Max', lastName: 'Leistung', personnelNumber: '7001', weeklyHours: '40', userId: uMax.id, entryDate: '2020-01-01' })).data;
+    miaEmp = (await admin.post('/models/employee', { firstName: 'Mia', lastName: 'Leistung', personnelNumber: '7002', weeklyHours: '40', userId: uMia.id, entryDate: '2020-01-01' })).data;
+    max = await login('max.leistung@example.com', 'geheim-1234');
+    mia = await login('mia.leistung@example.com', 'geheim-1234');
+    dieter = await login('dieter.leistung@example.com', 'geheim-1234');
+    project = (await admin.post('/models/project', { name: 'Leistungsprojekt Nord' })).data;
+    other = (await admin.post('/models/project', { name: 'Anderes Projekt' })).data;
+    erh = (await admin.post('/models/work_unit_type', { name: 'Erhebung', unitLabel: 'Stück', bonusRate: '1.50' })).data;
+    anp = (await admin.post('/models/work_unit_type', { name: 'Anpassung', unitLabel: 'Stück', bonusRate: '4' })).data;
+  });
+
+  test('Kontingent: Name aus Projekt und Leistungsart, Plausibilitätsprüfung, erledigte Menge zählt mit', async () => {
+    assert.equal((await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: erh.id, quantity: '0', dateFrom: ago(5), dateTo: inDays(5) })).status, 400);
+    assert.equal((await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: erh.id, quantity: '100', dateFrom: inDays(5), dateTo: ago(5) })).status, 400);
+    const r = await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: erh.id, quantity: '400', dateFrom: ago(7), dateTo: inDays(14) });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    quota = r.data;
+    assert.equal(quota.name, 'Leistungsprojekt Nord – Erhebung');
+    assert.equal(quota.done, 0);
+  });
+
+  test('Tagesvorgabe je Monteur: keine Überschneidung, Satz überschreibbar', async () => {
+    const t = await admin.post('/models/work_target', { employeeId: maxEmp.id, projectId: project.id, unitTypeId: erh.id, perDay: '20', validFrom: ago(10) });
+    assert.equal(t.status, 201, JSON.stringify(t.data));
+    tgtMax = t.data;
+    assert.match(tgtMax.name, /Max Leistung – Erhebung – Leistungsprojekt Nord/);
+    const dup = await admin.post('/models/work_target', { employeeId: maxEmp.id, projectId: project.id, unitTypeId: erh.id, perDay: '25', validFrom: ago(2) });
+    assert.equal(dup.status, 409);
+    assert.match(dup.data.message, /schon eine Vorgabe/);
+    // an einem anderen Projekt oder einer anderen Art ist es kein Konflikt
+    assert.equal((await admin.post('/models/work_target', { employeeId: maxEmp.id, projectId: other.id, unitTypeId: erh.id, perDay: '25', validFrom: ago(10) })).status, 201);
+    tgtMia = (await admin.post('/models/work_target', { employeeId: miaEmp.id, projectId: project.id, unitTypeId: erh.id, perDay: '15', validFrom: ago(10), bonusRate: '2' })).data;
+    assert.equal((await admin.post('/models/work_target', { employeeId: miaEmp.id, projectId: project.id, unitTypeId: anp.id, perDay: '0', validFrom: ago(10) })).status, 400);
+  });
+
+  test('Monteur trägt seine Tagesleistung ein: Vorgabe und Bonus werden festgehalten; Eintragen ändert nur den eigenen Wert', async () => {
+    const sr = await max.get('/performance/self'); assert.equal(sr.status, 200, JSON.stringify(sr.data));
+    const s = sr.data;
+    assert.equal(s.targets.length, 2);
+    const t = s.targets.find((x) => x.projectId === project.id);
+    assert.deepEqual([t.perDay, t.unitLabel, t.bonusRate], [20, 'Stück', 1.5]);
+    const entry = (w, extra) => w.post('/performance/self', { projectId: project.id, unitTypeId: erh.id, day: ago(0), quantity: 26, ...extra });
+    let r = await entry(max);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.bonus, 9);
+    assert.match(r.data.message, /6 über der Vorgabe, Bonus 9,00/);
+    // Ändern: unter der Vorgabe → kein Bonus, kein zweiter Datensatz
+    r = await entry(max, { quantity: 18 });
+    assert.equal(r.data.bonus, 0);
+    assert.match(r.data.message, /noch 2 bis zur Vorgabe/);
+    r = await entry(max, { quantity: 26, note: 'Siedlung Süd' });
+    const mine = (await max.get('/performance/self')).data;
+    assert.equal(mine.outputs.filter((o) => o.day === ago(0)).length, 1);
+    assert.equal(mine.month.bonus >= 9, true);
+    // Mia: eigener Satz 2,00 €
+    r = await entry(mia, { quantity: 25 });
+    assert.equal(r.data.bonus, 20);
+    // ohne Vorgabe / Zukunft / zu alt
+    assert.equal((await max.post('/performance/self', { projectId: project.id, unitTypeId: anp.id, day: ago(0), quantity: 5 })).status, 409);
+    assert.equal((await max.post('/performance/self', { projectId: project.id, unitTypeId: erh.id, day: inDays(1), quantity: 5 })).status, 400);
+    assert.equal((await max.post('/performance/self', { projectId: project.id, unitTypeId: erh.id, day: ago(8), quantity: 5 })).status, 409);
+    assert.equal((await max.post('/performance/self', { projectId: project.id, unitTypeId: erh.id, day: ago(1), quantity: -3 })).status, 400);
+    // Stückzahl am Vortag ohne Bonus (genau Vorgabe)
+    r = await entry(max, { day: ago(1), quantity: 20 });
+    assert.equal(r.data.bonus, 0);
+    assert.match(r.data.message, /Vorgabe erreicht/);
+    // Kontingent zählt mit: 26 + 20 + 25
+    assert.equal((await admin.get(`/models/work_quota/${quota.id}`)).data.done, 71);
+  });
+
+  test('Freigabe: nur Disposition/Personal, freigegebene Tage sind gesperrt, Rücknahme möglich', async () => {
+    const list = (await admin.get(`/models/work_output?f.employeeId=${maxEmp.id}&limit=50`)).data.items;
+    const o = list.find((x) => x.day === ago(0));
+    assert.equal(o.bonusAmount, '9.00');
+    assert.equal(o.target, 20);
+    assert.equal(o.state, 'entered');
+    const byWorker = await max.post(`/models/work_output/${o.id}/actions/approve`, {});
+    assert.equal(byWorker.status >= 400, true);
+    const month = ago(0).slice(0, 7) + '-01';
+    const bulk = await dieter.post('/models/work_output/list-actions/approve_month', { month });
+    assert.equal(bulk.status, 200, JSON.stringify(bulk.data));
+    assert.match(bulk.data.message, /Tagesleistungen freigegeben, Bonus zusammen/);
+    const after = (await admin.get(`/models/work_output/${o.id}`)).data;
+    assert.equal(after.state, 'approved');
+    assert.ok(after.approvedAt && after.approvedBy);
+    // gesperrt
+    assert.equal((await max.post('/performance/self', { projectId: project.id, unitTypeId: erh.id, day: ago(0), quantity: 40 })).status, 409);
+    assert.equal((await admin.patch(`/models/work_output/${o.id}`, { quantity: '40' })).status >= 400, true);
+    assert.equal((await admin.del(`/models/work_output/${o.id}`)).status, 409);
+    // zweiter Lauf: nichts mehr offen
+    assert.match((await dieter.post('/models/work_output/list-actions/approve_month', { month })).data.message, /Nichts freizugeben/);
+    // zurücknehmen und wieder ändern
+    assert.equal((await act('work_output', o.id, 'reopen')).status, 200);
+    assert.equal((await max.post('/performance/self', { projectId: project.id, unitTypeId: erh.id, day: ago(0), quantity: 26 })).status, 200);
+    assert.equal((await max.post('/models/work_output/list-actions/approve_month', { month })).status >= 400, true, 'Monteur gibt nicht frei');
+    assert.equal((await dieter.post('/models/work_output/list-actions/approve_month', { month })).status, 200);
+  });
+
+  test('Übersicht für die Disposition: Stand, Bedarf je Tag, Prognose; Monteure dürfen nicht', async () => {
+    assert.equal((await max.get('/performance/overview')).status, 403);
+    const o = (await dieter.get('/performance/overview')).data;
+    const q = o.quotas.find((x) => x.id === quota.id);
+    assert.equal(q.done, 71);
+    assert.equal(q.remaining, 329);
+    assert.ok(q.workdaysLeft >= 8 && q.workdaysLeft <= 11, `Werktage ${q.workdaysLeft}`);
+    assert.equal(q.neededPerDay, Math.ceil(329 / q.workdaysLeft));
+    assert.equal(q.plannedPerDay, 35, 'Vorgaben von Max (20) und Mia (15)');
+    assert.equal(q.status, 'ok', 'Prognose 71 + 35 × Resttage reicht für 400');
+    const big = (await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: erh.id, quantity: '5000', dateFrom: ago(7), dateTo: inDays(14) })).data;
+    assert.equal((await dieter.get('/performance/overview')).data.quotas.find((x) => x.id === big.id).status, 'behind');
+    assert.equal((await admin.patch(`/models/work_quota/${big.id}`, { active: false })).status, 200);
+    const p = o.people.find((x) => x.name === 'Max Leistung');
+    assert.ok(p.quantity >= 46 && p.approved >= 9);
+  });
+
+  test('Lohnexport: freigegebener Bonus als Betrag mit eigener Lohnart; ohne Lohnart Hinweis; danach gesperrt', async () => {
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund', datevConsultantNumber: '1234567', datevClientNumber: '12345', lodasHoursWageType: '100', lodasHoursMode: 'sum', lodasBonusWageType: null, lodasCostCenters: false });
+    const month = ago(0).slice(0, 7) + '-15';
+    const run = () => admin.post('/models/payroll_export/list-actions/lodas', { month });
+    const pv = await admin.get(`/payroll/preview?month=${month.slice(0, 7)}`);
+    assert.equal(pv.status, 200, JSON.stringify(pv.data));
+    assert.ok(pv.data.warnings.some((w) => /Für den Leistungsbonus fehlt die LODAS-Lohnart/.test(w)), JSON.stringify(pv.data.warnings));
+    const first = await run();
+    assert.ok([200, 400].includes(first.status), 'ohne Lohnart wird der Bonus nicht übergeben');
+    if (first.status === 200) assert.ok(!textOf(first).includes(';02;930;'));
+    let r;
+    const approved = (await admin.get(`/models/work_output?f.employeeId=${maxEmp.id}&f.state=approved&limit=100`)).data.items;
+    const sum = approved.reduce((n, x) => n + Number(x.bonusAmount), 0);
+    assert.ok(sum >= 9);
+    assert.ok(approved.every((x) => x.exportedIn === null), 'noch nicht übergeben');
+    await admin.patch('/models/company/1', { lodasBonusWageType: '930' });
+    r = await run();
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const t = textOf(r);
+    const de = (n) => n.toFixed(2).replace('.', ',');
+    assert.match(t, new RegExp(`\\r\\n21;01\\.\\d\\d\\.\\d{4};7001;${de(sum)};02;930;`));
+    assert.match(t, /;7002;20,00;02;930;/);
+    assert.match(r.data.message, /Leistungsbonus/);
+    const done = (await admin.get(`/models/work_output?f.employeeId=${maxEmp.id}&f.state=approved&limit=100`)).data.items;
+    assert.ok(done.every((x) => x.exportedIn), 'als übergeben markiert');
+    // gesperrt und nicht doppelt
+    assert.equal((await act('work_output', done[0].id, 'reopen')).status >= 400, true);
+    assert.equal((await admin.del(`/models/work_output/${done[0].id}`)).status, 409);
+    const again = await run();
+    assert.ok(again.status === 400 || !textOf(again).includes(';02;930;'), 'nichts doppelt übergeben');
+    await admin.patch('/models/company/1', { lodasBonusWageType: null });
+  });
+});

@@ -152,6 +152,8 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['fleet.self', 'Fuhrpark: selbst Tankungen und Kilometerstand melden (App)'],
   ['expense.self', 'Spesen: selbst Verpflegung, Fahrten und Belege eintragen und einreichen (App)'],
   ['payout.approve', 'Lohn: Überstundenauszahlungen genehmigen'],
+  ['performance.self', 'Leistungsvorgaben: eigene Tagesleistung eintragen'],
+  ['performance.approve', 'Leistungsvorgaben: Tagesleistung und Bonus freigeben'],
   ['expense.approve', 'Spesen: alle Spesen prüfen (sonst nur die der eigenen Projekte und Mitarbeiter)'],
   ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
   ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Node-RED)'],

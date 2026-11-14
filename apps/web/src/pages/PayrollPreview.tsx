@@ -13,9 +13,10 @@ interface Preview {
   hours?: number;
   surchargeHours?: number;
   payoutHours?: number;
+  bonusAmount?: number;
   absenceDays?: number;
   expenseAmount?: number;
-  summary?: { employee: string; pnr: string; hours: number; surcharges: { name: string; hours: number }[]; payoutHours: number; centers: { center: string; hours: number }[]; expenses: number }[];
+  summary?: { employee: string; pnr: string; hours: number; surcharges: { name: string; hours: number }[]; payoutHours: number; bonus: number; centers: { center: string; hours: number }[]; expenses: number }[];
   warnings?: string[];
 }
 
@@ -27,7 +28,7 @@ export function PayrollPreview() {
   const [month, setMonth] = useState(`${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`);
   const q = useQuery({ queryKey: ['payroll-preview', month], queryFn: () => api<Preview>(`/payroll/preview?month=${month}`), retry: false });
   const d = q.data;
-  const rows = d?.summary?.filter((r) => r.hours || r.surcharges.length || r.payoutHours || r.centers.length || r.expenses) ?? [];
+  const rows = d?.summary?.filter((r) => r.hours || r.surcharges.length || r.payoutHours || r.bonus || r.centers.length || r.expenses) ?? [];
   return (
     <div className="page payprev">
       <PageHead icon="file-text" app="Zeiterfassung" title="Lohnvorschau" />
@@ -45,6 +46,7 @@ export function PayrollPreview() {
             <div><dt>Arbeitsstunden</dt><dd>{de(d.hours)}</dd></div>
             <div><dt>Zuschlagsstunden</dt><dd>{de(d.surchargeHours)}</dd></div>
             <div><dt>Ausgezahlte Überstunden</dt><dd>{de(d.payoutHours)}</dd></div>
+            {!!d.bonusAmount && <div><dt>Leistungsbonus (€)</dt><dd>{de(d.bonusAmount)}</dd></div>}
             <div><dt>Spesen</dt><dd>{de(d.expenseAmount)} €</dd></div>
             <div><dt>Abwesenheitstage</dt><dd>{de(d.absenceDays, 1)}</dd></div>
           </dl>
@@ -63,6 +65,7 @@ export function PayrollPreview() {
                   <th>Zuschläge</th>
                   <th className="num">Ausz. Std.</th>
                   <th>Kostenstellen</th>
+                  <th className="num">Bonus €</th>
                   <th className="num">Spesen €</th>
                 </tr>
               </thead>
@@ -74,11 +77,12 @@ export function PayrollPreview() {
                     <td>{r.surcharges.length ? r.surcharges.map((s) => `${s.name} ${de(s.hours)}`).join(', ') : '–'}</td>
                     <td className="num">{r.payoutHours ? de(r.payoutHours) : '–'}</td>
                     <td>{r.centers.length ? r.centers.map((c) => `${c.center} ${de(c.hours)}`).join(', ') : '–'}</td>
+                    <td className="num">{r.bonus ? de(r.bonus) : '–'}</td>
                     <td className="num">{r.expenses ? de(r.expenses) : '–'}</td>
                   </tr>
                 ))}
                 {rows.length === 0 && (
-                  <tr><td colSpan={6} className="muted">Für diesen Monat gibt es nichts zu übergeben.</td></tr>
+                  <tr><td colSpan={7} className="muted">Für diesen Monat gibt es nichts zu übergeben.</td></tr>
                 )}
               </tbody>
             </table>

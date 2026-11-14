@@ -42,9 +42,10 @@ export async function seed() {
         description: 'Projekte, Aufgaben und Einsätze planen; Stammdaten lesen',
         permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...DISPO_SAFETY, ...FLEET]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
+          .concat(['work_unit_type', 'work_quota', 'work_target', 'work_output'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(['performance.approve']))
           .concat(['purchase_order.read', 'purchase_order_line.read', 'stock_quant.read', 'stock_location.read', 'cable_piece.read', 'product.read', 'uom.read'])
           .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ])
-          .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self', 'expense.self', 'fleet.self'])
+          .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self', 'expense.self', 'fleet.self', 'performance.self'])
           .concat(['business_area.read', 'project_template.read', 'project_template_step.read', 'device.read', 'device.create', 'device.write', 'device.delete'])
           .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
       },
@@ -83,7 +84,7 @@ export async function seed() {
         description: 'Eigene Einsätze sehen, Bautagesberichte mit Fotos und Unterschrift erfassen',
         permissions: ['work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...MONTEUR_SAFETY]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['attendance.self', 'leave.self', 'expense.self', 'fleet.self', 'cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
+          .concat(['attendance.self', 'leave.self', 'expense.self', 'fleet.self', 'performance.self', 'cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
           .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read'])
           .concat(['business_area.read', 'device.read', 'device.create', 'device.write']),
       },
@@ -132,7 +133,7 @@ export async function seed() {
         description: 'Mitarbeiter, Zeiterfassung (Anwesenheiten korrigieren, Tagesübersicht prüfen), Ausweise zuordnen, Urlaub und Abwesenheiten (alle Anträge genehmigen, Urlaubskonto)',
         permissions: ['employee', 'department', 'attendance', 'attendance_day', 'leave', 'leave_type', 'leave_adjustment']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['attendance.delete', 'leave_adjustment.delete', 'company.read', 'user.read', 'attendance.self', 'leave.self', 'expense.self', 'fleet.self', 'payout.approve', 'payroll_surcharge.read', 'payroll_surcharge.create', 'payroll_surcharge.write', 'payroll_surcharge.delete', 'overtime_payout.read', 'overtime_payout.create', 'overtime_payout.write', 'leave.approve', 'expense.read', 'expense.create', 'expense.write', 'expense.delete', 'expense.approve', 'expense_rate.read', 'expense_rate.create', 'expense_rate.write', 'expense_rate.delete', 'expense_trip.read', 'expense_trip.create', 'expense_trip.write', 'expense_trip.delete', 'expense_country.read', 'expense_country.create', 'expense_country.write', 'expense_country.delete', 'expense_advance.read', 'expense_advance.create', 'expense_advance.write', 'payroll_export.read', 'payroll_export.create', 'payroll_master_export.read', 'payroll_master_export.create']),
+          .concat(['attendance.delete', 'leave_adjustment.delete', 'company.read', 'user.read', 'attendance.self', 'leave.self', 'expense.self', 'fleet.self', 'performance.self', 'payout.approve', 'payroll_surcharge.read', 'payroll_surcharge.create', 'payroll_surcharge.write', 'payroll_surcharge.delete', 'overtime_payout.read', 'overtime_payout.create', 'overtime_payout.write', 'leave.approve', 'expense.read', 'expense.create', 'expense.write', 'expense.delete', 'expense.approve', 'expense_rate.read', 'expense_rate.create', 'expense_rate.write', 'expense_rate.delete', 'expense_trip.read', 'expense_trip.create', 'expense_trip.write', 'expense_trip.delete', 'expense_country.read', 'expense_country.create', 'expense_country.write', 'expense_country.delete', 'expense_advance.read', 'expense_advance.create', 'expense_advance.write', 'payroll_export.read', 'payroll_export.create', 'payroll_master_export.read', 'payroll_master_export.create', 'performance.approve'].concat(['work_unit_type', 'work_quota', 'work_target', 'work_output'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))),
       },
       {
         name: 'Zeiterfassung (Terminal)',

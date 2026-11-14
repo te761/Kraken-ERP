@@ -6233,3 +6233,150 @@ button.fb-badge {
   padding-left: 1.1rem;
   font-size: 0.92rem;
 }
+
+/* Leistungsvorgaben */
+.perf-month {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem 0.9rem;
+}
+.perf-month div {
+  display: grid;
+  gap: 0.1rem;
+}
+.perf-month strong {
+  font-size: 1.15rem;
+}
+.perf-days {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  margin: 0 0 1rem;
+  padding-bottom: 0.2rem;
+}
+.perf-day {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 0.9rem;
+  border: 1px solid var(--line, #d0d5dd);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.perf-day.on {
+  background: var(--brand, #1d4ed8);
+  border-color: var(--brand, #1d4ed8);
+  color: #fff;
+}
+.perf-list,
+.perf-quotas {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0 0 1.5rem;
+  padding: 0;
+  list-style: none;
+}
+.perf-card {
+  padding: 0.85rem 0.95rem;
+}
+.perf-goal {
+  margin: 0.2rem 0 0.5rem;
+  font-size: 0.9rem;
+}
+.perf-bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--line, #e4e7ec);
+}
+.perf-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--brand, #1d4ed8);
+}
+.perf-bar > span.done,
+.perf-bar > span.ok {
+  background: #1a7f4b;
+}
+.perf-bar > span.bad {
+  background: #b54708;
+}
+.perf-entry {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 48px auto;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.perf-entry input {
+  min-height: 48px;
+  text-align: center;
+  font-size: 1.25rem;
+}
+.perf-entry .btn {
+  min-height: 48px;
+}
+.perf-hint {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+}
+.perf-h {
+  margin: 0 0 0.6rem;
+  font-size: 1.05rem;
+}
+.perf-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0.75rem 0 0;
+}
+.perf-facts dt {
+  font-size: 0.8rem;
+  color: var(--ink-2, #667085);
+}
+.perf-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+.perf-status {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.perf-status.ok,
+.perf-status.done {
+  color: #1a7f4b;
+}
+.perf-status.behind,
+.perf-status.late {
+  color: #b54708;
+}
+.perf-table {
+  overflow-x: auto;
+  margin: 0 0 1rem;
+  padding: 0.5rem 0.75rem;
+}
+@media (max-width: 480px) {
+  .perf-entry {
+    grid-template-columns: 48px minmax(0, 1fr) 48px;
+  }
+  .perf-entry .primary {
+    grid-column: 1 / -1;
+  }
+}
+.perf-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.perf-table th,
+.perf-table td {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  border-bottom: 1px solid var(--line, #e4e7ec);
+}
+.perf-table th.num,
+.perf-table td.num {
+  text-align: right;
+}
