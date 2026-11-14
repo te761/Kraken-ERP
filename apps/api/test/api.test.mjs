@@ -4173,7 +4173,7 @@ describe('Vertretung: während einer Abwesenheit entscheidet und erfährt die Ve
   const day = (d) => new Date(Date.now() + d * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
   // erster Werktag (Mo–Fr) ab d Tagen
   const workday = (d) => {
-    for (let i = d; ; i++) if (![0, 6].includes(new Date(`${day(i)}T12:00:00Z`).getUTCDay())) return day(i);
+    for (let i = d; ; i++) if (![0, 6].includes(new Date(`${day(i)}T12:00:00Z`).getUTCDay()) && !['12-24', '12-25', '12-26', '12-31', '01-01'].includes(day(i).slice(5))) return day(i);
   };
   let chef, vertretung, fremd, chefUser, vertretungUser, chefEmp, vertretungEmp, staffEmp, types, sickLeave, request;
 
@@ -4243,7 +4243,8 @@ describe('Vertretung: während einer Abwesenheit entscheidet und erfährt die Ve
     assert.equal((await sql('SELECT kraken_stand_in($1, $2::date) AS who', [chefUser.id, day(5)]))[0].who, null);
     // Vertretung selbst abwesend und ohne eigene Vertretung → niemand
     const sick = types.find((t) => t.kind === 'sick');
-    const v = (await admin.post('/models/leave', { employeeId: vertretungEmp.id, typeId: sick.id, dateFrom: day(0), dateTo: day(0) })).data;
+    const v = (await admin.post('/models/leave', { employeeId: vertretungEmp.id, typeId: sick.id, dateFrom: day(-3), dateTo: day(3) })).data;
+    assert.ok(v.id, JSON.stringify(v));
     assert.equal((await sql('SELECT kraken_stand_in($1) AS who', [chefUser.id]))[0].who, null);
     assert.ok(!(await vertretung.get('/leave/approvals')).data.some((a) => a.id === request.id));
     assert.equal((await admin.post(`/models/leave/${v.id}/actions/cancel`, {})).status, 200);
