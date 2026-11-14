@@ -6966,3 +6966,53 @@ describe('Leistungsvorgaben: Kontingent, Tagesvorgabe, Tagesleistung, Bonus, Fre
     await admin.patch('/models/company/1', { lodasBonusWageType: null });
   });
 });
+
+describe('Leistungsvorgaben: Abwesenheit', () => {
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const ago = (n) => berlin(new Date(Date.now() - n * 86_400_000));
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  let worker, emp, project, unit, types;
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const u = (await admin.post('/models/user', { name: 'Abwesend Leistung', login: 'abwesend.leistung@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Monteur').id] })).data;
+    emp = (await admin.post('/models/employee', { firstName: 'Abwesend', lastName: 'Leistung', weeklyHours: '40', userId: u.id, entryDate: '2020-01-01' })).data;
+    worker = await login('abwesend.leistung@example.com', 'geheim-1234');
+    project = (await admin.post('/models/project', { name: 'Abwesenheitsprojekt' })).data;
+    unit = (await admin.post('/models/work_unit_type', { name: 'Erhebung Abw', unitLabel: 'Stück', bonusRate: '2' })).data;
+    await admin.post('/models/work_target', { employeeId: emp.id, projectId: project.id, unitTypeId: unit.id, perDay: '21', validFrom: ago(30) });
+    types = (await admin.get('/models/leave_type?limit=50')).data.items;
+  });
+
+  test('ganzer Tag abwesend: keine Vorgabe; halber Tag: halbe Vorgabe; nachträgliche Genehmigung bewertet neu', async () => {
+    const put = (day, quantity) => worker.post('/performance/self', { projectId: project.id, unitTypeId: unit.id, day, quantity });
+    // Tag vor einer späteren Abwesenheit: 25 geschafft, Vorgabe 21 → Bonus 8
+    let r = await put(ago(3), 25);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.bonus, 8);
+    const vacation = types.find((t) => t.kind === 'vacation') ?? types[0];
+    const leave = (await admin.post('/models/leave', { employeeId: emp.id, typeId: vacation.id, dateFrom: ago(3), dateTo: ago(3) })).data;
+    assert.equal((await act('leave', leave.id, 'approve')).status, 200);
+    const o = (await admin.get(`/models/work_output?f.employeeId=${emp.id}&limit=20`)).data.items.find((x) => x.day === ago(3));
+    assert.equal(o.target, null, 'Vorgabe entfällt');
+    assert.equal(o.bonusAmount, '0.00');
+    const s = (await worker.get('/performance/self')).data;
+    assert.deepEqual(s.absences.filter((a) => a.day === ago(3)).map((a) => a.part), ['full']);
+    // neu eintragen geht an diesem Tag nicht
+    r = await put(ago(3), 30);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /abwesend/);
+    // halber Tag: Vorgabe 21 → 11
+    const half = (await admin.post('/models/leave', { employeeId: emp.id, typeId: vacation.id, dateFrom: ago(2), dateTo: ago(2), dayPart: 'am' })).data;
+    assert.equal((await act('leave', half.id, 'approve')).status, 200);
+    r = await put(ago(2), 15);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.target, 11);
+    assert.equal(r.data.bonus, 8);
+    // Abwesenheit zurückgenommen → Vorgabe wieder da
+    assert.equal((await act('leave', leave.id, 'cancel')).status, 200);
+    const back = (await admin.get(`/models/work_output?f.employeeId=${emp.id}&limit=20`)).data.items.find((x) => x.day === ago(3));
+    assert.equal(back.target, 21);
+    assert.equal(back.bonusAmount, '8.00');
+  });
+});

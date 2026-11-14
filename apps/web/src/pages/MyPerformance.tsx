@@ -37,6 +37,7 @@ interface SelfData {
   editDays?: number;
   targets: Target[];
   outputs: Output[];
+  absences?: { day: string; part: 'full' | 'half'; type: string }[];
   month: { quantity: number; bonus: number; approved: number };
 }
 
@@ -54,6 +55,7 @@ export function MyPerformance() {
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const current = day ?? data?.day ?? '';
   const days = data ? Array.from({ length: (data.editDays ?? 7) + 1 }, (_, i) => shift(data.day, -i)) : [];
+  const away = data?.absences?.find((a) => a.day === current);
   const outputOf = (t: Target) => data?.outputs.find((o) => o.day === current && o.projectId === t.projectId && o.unitTypeId === t.unitTypeId);
   const valueOf = (t: Target) => values[`${current}|${key(t)}`] ?? String(outputOf(t)?.quantity ?? '');
 
@@ -104,15 +106,18 @@ export function MyPerformance() {
             ))}
           </div>
 
+          {away?.part === 'full' && <p className="banner">An diesem Tag bist du abwesend ({away.type}) – es gibt keine Vorgabe.</p>}
+          {away?.part === 'half' && <p className="banner">An diesem Tag bist du halbtags abwesend ({away.type}) – die Vorgabe ist halbiert.</p>}
           {data.targets.length === 0 && <p className="muted">Für dich gibt es aktuell keine Tagesvorgabe.</p>}
           <ul className="perf-list">
             {data.targets.map((t) => {
               const o = outputOf(t);
               const val = valueOf(t);
               const n = Number(val) || 0;
-              const pct = Math.min(100, Math.round((n / t.perDay) * 100));
-              const over = Math.max(0, n - t.perDay);
-              const locked = o?.state === 'approved';
+              const goal = away?.part === 'half' ? Math.ceil(t.perDay / 2) : t.perDay;
+              const pct = Math.min(100, Math.round((n / goal) * 100));
+              const over = Math.max(0, n - goal);
+              const locked = o?.state === 'approved' || away?.part === 'full';
               return (
                 <li key={t.id} className="card perf-card">
                   <div className="fleet-row">
@@ -120,10 +125,10 @@ export function MyPerformance() {
                     <span className="muted">{t.project}</span>
                   </div>
                   <p className="muted perf-goal">
-                    Vorgabe {t.perDay.toLocaleString('de-DE')} {t.unitLabel} am Tag · {eur(t.bonusRate)} je Mehr-{t.unitLabel}
+                    Vorgabe {goal.toLocaleString('de-DE')} {t.unitLabel} am Tag{away?.part === 'half' ? ' (halber Tag)' : ''} · {eur(t.bonusRate)} je Mehr-{t.unitLabel}
                   </p>
                   <div className="perf-bar" role="img" aria-label={`${pct} % der Vorgabe`}>
-                    <span style={{ width: `${pct}%` }} className={n >= t.perDay ? 'done' : ''} />
+                    <span style={{ width: `${pct}%` }} className={n >= goal ? 'done' : ''} />
                   </div>
                   <div className="perf-entry">
                     <button type="button" className="btn" aria-label="weniger" disabled={locked} onClick={() => step(t, -1)}>
@@ -139,10 +144,10 @@ export function MyPerformance() {
                   </div>
                   {val !== '' && (
                     <p className="perf-hint">
-                      {n >= t.perDay ? `Vorgabe erreicht${over ? `, ${over} darüber → ${eur(over * t.bonusRate)} Bonus` : ''}` : `Noch ${t.perDay - n} bis zur Vorgabe`}
+                      {n >= goal ? `Vorgabe erreicht${over ? `, ${over} darüber → ${eur(over * t.bonusRate)} Bonus` : ''}` : `Noch ${goal - n} bis zur Vorgabe`}
                     </p>
                   )}
-                  {locked && <p className="muted perf-hint">Dieser Tag ist freigegeben und lässt sich nicht mehr ändern.</p>}
+                  {o?.state === 'approved' && <p className="muted perf-hint">Dieser Tag ist freigegeben und lässt sich nicht mehr ändern.</p>}
                 </li>
               );
             })}

@@ -771,6 +771,13 @@
       "when": 1794695668905,
       "tag": "0109_work_targets_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1794696824520,
+      "tag": "0110_work_target_absence",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 /**
  * Leistungsvorgaben in der App („Meine Leistung“) und Übersicht für die Disposition:
- *  - GET  /api/performance/self       meine Vorgaben von heute, Tagesleistungen der letzten 14 Tage, Bonus im Monat
+ *  - GET  /api/performance/self       meine Vorgaben von heute, Tagesleistungen der letzten 14 Tage, Abwesenheiten, Bonus im Monat
  *  - POST /api/performance/self       Tagesleistung eintragen oder ändern { projectId, unitTypeId, day, quantity, note }
  *  - GET  /api/performance/overview   Kontingente mit Stand, Bedarf je Tag und Prognose; Mitarbeiter im Monat (Recht performance.approve)
  */
@@ -66,7 +66,14 @@ export class PerformanceController {
       SELECT coalesce(sum(quantity), 0)::int AS quantity, coalesce(sum(bonus_amount), 0)::float AS bonus,
              coalesce(sum(bonus_amount) FILTER (WHERE state = 'approved'), 0)::float AS approved
       FROM work_outputs WHERE employee_id = ${emp.id} AND active AND day >= ${monthStart}::date AND day < (${monthStart}::date + interval '1 month')`)).rows as Row[];
-    return { employee: emp.id, day, editDays: EDIT_DAYS, targets, outputs, month };
+    // Abwesenheiten der letzten Tage: ganzer Tag = keine Vorgabe, halber Tag = halbe Vorgabe
+    const absences = (await db.execute(sql`
+      SELECT d::date::text AS day, CASE WHEN sum(CASE WHEN l.day_part = 'full' THEN 1.0 ELSE 0.5 END) >= 1 THEN 'full' ELSE 'half' END AS part, min(t.name) AS type
+      FROM generate_series(${addDays(day, -EDIT_DAYS)}::date, ${day}::date, interval '1 day') d
+      JOIN leaves l ON l.employee_id = ${emp.id} AND l.active AND l.state = 'approved' AND d::date BETWEEN l.date_from AND l.date_to
+      JOIN leave_types t ON t.id = l.type_id
+      GROUP BY d ORDER BY d`)).rows as Row[];
+    return { employee: emp.id, day, editDays: EDIT_DAYS, targets, outputs, absences, month };
   }
 
   @Post('self')
@@ -85,6 +92,10 @@ export class PerformanceController {
       SELECT id FROM work_targets WHERE employee_id = ${emp.id} AND project_id = ${v.projectId} AND unit_type_id = ${v.unitTypeId} AND active
         AND valid_from <= ${v.day}::date AND (valid_to IS NULL OR valid_to >= ${v.day}::date) LIMIT 1`)).rows;
     if (!t) throw new UserError('Für diesen Tag gibt es keine Vorgabe für dich in diesem Projekt', 409);
+    const [away] = (await db.execute(sql`
+      SELECT t.name FROM leaves l JOIN leave_types t ON t.id = l.type_id
+      WHERE l.employee_id = ${emp.id} AND l.active AND l.state = 'approved' AND l.day_part = 'full' AND ${v.day}::date BETWEEN l.date_from AND l.date_to LIMIT 1`)).rows as Row[];
+    if (away) throw new UserError(`An diesem Tag bist du abwesend (${away.name}) – es gibt keine Vorgabe`, 409);
     const def = getModel('work_output')!;
     const [old] = (await db.execute(sql`
       SELECT id, state FROM work_outputs WHERE employee_id = ${emp.id} AND project_id = ${v.projectId} AND unit_type_id = ${v.unitTypeId} AND day = ${v.day}::date AND active`)).rows as Row[];
