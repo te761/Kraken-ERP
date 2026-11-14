@@ -529,6 +529,14 @@ export const projects = pgTable(
     /** installierte Leistung aus den erfassten Geräten, deren Art „Leistung zusammenzählen“ hat (kW, Datenbank) */
     installedPower: numeric('installed_power', { precision: 12, scale: 3 }).notNull().default('0'),
     description: text('description'),
+    /** Standort des Projekts (Adresse und Koordinaten für die Karte; Koordinaten aus der Adresse berechnet oder von Hand) */
+    street: varchar('street', { length: 200 }),
+    zip: varchar('zip', { length: 20 }),
+    city: varchar('city', { length: 100 }),
+    lat: numeric('lat', { precision: 9, scale: 6 }),
+    lng: numeric('lng', { precision: 9, scale: 6 }),
+    /** leer = noch nicht berechnet | ok | manual | failed (Adresse nicht gefunden) */
+    geoState: varchar('geo_state', { length: 10 }),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
@@ -3722,6 +3730,9 @@ export const workOrders = pgTable(
     notDoneReason: varchar('not_done_reason', { length: 300 }),
     notDoneAt: timestamp('not_done_at', { withTimezone: true }),
     attempts: integer('attempts').notNull().default(0),
+    lat: numeric('lat', { precision: 9, scale: 6 }),
+    lng: numeric('lng', { precision: 9, scale: 6 }),
+    geoState: varchar('geo_state', { length: 10 }),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -3732,3 +3743,12 @@ export const workOrders = pgTable(
     uniqueIndex('work_orders_ref_uq').on(t.projectId, t.reference).where(sql`${t.reference} IS NOT NULL AND ${t.active}`),
   ],
 );
+
+/** Zwischenspeicher für die Umrechnung Adresse → Koordinaten (jede Adresse wird nur einmal beim Dienst angefragt) */
+export const geocodeCache = pgTable('geocode_cache', {
+  query: varchar('query', { length: 400 }).primaryKey(),
+  lat: numeric('lat', { precision: 9, scale: 6 }),
+  lng: numeric('lng', { precision: 9, scale: 6 }),
+  found: boolean('found').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

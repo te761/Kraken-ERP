@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { FormView } from './pages/FormView';
@@ -35,6 +36,8 @@ import { DashboardView } from './pages/DashboardView';
 import { Dashboards, DataModel } from './pages/Dashboards';
 import { useSession } from './session';
 
+const MapView = lazy(() => import('./pages/MapView'));
+
 export function App() {
   const { me, loading } = useSession();
   // Der Stempel-Kiosk meldet sich mit dem API-Schlüssel des Geräts an, nicht mit einem Benutzer
@@ -51,6 +54,7 @@ export function App() {
         <Route path="spesen/pruefen" element={<MyExpenses />} />
         <Route path="fuhrpark" element={<MyFleet />} />
         <Route path="leistung" element={<MyPerformance />} />
+        <Route path="karte" element={<Suspense fallback={<div className="page"><p className="muted">Karte wird geladen …</p></div>}><MapView /></Suspense>} />
         <Route path="auftraege" element={<OrderPlanner />} />
         <Route path="auftraege/meine" element={<MyOrders />} />
         <Route path="leistung/uebersicht" element={<PerformanceOverview />} />

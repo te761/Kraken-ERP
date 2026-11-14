@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import pg from 'pg';
 import net from 'node:net';
+import httpModule from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
@@ -70,6 +71,8 @@ before(async () => {
       MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(OUT_SMTP_PORT), MAIL_FROM: 'Kraken Test <kraken@test.example>', APP_URL: 'https://kraken.test',
       // Microsoft Graph im Test: der kleine OIDC-Anbieter aus dem Test „Verzeichnisdienste“
       GRAPH_URL: 'http://127.0.0.1:3898',
+      // Karte: kleiner Ersatz für den Adressdienst (Test „Karte“)
+      MAP_GEOCODER_URL: 'http://127.0.0.1:3893/search', MAP_GEOCODER_CONTACT: 'test@example.com',
       // Word → PDF im Test: kleiner Ersatz für Gotenberg (Test „QM-Dokumentenlenkung“)
       GOTENBERG_URL: 'http://127.0.0.1:3894' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -7136,5 +7139,103 @@ describe('Aufträge im Projekt: Einfügen, Zuteilen, Rückmeldung', () => {
     const qv = ov.quotas.find((x) => x.id === quota.id);
     assert.equal(qv.orders.done, 3);
     assert.equal(qv.orders.assigned, 2);
+  });
+});
+
+describe('Karte: Standorte aus der Adresse, Projekte und Aufträge', () => {
+  let geo, geoCalls, planner, worker, project, unit, partner;
+  before(async () => {
+    geoCalls = [];
+    geo = httpModule.createServer((req, res) => {
+      const q = new URL(req.url, 'http://x').searchParams.get('q') ?? '';
+      geoCalls.push({ q, ua: req.headers['user-agent'] });
+      res.setHeader('content-type', 'application/json');
+      if (/Nirgendwo/.test(q)) return res.end('[]');
+      if (/Fehlerstadt/.test(q)) {
+        res.statusCode = 500;
+        return res.end('{}');
+      }
+      const n = [...q].reduce((a, c) => a + c.charCodeAt(0), 0);
+      res.end(JSON.stringify([{ lat: (50 + (n % 100) / 100).toFixed(6), lon: (8 + (n % 70) / 100).toFixed(6) }]));
+    });
+    await new Promise((r) => geo.listen(3893, '127.0.0.1', r));
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const mk = async (name, role) => {
+      const u = (await admin.post('/models/user', { name, login: `${name.toLowerCase().replace(/\W/g, '')}.karte@example.com`, password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === role).id] })).data;
+      return login(u.login, 'geheim-1234');
+    };
+    planner = await mk('Karla Karte', 'Disposition');
+    worker = await mk('Moritz Karte', 'Monteur');
+    partner = (await admin.post('/models/partner', { name: 'Stadtwerke Karte', isCompany: true, street: 'Marktplatz 1', zip: '60311', city: 'Frankfurt' })).data;
+    project = (await admin.post('/models/project', { name: 'Kartenprojekt', street: 'Hafenstraße 5', zip: '20457', city: 'Hamburg' })).data;
+    unit = (await admin.post('/models/work_unit_type', { name: 'Karte Art', unitLabel: 'Stück' })).data;
+  });
+  after(() => geo.close());
+
+  test('Ohne Koordinaten keine Punkte; Adressen abgleichen füllt sie, jede Adresse wird nur einmal angefragt', async () => {
+    const pasted = await planner.post('/performance/orders/paste', { projectId: project.id, unitTypeId: unit.id, text: 'K-1;Weg 1;10115;Berlin\nK-2;Weg 1;10115;Berlin\nK-3;Straße 3;99999;Nirgendwo' });
+    assert.equal(pasted.data.created, 3, JSON.stringify(pasted.data));
+    const noPartnerProject = (await admin.post('/models/project', { name: 'Kartenprojekt Auftraggeber', partnerId: partner.id })).data;
+    const noAddress = (await admin.post('/models/project', { name: 'Kartenprojekt ohne Adresse' })).data;
+    let r = (await planner.get(`/map/points?projectId=${project.id}`)).data;
+    assert.equal(r.projects.length, 0);
+    assert.equal(r.missing.projects.todo, 1);
+    assert.equal(r.missing.orders.todo, 3);
+    assert.match(r.config.tileUrl, /\{z\}/);
+    // abgleichen (je Aufruf wenige Datensätze, hier reicht einer)
+    let g;
+    do {
+      g = (await planner.post('/map/geocode', {})).data;
+      assert.ok(g.message);
+    } while (g.remaining > 0);
+    r = (await planner.get(`/map/points?projectId=${project.id}`)).data;
+    assert.equal(r.projects.length, 1);
+    assert.equal(r.projects[0].address, 'Hafenstraße 5, 20457 Hamburg');
+    assert.equal(r.orders.length, 2, 'Berlin gefunden, Nirgendwo nicht');
+    assert.equal(r.missing.orders.failed, 1);
+    assert.equal(geoCalls.filter((c) => c.q === 'Weg 1, 10115 Berlin').length, 1, 'gleiche Adresse nur einmal angefragt');
+    assert.ok(geoCalls.every((c) => /test@example\.com/.test(c.ua)), 'Kontakt im User-Agent');
+    // Projekt ohne eigene Adresse nimmt die des Auftraggebers
+    const all = (await planner.get('/map/points')).data;
+    const viaPartner = all.projects.find((p) => p.id === noPartnerProject.id);
+    assert.ok(viaPartner, 'Standort aus Auftraggeber');
+    assert.ok(geoCalls.some((c) => /Marktplatz 1/.test(c.q)));
+    assert.ok(!all.projects.some((p) => p.id === noAddress.id));
+    // erneut abgleichen: nichts mehr zu tun, keine neuen Anfragen
+    const before = geoCalls.length;
+    g = (await planner.post('/map/geocode', {})).data;
+    assert.equal(g.ok + g.failed, 0);
+    assert.equal(geoCalls.length, before);
+  });
+
+  test('Von Hand gesetzte Koordinaten bleiben, Adressänderung verwirft sie; „nicht gefunden“ lässt sich erneut versuchen', async () => {
+    const o = (await planner.get(`/map/points?projectId=${project.id}`)).data.orders[0];
+    let r = await admin.patch(`/models/work_order/${o.id}`, { lat: '52.520000', lng: '13.405000' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let rec = (await admin.get(`/models/work_order/${o.id}`)).data;
+    assert.equal(rec.lat, '52.520000');
+    r = await admin.patch(`/models/work_order/${o.id}`, { street: 'Neuer Weg 9' });
+    assert.equal(r.status, 200);
+    rec = (await admin.get(`/models/work_order/${o.id}`)).data;
+    assert.equal(rec.lat, null, 'Adresse geändert → Koordinaten weg');
+    // nur eine Koordinate geht nicht
+    r = await admin.patch(`/models/work_order/${o.id}`, { lat: '50.1' });
+    assert.equal(r.status, 400);
+    // gescheiterte Adressen erneut versuchen
+    const failed = (await admin.get(`/models/work_order?limit=50&f.projectId=${project.id}`)).data.items.find((x) => x.reference === 'K-3');
+    assert.equal((await admin.patch(`/models/work_order/${failed.id}`, { city: 'Fehlerstadt' })).status, 200);
+    const e = await planner.post('/map/geocode', {});
+    assert.equal(e.status, 503, 'Dienst nicht erreichbar → klare Meldung');
+    assert.equal((await admin.patch(`/models/work_order/${failed.id}`, { city: 'Berlin' })).status, 200);
+    const again = (await planner.post('/map/geocode', { retryFailed: true })).data;
+    assert.ok(again.ok >= 1);
+  });
+
+  test('Rechte: Monteur sieht keine Aufträge auf der Karte und rechnet keine Adressen um', async () => {
+    const pts = await worker.get('/map/points');
+    assert.equal(pts.status, 200);
+    assert.equal(pts.data.orders.length, 0, 'Aufträge nur mit Recht');
+    assert.equal(pts.data.mayAssign, false);
+    assert.equal((await worker.post('/map/geocode', {})).status, 403);
   });
 });

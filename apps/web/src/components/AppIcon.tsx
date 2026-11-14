@@ -5,6 +5,7 @@
 import type { CSSProperties } from 'react';
 import {
   BookOpen,
+  Map as MapIcon,
   Boxes,
   BriefcaseMedical,
   Building2,
@@ -57,6 +58,7 @@ import { krakenScene } from './krakenArt';
 const GLYPHS: Record<string, LucideIcon> = {
   kraken: LayoutGrid,
   chart: ChartColumn,
+  map: MapIcon,
   users: Users,
   contact: Contact,
   bank: Landmark,

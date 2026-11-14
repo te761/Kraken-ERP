@@ -187,6 +187,8 @@ export const workOrderModel = defineModel({
     street: { label: 'Straße und Nr.', type: 'char', maxLength: 200, list: true, search: true },
     zip: { label: 'PLZ', type: 'char', maxLength: 12, list: true },
     city: { label: 'Ort', type: 'char', maxLength: 120, list: true, search: true },
+    lat: { label: 'Breitengrad', type: 'decimal', digits: 6, help: 'Wird aus der Adresse berechnet (Karte → Adressen abgleichen) oder von Hand eingetragen' },
+    lng: { label: 'Längengrad', type: 'decimal', digits: 6 },
     info: { label: 'Hinweis', type: 'text' },
     units: { label: 'Einheiten', type: 'int', help: 'Wie viele Einheiten der Auftrag für die Tagesleistung zählt (Standard 1)' },
     state: {

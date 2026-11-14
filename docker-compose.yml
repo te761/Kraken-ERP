@@ -48,6 +48,12 @@ services:
       APP_URL: ${APP_URL:-}
       # Word/Excel → PDF für QM-Dokumente (Gotenberg, leer = Office-Dateien ohne PDF ausliefern)
       GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
+      # Karte: Adressdienst und Kartenkacheln (leer = freie OpenStreetMap-Dienste)
+      MAP_GEOCODER_URL: ${MAP_GEOCODER_URL:-}
+      MAP_GEOCODER_CONTACT: ${MAP_GEOCODER_CONTACT:-}
+      MAP_GEOCODER_COUNTRIES: ${MAP_GEOCODER_COUNTRIES:-}
+      MAP_TILE_URL: ${MAP_TILE_URL:-}
+      MAP_TILE_ATTRIBUTION: ${MAP_TILE_ATTRIBUTION:-}
     ports:
       # nur im Firmennetz erreichbar machen, z. B. INBOX_SMTP_BIND=10.0.0.5 (Adresse des Servers im internen Netz)
       - "${INBOX_SMTP_BIND:-127.0.0.1}:${INBOX_SMTP_PUBLISH:-2525}:2525"
