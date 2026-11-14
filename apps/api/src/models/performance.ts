@@ -6,7 +6,7 @@
 import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
-import { workOutputs, workQuotas, workTargets, workUnitTypes } from '../db/schema';
+import { workOrders, workOutputs, workQuotas, workTargets, workUnitTypes } from '../db/schema';
 
 const mayApprove = (user: { permissions: Set<string> }) => user.permissions.has('*') || user.permissions.has('performance.approve');
 
@@ -167,4 +167,50 @@ export const workOutputModel = defineModel({
       },
     },
   ],
+});
+
+export const workOrderModel = defineModel({
+  name: 'work_order',
+  label: 'Auftrag im Projekt',
+  labelPlural: 'Aufträge im Projekt',
+  app: 'Projekte',
+  icon: 'clipboard',
+  table: workOrders,
+  displayField: 'name',
+  order: '-id',
+  companyField: 'companyId',
+  fields: {
+    name: { label: 'Bezeichnung', type: 'char', readonly: true, search: true },
+    projectId: { label: 'Projekt', type: 'many2one', relation: 'project', required: true, list: true, search: true },
+    unitTypeId: { label: 'Leistungsart', type: 'many2one', relation: 'work_unit_type', required: true, list: true },
+    reference: { label: 'Kennung', type: 'char', maxLength: 80, list: true, search: true, help: 'Auftrags- oder Objektnummer; je Projekt nur einmal' },
+    street: { label: 'Straße und Nr.', type: 'char', maxLength: 200, list: true, search: true },
+    zip: { label: 'PLZ', type: 'char', maxLength: 12, list: true },
+    city: { label: 'Ort', type: 'char', maxLength: 120, list: true, search: true },
+    info: { label: 'Hinweis', type: 'text' },
+    units: { label: 'Einheiten', type: 'int', help: 'Wie viele Einheiten der Auftrag für die Tagesleistung zählt (Standard 1)' },
+    state: {
+      label: 'Status',
+      type: 'selection',
+      options: [
+        ['open', 'Offen'],
+        ['assigned', 'Zugeteilt'],
+        ['done', 'Erledigt'],
+      ],
+      readonly: true,
+      list: true,
+    },
+    employeeId: { label: 'Monteur', type: 'many2one', relation: 'employee', list: true, search: true },
+    plannedDay: { label: 'Geplanter Tag', type: 'date', list: true },
+    doneDay: { label: 'Erledigt am', type: 'date', readonly: true, list: true },
+    notDoneReason: { label: 'Letzter Grund „nicht erledigt“', type: 'char', readonly: true },
+    notDoneAt: { label: 'Zuletzt nicht erledigt am', type: 'datetime', readonly: true },
+    attempts: { label: 'Fehlversuche', type: 'int', readonly: true },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
+  },
+  hooks: {
+    beforeCreate(data) {
+      data.units ??= 1;
+    },
+  },
 });

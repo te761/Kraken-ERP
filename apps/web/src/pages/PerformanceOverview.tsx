@@ -19,6 +19,7 @@ interface Quota {
   plannedPerDay: number;
   forecast: number;
   status: 'done' | 'ok' | 'behind' | 'late';
+  orders: { open: number; assigned: number; done: number } | null;
 }
 interface Person {
   id: number;
@@ -27,6 +28,7 @@ interface Person {
   bonus: number;
   approved: number;
   open: number;
+  ordersAssigned: number;
 }
 const STATUS: Record<Quota['status'], string> = { done: 'erledigt', ok: 'im Plan', behind: 'Rückstand', late: 'Frist vorbei' };
 const eur = (n: number) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
@@ -81,6 +83,14 @@ export function PerformanceOverview() {
                     <dt>Prognose zum Termin</dt>
                     <dd>{x.forecast.toLocaleString('de-DE')}</dd>
                   </div>
+                  {x.orders && (
+                    <div>
+                      <dt>Aufträge</dt>
+                      <dd>
+                        {x.orders.open} offen · {x.orders.assigned} zugeteilt · {x.orders.done} erledigt
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </section>
             );
@@ -96,6 +106,7 @@ export function PerformanceOverview() {
                 <tr>
                   <th>Mitarbeiter</th>
                   <th className="num">Geschafft</th>
+                  <th className="num">Aufträge offen</th>
                   <th className="num">Bonus</th>
                   <th className="num">davon freigegeben</th>
                   <th className="num">offen zur Freigabe</th>
@@ -106,6 +117,7 @@ export function PerformanceOverview() {
                   <tr key={p.id}>
                     <td>{p.name}</td>
                     <td className="num">{p.quantity.toLocaleString('de-DE')}</td>
+                    <td className="num">{p.ordersAssigned || '–'}</td>
                     <td className="num">{eur(p.bonus)}</td>
                     <td className="num">{eur(p.approved)}</td>
                     <td className="num">{p.open ? `${p.open} Tage` : '–'}</td>

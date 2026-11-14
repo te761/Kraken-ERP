@@ -7016,3 +7016,124 @@ describe('Leistungsvorgaben: Abwesenheit', () => {
     assert.equal(back.bonusAmount, '8.00');
   });
 });
+
+describe('Aufträge im Projekt: Einfügen, Zuteilen, Rückmeldung', () => {
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const ago = (n) => berlin(new Date(Date.now() - n * 86_400_000));
+  let a, b, workerA, workerB, planner, project, unit, quota;
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const mk = async (first, last, role) => {
+      const login_ = `${first}.${last}.auftrag@example.com`.toLowerCase();
+      const u = (await admin.post('/models/user', { name: `${first} ${last}`, login: login_, password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === role).id] })).data;
+      const e = (await admin.post('/models/employee', { firstName: first, lastName: last, weeklyHours: '40', userId: u.id, entryDate: '2020-01-01' })).data;
+      return { emp: e, client: await login(login_, 'geheim-1234') };
+    };
+    const x = await mk('Anna', 'Auftrag', 'Monteur');
+    const y = await mk('Berta', 'Auftrag', 'Monteur');
+    const p = await mk('Paula', 'Planer', 'Disposition');
+    a = x.emp; workerA = x.client; b = y.emp; workerB = y.client; planner = p.client;
+    project = (await admin.post('/models/project', { name: 'Auftragsprojekt' })).data;
+    unit = (await admin.post('/models/work_unit_type', { name: 'Anpassung Auftrag', unitLabel: 'Stück', bonusRate: '2' })).data;
+    quota = (await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: unit.id, quantity: 100, dateFrom: ago(10), dateTo: ago(-20) })).data;
+    await admin.post('/models/work_target', { employeeId: a.id, projectId: project.id, unitTypeId: unit.id, perDay: '2', validFrom: ago(10) });
+  });
+
+  const paste = (text) => planner.post('/performance/orders/paste', { projectId: project.id, unitTypeId: unit.id, text });
+  const list = async (q = '') => (await planner.get(`/performance/orders?projectId=${project.id}${q}`)).data;
+
+  test('Einfügen aus Excel: mit und ohne Überschriften, Doppelte und leere Zeilen werden gemeldet', async () => {
+    let r = await paste('Kennung\tStraße\tPLZ\tOrt\tHinweis\nA-1\tHauptstr. 1\t10115\tBerlin\tKlingel defekt\nA-2\tNebenweg 2\t10117\tBerlin\t\nA-3\tRing 3\t10119\tBerlin\t\nA-1\tHauptstr. 1\t10115\tBerlin\t\n\t\t\t\t');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.created, 3);
+    assert.equal(r.data.skipped.length, 1);
+    assert.match(r.data.skipped[0].reason, /schon/);
+    // ohne Überschrift: Kennung;Straße;PLZ;Ort
+    r = await paste('A-4;Weg 4;10120;Berlin\nA-5;Weg 5;10121;Berlin');
+    assert.equal(r.data.created, 2);
+    // ohne Rechte
+    assert.equal((await workerA.post('/performance/orders/paste', { projectId: project.id, unitTypeId: unit.id, text: 'X-1;Weg' })).status, 403);
+    const l = await list();
+    assert.equal(l.counts.open, 5);
+    assert.equal(l.items.find((o) => o.reference === 'A-1').name, 'A-1 – Hauptstr. 1, 10115 Berlin');
+  });
+
+  test('Planer teilt mehrere Aufträge einem Monteur zu, Umteilen und Zurückgeben gehen jederzeit', async () => {
+    const ids = (await list()).items.map((o) => o.id);
+    let r = await planner.post('/performance/orders/assign', { ids: ids.slice(0, 3), employeeId: a.id, day: ago(0) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.assigned, 3);
+    assert.equal((await list('&state=assigned')).items.length, 3);
+    // umteilen auf B
+    r = await planner.post('/performance/orders/assign', { ids: [ids[0]], employeeId: b.id });
+    assert.equal(r.data.assigned, 1);
+    assert.equal((await workerB.get('/performance/self/orders')).data.todo.length, 1);
+    // zurück in den Pool
+    r = await planner.post('/performance/orders/assign', { ids: [ids[0]], employeeId: null });
+    assert.equal(r.data.assigned, 1);
+    assert.equal((await workerB.get('/performance/self/orders')).data.todo.length, 0);
+    assert.equal((await list()).counts.open, 3);
+    // Monteur darf nicht zuteilen
+    assert.equal((await workerA.post('/performance/orders/assign', { ids, employeeId: a.id })).status, 403);
+  });
+
+  test('Rückmeldung: erledigt zählt in die Tagesleistung und das Kontingent, nicht erledigt braucht einen Grund und geht zurück in den Pool', async () => {
+    const mine = (await workerA.get('/performance/self/orders')).data;
+    assert.equal(mine.todo.length, 2);
+    const [o1, o2] = mine.todo;
+    // fremder Auftrag
+    assert.equal((await workerB.post(`/performance/self/orders/${o1.id}/report`, { done: true })).status, 409);
+    // nicht erledigt ohne Grund
+    let r = await workerA.post(`/performance/self/orders/${o2.id}/report`, { done: false, reason: ' ' });
+    assert.equal(r.status, 400);
+    r = await workerA.post(`/performance/self/orders/${o2.id}/report`, { done: false, reason: 'Kunde nicht angetroffen' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const back = (await list()).items.find((o) => o.id === o2.id);
+    assert.equal(back.state, 'open');
+    assert.equal(back.employeeId, null);
+    assert.equal(back.notDoneReason, 'Kunde nicht angetroffen');
+    assert.equal(back.attempts, 1);
+    // erledigt
+    r = await workerA.post(`/performance/self/orders/${o1.id}/report`, { done: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const out = (await admin.get(`/models/work_output?f.employeeId=${a.id}&limit=20`)).data.items.find((x) => x.day === ago(0));
+    assert.equal(out.quantity, 1);
+    assert.equal(out.target, 2);
+    const q = (await admin.get(`/models/work_quota/${quota.id}`)).data;
+    assert.equal(q.done, 1);
+    // Rückgängig
+    r = await workerA.post(`/performance/self/orders/${o1.id}/reopen`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await admin.get(`/models/work_quota/${quota.id}`)).data.done, 0);
+    // zweimal erledigt → Bonus über Vorgabe (2): 3 Aufträge heute
+    const ids = (await list('&state=open')).items.map((o) => o.id);
+    await planner.post('/performance/orders/assign', { ids, employeeId: a.id });
+    const todo = (await workerA.get('/performance/self/orders')).data.todo;
+    assert.equal(todo.length, 5);
+    for (const t of todo.slice(0, 3)) assert.equal((await workerA.post(`/performance/self/orders/${t.id}/report`, { done: true })).status, 200);
+    const out2 = (await admin.get(`/models/work_output?f.employeeId=${a.id}&limit=20`)).data.items.find((x) => x.day === ago(0));
+    assert.equal(out2.quantity, 3);
+    assert.equal(out2.bonusAmount, '2.00');
+  });
+
+  test('Tagesleistung kommt aus den Aufträgen: manuelles Eintragen gesperrt, freigegebener Tag bleibt, erledigte Aufträge lassen sich nicht löschen', async () => {
+    let r = await workerA.post('/performance/self', { projectId: project.id, unitTypeId: unit.id, day: ago(0), quantity: 9 });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Aufträge/);
+    const out = (await admin.get(`/models/work_output?f.employeeId=${a.id}&limit=20`)).data.items.find((x) => x.day === ago(0));
+    assert.equal((await admin.post(`/models/work_output/${out.id}/actions/approve`, {})).status, 200);
+    const todo = (await workerA.get('/performance/self/orders')).data.todo;
+    r = await workerA.post(`/performance/self/orders/${todo[0].id}/report`, { done: true });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /freigegeben/);
+    const done = (await list('&state=done')).items;
+    assert.equal(done.length, 3);
+    assert.equal((await admin.del(`/models/work_order/${done[0].id}`)).status, 409);
+    // Übersicht zeigt die Aufträge
+    const ov = (await planner.get('/performance/overview')).data;
+    const qv = ov.quotas.find((x) => x.id === quota.id);
+    assert.equal(qv.orders.done, 3);
+    assert.equal(qv.orders.assigned, 2);
+  });
+});

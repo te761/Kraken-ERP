@@ -4,7 +4,7 @@
  *  - POST /api/performance/self       Tagesleistung eintragen oder ändern { projectId, unitTypeId, day, quantity, note }
  *  - GET  /api/performance/overview   Kontingente mit Stand, Bedarf je Tag und Prognose; Mitarbeiter im Monat (Recht performance.approve)
  */
-import { Body, Controller, ForbiddenException, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth';
@@ -36,6 +36,40 @@ function weekdays(from: string, to: string) {
     if (wd !== 0 && wd !== 6) n++;
   }
   return n;
+}
+
+const PASTE = z.object({ projectId: z.number().int(), unitTypeId: z.number().int(), text: z.string().max(400_000) });
+const ASSIGN = z.object({ ids: z.array(z.number().int()).min(1).max(2000), employeeId: z.number().int().nullable(), day: z.iso.date().nullish() });
+const REPORT = z.object({ done: z.boolean(), reason: z.string().trim().max(300).nullish(), day: z.iso.date().nullish() });
+const HEADER: [RegExp, string][] = [
+  [/^(kennung|auftrag|auftragsnr|auftragsnummer|nummer|nr|objekt|objektnummer)\.?$/, 'reference'],
+  [/^(stra(ß|ss)e|stra(ß|ss)e und nr|adresse)\.?$/, 'street'],
+  [/^(plz|postleitzahl)$/, 'zip'],
+  [/^(ort|stadt)$/, 'city'],
+  [/^(hinweis|bemerkung|info|notiz)$/, 'info'],
+  [/^(einheiten|menge|anzahl)$/, 'units'],
+];
+const DEFAULT_COLS = ['reference', 'street', 'zip', 'city', 'info', 'units'];
+
+/** Eingefügter Text aus Excel: Tabulator-, Semikolon- oder Komma-getrennt; erste Zeile darf Spaltenüberschriften haben */
+export function parseOrderText(text: string) {
+  const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim());
+  if (!lines.length) return { rows: [] as { line: number; data: Record<string, string> }[], error: 'Es wurde nichts eingefügt' };
+  const sep = lines.some((l) => l.includes('\t')) ? '\t' : lines.some((l) => l.includes(';')) ? ';' : ',';
+  const cells = (l: string) => l.split(sep).map((c) => c.trim().replace(/^"(.*)"$/, '$1'));
+  const first = cells(lines[0]).map((c) => c.toLowerCase());
+  const mapped = first.map((c) => HEADER.find(([re]) => re.test(c))?.[1] ?? null);
+  const hasHeader = mapped.filter(Boolean).length >= 2;
+  const cols = hasHeader ? mapped : DEFAULT_COLS;
+  const rows = (hasHeader ? lines.slice(1) : lines).map((l, i) => {
+    const data: Record<string, string> = {};
+    cells(l).forEach((v, k) => {
+      const key = cols[k];
+      if (key && v) data[key] = v;
+    });
+    return { line: i + 1 + (hasHeader ? 1 : 0), data };
+  });
+  return { rows, error: rows.length > 2000 ? 'Mehr als 2000 Zeilen auf einmal – bitte aufteilen' : null };
 }
 
 @ModuleOn('performance')
@@ -96,6 +130,8 @@ export class PerformanceController {
       SELECT t.name FROM leaves l JOIN leave_types t ON t.id = l.type_id
       WHERE l.employee_id = ${emp.id} AND l.active AND l.state = 'approved' AND l.day_part = 'full' AND ${v.day}::date BETWEEN l.date_from AND l.date_to LIMIT 1`)).rows as Row[];
     if (away) throw new UserError(`An diesem Tag bist du abwesend (${away.name}) – es gibt keine Vorgabe`, 409);
+    const [hasOrders] = (await db.execute(sql`SELECT 1 FROM work_orders WHERE project_id = ${v.projectId} AND unit_type_id = ${v.unitTypeId} AND active LIMIT 1`)).rows;
+    if (hasOrders) throw new UserError('In diesem Projekt zählen die erledigten Aufträge – die Tagesleistung kommt von dort', 409);
     const def = getModel('work_output')!;
     const [old] = (await db.execute(sql`
       SELECT id, state FROM work_outputs WHERE employee_id = ${emp.id} AND project_id = ${v.projectId} AND unit_type_id = ${v.unitTypeId} AND day = ${v.day}::date AND active`)).rows as Row[];
@@ -117,6 +153,130 @@ export class PerformanceController {
     };
   }
 
+  @Get('orders')
+  async orders(@CurrentUser() user: UserContext, @Query() qs: Record<string, string | undefined>) {
+    this.requireOrders(user, 'read');
+    const companies = sql.raw(`ARRAY[${user.companyIds.map(Number).join(',')}]::int[]`);
+    const project = Number(qs.projectId) || null;
+    const emp = Number(qs.employeeId) || null;
+    const state = ['open', 'assigned', 'done'].includes(qs.state ?? '') ? qs.state! : null;
+    const search = (qs.q ?? '').trim().slice(0, 80);
+    const like = `%${search.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+    const where = sql`o.active AND coalesce(o.company_id, ${user.companyId}) = ANY (${companies})
+      AND (${project}::int IS NULL OR o.project_id = ${project}) AND (${emp}::int IS NULL OR o.employee_id = ${emp})
+      AND (${state}::text IS NULL OR o.state = ${state})
+      AND (${search} = '' OR o.name ILIKE ${like} OR o.reference ILIKE ${like} OR o.city ILIKE ${like} OR o.street ILIKE ${like})`;
+    const items = (await db.execute(sql`
+      SELECT o.id, o.name, o.reference, o.street, o.zip, o.city, o.info, o.units, o.state, o.project_id AS "projectId", p.name AS project,
+             o.unit_type_id AS "unitTypeId", u.name AS "unitType", o.employee_id AS "employeeId", e.full_name AS employee,
+             o.planned_day::text AS "plannedDay", o.done_day::text AS "doneDay", o.not_done_reason AS "notDoneReason", o.attempts
+      FROM work_orders o JOIN projects p ON p.id = o.project_id JOIN work_unit_types u ON u.id = o.unit_type_id LEFT JOIN employees e ON e.id = o.employee_id
+      WHERE ${where} ORDER BY (o.state = 'done'), o.attempts DESC, p.name, o.planned_day NULLS LAST, o.reference, o.id LIMIT 500`)).rows as Row[];
+    const [counts] = (await db.execute(sql`
+      SELECT count(*) FILTER (WHERE o.state = 'open')::int AS open, count(*) FILTER (WHERE o.state = 'assigned')::int AS assigned,
+             count(*) FILTER (WHERE o.state = 'done')::int AS done, count(*)::int AS total
+      FROM work_orders o WHERE ${where}`)).rows as Row[];
+    const lists = {
+      projects: (await db.execute(sql`SELECT id, name FROM projects WHERE active AND coalesce(company_id, ${user.companyId}) = ANY (${companies}) ORDER BY name`)).rows,
+      unitTypes: (await db.execute(sql`SELECT id, name, unit_label AS "unitLabel" FROM work_unit_types WHERE active AND coalesce(company_id, ${user.companyId}) = ANY (${companies}) ORDER BY name`)).rows,
+      employees: (await db.execute(sql`SELECT id, full_name AS name FROM employees WHERE active AND coalesce(company_id, ${user.companyId}) = ANY (${companies}) ORDER BY full_name`)).rows,
+    };
+    return { items, counts, ...lists, limited: Number(counts.total) > items.length };
+  }
+
+  @Post('orders/paste')
+  @HttpCode(200)
+  async paste(@CurrentUser() user: UserContext, @Body() body: unknown) {
+    this.requireOrders(user, 'create');
+    const r = PASTE.safeParse(body);
+    if (!r.success) throw new UserError('Bitte Projekt, Leistungsart und die eingefügten Zeilen angeben', 400);
+    const parsed = parseOrderText(r.data.text);
+    if (parsed.error) throw new UserError(parsed.error, 400);
+    const def = getModel('work_order')!;
+    const have = new Set(((await db.execute(sql`SELECT reference FROM work_orders WHERE project_id = ${r.data.projectId} AND reference IS NOT NULL AND active`)).rows as Row[]).map((x) => String(x.reference)));
+    let created = 0;
+    const skipped: { line: number; reason: string }[] = [];
+    for (const { line, data } of parsed.rows) {
+      if (!data.reference && !data.street && !data.city) {
+        skipped.push({ line, reason: 'Keine Kennung und keine Adresse' });
+        continue;
+      }
+      if (data.reference && have.has(data.reference)) {
+        skipped.push({ line, reason: `Kennung ${data.reference} gibt es im Projekt schon` });
+        continue;
+      }
+      const units = data.units ? Number(data.units.replace(',', '.')) : 1;
+      if (!Number.isInteger(units) || units < 1) {
+        skipped.push({ line, reason: 'Einheiten müssen eine ganze Zahl ab 1 sein' });
+        continue;
+      }
+      try {
+        await this.records.create(def, user, { projectId: r.data.projectId, unitTypeId: r.data.unitTypeId, reference: data.reference ?? null, street: data.street ?? null, zip: data.zip ?? null, city: data.city ?? null, info: data.info ?? null, units });
+        if (data.reference) have.add(data.reference);
+        created++;
+      } catch (e) {
+        skipped.push({ line, reason: e instanceof UserError ? e.message : 'Konnte nicht angelegt werden' });
+      }
+    }
+    return { created, skipped, message: `${created} Aufträge angelegt${skipped.length ? `, ${skipped.length} übersprungen` : ''}` };
+  }
+
+  @Post('orders/assign')
+  @HttpCode(200)
+  async assign(@CurrentUser() user: UserContext, @Body() body: unknown) {
+    this.requireOrders(user, 'write');
+    const r = ASSIGN.safeParse(body);
+    if (!r.success) throw new UserError('Bitte Aufträge auswählen', 400);
+    const { ids, employeeId, day } = r.data;
+    const companies = sql.raw(`ARRAY[${user.companyIds.map(Number).join(',')}]::int[]`);
+    const allowed = (await db.execute(sql`SELECT id FROM work_orders WHERE id = ANY (${sql.raw(`ARRAY[${ids.join(',')}]::int[]`)}) AND coalesce(company_id, ${user.companyId}) = ANY (${companies})`)).rows.map((x) => Number((x as Row).id));
+    const [res] = (await db.execute(sql`SELECT work_order_assign(${sql.raw(`ARRAY[${allowed.join(',') || '0'}]::int[]`)}, ${employeeId}, ${day ?? null}::date) AS n`)).rows as Row[];
+    const n = Number(res.n);
+    const skipped = ids.length - n;
+    const base = employeeId ? `${n} Aufträge zugeteilt` : `${n} Aufträge zurück in den Pool`;
+    return { assigned: n, skipped, message: skipped ? `${base} – ${skipped} nicht möglich (erledigt oder nicht gefunden)` : base };
+  }
+
+  @Get('self/orders')
+  async myOrders(@CurrentUser() user: UserContext) {
+    this.requireSelf(user);
+    const emp = await this.employeeOf(user);
+    if (!emp) return { employee: null, day: today(), todo: [], done: [] };
+    const day = today();
+    const cols = sql`o.id, o.name, o.reference, o.street, o.zip, o.city, o.info, o.units, o.project_id AS "projectId", p.name AS project, u.name AS "unitType", u.unit_label AS "unitLabel",
+      o.planned_day::text AS "plannedDay", o.done_day::text AS "doneDay", o.attempts, o.not_done_reason AS "notDoneReason"`;
+    const todo = (await db.execute(sql`
+      SELECT ${cols} FROM work_orders o JOIN projects p ON p.id = o.project_id JOIN work_unit_types u ON u.id = o.unit_type_id
+      WHERE o.employee_id = ${emp.id} AND o.state = 'assigned' AND o.active ORDER BY o.planned_day NULLS LAST, o.city, o.street, o.id`)).rows;
+    const done = (await db.execute(sql`
+      SELECT ${cols} FROM work_orders o JOIN projects p ON p.id = o.project_id JOIN work_unit_types u ON u.id = o.unit_type_id
+      WHERE o.employee_id = ${emp.id} AND o.state = 'done' AND o.active AND o.done_day >= ${addDays(day, -EDIT_DAYS)}::date ORDER BY o.done_day DESC, o.done_at DESC LIMIT 100`)).rows;
+    return { employee: emp.id, day, todo, done };
+  }
+
+  @Post('self/orders/:id/report')
+  @HttpCode(200)
+  async report(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    this.requireSelf(user);
+    const emp = await this.employeeOf(user);
+    if (!emp) throw new UserError('Für dein Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
+    const r = REPORT.safeParse(body);
+    if (!r.success) throw new UserError('Bitte erledigt oder nicht erledigt angeben', 400);
+    if (r.data.day && (r.data.day > today() || r.data.day < addDays(today(), -EDIT_DAYS))) throw new UserError('Der Tag liegt außerhalb der letzten 7 Tage', 400);
+    await db.execute(sql`SELECT work_order_report(${id}, ${emp.id}, ${r.data.done}, ${r.data.reason ?? null}, ${r.data.day ?? null}::date)`);
+    return { message: r.data.done ? 'Als erledigt gemeldet' : 'Gemeldet – der Auftrag geht zurück an die Disposition' };
+  }
+
+  @Post('self/orders/:id/reopen')
+  @HttpCode(200)
+  async reopen(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    this.requireSelf(user);
+    const emp = await this.employeeOf(user);
+    if (!emp) throw new UserError('Für dein Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
+    await db.execute(sql`SELECT work_order_reopen(${id}, ${emp.id})`);
+    return { message: 'Wieder offen' };
+  }
+
   @Get('overview')
   async overview(@CurrentUser() user: UserContext) {
     if (!user.permissions.has('*') && !user.permissions.has('performance.approve')) throw new ForbiddenException('Keine Berechtigung');
@@ -131,6 +291,11 @@ export class PerformanceController {
       FROM work_quotas q JOIN projects p ON p.id = q.project_id JOIN work_unit_types u ON u.id = q.unit_type_id
       WHERE q.active AND coalesce(q.company_id, ${user.companyId}) = ANY (${companies}) AND q.date_to >= (${day}::date - 30)
       ORDER BY q.date_to, p.name`)).rows as Row[];
+    const orderRows = (await db.execute(sql`
+      SELECT project_id AS "projectId", unit_type_id AS "unitTypeId", count(*) FILTER (WHERE state = 'open')::int AS open,
+             count(*) FILTER (WHERE state = 'assigned')::int AS assigned, count(*) FILTER (WHERE state = 'done')::int AS done
+      FROM work_orders WHERE active AND coalesce(company_id, ${user.companyId}) = ANY (${companies}) GROUP BY 1, 2`)).rows as Row[];
+    const orderCounts = new Map(orderRows.map((r) => [`${r.projectId}-${r.unitTypeId}`, { open: Number(r.open), assigned: Number(r.assigned), done: Number(r.done) }]));
     const out = quotas.map((q) => {
       const remaining = Math.max(0, Number(q.quantity) - Number(q.done));
       const start = day > String(q.dateFrom) ? day : String(q.dateFrom);
@@ -138,16 +303,21 @@ export class PerformanceController {
       const needed = left > 0 ? Math.ceil(remaining / left) : remaining;
       const forecast = Number(q.done) + Number(q.plannedPerDay) * left;
       const status = remaining === 0 ? 'done' : left === 0 ? 'late' : forecast >= Number(q.quantity) ? 'ok' : 'behind';
-      return { ...q, remaining, workdaysLeft: left, neededPerDay: needed, forecast, status };
+      return { ...q, remaining, workdaysLeft: left, neededPerDay: needed, forecast, status, orders: orderCounts.get(`${q.projectId}-${q.unitTypeId}`) ?? null };
     });
     const people = (await db.execute(sql`
       SELECT e.id, e.full_name AS name, sum(o.quantity)::int AS quantity, sum(o.bonus_amount)::float AS bonus,
              coalesce(sum(o.bonus_amount) FILTER (WHERE o.state = 'approved'), 0)::float AS approved,
-             count(*) FILTER (WHERE o.state = 'entered')::int AS open
+             count(*) FILTER (WHERE o.state = 'entered')::int AS open,
+             (SELECT count(*) FROM work_orders w WHERE w.employee_id = e.id AND w.state = 'assigned' AND w.active)::int AS "ordersAssigned"
       FROM work_outputs o JOIN employees e ON e.id = o.employee_id
       WHERE o.active AND o.day >= ${monthStart}::date AND o.day < (${monthStart}::date + interval '1 month') AND coalesce(o.company_id, ${user.companyId}) = ANY (${companies})
       GROUP BY e.id, e.full_name ORDER BY e.full_name`)).rows as Row[];
     return { day, quotas: out, people };
+  }
+
+  private requireOrders(user: UserContext, what: 'read' | 'create' | 'write') {
+    if (!user.permissions.has('*') && !user.permissions.has(`work_order.${what}`)) throw new ForbiddenException('Keine Berechtigung');
   }
 
   private requireSelf(user: UserContext) {

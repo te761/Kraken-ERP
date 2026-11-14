@@ -13,7 +13,7 @@ import { attendanceDayModel, attendanceModel } from './attendance';
 import { expenseAdvanceModel, expenseCountryModel, expenseModel, expenseRateModel, expenseTripModel } from './expense';
 import { leaveAdjustmentModel, leaveModel, leaveTypeModel } from './leave';
 import { datevPaymentExportModel } from './datev';
-import { workOutputModel, workQuotaModel, workTargetModel, workUnitTypeModel } from './performance';
+import { workOrderModel, workOutputModel, workQuotaModel, workTargetModel, workUnitTypeModel } from './performance';
 import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payrollSurchargeModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { workReportLineModel, workReportModel } from './fieldservice';
@@ -132,6 +132,7 @@ export function registerAllModels() {
     workQuotaModel,
     workTargetModel,
     workOutputModel,
+    workOrderModel,
     payrollMasterExportModel,
     payrollSurchargeModel,
     overtimePayoutModel,

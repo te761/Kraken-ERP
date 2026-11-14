@@ -778,6 +778,20 @@
       "when": 1794696824520,
       "tag": "0110_work_target_absence",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1794697479769,
+      "tag": "0111_work_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1794697494972,
+      "tag": "0112_work_orders_logic",
+      "breakpoints": true
     }
   ]
 }

@@ -6380,3 +6380,109 @@ button.fb-badge {
 .perf-table td.num {
   text-align: right;
 }
+
+/* Aufträge im Projekt */
+.ord-card .ord-info {
+  margin: 0.4rem 0 0;
+  white-space: pre-wrap;
+}
+.ord-prev {
+  color: #b54708;
+}
+.ord-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.ord-actions .btn {
+  min-height: 48px;
+  flex: 1 1 8rem;
+}
+.ord-reason {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.ord-reason input {
+  min-height: 48px;
+}
+.ord-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.ordplan-paste {
+  margin: 0 0 1rem;
+  padding: 0.75rem 0.9rem;
+}
+.ordplan-paste summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.ordplan-paste textarea {
+  width: 100%;
+  margin-top: 0.5rem;
+  font-family: inherit;
+}
+.ordplan-row,
+.ordplan-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+.ordplan-filter {
+  margin: 0 0 0.5rem;
+}
+.ordplan-counts {
+  margin: 0 0 0.5rem;
+}
+.ordplan-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  padding: 0.6rem 0.9rem;
+}
+.ordplan-bar strong {
+  margin-right: 0.5rem;
+}
+.ordplan-on {
+  background: color-mix(in srgb, var(--brand, #1d4ed8) 8%, transparent);
+}
+.ordplan-state {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.ordplan-state.open {
+  color: #b54708;
+}
+.ordplan-state.assigned {
+  color: var(--brand, #1d4ed8);
+}
+.ordplan-state.done {
+  color: #1a7f4b;
+}
+.ordplan-reason {
+  color: #b54708;
+}
+.ordplan-skipped {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.92rem;
+}
+.ordplan-filter select,
+.ordplan-filter input,
+.ordplan-row select,
+.ordplan-bar select,
+.ordplan-bar input[type='date'] {
+  width: auto;
+  flex: 1 1 11rem;
+  min-width: 0;
+}

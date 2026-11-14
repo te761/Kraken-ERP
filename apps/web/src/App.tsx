@@ -10,6 +10,8 @@ import { MyLeave } from './pages/MyLeave';
 import { MyExpenses } from './pages/MyExpenses';
 import { MyFleet } from './pages/MyFleet';
 import { MyPerformance } from './pages/MyPerformance';
+import { MyOrders } from './pages/MyOrders';
+import { OrderPlanner } from './pages/OrderPlanner';
 import { PerformanceOverview } from './pages/PerformanceOverview';
 import { PayrollPreview } from './pages/PayrollPreview';
 import { MyTicket, MyTickets } from './pages/MyTickets';
@@ -49,6 +51,8 @@ export function App() {
         <Route path="spesen/pruefen" element={<MyExpenses />} />
         <Route path="fuhrpark" element={<MyFleet />} />
         <Route path="leistung" element={<MyPerformance />} />
+        <Route path="auftraege" element={<OrderPlanner />} />
+        <Route path="auftraege/meine" element={<MyOrders />} />
         <Route path="leistung/uebersicht" element={<PerformanceOverview />} />
         <Route path="lohn/vorschau" element={<PayrollPreview />} />
         <Route path="tickets" element={<MyTickets />} />

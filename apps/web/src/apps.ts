@@ -78,7 +78,9 @@ export function useApps(): AppDef[] {
     }
     if (mayExpense) app(field ? 'Außendienst' : 'Zeiterfassung').entries.push({ to: '/spesen', label: 'Meine Spesen', icon: 'receipt' });
     if (me?.modules?.includes('payroll') && (admin || me.permissions.includes('payroll_export.create'))) app('Zeiterfassung').entries.push({ to: '/lohn/vorschau', label: 'Lohnvorschau', icon: 'file-text' });
+    if (mayPerf) app('Projekte').entries.push({ to: '/auftraege/meine', label: 'Meine Aufträge', icon: 'clipboard' });
     if (mayPerf) app('Projekte').entries.push({ to: '/leistung', label: 'Meine Leistung', icon: 'clipboard' });
+    if (me?.modules?.includes('performance') && (admin || me.permissions.includes('work_order.write'))) app('Projekte').entries.push({ to: '/auftraege', label: 'Aufträge zuteilen', icon: 'clipboard' });
     if (me?.modules?.includes('performance') && (admin || me.permissions.includes('performance.approve'))) app('Projekte').entries.push({ to: '/leistung/uebersicht', label: 'Leistungsübersicht', icon: 'chart' });
     if (mayFleet) app('Fuhrpark').entries.unshift({ to: '/fuhrpark', label: 'Tanken und Kilometer', icon: 'truck' });
     if (has('stock_location')) app('Lager').entries.push({ to: '/scan', label: 'Scannen', icon: 'scan' });
@@ -110,7 +112,7 @@ export function useApps(): AppDef[] {
       if (!d.appDefault || !d.app || !apps.has(d.app)) continue;
       // persönliche Arbeitsseiten (Mein Tag, Mein Urlaub, Scannen) bleiben vorne – die Kachel öffnet weiter sie
       const es = apps.get(d.app)!.entries;
-      const at = es.findIndex((e) => !['/heute', '/urlaub', '/spesen', '/fuhrpark', '/leistung', '/leistung/uebersicht', '/scan', '/tickets', '/qm', '/qm/prozesse', '/qm/risiken', '/schulungen', '/schulungen/matrix'].includes(e.to));
+      const at = es.findIndex((e) => !['/heute', '/urlaub', '/spesen', '/fuhrpark', '/auftraege/meine', '/auftraege', '/leistung', '/leistung/uebersicht', '/scan', '/tickets', '/qm', '/qm/prozesse', '/qm/risiken', '/schulungen', '/schulungen/matrix'].includes(e.to));
       es.splice(at < 0 ? es.length : at, 0, { to: `/dashboards/app/${encodeURIComponent(d.app)}`, label: 'Übersicht', icon: 'chart' });
     }
     if (dashboards) {

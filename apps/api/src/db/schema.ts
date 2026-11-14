@@ -3691,3 +3691,44 @@ export const workOutputs = pgTable(
   },
   (t) => [uniqueIndex('work_outputs_uq').on(t.employeeId, t.projectId, t.unitTypeId, t.day), index('work_outputs_day_idx').on(t.day)],
 );
+
+/** Einzelauftrag im Projekt: wird einem Monteur zugeteilt und von ihm als erledigt oder nicht erledigt (mit Grund) gemeldet */
+export const workOrders = pgTable(
+  'work_orders',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 300 }),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id),
+    unitTypeId: integer('unit_type_id')
+      .notNull()
+      .references(() => workUnitTypes.id),
+    /** Kennung des Auftrags (z. B. Auftrags- oder Objektnummer) */
+    reference: varchar('reference', { length: 80 }),
+    street: varchar('street', { length: 200 }),
+    zip: varchar('zip', { length: 12 }),
+    city: varchar('city', { length: 120 }),
+    info: text('info'),
+    /** wie viele Einheiten der Auftrag für die Tagesleistung zählt */
+    units: integer('units').notNull().default(1),
+    /** open (im Pool) | assigned | done */
+    state: varchar('state', { length: 10 }).notNull().default('open'),
+    employeeId: integer('employee_id').references(() => employees.id),
+    plannedDay: date('planned_day'),
+    doneDay: date('done_day'),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+    /** Grund der letzten Rückmeldung „nicht erledigt“ und Zahl der Versuche */
+    notDoneReason: varchar('not_done_reason', { length: 300 }),
+    notDoneAt: timestamp('not_done_at', { withTimezone: true }),
+    attempts: integer('attempts').notNull().default(0),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('work_orders_project_idx').on(t.projectId, t.unitTypeId, t.state),
+    index('work_orders_employee_idx').on(t.employeeId, t.state),
+    uniqueIndex('work_orders_ref_uq').on(t.projectId, t.reference).where(sql`${t.reference} IS NOT NULL AND ${t.active}`),
+  ],
+);
