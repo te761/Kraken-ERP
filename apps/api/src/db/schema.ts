@@ -9,6 +9,7 @@
 import { sql } from 'drizzle-orm';
 import {
   AnyPgColumn,
+  bigint,
   bigserial,
   boolean,
   customType,
@@ -3751,4 +3752,16 @@ export const geocodeCache = pgTable('geocode_cache', {
   lng: numeric('lng', { precision: 9, scale: 6 }),
   found: boolean('found').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Betriebsprotokoll: Datensicherungen und Wiederherstellungen (geschrieben von scripts/backup.sh und restore.sh), Erinnerungen an fehlende Sicherung */
+export const backupLog = pgTable('backup_log', {
+  id: serial('id').primaryKey(),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  /** backup | restore | reminder */
+  kind: varchar('kind', { length: 10 }).notNull(),
+  ok: boolean('ok').notNull().default(true),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }),
+  location: varchar('location', { length: 300 }),
+  note: text('note'),
 });

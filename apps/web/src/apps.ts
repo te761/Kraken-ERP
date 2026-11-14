@@ -105,6 +105,7 @@ export function useApps(): AppDef[] {
     if (has('invoice') && has('business_area')) app('Faktura').entries.push({ to: '/geschaeftsbereiche', label: 'Geschäftsbereiche', icon: 'sitemap' });
     if (admin && apps.has('Einstellungen')) {
       app('Einstellungen').entries.push({ to: '/einstellungen/module', label: 'Module', icon: 'columns' });
+      app('Einstellungen').entries.push({ to: '/einstellungen/system', label: 'System', icon: 'settings' });
       app('Einstellungen').entries.push({ to: '/einstellungen/pakete', label: 'Vorlagenpakete', icon: 'box' });
       app('Einstellungen').entries.push({ to: '/prozesse/', label: 'Prozesse (Node-RED)', icon: 'flow', external: true });
     }

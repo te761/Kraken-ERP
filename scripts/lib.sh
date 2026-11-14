@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Gemeinsame Funktionen für backup.sh, restore.sh und update.sh.
+#
+# Normalfall: Kraken läuft mit docker compose (Dienste db, api, web, nodered), Skripte im Verzeichnis des Projekts ausführen.
+# Mit KRAKEN_DIRECT_DB=postgres://benutzer:passwort@host:5432/datenbank arbeiten die Skripte direkt gegen eine Datenbank
+# (verwaltete oder externe Datenbank, ohne den db-Container; pg_dump, pg_restore und psql müssen installiert sein).
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+DC=${KRAKEN_COMPOSE:-docker compose}
+BACKUP_DIR=${BACKUP_DIR:-$ROOT/backups}
+DIRECT=${KRAKEN_DIRECT_DB:-}
+DBNAME=erp
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'Achtung: %s\n' "$*" >&2; }
+die() { printf 'Fehler: %s\n' "$*" >&2; exit 1; }
+
+if [ -n "$DIRECT" ]; then
+  DBNAME="${DIRECT##*/}"; DBNAME="${DBNAME%%\?*}"
+  DBBASE="${DIRECT%/*}"
+  command -v pg_dump >/dev/null || die "pg_dump nicht gefunden (KRAKEN_DIRECT_DB gesetzt)"
+fi
+
+# Dump im Custom-Format nach stdout
+db_dump() {
+  if [ -n "$DIRECT" ]; then pg_dump -Fc --no-owner "$DIRECT"; else $DC exec -T db pg_dump -U erp -Fc --no-owner "$DBNAME"; fi
+}
+# Inhaltsverzeichnis eines Dumps (stdin) – prüft, dass die Datei lesbar ist
+db_list() {
+  if [ -n "$DIRECT" ]; then pg_restore --list; else $DC exec -T db pg_restore --list; fi
+}
+# SQL gegen die Kraken-Datenbank
+db_sql() {
+  if [ -n "$DIRECT" ]; then psql "$DIRECT" -X -q -v ON_ERROR_STOP=1 "$@"; else $DC exec -T db psql -U erp -d "$DBNAME" -X -q -v ON_ERROR_STOP=1 "$@"; fi
+}
+# SQL gegen die Wartungsdatenbank (zum Anlegen, Umbenennen, Löschen von Datenbanken)
+db_admin() {
+  if [ -n "$DIRECT" ]; then psql "$DBBASE/postgres" -X -q -v ON_ERROR_STOP=1 "$@"; else $DC exec -T db psql -U erp -d postgres -X -q -v ON_ERROR_STOP=1 "$@"; fi
+}
+# Dump (stdin) in eine bestehende, leere Datenbank zurückspielen; bei einem Fehler Abbruch
+db_restore_into() {
+  if [ -n "$DIRECT" ]; then pg_restore --no-owner --no-acl --exit-on-error -d "$DBBASE/$1"; else $DC exec -T db pg_restore -U erp --no-owner --no-acl --exit-on-error -d "$1"; fi
+}
+
+have_nodered() {
+  [ "${KRAKEN_SKIP_NODERED:-}" != 1 ] && [ -z "$DIRECT" ] && [ -n "$($DC ps -q nodered 2>/dev/null || true)" ]
+}
+
+# Eintrag im Betriebsprotokoll (Einstellungen › System); Fehler dabei sind nicht kritisch
+log_event() { # art ok größe ort notiz
+  db_sql -c "INSERT INTO backup_log (kind, ok, size_bytes, location, note) VALUES ('$1', $2, ${3:-NULL}, '$(printf '%s' "${4:-}" | sed "s/'/''/g")', '$(printf '%s' "${5:-}" | sed "s/'/''/g")')" >/dev/null 2>&1 \
+    || warn "Betriebsprotokoll konnte nicht geschrieben werden (Datenbank erreichbar? Migration 0115 schon gelaufen?)"
+}
+
+wait_healthy() { # Sekunden
+  local i
+  [ -n "$DIRECT" ] && return 0
+  for ((i = 0; i < ${1:-90}; i += 3)); do
+    if $DC exec -T api wget -qO- http://localhost:3000/api/health 2>/dev/null | grep -q '"ok"'; then return 0; fi
+    sleep 3
+  done
+  return 1
+}

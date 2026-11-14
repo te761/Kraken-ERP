@@ -14,6 +14,7 @@ import { MyPerformance } from './pages/MyPerformance';
 import { MyOrders } from './pages/MyOrders';
 import { OrderPlanner } from './pages/OrderPlanner';
 import { PerformanceOverview } from './pages/PerformanceOverview';
+import { SystemStatus } from './pages/SystemStatus';
 import { PayrollPreview } from './pages/PayrollPreview';
 import { MyTicket, MyTickets } from './pages/MyTickets';
 import { QmDocumentView, QmLibrary } from './pages/QmLibrary';
@@ -77,6 +78,7 @@ export function App() {
         <Route path="geschaeftsbereiche" element={<AreaReport />} />
         <Route path="vertrieb/auswertung" element={<LeadReport />} />
         <Route path="einstellungen/pakete" element={<Packages />} />
+        <Route path="einstellungen/system" element={<SystemStatus />} />
         <Route path="einstellungen/module" element={<Modules />} />
         <Route path="aufmassblaetter" element={<MeasurementSheets />} />
         <Route path="aufmassblaetter/:id" element={<MeasurementSheets />} />

@@ -53,7 +53,10 @@ export async function uploadSheets(user: UserContext, files: { name: string; mim
         if (page + n > MAX_PAGES) throw new UserError(`Höchstens ${MAX_PAGES} Seiten auf einmal`, 400);
         parts = [];
         for (let i = 0; i < n; i++) {
-          const one = await PDFDocument.create();
+          // feste Datumswerte: sonst schreibt pdf-lib die aktuelle Zeit hinein und dieselbe Seite hätte je Sekunde einen anderen Fingerabdruck (Dubletten-Erkennung)
+          const one = await PDFDocument.create({ updateMetadata: false });
+          one.setCreationDate(new Date(0));
+          one.setModificationDate(new Date(0));
           const [p] = await one.copyPages(src, [i]);
           one.addPage(p);
           parts.push({ data: Buffer.from(await one.save()), mimeType: 'application/pdf', name: n > 1 ? `${f.name.replace(/\.pdf$/i, '')} – Seite ${i + 1}.pdf` : f.name });

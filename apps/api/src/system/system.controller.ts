@@ -1,0 +1,60 @@
+/**
+ * Systemstatus für Administratoren (Einstellungen › System): Version, Migrationsstand, Datenbankgröße, letzte Sicherungen,
+ * Hinweise zur Einrichtung. Nur mit Vollzugriff (*). Der einfache Health-Endpunkt für Docker bleibt /api/health.
+ *  GET /api/system/status
+ */
+import { Controller, ForbiddenException, Get } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { CurrentUser } from '../auth/auth';
+import type { UserContext } from '../core/model';
+import { db } from '../db/client';
+
+type Row = Record<string, string | number | boolean | null>;
+
+const version = (() => {
+  try {
+    return String((JSON.parse(readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')) as { version: string }).version);
+  } catch {
+    return 'unbekannt';
+  }
+})();
+
+@Controller('system')
+export class SystemController {
+  @Get('status')
+  async status(@CurrentUser() user: UserContext) {
+    if (!user.permissions.has('*')) throw new ForbiddenException('Nur für Administratoren');
+    const [mig] = (await db.execute(sql`SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`)).rows as Row[];
+    const [dbInfo] = (await db.execute(sql`SELECT pg_database_size(current_database())::bigint AS size, version() AS version, now() AS now`)).rows as Row[];
+    const tables = (await db.execute(sql`
+      SELECT relname AS name, pg_total_relation_size(c.oid)::bigint AS size, c.reltuples::bigint AS rows
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY 2 DESC LIMIT 8`)).rows as Row[];
+    const backups = (await db.execute(sql`SELECT id, at, kind, ok, size_bytes AS "sizeBytes", location, note FROM backup_log WHERE kind IN ('backup', 'restore') ORDER BY at DESC LIMIT 10`)).rows as Row[];
+    const [last] = (await db.execute(sql`SELECT max(at) AS at FROM backup_log WHERE kind = 'backup' AND ok`)).rows as Row[];
+    const [mail] = (await db.execute(sql`
+      SELECT count(*) FILTER (WHERE email_state = 'pending')::int AS pending, count(*) FILTER (WHERE email_state = 'failed' AND created_at > now() - interval '7 days')::int AS failed
+      FROM notifications`)).rows as Row[];
+    const lastAge = last?.at ? Date.now() - new Date(String(last.at)).getTime() : null;
+    const warnings: string[] = [];
+    if (lastAge === null) warnings.push('Es wurde noch keine Datensicherung gemeldet. scripts/backup.sh täglich einplanen (siehe README, Betrieb).');
+    else if (lastAge > 48 * 3_600_000) warnings.push('Die letzte erfolgreiche Datensicherung ist älter als 48 Stunden.');
+    if (!process.env.SECRET_KEY) warnings.push('SECRET_KEY ist nicht gesetzt: gespeicherte Zugangsdaten (z. B. LDAP) hängen dann am JWT_SECRET. Beide Werte sichern – ohne sie sind diese Zugangsdaten nach einer Wiederherstellung nicht lesbar.');
+    if (!process.env.APP_URL) warnings.push('APP_URL ist nicht gesetzt: Links in E-Mails zeigen ins Leere.');
+    if (!process.env.MAIL_SMTP_HOST) warnings.push('Kein Mailserver eingerichtet (MAIL_SMTP_HOST): Benachrichtigungen erscheinen nur in der App.');
+    if (Number(mail.failed) > 0) warnings.push(`${mail.failed} E-Mail-Benachrichtigungen der letzten 7 Tage konnten nicht gesendet werden.`);
+    if (Number(mail.pending) > 50) warnings.push(`${mail.pending} E-Mail-Benachrichtigungen warten auf den Versand.`);
+    return {
+      version,
+      node: process.version,
+      uptimeSeconds: Math.round(process.uptime()),
+      migrations: Number(mig.n),
+      database: { size: Number(dbInfo.size), version: String(dbInfo.version).split(' ').slice(0, 2).join(' '), tables },
+      backups,
+      lastBackupAt: last?.at ?? null,
+      mail: { configured: !!process.env.MAIL_SMTP_HOST, pending: mail.pending, failed: mail.failed },
+      warnings,
+    };
+  }
+}

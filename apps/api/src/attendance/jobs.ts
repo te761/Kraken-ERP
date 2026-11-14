@@ -35,6 +35,7 @@ export async function runAttendanceJobs() {
     // Fristen der Projektschritte: Erinnerung ab 6 Uhr (meldet jede Stufe nur einmal)
     if (new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }) >= '06') {
       await tx.execute(sql`SELECT task_deadline_reminders()`);
+      await tx.execute(sql`SELECT backup_remind()`);
       if (isModuleOn('sales')) await tx.execute(sql`SELECT lead_followup_reminders()`);
       if (isModuleOn('qm')) await tx.execute(sql`SELECT qm_reminders(), qm_risk_reminders()`);
       if (isModuleOn('lms')) await tx.execute(sql`SELECT lms_reminders()`);

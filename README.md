@@ -17,8 +17,25 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 | `api` | Backend (Node.js/NestJS), nur intern erreichbar |
 | `web` | Oberfläche (React) hinter nginx, leitet `/api` an das Backend weiter |
 
-**Backup:** `docker compose exec db pg_dump -U erp erp > backup_$(date +%F).sql`
-**Zurückspielen:** `docker compose exec -T db psql -U erp erp < backup.sql`
+## Betrieb: Sicherung, Wiederherstellung, Update
+
+Alle Skripte liegen in `scripts/` und werden im Projektordner aufgerufen (Voraussetzung: `docker compose`, `bash`).
+
+**Sicherung** – `scripts/backup.sh` legt unter `backups/JJJJ-MM-TT_HHMMSS/` ab: die Datenbank (komprimiert, auf Lesbarkeit geprüft), die Node-RED-Abläufe, die `.env` (**mit den Schlüsseln `JWT_SECRET`, `SECRET_KEY`, `NODERED_CREDENTIAL_SECRET` – ohne sie sind gespeicherte Zugangsdaten nach einer Wiederherstellung nicht lesbar**) und Prüfsummen. Alle Dateien, Fotos, Unterschriften und Belege liegen in der Datenbank, mehr gibt es nicht zu sichern. Täglich einplanen, z. B. `crontab -e`:
+
+```
+30 2 * * * cd /opt/kraken && scripts/backup.sh >> backups/backup.log 2>&1
+```
+
+Einstellungen (Umgebung): `BACKUP_DIR` (Standard `./backups`), `BACKUP_KEEP_DAYS` (14; ältere werden entfernt, die neuesten 3 bleiben immer), `BACKUP_AFTER_CMD` (Befehl, der mit dem Sicherungsordner als Argument läuft, z. B. `rsync -a` auf einen zweiten Ort – **eine Sicherung nur auf demselben Server schützt nicht vor dem Ausfall des Servers**). Exit-Code 0 = ok, 1 = fehlgeschlagen, 2 = gesichert, aber die Kopie an den zweiten Ort ist fehlgeschlagen. Jede Sicherung steht im Betriebsprotokoll (Einstellungen › System). Gibt es 48 Stunden keine erfolgreiche Sicherung, melden sich die Administratoren in der App (einmal am Tag).
+
+**Wiederherstellung** – `scripts/restore.sh backups/<Ordner>`: prüft die Prüfsummen, sichert vorsichtshalber den jetzigen Stand noch einmal, spielt die Sicherung in eine **neue** Datenbank ein und tauscht erst danach um – bei einem Fehler bleibt die laufende Datenbank unberührt. Die bisherige Datenbank bleibt als `erp_old_<Zeit>` liegen und wird mit `scripts/drop-old-db.sh erp_old_<Zeit>` gelöscht, wenn alles stimmt. Auf einem neuen Server: Projekt und `.env` (aus `env.backup`) bereitstellen, `docker compose up -d db`, dann `restore.sh`. **Die Wiederherstellung einmal im Quartal auf einem Testserver üben** – eine ungeprüfte Sicherung ist keine.
+
+**Update** – `scripts/update.sh` (oder `--pull` mit vorherigem `git pull --ff-only`): sichert, baut, startet und wartet, bis Kraken antwortet. Migrationen laufen beim Start automatisch. Schlägt etwas fehl, nennt das Skript den Rückweg (alte Version mit `git checkout`, Datenbank mit `restore.sh`).
+
+**Externe Datenbank ohne Docker-Datenbank:** `KRAKEN_DIRECT_DB=postgres://benutzer:passwort@host:5432/erp` setzen; die Skripte arbeiten dann mit `pg_dump`, `pg_restore` und `psql` direkt (müssen installiert sein, gleiche Hauptversion wie der Server). `update.sh` bleibt bei docker compose.
+
+**Überwachung** – Einstellungen › System (nur Administratoren): Version, Migrationsstand, Datenbankgröße, letzte Sicherungen, Hinweise zu fehlender Sicherung, `SECRET_KEY`, `APP_URL`, Mailserver und fehlgeschlagenen E-Mails. Für eine Überwachung von außen genügt `GET /api/health` (liefert `{"status":"ok"}`, prüft die Datenbank; Docker nutzt es als Healthcheck).
 
 Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Caddy oder Traefik).
 
@@ -336,6 +353,7 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | ✚ | ✔ Anmeldung über Microsoft Entra ID (Gruppen über Graph, täglicher Abgleich), andere OIDC-Anbieter und Active Directory/LDAP, mit Gruppen → Rollen | Auth LDAP / OAuth |
 | ✚ | ✔ Anpassen ohne Code: eigene Bezeichnungen, eigene Felder auch an Positionen, eigene Einrichtung als Paket exportieren/installieren | Studio |
 | ✚ | ✔ Prozess-Editor Node-RED mit Kraken-Bausteinen (inkl. E-Mail mit PDF), Ereignisse aus der Datenbank, API-Schlüssel, 15 fertige Abläufe für die Odoo-Automatisierungen, im echten Node-RED getestet | Automatisierungsregeln, Serveraktionen |
+| ✚ | ✔ Betrieb: Sicherung (Datenbank, Node-RED, Schlüssel, Prüfsummen, Aufbewahrung, Kopie an zweiten Ort), Wiederherstellung über neue Datenbank mit Tausch, Update mit Sicherung davor und Rückweg, Systemstatus mit Hinweisen und Erinnerung an fehlende Sicherung · offen: Docker-Lauf und Wiederherstellung auf echtem Server üben | docker compose, pg_dump |
 | 8 ◐ | ✔ Kommen/Gehen mit RFID-Ausweis (Kiosk, Terminal, App), Tagesübersicht mit Pausen nach ArbZG, Hinweisen, Feiertagen je Bundesland und Zeitkonto, Urlaub/Krankheit mit Freigabe, Urlaubskonto und Übertrag, Abwesenheiten auf Plantafel und Kalender, Spesen (Verpflegungspauschalen nach § 9 EStG mit Kürzung, Auslöse, Fahrten mit Privat-Pkw, Auslagen mit Beleg; Prüfung durch Projektleitung/Vorgesetzte; Monatsabrechnung als PDF) · Erinnerungen (nicht eingereichte Einträge an die Person, ungeprüfte an die Prüfenden) Dienstreisen (Verpflegung je Tag, Hotel mit Beleg/Pauschale/von der Firma gebucht, Bahn/Flug/Taxi/Mietwagen; Reise als Ganzes einreichen und prüfen) Auslandssätze (BMF 2026, 214 Länder/Städte, Reiseziel je Reise oder Tag) Reisekostenvorschuss (beantragen, prüfen, Auszahlung und Verrechnung über den LODAS-Export, Erinnerung an nicht abgerechnete) · offen: Auslandssätze mit amtlicher Anlage abgleichen | Anwesenheit (hr_attendance), Urlaub (hr_holidays), Spesen |
 | 9 ◐ | ✔ Rechnungsausgang/-eingang, E-Rechnung (XRechnung/ZUGFeRD), DATEV-Export, Mahnwesen, Offene Posten mit Bankabgleich · ✔ Zahlungen an DATEV übergeben (Buchungsstapel mit Bankbuchungen, Skonto, Lieferantenzahlungen; jede Zahlung nur einmal) | Buchhaltung (Belegseite) |
 | 10 ◐ | ✔ Monatsexport nach DATEV LODAS (Stunden, Abwesenheiten mit Ausfallschlüssel, Nachweis) Spesen je Lohnart (steuerfrei/steuerpflichtig getrennt) · ✔ Zuschläge (frei einstellbare Regeln: Zeitfenster, Wochentage, Feiertag, Datum → Lohnart), Überstundenauszahlung mit Freigabe, Kostenstellen am Projekt (Satzart 22), Lohnvorschau · ✔ Stammdaten-Übergabe (neue/geänderte Mitarbeiter als LODAS-Datei) · offen: Testimport beim Steuerbüro (Bearbeitungsschlüssel 02, Satzart 11 und 22 prüfen) | Payroll |

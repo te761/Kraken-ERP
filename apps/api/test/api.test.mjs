@@ -7239,3 +7239,64 @@ describe('Karte: Standorte aus der Adresse, Projekte und Aufträge', () => {
     assert.equal((await worker.post('/map/geocode', {})).status, 403);
   });
 });
+
+describe('Betrieb: Systemstatus und Erinnerung an fehlende Sicherung', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  let planner;
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const u = (await admin.post('/models/user', { name: 'Ina Betrieb', login: 'ina.betrieb@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Disposition').id] })).data;
+    planner = await login(u.login, 'geheim-1234');
+  });
+
+  test('Status nur für Administratoren: Version, Migrationen, Datenbank, Hinweise', async () => {
+    assert.equal((await planner.get('/system/status')).status, 403);
+    await sql(`DELETE FROM backup_log`);
+    const r = await admin.get('/system/status');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.version);
+    assert.ok(r.data.migrations >= 116);
+    assert.ok(r.data.database.size > 0 && r.data.database.tables.length > 0);
+    assert.equal(r.data.lastBackupAt, null);
+    assert.ok(r.data.warnings.some((w) => /Datensicherung/.test(w)));
+    await sql(`INSERT INTO backup_log (kind, ok, size_bytes, location, note) VALUES ('backup', true, 1234, '/backups/x', 'Datenbank')`);
+    const ok = (await admin.get('/system/status')).data;
+    assert.ok(ok.lastBackupAt);
+    assert.equal(ok.backups.length, 1);
+    assert.ok(!ok.warnings.some((w) => /Datensicherung/.test(w)));
+  });
+
+  test('Erinnerung: erst nach Schonfrist, höchstens einmal am Tag, nicht bei frischer Sicherung', async () => {
+    await sql(`DELETE FROM backup_log`);
+    const first = (await sql(`SELECT min(created_at) AS t FROM users`))[0].t;
+    const count = async () => Number((await sql(`SELECT count(*) AS n FROM notifications WHERE topic = 'system.backup'`))[0].n);
+    const base = await count();
+    // neue Installation: Schonfrist
+    await sql(`UPDATE users SET created_at = now() WHERE id = (SELECT min(id) FROM users)`);
+    await sql(`UPDATE users SET created_at = now() - interval '1 hour'`);
+    assert.equal((await sql(`SELECT backup_remind() AS n`))[0].n, 0);
+    // alte Installation ohne Sicherung: Meldung an Administratoren, einmal am Tag
+    await sql(`UPDATE users SET created_at = now() - interval '10 days'`);
+    assert.equal((await sql(`SELECT backup_remind() AS n`))[0].n, 1);
+    assert.equal(await count(), base + 1);
+    assert.equal((await sql(`SELECT backup_remind() AS n`))[0].n, 0, 'nicht noch einmal am selben Tag');
+    // frische Sicherung: keine Meldung
+    await sql(`DELETE FROM backup_log`);
+    await sql(`INSERT INTO backup_log (kind, ok) VALUES ('backup', true)`);
+    assert.equal((await sql(`SELECT backup_remind() AS n`))[0].n, 0);
+    // fehlgeschlagene Sicherungen zählen nicht
+    await sql(`DELETE FROM backup_log`);
+    await sql(`INSERT INTO backup_log (kind, ok, at) VALUES ('backup', false, now())`);
+    assert.equal((await sql(`SELECT backup_remind() AS n`))[0].n, 1);
+    await sql(`UPDATE users SET created_at = $1 WHERE true`, [first]);
+    await sql(`DELETE FROM backup_log`);
+  });
+});
