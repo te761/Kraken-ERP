@@ -7,7 +7,7 @@
  *  - GET /api/qm/risks?kind=hazard|risk    Risikomatrix (vorher/nachher), höchste Risiken, offene Maßnahmen
  *  - GET /api/qm/assessments/:id/pdf       Dokumentation der Gefährdungsbeurteilung (§ 6 ArbSchG)
  */
-import { Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, ParseIntPipe, Put, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, ParseIntPipe, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Content, TableCell } from 'pdfmake/interfaces';
@@ -17,7 +17,8 @@ import { isModuleOn } from '../core/modules';
 import { mm, renderPdfDoc } from '../core/pdf';
 import { htmlToText } from '../core/html';
 import { UserError } from '../core/errors';
-import { bpmnToSvg, MAX_BPMN_BYTES, parseBpmn } from './bpmn';
+import { MAX_BPMN_BYTES, parseBpmn } from './bpmn';
+import { candidates, capture, draftPdf, releaseStatus, releasedSnapshot, requestRelease } from './process-release';
 import { db } from '../db/client';
 import {
   companies,
@@ -30,6 +31,7 @@ import {
   qmProcessCourses,
   qmProcessDocuments,
   qmProcesses,
+  attachments,
   users,
 } from '../db/schema';
 import { FACTORS, MEASURE_STATES, STOP } from '../models/qm-risk';
@@ -53,7 +55,7 @@ export class QmRiskController {
   async processes(@CurrentUser() user: UserContext) {
     need(user, 'qm.read');
     const rows = await db
-      .select({ id: qmProcesses.id, name: qmProcesses.name, kind: qmProcesses.kind, parentId: qmProcesses.parentId, sequence: qmProcesses.sequence, purpose: qmProcesses.purpose, owner: users.name })
+      .select({ id: qmProcesses.id, name: qmProcesses.name, kind: qmProcesses.kind, parentId: qmProcesses.parentId, sequence: qmProcesses.sequence, purpose: qmProcesses.purpose, owner: users.name, released: sql<boolean>`exists (select 1 from qm_doc_versions v where v.document_id = ${qmProcesses.documentId} and v.state = 'released')` })
       .from(qmProcesses)
       .leftJoin(users, eq(users.id, qmProcesses.ownerId))
       .where(and(eq(qmProcesses.active, true), or(isNull(qmProcesses.companyId), inArray(qmProcesses.companyId, user.companyIds))))
@@ -73,7 +75,7 @@ export class QmRiskController {
   }
 
   @Get('processes/:id')
-  async process(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+  async process(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Query('stand') stand?: string) {
     need(user, 'qm.read');
     const [p] = await db
       .select({
@@ -122,7 +124,22 @@ export class QmRiskController {
           .where(and(eq(qmAssessments.processId, id), ne(qmAssessments.state, 'archived')))
           .orderBy(asc(qmAssessments.number))
       : [];
-    return { ...p, parent: parent ?? null, children, documents, courses, assessments, canEdit: may(user, 'qm_process.write') };
+    const view = await this.standOf(user, id, stand);
+    const snap = view.snap?.data;
+    return {
+      ...p,
+      ...(view.effective === 'freigegeben' && snap
+        ? { name: snap.name, purpose: snap.purpose, description: snap.description, inputs: snap.inputs, outputs: snap.outputs, kpis: snap.kpis, hasDiagram: !!view.snap?.bpmn }
+        : {}),
+      parent: parent ?? null,
+      children,
+      documents,
+      courses,
+      assessments,
+      canEdit: may(user, 'qm_process.write'),
+      stand: view.effective,
+      release: view.status,
+    };
   }
 
   /** Prozess im sichtbaren Unternehmen suchen */
@@ -137,12 +154,23 @@ export class QmRiskController {
     return p;
   }
 
+  /** Welcher Stand wird gezeigt: Wer nichts ändern darf, sieht die freigegebene Fassung (falls es eine gibt); Bearbeitende den Arbeitsstand */
+  private async standOf(user: UserContext, id: number, want?: string) {
+    const cap = await capture(db, user, id);
+    const status = await releaseStatus(db, cap);
+    const snap = await releasedSnapshot(db, status);
+    const effective: 'freigegeben' | 'arbeitsstand' = snap && (!may(user, 'qm_process.write') || want === 'freigegeben') ? 'freigegeben' : 'arbeitsstand';
+    return { cap, status, snap, effective };
+  }
+
   @Get('processes/:id/bpmn')
-  async bpmn(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+  async bpmn(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Query('stand') stand?: string) {
     need(user, 'qm.read');
     const { p } = await this.visibleProcess(user, id);
+    const view = await this.standOf(user, id, stand);
+    if (view.effective === 'freigegeben') return { xml: view.snap!.bpmn, updatedAt: view.status.released?.approvedAt ?? null, updatedBy: view.status.released?.approvedBy ?? null, canEdit: may(user, 'qm_process.write'), stand: view.effective };
     const [by] = p.bpmnUpdatedBy ? await db.select({ name: users.name }).from(users).where(eq(users.id, p.bpmnUpdatedBy)) : [];
-    return { xml: p.bpmn, updatedAt: p.bpmnUpdatedAt, updatedBy: by?.name ?? null, canEdit: may(user, 'qm_process.write') };
+    return { xml: p.bpmn, updatedAt: p.bpmnUpdatedAt, updatedBy: by?.name ?? null, canEdit: may(user, 'qm_process.write'), stand: view.effective };
   }
 
   @Put('processes/:id/bpmn')
@@ -167,78 +195,57 @@ export class QmRiskController {
     return { ok: true };
   }
 
-  /** Prozessbeschreibung als PDF: Kopf, Zweck, Ein-/Ausgänge, Kennzahlen, Ablauf, mitgeltende Unterlagen, danach das BPMN-Diagramm quer */
+  /**
+   * Prozessbeschreibung als PDF. `stand=freigegeben`: das gestempelte PDF der gültigen QM-Fassung (so wurde es freigegeben);
+   * `stand=arbeitsstand`: aktueller Stand mit Hinweis „nicht freigegeben“. Ohne Angabe: freigegeben, wenn es das gibt und man nichts ändern darf.
+   */
   @Get('processes/:id/pdf')
-  async processPdf(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+  async processPdf(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response, @Query('stand') stand?: string) {
     need(user, 'qm.read');
-    const { p, owner, department } = await this.visibleProcess(user, id);
-    const [co] = await db.select({ name: companies.name }).from(companies).where(eq(companies.id, p.companyId ?? user.companyId ?? 1));
-    const [parent] = p.parentId ? await db.select({ name: qmProcesses.name }).from(qmProcesses).where(eq(qmProcesses.id, p.parentId)) : [];
-    const docs = await db
-      .select({ number: qmDocuments.number, title: qmDocuments.title })
-      .from(qmProcessDocuments)
-      .innerJoin(qmDocuments, eq(qmDocuments.id, qmProcessDocuments.documentId))
-      .where(and(eq(qmProcessDocuments.processId, id), eq(qmDocuments.state, 'valid')))
-      .orderBy(asc(qmDocuments.number));
-    const courses = await db
-      .select({ title: lmsCourses.title })
-      .from(qmProcessCourses)
-      .innerJoin(lmsCourses, eq(lmsCourses.id, qmProcessCourses.courseId))
-      .where(and(eq(qmProcessCourses.processId, id), eq(lmsCourses.active, true)))
-      .orderBy(asc(lmsCourses.title));
-    const kind = { management: 'Führungsprozess', core: 'Kernprozess', support: 'Unterstützungsprozess' }[p.kind] ?? p.kind;
-    const grey = '#5c6b6e';
-    const head: [string, string][] = [
-      ['Art', kind],
-      ['Teil von', parent?.name ?? ''],
-      ['Prozessverantwortlich', owner ?? ''],
-      ['Abteilung', department ?? ''],
-      ['Diagramm zuletzt geändert', p.bpmnUpdatedAt ? de(p.bpmnUpdatedAt.toISOString()) : ''],
-    ];
-    const section = (title: string, text: string | null | undefined): Content[] =>
-      text?.trim() ? [{ text: title, bold: true, margin: [0, mm(4), 0, 2], headlineLevel: 1 } as Content, { text: text.trim() }] : [];
-    const content: Content[] = [
-      { text: co?.name ?? '', color: grey, fontSize: 9 },
-      { text: 'Prozessbeschreibung', fontSize: 11, color: grey, margin: [0, mm(2), 0, 0] },
-      { text: p.name, fontSize: 20, bold: true, margin: [0, 0, 0, mm(4)] },
-      { table: { widths: [mm(48), '*'], body: head.filter(([, v]) => v).map(([k, v]) => [{ text: k, color: grey }, { text: v }]) }, layout: 'noBorders', margin: [0, 0, 0, mm(2)] },
-      ...section('Zweck', p.purpose),
-      ...section('Eingaben', p.inputs),
-      ...section('Ergebnisse', p.outputs),
-      ...section('Kennzahlen', p.kpis),
-      ...section('Ablauf (Beschreibung)', htmlToText(p.description)),
-    ];
-    if (docs.length) content.push({ text: 'Mitgeltende Dokumente', bold: true, margin: [0, mm(4), 0, 2], headlineLevel: 1 } as Content, { ul: docs.map((d) => `${d.number ?? ''} ${d.title}`.trim()) });
-    if (courses.length) content.push({ text: 'Schulungen', bold: true, margin: [0, mm(4), 0, 2], headlineLevel: 1 } as Content, { ul: courses.map((c) => c.title) });
-    if (!p.bpmn) content.push({ text: 'Für diesen Prozess ist noch kein Ablaufdiagramm hinterlegt.', color: grey, margin: [0, mm(6), 0, 0] });
-    let landscape = false;
-    if (p.bpmn) {
-      const d = bpmnToSvg(p.bpmn);
-      // A4 quer; sehr große Diagramme auf A3, damit die Schrift lesbar bleibt
-      const fitA4 = Math.min((mm(297) - mm(30)) / d.width, (mm(210) - mm(52)) / d.height);
-      const big = fitA4 < 0.55;
-      const pageW = big ? mm(420) : mm(297);
-      const pageH = big ? mm(297) : mm(210);
-      const scale = Math.min((pageW - mm(30)) / d.width, (pageH - mm(52)) / d.height, 1.4);
-      landscape = true;
-      content.push(
-        { text: '', pageBreak: 'before', pageOrientation: 'landscape', ...(big ? { pageSize: 'A3' } : {}) } as Content,
-        { text: p.name, bold: true, fontSize: 13 },
-        { text: 'Ablaufdiagramm (BPMN 2.0)', color: grey, fontSize: 9, margin: [0, 0, 0, mm(3)] },
-        { svg: d.svg, width: d.width * scale, height: d.height * scale, font: 'Barlow' } as unknown as Content,
-      );
+    const view = await this.standOf(user, id, stand);
+    const wantDraft = stand === 'arbeitsstand' && may(user, 'qm_process.write');
+    let buf: Buffer;
+    let name = view.cap.data.name;
+    if (!wantDraft && view.effective === 'freigegeben' && view.status.released?.pdfId) {
+      const [a] = await db.select({ data: attachments.data }).from(attachments).where(eq(attachments.id, view.status.released.pdfId));
+      if (!a) throw new NotFoundException({ message: 'PDF der freigegebenen Fassung fehlt' });
+      buf = a.data;
+      name = view.snap?.data.name ?? name;
+    } else {
+      buf = await draftPdf(view.cap);
+      name = `${name} (Arbeitsstand)`;
     }
-    void landscape;
-    const buf = await renderPdfDoc({
-      pageSize: 'A4',
-      pageMargins: [mm(15), mm(15), mm(15), mm(18)],
-      info: { title: `Prozess ${p.name}`, creator: 'Kraken' },
-      footer: (page, pages) => ({ text: `${p.name} · Stand ${de(today())} · Seite ${page} von ${pages}`, fontSize: 8, color: grey, margin: [mm(15), 0, 0, 0] }),
-      content,
-    });
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(`Prozess ${p.name}.pdf`)}`);
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(`Prozess ${name}.pdf`)}`);
     res.send(buf);
+  }
+
+  /** Stand der Prüfung/Freigabe; für Bearbeitende dazu, wer prüfen und freigeben könnte */
+  @Get('processes/:id/release')
+  async release(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    need(user, 'qm.read');
+    const cap = await capture(db, user, id);
+    const status = await releaseStatus(db, cap);
+    const canEdit = may(user, 'qm_process.write');
+    return {
+      ...status,
+      canEdit,
+      candidates: canEdit ? (await candidates(db, cap.companyId ?? user.companyId ?? 1)).filter((c) => c.id !== user.id) : [],
+    };
+  }
+
+  @Post('processes/:id/release')
+  async requestRelease(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: { reviewerId?: unknown; approverId?: unknown; changeReason?: unknown; validFrom?: unknown }) {
+    need(user, 'qm_process.write');
+    const toId = (v: unknown) => (v == null || v === '' ? null : Number(v));
+    const approverId = toId(body?.approverId);
+    const reviewerId = toId(body?.reviewerId);
+    if (!approverId || !Number.isInteger(approverId)) throw new UserError('Bitte angeben, wer freigibt', 400, { approverId: 'Pflicht' });
+    if (reviewerId != null && !Number.isInteger(reviewerId)) throw new UserError('Prüfer ungültig', 400, { reviewerId: 'ungültig' });
+    const validFrom = typeof body?.validFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.validFrom) ? body.validFrom : null;
+    return db.transaction((tx) =>
+      requestRelease(tx, user, id, { approverId, reviewerId, validFrom, changeReason: typeof body?.changeReason === 'string' ? body.changeReason : null }),
+    );
   }
 
   @Get('risks')

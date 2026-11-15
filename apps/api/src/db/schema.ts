@@ -3276,12 +3276,29 @@ export const qmProcesses = pgTable('qm_processes', {
   flowRef: varchar('flow_ref', { length: 300 }),
   /** Ablaufdiagramm in BPMN 2.0 (XML mit Diagramm-Daten); nur über /api/qm/processes/:id/bpmn */
   bpmn: text('bpmn'),
+  /** QM-Dokument, über das Prüfung und Freigabe laufen (Dokumentart „Prozessbeschreibung“) */
+  documentId: integer('document_id').references((): AnyPgColumn => qmDocuments.id),
   bpmnUpdatedAt: timestamp('bpmn_updated_at', { withTimezone: true }),
   bpmnUpdatedBy: integer('bpmn_updated_by').references(() => users.id),
   companyId: integer('company_id').references(() => companies.id),
   active: boolean('active').notNull().default(true),
   ...custom,
   ...tracking,
+});
+
+/** Stand eines Prozesses zum Zeitpunkt der Einreichung (Texte + Diagramm) – gehört zu einer QM-Fassung, nach der Einreichung unveränderlich */
+export const qmProcessSnapshots = pgTable('qm_process_snapshots', {
+  versionId: integer('version_id')
+    .primaryKey()
+    .references(() => qmDocVersions.id, { onDelete: 'cascade' }),
+  processId: integer('process_id')
+    .notNull()
+    .references(() => qmProcesses.id, { onDelete: 'cascade' }),
+  data: jsonb('data').notNull(),
+  bpmn: text('bpmn'),
+  /** SHA-256 über Texte und Diagramm – zeigt „geändert seit Freigabe“ */
+  fingerprint: varchar('fingerprint', { length: 64 }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const qmProcessDocuments = pgTable(

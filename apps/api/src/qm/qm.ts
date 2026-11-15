@@ -76,7 +76,7 @@ async function textPdf(d: Doc, v: Version, typeName: string, company: string) {
 }
 
 /** Kopf und Fuß auf jede Seite: Nummer/Fassung, gültig ab / Freigabe – oder „ENTWURF“ quer über die Seite */
-async function stamp(pdf: Buffer, top: string, bottom: string, draft: boolean) {
+export async function stamp(pdf: Buffer, top: string, bottom: string, draft: boolean) {
   const doc = await PDFDocument.load(pdf, { ignoreEncryption: true });
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);

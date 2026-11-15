@@ -7448,3 +7448,151 @@ describe('QM: Ablaufdiagramm (BPMN 2.0) je Prozess und PDF', () => {
     assert.equal((await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml })).status, 200);
   });
 });
+
+describe('QM: Prüfung und Freigabe der Prozesse', () => {
+  const xml = readFileSync(path.join(import.meta.dirname, 'fixtures', 'anfrage.bpmn'), 'utf8');
+  let proc, fitter, nobody;
+  const pages = async (buf) => {
+    const { PDFDocument } = createRequire(import.meta.url)('pdf-lib');
+    return (await PDFDocument.load(buf)).getPages().map((p) => p.getSize());
+  };
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    await admin.post('/models/user', { name: 'Fritz Freigabe', login: 'fritz.prozess@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Monteur').id] }).catch(() => null);
+    fitter = await login('fritz.prozess@example.com', 'geheim-1234');
+    proc = (await admin.post('/models/qm_process', { name: 'Anfrage bis Auftrag', kind: 'core', purpose: 'Anfragen sauber in Aufträge überführen', inputs: 'Kundenanfrage', outputs: 'Auftrag mit Termin', kpis: 'Angebotsquote' })).data;
+    assert.equal((await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml })).status, 200);
+  });
+  let reviewer, approver, reviewerUser, approverUser, rel, docNumber;
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const status = async (c = admin) => (await c.get(`/qm/processes/${proc.id}/release`)).data;
+  const act = (c, versionId, action, body = {}) => c.post(`/models/qm_doc_version/${versionId}/actions/${action}`, body);
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const mk = async (name, login_) => {
+      const u = (await admin.post('/models/user', { name, login: login_, password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Monteur').id] })).data;
+      return { user: u, client: await login(login_, 'geheim-1234') };
+    };
+    const r = await mk('Rita Prüferin', 'rita.pruefer@example.com');
+    const a = await mk('Armin Freigeber', 'armin.frei@example.com');
+    reviewer = r.client; reviewerUser = r.user; approver = a.client; approverUser = a.user;
+  });
+
+  test('vor dem Einreichen: noch nie freigegeben; Eingaben werden geprüft, Vier-Augen-Prinzip gilt', async () => {
+    const st = await status();
+    assert.equal(st.state, 'never');
+    assert.ok(st.canEdit);
+    assert.ok(st.candidates.some((c) => c.id === approverUser.id));
+    assert.ok(!st.candidates.some((c) => c.name === 'Nina Nichts'), 'Personen ohne QM-Recht stehen nicht zur Wahl');
+    assert.equal((await fitter.post(`/qm/processes/${proc.id}/release`, { approverId: approverUser.id })).status, 403);
+    assert.equal((await admin.post(`/qm/processes/${proc.id}/release`, {})).status, 400);
+    const self = await admin.post(`/qm/processes/${proc.id}/release`, { approverId: 1, reviewerId: reviewerUser.id });
+    assert.equal(self.status, 400, JSON.stringify(self.data));
+    assert.match(self.data.message, /Vier-Augen/);
+  });
+
+  test('Einreichen: QM-Dokument PB-… mit Fassung 1, Prüfer wird benachrichtigt, zweites Einreichen gesperrt', async () => {
+    const r = await admin.post(`/qm/processes/${proc.id}/release`, { approverId: approverUser.id, reviewerId: reviewerUser.id });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    rel = r.data;
+    assert.match(r.data.message, /Prüfung/);
+    const st = await status();
+    assert.equal(st.state, 'review');
+    assert.match(st.documentNumber, /^PB-\d{3}$/);
+    docNumber = st.documentNumber;
+    assert.equal(st.open.reviewer, 'Rita Prüferin');
+    assert.equal(st.open.approver, 'Armin Freigeber');
+    const n = (await reviewer.get('/notifications')).data.items.find((i) => i.title.startsWith(`Bitte prüfen: ${docNumber}`));
+    assert.ok(n, 'Prüferin bekommt eine Benachrichtigung');
+    const again = await admin.post(`/qm/processes/${proc.id}/release`, { approverId: approverUser.id, reviewerId: reviewerUser.id });
+    assert.equal(again.status, 409);
+    assert.match(again.data.message, /Prüfung/);
+    // ohne Freigabe sehen alle weiter den Arbeitsstand
+    assert.equal((await fitter.get(`/qm/processes/${proc.id}`)).data.stand, 'arbeitsstand');
+  });
+
+  test('Prüfen, Freigeben: nur die eingetragenen Personen, Reihenfolge einhalten; danach gilt die Fassung', async () => {
+    assert.notEqual((await act(approver, rel.versionId, 'approve')).status, 200, 'Freigeber ist noch nicht dran');
+    assert.notEqual((await act(fitter, rel.versionId, 'approve')).status, 200);
+    assert.equal((await act(reviewer, rel.versionId, 'approve', { comment: 'Sieht gut aus' })).status, 200);
+    assert.equal((await status()).state, 'approval');
+    assert.equal((await act(approver, rel.versionId, 'approve')).status, 200);
+    const st = await status();
+    assert.equal(st.state, 'released');
+    assert.equal(st.released.revision, 1);
+    assert.equal(st.released.approvedBy, 'Armin Freigeber');
+    assert.ok(st.released.validFrom);
+    assert.ok(st.released.pdfId);
+    const d = (await fitter.get(`/qm/processes/${proc.id}`)).data;
+    assert.equal(d.stand, 'freigegeben');
+    assert.equal(d.release.state, 'released');
+    assert.equal(d.purpose, 'Anfragen sauber in Aufträge überführen');
+    assert.equal(d.hasDiagram, true);
+  });
+
+  test('Änderungen nach der Freigabe: Bearbeitende sehen den Arbeitsstand, alle anderen die freigegebene Fassung; PDFs unterscheiden sich', async () => {
+    assert.equal((await admin.patch(`/models/qm_process/${proc.id}`, { purpose: 'Neuer Zweck – noch nicht freigegeben' })).status, 200);
+    assert.equal((await status()).state, 'changed');
+    assert.equal((await admin.get(`/qm/processes/${proc.id}`)).data.purpose, 'Neuer Zweck – noch nicht freigegeben');
+    assert.equal((await admin.get(`/qm/processes/${proc.id}?stand=freigegeben`)).data.purpose, 'Anfragen sauber in Aufträge überführen');
+    assert.equal((await fitter.get(`/qm/processes/${proc.id}`)).data.purpose, 'Anfragen sauber in Aufträge überführen');
+    assert.equal((await fitter.get(`/qm/processes/${proc.id}?stand=arbeitsstand`)).data.stand, 'freigegeben', 'ohne Schreibrecht nur die freigegebene Fassung');
+    const tok = async (l) => (await call(null, 'POST', '/auth/login', { login: l, password: l.startsWith('admin') ? 'test-admin-1' : 'geheim-1234' })).data.token;
+    const pdf = async (t, q = '') => {
+      const r = await fetch(`${BASE}/qm/processes/${proc.id}/pdf${q}`, { headers: { authorization: `Bearer ${t}` } });
+      return { status: r.status, name: decodeURIComponent(r.headers.get('content-disposition') ?? ''), buf: Buffer.from(await r.arrayBuffer()) };
+    };
+    const fit = await pdf(await tok('fritz.prozess@example.com'));
+    const adm = await pdf(await tok('admin@example.com'), '?stand=arbeitsstand');
+    const admOfficial = await pdf(await tok('admin@example.com'), '?stand=freigegeben');
+    assert.equal(fit.status, 200);
+    assert.doesNotMatch(fit.name, /Arbeitsstand/);
+    assert.match(adm.name, /Arbeitsstand/);
+    assert.ok(!fit.buf.equals(adm.buf));
+    assert.ok(fit.buf.equals(admOfficial.buf), 'freigegebenes PDF ist für alle dasselbe');
+    assert.equal((await pages(fit.buf)).length, 2);
+  });
+
+  test('Fassung 2: Änderungsgrund Pflicht, Zurückweisen und erneut Einreichen ersetzt den Stand, Freigabe ersetzt Fassung 1', async () => {
+    const noReason = await admin.post(`/qm/processes/${proc.id}/release`, { approverId: approverUser.id, reviewerId: reviewerUser.id });
+    assert.equal(noReason.status, 400);
+    assert.match(noReason.data.message, /Änderungsgrund/);
+    const r2 = await admin.post(`/qm/processes/${proc.id}/release`, { approverId: approverUser.id, reviewerId: reviewerUser.id, changeReason: 'Zweck präzisiert' });
+    assert.equal(r2.status, 201, JSON.stringify(r2.data));
+    assert.notEqual(r2.data.versionId, rel.versionId);
+    const rej = await act(reviewer, r2.data.versionId, 'reject', { comment: 'Bitte auch die Kennzahlen ergänzen' });
+    assert.equal(rej.status, 200, JSON.stringify(rej.data));
+    let st = await status();
+    assert.equal(st.state, 'rejected');
+    assert.equal(st.open.comment, 'Bitte auch die Kennzahlen ergänzen');
+    await admin.patch(`/models/qm_process/${proc.id}`, { kpis: 'Angebotsquote, Durchlaufzeit' });
+    const r3 = await admin.post(`/qm/processes/${proc.id}/release`, { approverId: approverUser.id, reviewerId: reviewerUser.id, changeReason: 'Zweck präzisiert, Kennzahlen ergänzt' });
+    assert.equal(r3.status, 201, JSON.stringify(r3.data));
+    assert.equal(r3.data.versionId, r2.data.versionId, 'dieselbe Fassung wird überarbeitet');
+    assert.equal((await act(reviewer, r3.data.versionId, 'approve')).status, 200);
+    assert.equal((await act(approver, r3.data.versionId, 'approve')).status, 200);
+    st = await status();
+    assert.equal(st.state, 'released');
+    assert.equal(st.released.revision, 2);
+    const d = (await fitter.get(`/qm/processes/${proc.id}`)).data;
+    assert.equal(d.purpose, 'Neuer Zweck – noch nicht freigegeben');
+    assert.equal(d.kpis, 'Angebotsquote, Durchlaufzeit');
+    const vs = await sql(`SELECT revision, state FROM qm_doc_versions WHERE document_id = $1 ORDER BY revision`, [st.documentId]);
+    assert.deepEqual(vs.map((v) => v.state), ['superseded', 'released']);
+  });
+
+  test('Freigegebener Stand ist unveränderlich', async () => {
+    const [snap] = await sql(`SELECT version_id FROM qm_process_snapshots WHERE process_id = $1 ORDER BY version_id DESC LIMIT 1`, [proc.id]);
+    await assert.rejects(() => sql(`UPDATE qm_process_snapshots SET data = '{}'::jsonb WHERE version_id = $1`, [snap.version_id]), /unveränderlich/);
+    await assert.rejects(() => sql(`DELETE FROM qm_process_snapshots WHERE version_id = $1`, [snap.version_id]), /unveränderlich/);
+  });
+});

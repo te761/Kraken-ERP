@@ -6554,3 +6554,12 @@ button.fb-badge {
 .bpmn-preview { height: 22rem; background: #fff; border: 1px solid var(--line); border-radius: var(--card-radius); }
 .bpmn-canvas .djs-container, .bpmn-preview .djs-container { color: #22242a; }
 .bpmn-canvas .bjs-powered-by, .bpmn-preview .bjs-powered-by { opacity: 1; }
+
+/* Prüfung und Freigabe der Prozesse */
+.rel-pill { display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 0.12rem 0.55rem; border-radius: 999px; background: var(--bg-soft, #eef1f2); color: var(--ink); border: 1px solid var(--line); }
+.rel-pill.released { background: #dff3e6; color: #17603a; border-color: #b9e0c7; }
+.rel-pill.changed, .rel-pill.review, .rel-pill.approval { background: #fff2d6; color: #7a5200; border-color: #f0d9a0; }
+.rel-pill.rejected, .rel-pill.withdrawn { background: #fde2e2; color: #8a1f1f; border-color: #f2b9b9; }
+.rel-pill.draft, .rel-pill.never { background: #eef1f2; color: #4a5a5d; }
+.pm-card .rel-pill { margin-top: 0.25rem; align-self: flex-start; }
+.rel-switch { display: flex; gap: 0.4rem; margin: 0.6rem 0; flex-wrap: wrap; }

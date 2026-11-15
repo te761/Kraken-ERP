@@ -834,6 +834,20 @@
       "when": 1794702976080,
       "tag": "0118_qm_process_bpmn",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1794704337539,
+      "tag": "0119_qm_process_release",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1794704346816,
+      "tag": "0120_qm_process_release_logic",
+      "breakpoints": true
     }
   ]
 }
