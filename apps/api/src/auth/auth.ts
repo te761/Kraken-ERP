@@ -23,7 +23,7 @@ import { apiKeys, companies, employees, roles, userCompanies, userRoles, users }
 import { createHash } from 'node:crypto';
 import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
-import { verifyPassword } from './password';
+import { hashPassword, needsRehash, verifyPassword } from './password';
 import { issueToken, verifyToken } from './token';
 import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
@@ -116,6 +116,26 @@ export class AuthGuard implements CanActivate {
 /** Einfacher Schutz gegen Passwort-Raten: max. 10 Fehlversuche pro Login in 15 Minuten. */
 const failures = new Map<string, { count: number; until: number }>();
 const WINDOW_MS = 15 * 60 * 1000;
+const MAX_PER_LOGIN = 10;
+const MAX_PER_IP = 40;
+
+/** abgelaufene Einträge entfernen, damit die Liste bei Angriffen mit vielen Namen nicht wächst */
+function prune() {
+  if (failures.size < 500) return;
+  const now = Date.now();
+  for (const [k, v] of failures) if (v.until <= now) failures.delete(k);
+  // Notbremse: zu viele aktive Einträge – die ältesten verwerfen
+  if (failures.size > 20000) for (const k of [...failures.keys()].slice(0, failures.size - 20000)) failures.delete(k);
+}
+const blocked = (key: string, max: number) => {
+  const f = failures.get(key);
+  return !!f && f.until > Date.now() && f.count >= max;
+};
+const bump = (key: string) => {
+  const f = failures.get(key);
+  const cur = f && f.until > Date.now() ? f : { count: 0, until: Date.now() + WINDOW_MS };
+  failures.set(key, { count: cur.count + 1, until: cur.until });
+};
 
 const loginSchema = z.object({ login: z.string().trim().toLowerCase().min(1), password: z.string().min(1) });
 
@@ -124,22 +144,26 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(200)
-  async login(@Body() body: unknown) {
+  async login(@Body() body: unknown, @Req() req: Request) {
     const { login, password } = loginSchema.parse(body);
-    const f = failures.get(login);
-    if (f && f.until > Date.now() && f.count >= 10) {
+    const ipKey = `ip:${req.ip ?? 'unbekannt'}`;
+    prune();
+    if (blocked(login, MAX_PER_LOGIN) || blocked(ipKey, MAX_PER_IP)) {
       throw new UserError('Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.', 429);
     }
     const fail = () => {
-      const cur = f && f.until > Date.now() ? f : { count: 0, until: Date.now() + WINDOW_MS };
-      failures.set(login, { count: cur.count + 1, until: cur.until });
+      bump(login);
+      bump(ipKey);
       return new UserError('Anmeldename oder Passwort falsch', 401);
     };
     const [u] = await db.select().from(users).where(and(eq(users.login, login), eq(users.active, true)));
     let userId: number | null = null;
     if (u && !u.authProviderId && u.passwordHash) {
       // lokaler Benutzer mit Kraken-Passwort (z. B. Administrator als Notzugang)
-      if (await verifyPassword(password, u.passwordHash)) userId = u.id;
+      if (await verifyPassword(password, u.passwordHash)) {
+        userId = u.id;
+        if (needsRehash(u.passwordHash)) await db.update(users).set({ passwordHash: await hashPassword(password) }).where(eq(users.id, u.id));
+      }
     } else {
       if (u?.authProviderId) {
         const [p] = await db.select({ kind: authProviders.kind, name: authProviders.name, label: authProviders.buttonLabel }).from(authProviders).where(eq(authProviders.id, u.authProviderId));

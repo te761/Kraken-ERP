@@ -7300,3 +7300,58 @@ describe('Betrieb: Systemstatus und Erinnerung an fehlende Sicherung', () => {
     await sql(`DELETE FROM backup_log`);
   });
 });
+
+describe('Sicherheit: Rechte ohne Rolle, Anmeldung', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  let nobody;
+  let nobodyId;
+  before(async () => {
+    const role = (await admin.post('/models/role', { name: 'Ohne Rechte (Test)', permissions: [] })).data;
+    const u = (await admin.post('/models/user', { name: 'Nora Nichts', login: 'nora.nichts@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role.id] })).data;
+    nobodyId = u.id;
+    nobody = await login(u.login, 'geheim-1234');
+  });
+
+  test('ohne Rechte: keine Verwaltung, keine Daten, keine Verwaltungsrouten', async () => {
+    for (const url of ['/system/status', '/modules', '/packages', '/dashboards/schema', '/models/partner', '/models/invoice', '/models/user', '/models/role', '/models/work_order', '/map/points', '/performance/orders']) {
+      const r = await nobody.get(url);
+      assert.ok(r.status === 403 || r.status === 404, `${url} → ${r.status}`);
+    }
+    for (const [url, body] of [['/models/partner', { name: 'X' }], ['/models/role', { name: 'Y', permissions: ['*'] }], ['/dashboards/query', { panel: { id: 'a', title: 'a', type: 'table', x: 0, y: 0, w: 4, h: 3, source: 'sql', sql: 'select 1' } }]]) {
+      const r = await nobody.post(url, body);
+      assert.ok(r.status === 403 || r.status === 404, `POST ${url} → ${r.status}`);
+    }
+  });
+
+  test('ohne Rechte: sich selbst nicht zum Administrator machen', async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const adminRole = roles.find((r) => (r.permissions ?? []).includes('*'));
+    const r = await nobody.patch(`/models/user/${nobodyId}`, { roleIds: [adminRole.id] });
+    assert.ok(r.status === 403 || r.status === 404, JSON.stringify(r.data));
+    assert.equal((await nobody.get('/system/status')).status, 403);
+  });
+
+  test('Passwort-Hash mit altem Aufwand wird beim Login erneuert; Passwort bleibt gültig', async () => {
+    const { scryptSync, randomBytes } = await import('node:crypto');
+    const salt = randomBytes(16);
+    const old = `scrypt$16384$${salt.toString('base64')}$${scryptSync('geheim-1234', salt, 64, { N: 16384, r: 8, p: 1 }).toString('base64')}`;
+    await sql(`UPDATE users SET password_hash = $1 WHERE id = $2`, [old, nobodyId]);
+    await login('nora.nichts@example.com', 'geheim-1234');
+    const [row] = await sql(`SELECT password_hash FROM users WHERE id = $1`, [nobodyId]);
+    assert.ok(row.password_hash.startsWith('scrypt$32768$'), row.password_hash.slice(0, 20));
+    await login('nora.nichts@example.com', 'geheim-1234');
+  });
+
+  test('riesige ZIP-Anfrage ohne Anmeldung wird nicht eingelesen', async () => {
+    const res = await fetch(`${BASE}/lms/courses/1/scorm`, { method: 'POST', headers: { 'content-type': 'application/zip' }, body: Buffer.alloc(1024) });
+    assert.equal(res.status, 401);
+  });
+});

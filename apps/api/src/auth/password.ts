@@ -1,11 +1,11 @@
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 
 const KEYLEN = 64;
-const COST = 16384;
+export const COST = 32768;
 
 function derive(password: string, salt: Buffer, cost: number): Promise<Buffer> {
   return new Promise((resolve, reject) =>
-    scrypt(password, salt, KEYLEN, { N: cost, r: 8, p: 1 }, (err, key) => (err ? reject(err) : resolve(key))),
+    scrypt(password, salt, KEYLEN, { N: cost, r: 8, p: 1, maxmem: 128 * cost * 8 * 2 }, (err, key) => (err ? reject(err) : resolve(key))),
   );
 }
 
@@ -23,4 +23,11 @@ export async function verifyPassword(password: string, stored: string | null): P
   const expected = Buffer.from(hash, 'base64');
   const key = await derive(password, Buffer.from(salt, 'base64'), Number(cost));
   return key.length === expected.length && timingSafeEqual(key, expected);
+}
+
+/** Gespeicherter Hash mit älterem (schwächerem) Aufwand? Dann beim nächsten Login neu berechnen. */
+export function needsRehash(stored: string | null): boolean {
+  if (!stored) return false;
+  const [algo, cost] = stored.split('$');
+  return algo === 'scrypt' && Number(cost) < COST;
 }
