@@ -5687,6 +5687,18 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.match((await learner.post('/lms/attempts', { courseId: course.id })).data.message, /kein SCORM-Paket/);
   });
 
+  test('Zip-Bombe (winziges Archiv, riesiger Inhalt) wird abgelehnt, ohne den Server zu blockieren', async () => {
+    const bomb = zip({ ...fixture(), 'video.bin': new Uint8Array(80 * 1024 * 1024) });
+    assert.ok(bomb.length < 1024 * 1024, `Testarchiv sollte klein sein, ist ${bomb.length}`);
+    const t = Date.now();
+    const r = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, bomb);
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Komprimierung/);
+    assert.ok(Date.now() - t < 5000, 'wird abgelehnt, bevor entpackt wird');
+    // der Server antwortet weiter
+    assert.equal((await trainer.get(`/lms/courses/${course.id}/scorm`)).status, 200);
+  });
+
   test('SCORM 1.2 hochladen (Ordner im ZIP), Startdaten mit Name und Bestehensgrenze', async () => {
     const r = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, zip(fixture('Leiter-Kurs/')), 'leiter.zip');
     assert.equal(r.status, 201, JSON.stringify(r.data));
@@ -7353,6 +7365,21 @@ describe('Sicherheit: Rechte ohne Rolle, Anmeldung', () => {
   test('riesige ZIP-Anfrage ohne Anmeldung wird nicht eingelesen', async () => {
     const res = await fetch(`${BASE}/lms/courses/1/scorm`, { method: 'POST', headers: { 'content-type': 'application/zip' }, body: Buffer.alloc(1024) });
     assert.equal(res.status, 401);
+  });
+
+  test('große JSON-Anfrage ohne Anmeldung wird abgewiesen; mit Anmeldung (Fotos, Belege) kommt sie an', async () => {
+    const post = (headers, payload) => fetch(`${BASE}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
+    const big = { login: 'x@example.com', password: 'y'.repeat(200 * 1024) };
+    assert.equal((await post({}, big)).status, 413);
+    assert.equal((await post({ authorization: 'Bearer gefaelscht.gefaelscht.gefaelscht' }, big)).status, 413);
+    assert.equal((await post({ authorization: 'Bearer kr_gibt-es-nicht' }, big)).status, 413);
+    // normale Anmeldung bleibt möglich
+    const ok = await post({}, { login: 'nora.nichts@example.com', password: 'geheim-1234' });
+    assert.equal(ok.status, 200);
+    const token = (await ok.json()).token;
+    // mit gültiger Anmeldung geht dieselbe Größe durch (hier 403 mangels Recht, nicht 413)
+    const photo = await fetch(`${BASE}/models/partner`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ name: 'z'.repeat(200 * 1024) }) });
+    assert.notEqual(photo.status, 413);
   });
 });
 

@@ -33,6 +33,46 @@ type Flat = Record<string, string>;
 
 const MAX_UNPACKED = 2 * 1024 ** 3;
 const MAX_FILES = 20_000;
+/** Zip-Bomben: winziges Archiv, riesiger Inhalt. Videos und Bilder sind kaum komprimierbar (Faktor ≈ 1), Texte etwa 5–20. */
+const MAX_RATIO = 50;
+/** erst ab dieser Größe wird das Verhältnis geprüft (kleine Dateien sind harmlos) */
+const RATIO_FROM = 64 * 1024 ** 2;
+/** Entpacken läuft synchron: nach etwa so vielen Byte wird dem Server Luft für andere Anfragen gelassen */
+const SLICE_BYTES = 48 * 1024 ** 2;
+const SLICE_FILES = 2000;
+
+/** Entpackt das Archiv in Abschnitten und gibt dazwischen die Ereignisschleife frei (ein großes Paket legt sonst den ganzen Server lahm). */
+export async function unpack(zip: Buffer): Promise<{ files: Record<string, Uint8Array>; total: number }> {
+  const data = new Uint8Array(zip.buffer, zip.byteOffset, zip.length);
+  let total = 0;
+  const wanted: { name: string; size: number }[] = [];
+  // 1. Durchgang: nur das Inhaltsverzeichnis lesen und prüfen – es wird nichts entpackt
+  unzipSync(data, {
+    filter: (f) => {
+      if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/')) return false;
+      total += f.originalSize;
+      if (total > MAX_UNPACKED || wanted.length >= MAX_FILES) throw new UserError('Das Paket ist entpackt zu groß (höchstens 2 GB und 20 000 Dateien)', 400);
+      if (f.originalSize >= RATIO_FROM && f.originalSize > f.size * MAX_RATIO) throw new UserError(`Das Paket enthält eine Datei mit ungewöhnlich hoher Komprimierung (${f.name}) und wird abgelehnt`, 400);
+      wanted.push({ name: f.name, size: f.originalSize });
+      return false;
+    },
+  });
+  if (total >= RATIO_FROM && total > zip.length * MAX_RATIO) throw new UserError('Das Paket ist im Verhältnis zur Dateigröße ungewöhnlich groß entpackt und wird abgelehnt', 400);
+  // 2. Durchgang: in Abschnitten entpacken
+  const files: Record<string, Uint8Array> = {};
+  for (let i = 0; i < wanted.length; ) {
+    const names = new Set<string>();
+    let bytes = 0;
+    while (i < wanted.length && names.size < SLICE_FILES && (names.size === 0 || bytes + wanted[i].size <= SLICE_BYTES)) {
+      names.add(wanted[i].name);
+      bytes += wanted[i].size;
+      i++;
+    }
+    Object.assign(files, unzipSync(data, { filter: (f) => names.has(f.name) }));
+    await new Promise<void>((r) => setImmediate(r));
+  }
+  return { files, total };
+}
 
 /* ───────────── Paket einlesen ───────────── */
 
@@ -184,19 +224,10 @@ export async function importPackage(tx: Tx, user: UserContext, courseId: number,
   if (!course) throw new UserError('Kurs nicht gefunden', 404);
   if (course.kind !== 'scorm') throw new UserError('Bitte zuerst die Art des Kurses auf „SCORM-Paket“ stellen', 400);
   if (zip.length < 22 || zip.readUInt32LE(0) !== 0x04034b50) throw new UserError('Die Datei ist kein ZIP-Archiv', 400);
-  let total = 0;
-  let count = 0;
   let files: Record<string, Uint8Array>;
+  let total: number;
   try {
-    files = unzipSync(new Uint8Array(zip.buffer, zip.byteOffset, zip.length), {
-      filter: (f) => {
-        if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/')) return false;
-        total += f.originalSize;
-        count++;
-        if (total > MAX_UNPACKED || count > MAX_FILES) throw new UserError('Das Paket ist entpackt zu groß (höchstens 2 GB und 20 000 Dateien)', 400);
-        return true;
-      },
-    });
+    ({ files, total } = await unpack(zip));
   } catch (err) {
     if (err instanceof UserError) throw err;
     throw new UserError('Das ZIP-Archiv lässt sich nicht entpacken', 400);

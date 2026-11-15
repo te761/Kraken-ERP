@@ -5,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { config } from './config';
 import { verifyToken } from './auth/token';
+import { limitAnonymousBodies } from './auth/bodyLimit';
 import { runMigrations } from './db/client';
 import { seed } from './db/seed';
 import { registerAllModels } from './models';
@@ -31,7 +32,8 @@ async function bootstrap() {
   await loadModules();
   listenModules();
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
-  // Fotos und Unterschriften kommen als Base64 – größere Anfragen erlauben
+  // Fotos und Unterschriften kommen als Base64 – größere Anfragen erlauben, aber nur mit Anmeldung (sonst z. B. 25 MB an /auth/login)
+  app.use(limitAnonymousBodies());
   app.useBodyParser('json', { limit: '25mb' });
   // SCORM-Pakete kommen als ZIP-Rohdaten (oft mit Videos): nur auf dem Upload-Pfad und nur mit gültiger Anmeldung
   // (sonst könnte jede/r ohne Konto den Speicher mit riesigen Anfragen füllen)
