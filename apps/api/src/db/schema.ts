@@ -3274,6 +3274,10 @@ export const qmProcesses = pgTable('qm_processes', {
   kpis: text('kpis'),
   /** Ablauf in Node-RED (Name oder Adresse), z. B. die automatisierten Schritte des Prozesses */
   flowRef: varchar('flow_ref', { length: 300 }),
+  /** Ablaufdiagramm in BPMN 2.0 (XML mit Diagramm-Daten); nur über /api/qm/processes/:id/bpmn */
+  bpmn: text('bpmn'),
+  bpmnUpdatedAt: timestamp('bpmn_updated_at', { withTimezone: true }),
+  bpmnUpdatedBy: integer('bpmn_updated_by').references(() => users.id),
   companyId: integer('company_id').references(() => companies.id),
   active: boolean('active').notNull().default(true),
   ...custom,

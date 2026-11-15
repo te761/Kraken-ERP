@@ -38,6 +38,7 @@ import { Dashboards, DataModel } from './pages/Dashboards';
 import { useSession } from './session';
 
 const MapView = lazy(() => import('./pages/MapView'));
+const ProcessDiagram = lazy(() => import('./pages/ProcessDiagram'));
 
 export function App() {
   const { me, loading } = useSession();
@@ -65,6 +66,7 @@ export function App() {
         <Route path="qm" element={<QmLibrary />} />
         <Route path="qm/prozesse" element={<ProcessMap />} />
         <Route path="qm/prozesse/:id" element={<ProcessView />} />
+        <Route path="qm/prozesse/:id/ablauf" element={<Suspense fallback={<div className="page"><p className="muted">Editor wird geladen …</p></div>}><ProcessDiagram /></Suspense>} />
         <Route path="qm/risiken" element={<RiskOverview />} />
         <Route path="qm/:id" element={<QmDocumentView />} />
         <Route path="schulungen" element={<MyTrainings />} />

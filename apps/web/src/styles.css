@@ -6546,3 +6546,11 @@ button.fb-badge {
     height: 60vh;
   }
 }
+
+/* BPMN-Ablaufdiagramm der QM-Prozesse */
+.bpmn-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 0.6rem; }
+.bpmn-hint { font-size: 0.85rem; }
+.bpmn-canvas { height: calc(100vh - 17rem); min-height: 28rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--card-radius); }
+.bpmn-preview { height: 22rem; background: #fff; border: 1px solid var(--line); border-radius: var(--card-radius); }
+.bpmn-canvas .djs-container, .bpmn-preview .djs-container { color: #22242a; }
+.bpmn-canvas .bjs-powered-by, .bpmn-preview .bjs-powered-by { opacity: 1; }

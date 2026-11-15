@@ -55,6 +55,7 @@ Unter den indirekten Abhängigkeiten von Node-RED stehen außerdem `npm` (Artist
 | signature_pad | Unterschrift mit Finger oder Stift im Bautagesbericht | MIT |
 | FullCalendar 6.1.22 (core, react, daygrid, timegrid, list, interaction) | Kalenderansicht (Monat, Woche, Liste); bündelt preact (MIT). Nur die freien Pakete, keine Premium-Ansichten | MIT |
 | lucide-react 1.59.0 | Linien-Symbole der Apps und Menüpunkte (auf getönten Quadraten) | ISC |
+| bpmn-js 18 | Editor und Anzeige der BPMN-2.0-Ablaufdiagramme der QM-Prozesse (bpmn.io) | MIT-ähnlich (bpmn.io-Lizenz): Nutzung, Änderung und Verkauf frei; **das bpmn.io-Logo unten rechts im Editor muss sichtbar bleiben** (Lizenzbedingung) |
 | Apache ECharts 6.1.0 | Diagramme der Dashboards (Linie, Balken, Ring), nur die benötigten Teile | Apache-2.0 |
 | react-grid-layout 2.3.0 | Raster der Dashboards: Panels ziehen und in der Größe ändern (wie in Grafana) | MIT |
 | vis-timeline (Standalone) | Plantafel der Einsatzplanung; bündelt moment, hammer.js, xss, uuid, vis-data (alle MIT bzw. Apache-2.0/MIT) | Apache-2.0 oder MIT |

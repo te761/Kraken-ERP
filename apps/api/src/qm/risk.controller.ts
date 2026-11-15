@@ -2,10 +2,12 @@
  * Prozesslandkarte für alle (qm.read) und Übersicht der Gefährdungen/Risiken (qm_assessment.read).
  *  - GET /api/qm/processes                 Landkarte: Führung, Kern, Unterstützung mit Teilprozessen
  *  - GET /api/qm/processes/:id             Prozess mit gültigen Dokumenten, Schulungen, Beurteilungen
+ *  - GET/PUT/DELETE /api/qm/processes/:id/bpmn   Ablaufdiagramm (BPMN 2.0) lesen / speichern (qm_process.write) / entfernen
+ *  - GET /api/qm/processes/:id/pdf         Prozessbeschreibung mit Ablaufdiagramm als PDF
  *  - GET /api/qm/risks?kind=hazard|risk    Risikomatrix (vorher/nachher), höchste Risiken, offene Maßnahmen
  *  - GET /api/qm/assessments/:id/pdf       Dokumentation der Gefährdungsbeurteilung (§ 6 ArbSchG)
  */
-import { Controller, ForbiddenException, Get, NotFoundException, Param, ParseIntPipe, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, ParseIntPipe, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Content, TableCell } from 'pdfmake/interfaces';
@@ -13,6 +15,9 @@ import { CurrentUser } from '../auth/auth';
 import type { UserContext } from '../core/model';
 import { isModuleOn } from '../core/modules';
 import { mm, renderPdfDoc } from '../core/pdf';
+import { htmlToText } from '../core/html';
+import { UserError } from '../core/errors';
+import { bpmnToSvg, MAX_BPMN_BYTES, parseBpmn } from './bpmn';
 import { db } from '../db/client';
 import {
   companies,
@@ -82,6 +87,7 @@ export class QmRiskController {
         outputs: qmProcesses.outputs,
         kpis: qmProcesses.kpis,
         flowRef: qmProcesses.flowRef,
+        hasDiagram: sql<boolean>`${qmProcesses.bpmn} is not null`,
         owner: users.name,
         department: departments.name,
       })
@@ -117,6 +123,122 @@ export class QmRiskController {
           .orderBy(asc(qmAssessments.number))
       : [];
     return { ...p, parent: parent ?? null, children, documents, courses, assessments, canEdit: may(user, 'qm_process.write') };
+  }
+
+  /** Prozess im sichtbaren Unternehmen suchen */
+  private async visibleProcess(user: UserContext, id: number) {
+    const [p] = await db
+      .select({ p: qmProcesses, owner: users.name, department: departments.name })
+      .from(qmProcesses)
+      .leftJoin(users, eq(users.id, qmProcesses.ownerId))
+      .leftJoin(departments, eq(departments.id, qmProcesses.departmentId))
+      .where(and(eq(qmProcesses.id, id), eq(qmProcesses.active, true), or(isNull(qmProcesses.companyId), inArray(qmProcesses.companyId, user.companyIds))));
+    if (!p) throw new NotFoundException({ message: 'Prozess nicht gefunden' });
+    return p;
+  }
+
+  @Get('processes/:id/bpmn')
+  async bpmn(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    need(user, 'qm.read');
+    const { p } = await this.visibleProcess(user, id);
+    const [by] = p.bpmnUpdatedBy ? await db.select({ name: users.name }).from(users).where(eq(users.id, p.bpmnUpdatedBy)) : [];
+    return { xml: p.bpmn, updatedAt: p.bpmnUpdatedAt, updatedBy: by?.name ?? null, canEdit: may(user, 'qm_process.write') };
+  }
+
+  @Put('processes/:id/bpmn')
+  async saveBpmn(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: { xml?: unknown }) {
+    need(user, 'qm_process.write');
+    await this.visibleProcess(user, id);
+    if (typeof body?.xml !== 'string' || !body.xml.trim()) throw new UserError('BPMN-Datei fehlt', 400);
+    if (body.xml.length > MAX_BPMN_BYTES) throw new UserError('Die BPMN-Datei ist zu groß (höchstens 2 MB)', 400);
+    parseBpmn(body.xml); // wirft verständliche Fehler bei ungültigen oder gefährlichen Dateien
+    await db
+      .update(qmProcesses)
+      .set({ bpmn: body.xml, bpmnUpdatedAt: new Date(), bpmnUpdatedBy: user.id, updatedAt: new Date(), updatedBy: user.id })
+      .where(eq(qmProcesses.id, id));
+    return { ok: true };
+  }
+
+  @Delete('processes/:id/bpmn')
+  async deleteBpmn(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    need(user, 'qm_process.write');
+    await this.visibleProcess(user, id);
+    await db.update(qmProcesses).set({ bpmn: null, bpmnUpdatedAt: new Date(), bpmnUpdatedBy: user.id, updatedAt: new Date(), updatedBy: user.id }).where(eq(qmProcesses.id, id));
+    return { ok: true };
+  }
+
+  /** Prozessbeschreibung als PDF: Kopf, Zweck, Ein-/Ausgänge, Kennzahlen, Ablauf, mitgeltende Unterlagen, danach das BPMN-Diagramm quer */
+  @Get('processes/:id/pdf')
+  async processPdf(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    need(user, 'qm.read');
+    const { p, owner, department } = await this.visibleProcess(user, id);
+    const [co] = await db.select({ name: companies.name }).from(companies).where(eq(companies.id, p.companyId ?? user.companyId ?? 1));
+    const [parent] = p.parentId ? await db.select({ name: qmProcesses.name }).from(qmProcesses).where(eq(qmProcesses.id, p.parentId)) : [];
+    const docs = await db
+      .select({ number: qmDocuments.number, title: qmDocuments.title })
+      .from(qmProcessDocuments)
+      .innerJoin(qmDocuments, eq(qmDocuments.id, qmProcessDocuments.documentId))
+      .where(and(eq(qmProcessDocuments.processId, id), eq(qmDocuments.state, 'valid')))
+      .orderBy(asc(qmDocuments.number));
+    const courses = await db
+      .select({ title: lmsCourses.title })
+      .from(qmProcessCourses)
+      .innerJoin(lmsCourses, eq(lmsCourses.id, qmProcessCourses.courseId))
+      .where(and(eq(qmProcessCourses.processId, id), eq(lmsCourses.active, true)))
+      .orderBy(asc(lmsCourses.title));
+    const kind = { management: 'Führungsprozess', core: 'Kernprozess', support: 'Unterstützungsprozess' }[p.kind] ?? p.kind;
+    const grey = '#5c6b6e';
+    const head: [string, string][] = [
+      ['Art', kind],
+      ['Teil von', parent?.name ?? ''],
+      ['Prozessverantwortlich', owner ?? ''],
+      ['Abteilung', department ?? ''],
+      ['Diagramm zuletzt geändert', p.bpmnUpdatedAt ? de(p.bpmnUpdatedAt.toISOString()) : ''],
+    ];
+    const section = (title: string, text: string | null | undefined): Content[] =>
+      text?.trim() ? [{ text: title, bold: true, margin: [0, mm(4), 0, 2], headlineLevel: 1 } as Content, { text: text.trim() }] : [];
+    const content: Content[] = [
+      { text: co?.name ?? '', color: grey, fontSize: 9 },
+      { text: 'Prozessbeschreibung', fontSize: 11, color: grey, margin: [0, mm(2), 0, 0] },
+      { text: p.name, fontSize: 20, bold: true, margin: [0, 0, 0, mm(4)] },
+      { table: { widths: [mm(48), '*'], body: head.filter(([, v]) => v).map(([k, v]) => [{ text: k, color: grey }, { text: v }]) }, layout: 'noBorders', margin: [0, 0, 0, mm(2)] },
+      ...section('Zweck', p.purpose),
+      ...section('Eingaben', p.inputs),
+      ...section('Ergebnisse', p.outputs),
+      ...section('Kennzahlen', p.kpis),
+      ...section('Ablauf (Beschreibung)', htmlToText(p.description)),
+    ];
+    if (docs.length) content.push({ text: 'Mitgeltende Dokumente', bold: true, margin: [0, mm(4), 0, 2], headlineLevel: 1 } as Content, { ul: docs.map((d) => `${d.number ?? ''} ${d.title}`.trim()) });
+    if (courses.length) content.push({ text: 'Schulungen', bold: true, margin: [0, mm(4), 0, 2], headlineLevel: 1 } as Content, { ul: courses.map((c) => c.title) });
+    if (!p.bpmn) content.push({ text: 'Für diesen Prozess ist noch kein Ablaufdiagramm hinterlegt.', color: grey, margin: [0, mm(6), 0, 0] });
+    let landscape = false;
+    if (p.bpmn) {
+      const d = bpmnToSvg(p.bpmn);
+      // A4 quer; sehr große Diagramme auf A3, damit die Schrift lesbar bleibt
+      const fitA4 = Math.min((mm(297) - mm(30)) / d.width, (mm(210) - mm(52)) / d.height);
+      const big = fitA4 < 0.55;
+      const pageW = big ? mm(420) : mm(297);
+      const pageH = big ? mm(297) : mm(210);
+      const scale = Math.min((pageW - mm(30)) / d.width, (pageH - mm(52)) / d.height, 1.4);
+      landscape = true;
+      content.push(
+        { text: '', pageBreak: 'before', pageOrientation: 'landscape', ...(big ? { pageSize: 'A3' } : {}) } as Content,
+        { text: p.name, bold: true, fontSize: 13 },
+        { text: 'Ablaufdiagramm (BPMN 2.0)', color: grey, fontSize: 9, margin: [0, 0, 0, mm(3)] },
+        { svg: d.svg, width: d.width * scale, height: d.height * scale, font: 'Barlow' } as unknown as Content,
+      );
+    }
+    void landscape;
+    const buf = await renderPdfDoc({
+      pageSize: 'A4',
+      pageMargins: [mm(15), mm(15), mm(15), mm(18)],
+      info: { title: `Prozess ${p.name}`, creator: 'Kraken' },
+      footer: (page, pages) => ({ text: `${p.name} · Stand ${de(today())} · Seite ${page} von ${pages}`, fontSize: 8, color: grey, margin: [mm(15), 0, 0, 0] }),
+      content,
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(`Prozess ${p.name}.pdf`)}`);
+    res.send(buf);
   }
 
   @Get('risks')

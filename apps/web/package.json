@@ -24,6 +24,7 @@
     "@tiptap/react": "3.32.0",
     "@tiptap/starter-kit": "3.32.0",
     "barcode-detector": "^3.2.3",
+    "bpmn-js": "^18.6.2",
     "echarts": "6.1.0",
     "leaflet": "^1.9.4",
     "lucide-react": "1.59.0",

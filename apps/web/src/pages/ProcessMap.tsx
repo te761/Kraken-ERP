@@ -1,9 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
+import { lazy, Suspense, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { BookOpen, ChevronRight, GraduationCap, Pencil, ShieldAlert, Workflow } from 'lucide-react';
-import { api } from '../api';
+import { BookOpen, ChevronRight, FileText, GraduationCap, Pencil, ShieldAlert, Workflow } from 'lucide-react';
+import { api, openPdf } from '../api';
 import { PageHead } from '../components/PageHead';
 import { RichView } from '../components/RichText';
+
+const BpmnPreview = lazy(() => import('./ProcessDiagram').then((m) => ({ default: m.BpmnPreview })));
 
 /** Prozesslandkarte: Führung oben, Kernprozesse als Kette vom Kunden zum Kunden, Unterstützung unten */
 interface Proc {
@@ -108,6 +111,7 @@ interface Detail {
   outputs: string | null;
   kpis: string | null;
   flowRef: string | null;
+  hasDiagram: boolean;
   owner: string | null;
   department: string | null;
   parent: { id: number; name: string } | null;
@@ -124,6 +128,8 @@ export function ProcessView() {
   const { id } = useParams();
   const q = useQuery({ queryKey: ['qm-process', id], queryFn: () => api<Detail>(`/qm/processes/${id}`) });
   const p = q.data;
+  const bpmn = useQuery({ queryKey: ['qm-bpmn', id], queryFn: () => api<{ xml: string | null }>(`/qm/processes/${id}/bpmn`), enabled: !!p?.hasDiagram, refetchOnWindowFocus: false });
+  const [pdfErr, setPdfErr] = useState('');
   const flowUrl = p?.flowRef && (p.flowRef.startsWith('/') || /^https?:\/\//.test(p.flowRef)) ? p.flowRef : null;
   return (
     <div className="page pm-detail">
@@ -134,6 +140,16 @@ export function ProcessView() {
         sub={p ? [KIND_DE[p.kind], p.owner && `verantwortlich: ${p.owner}`, p.department].filter(Boolean).join(' · ') : undefined}
         crumbs={[{ label: 'Prozesslandkarte', to: '/qm/prozesse' }, ...(p?.parent ? [{ label: p.parent.name, to: `/qm/prozesse/${p.parent.id}` }] : []), { label: p?.name ?? '…' }]}
       >
+        {p && (
+          <button className="btn" onClick={() => openPdf(`/qm/processes/${p.id}/pdf`).catch((e: Error) => setPdfErr(e.message))} title="Prozessbeschreibung mit Ablaufdiagramm als PDF">
+            <FileText size={16} aria-hidden /> PDF
+          </button>
+        )}
+        {p && (p.hasDiagram || p.canEdit) && (
+          <Link className="btn" to={`/qm/prozesse/${p.id}/ablauf`}>
+            <Workflow size={16} aria-hidden /> {p.canEdit ? (p.hasDiagram ? 'Ablauf bearbeiten' : 'Ablauf zeichnen') : 'Ablauf'}
+          </Link>
+        )}
         {p?.canEdit && (
           <Link className="btn" to={`/m/qm_process/${p.id}`}>
             <Pencil size={16} aria-hidden /> Bearbeiten
@@ -141,6 +157,7 @@ export function ProcessView() {
         )}
       </PageHead>
       {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
+      {pdfErr && <p className="banner error">{pdfErr}</p>}
       {p && (
         <div className="pm-grid">
           <article className="pm-main">
@@ -157,6 +174,17 @@ export function ProcessView() {
                   <p>{p.outputs || '–'}</p>
                 </div>
               </div>
+            )}
+            {p.hasDiagram && bpmn.data?.xml && (
+              <>
+                <h3>Ablaufdiagramm (BPMN)</h3>
+                <Suspense fallback={<p className="muted">Diagramm wird geladen …</p>}>
+                  <BpmnPreview xml={bpmn.data.xml} />
+                </Suspense>
+                <p>
+                  <Link to={`/qm/prozesse/${p.id}/ablauf`}>Groß ansehen{p.canEdit ? ' oder bearbeiten' : ''}</Link>
+                </p>
+              </>
             )}
             {p.description && (
               <>

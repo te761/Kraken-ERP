@@ -10,7 +10,7 @@ import path from 'node:path';
 import pg from 'pg';
 import net from 'node:net';
 import httpModule from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const DB = process.env.TEST_DATABASE_URL ?? 'postgres://erp:erp@localhost:5432/erp_test';
@@ -7353,5 +7353,98 @@ describe('Sicherheit: Rechte ohne Rolle, Anmeldung', () => {
   test('riesige ZIP-Anfrage ohne Anmeldung wird nicht eingelesen', async () => {
     const res = await fetch(`${BASE}/lms/courses/1/scorm`, { method: 'POST', headers: { 'content-type': 'application/zip' }, body: Buffer.alloc(1024) });
     assert.equal(res.status, 401);
+  });
+});
+
+describe('QM: Ablaufdiagramm (BPMN 2.0) je Prozess und PDF', () => {
+  const xml = readFileSync(path.join(import.meta.dirname, 'fixtures', 'anfrage.bpmn'), 'utf8');
+  let proc, plain, fitter, nobody;
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const mk = async (name, login_, role) => {
+      const u = (await admin.post('/models/user', { name, login: login_, password: 'geheim-1234', companyId: 1, roleIds: role ? [roles.find((r) => r.name === role).id] : [] })).data;
+      return login(login_, 'geheim-1234');
+    };
+    fitter = await mk('Fritz Prozess', 'fritz.prozess@example.com', 'Monteur');
+    const empty = (await admin.post('/models/role', { name: 'Ohne Rechte (BPMN)', permissions: [] })).data;
+    const u = (await admin.post('/models/user', { name: 'Nina Nichts', login: 'nina.nichts@example.com', password: 'geheim-1234', companyId: 1, roleIds: [empty.id] })).data;
+    nobody = await login(u.login, 'geheim-1234');
+    proc = (await admin.post('/models/qm_process', { name: 'Anfrage bis Auftrag', kind: 'core', purpose: 'Anfragen sauber in Aufträge überführen', inputs: 'Kundenanfrage', outputs: 'Auftrag mit Termin', kpis: 'Angebotsquote\nDurchlaufzeit' })).data;
+    plain = (await admin.post('/models/qm_process', { name: 'Ablage ohne Diagramm', kind: 'support' })).data;
+  });
+  const pages = async (buf) => {
+    const { PDFDocument } = createRequire(import.meta.url)('pdf-lib');
+    const d = await PDFDocument.load(buf);
+    return d.getPages().map((p) => p.getSize());
+  };
+  const getPdf = async (token, id) => {
+    const r = await fetch(`${BASE}/qm/processes/${id}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    return { status: r.status, type: r.headers.get('content-type'), buf: Buffer.from(await r.arrayBuffer()) };
+  };
+  let adminToken;
+  before(async () => {
+    adminToken = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+  });
+
+  test('Speichern nur mit Schreibrecht; ungültige und gefährliche Dateien werden abgelehnt', async () => {
+    assert.equal((await admin.get(`/qm/processes/${proc.id}/bpmn`)).data.xml, null);
+    assert.equal((await fitter.put(`/qm/processes/${proc.id}/bpmn`, { xml })).status, 403);
+    assert.equal((await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml: 'das ist kein xml' })).status, 400);
+    assert.equal((await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml: '<a/>' })).status, 400);
+    const noDi = xml.replace(/<bpmndi:BPMNDiagram[\s\S]*<\/bpmndi:BPMNDiagram>/, '');
+    const r1 = await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml: noDi });
+    assert.equal(r1.status, 400);
+    assert.match(r1.data.message, /Diagramm/);
+    const evil = `<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]>` + xml.replace('<?xml version="1.0" encoding="UTF-8"?>', '');
+    const r2 = await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml: evil });
+    assert.equal(r2.status, 400);
+    assert.match(r2.data.message, /DOCTYPE/);
+    assert.equal((await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml: ' '.repeat(10) + 'x'.repeat(2_100_000) })).status, 400);
+    assert.equal((await admin.get(`/qm/processes/${proc.id}/bpmn`)).data.xml, null, 'nichts gespeichert');
+    assert.equal((await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml })).status, 200);
+    const g = (await admin.get(`/qm/processes/${proc.id}/bpmn`)).data;
+    assert.equal(g.xml, xml);
+    assert.equal(g.updatedBy, 'Administrator');
+    assert.ok(g.updatedAt);
+  });
+
+  test('Lesen mit QM-Leserecht, ohne Rechte gesperrt; Datenmodell liefert die Datei nicht mit', async () => {
+    const f = await fitter.get(`/qm/processes/${proc.id}/bpmn`);
+    assert.equal(f.status, 200);
+    assert.equal(f.data.canEdit, false);
+    assert.equal((await nobody.get(`/qm/processes/${proc.id}/bpmn`)).status, 403);
+    assert.equal((await nobody.get(`/qm/processes/${proc.id}`)).status, 403);
+    assert.equal((await nobody.get(`/qm/processes/${proc.id}/pdf`)).status, 403);
+    const rec = (await admin.get(`/models/qm_process/${proc.id}`)).data;
+    assert.ok(!JSON.stringify(rec).includes('definitions'), 'BPMN steht nicht im Datensatz');
+    assert.ok(!('bpmn' in rec));
+    assert.equal((await fitter.get(`/qm/processes/${proc.id}`)).data.hasDiagram, true);
+    assert.equal((await fitter.get(`/qm/processes/${plain.id}`)).data.hasDiagram, false);
+  });
+
+  test('PDF: Beschreibung hochkant, danach das Diagramm quer; ohne Diagramm eine Seite', async () => {
+    const r = await getPdf(adminToken, proc.id);
+    assert.equal(r.status, 200);
+    assert.equal(r.type, 'application/pdf');
+    assert.equal(r.buf.subarray(0, 5).toString(), '%PDF-');
+    const p = await pages(r.buf);
+    assert.equal(p.length, 2);
+    assert.ok(p[0].height > p[0].width, 'Seite 1 hochkant');
+    assert.ok(p[1].width > p[1].height, 'Seite 2 quer');
+    if (process.env.DEBUG_PDF) writeFileSync('/tmp/claude-0/prozess.pdf', r.buf);
+    const none = await getPdf(adminToken, plain.id);
+    assert.equal(none.status, 200);
+    assert.equal((await pages(none.buf)).length, 1);
+    // auch mit nur Leserecht
+    const f = await fetch(`${BASE}/qm/processes/${proc.id}/pdf`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'fritz.prozess@example.com', password: 'geheim-1234' })).data.token}` } });
+    assert.equal(f.status, 200);
+  });
+
+  test('Diagramm entfernen', async () => {
+    assert.equal((await fitter.del(`/qm/processes/${proc.id}/bpmn`)).status, 403);
+    assert.equal((await admin.del(`/qm/processes/${proc.id}/bpmn`)).status, 200);
+    assert.equal((await admin.get(`/qm/processes/${proc.id}/bpmn`)).data.xml, null);
+    assert.equal((await pages((await getPdf(adminToken, proc.id)).buf)).length, 1);
+    assert.equal((await admin.put(`/qm/processes/${proc.id}/bpmn`, { xml })).status, 200);
   });
 });
