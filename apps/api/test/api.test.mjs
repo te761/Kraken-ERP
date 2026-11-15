@@ -2074,6 +2074,57 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     assert.equal((await processed('Ohne Anhang')).state, 'ignored');
   });
 
+  test('Unlesbare oder präparierte Anhänge bringen den Server nicht zum Absturz; Versuche werden gezählt', async () => {
+    const { PNG } = createRequire(import.meta.url)('pngjs');
+    const { zlib } = { zlib: createRequire(import.meta.url)('node:zlib') };
+    // 1) gültiger PNG-Kopf, beschädigte Daten: erreicht die Texterkennung (früher: nicht abgefangener Fehler beendete den ganzen Server)
+    const noise = new PNG({ width: 150, height: 150 });
+    for (let i = 0; i < noise.data.length; i++) noise.data[i] = (i * 2654435761) >>> 24;
+    const corrupt = Buffer.from(PNG.sync.write(noise));
+    corrupt.fill(0x41, 60, corrupt.length - 20);
+    assert.ok(corrupt.length > 30_000, 'groß genug, um nicht als Signatur-Bild übergangen zu werden');
+    // 2) beliebige Bytes als „Foto“
+    const garbage = Buffer.from('kein Bild '.repeat(5000));
+    // 3) PNG, das 40 000 × 40 000 Pixel ankündigt (winzige Datei, Dekompressionsbombe)
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(40000, 0);
+    ihdr.writeUInt32BE(40000, 4);
+    ihdr[8] = 8;
+    const chunk = (type, data) => {
+      const b = Buffer.alloc(12 + data.length);
+      b.writeUInt32BE(data.length, 0);
+      b.write(type, 4, 'latin1');
+      data.copy(b, 8);
+      b.writeUInt32BE(zlib.crc32(Buffer.concat([Buffer.from(type, 'latin1'), data])) >>> 0, 8 + data.length);
+      return b;
+    };
+    const bomb = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.alloc(200_000), { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+    const padded = Buffer.concat([bomb, Buffer.alloc(40_000)]);
+    const raw = mime('Kaputte Anhänge', [
+      { name: 'scan.png', type: 'image/png', data: corrupt },
+      { name: 'foto.jpg', type: 'image/jpeg', data: garbage },
+      { name: 'riesig.png', type: 'image/png', data: padded },
+    ]);
+    await smtpSend({ raw });
+    const m = await processed('Kaputte Anhänge');
+    assert.equal(m.state, 'error', m.note);
+    assert.match(m.note, /Fehler/);
+    assert.match(m.note, /nicht erkannt|zu groß|nicht lesbar|read image/i);
+    const db = new pg.Client(DB);
+    await db.connect();
+    const attempts = async () => Number((await db.query('SELECT attempts FROM inbox_messages WHERE id = $1', [m.id])).rows[0].attempts);
+    assert.equal(await attempts(), 1, 'der Versuch wird einmal gezählt (vor der Verarbeitung), nicht doppelt');
+    // der Server lebt und verarbeitet weiter: normale Rechnung danach
+    assert.equal((await admin.get('/models/partner?limit=1')).status, 200);
+    await smtpSend({ raw: mime('Nach dem Absturzversuch', [file('rechnung-text.pdf', 'application/pdf')]) });
+    assert.equal((await processed('Nach dem Absturzversuch')).state, 'done');
+    // erneut verarbeiten zählt als weiterer Versuch
+    const again = await admin.post('/inbox/messages/reprocess', { id: m.id });
+    assert.equal(again.status, 201, JSON.stringify(again.data));
+    assert.equal(await attempts(), 2);
+    await db.end();
+  });
+
   test('Über die API (z. B. Node-RED/IMAP): UBL mit § 13b, unbekannter Lieferant bis zur Freigabe nachtragen', async () => {
     const raw = mime('HB 0412', [file('xrechnung-ubl.xml', 'application/xml')]).replace(/\r?\n/g, '\r\n');
     const r = await admin.post('/inbox/messages?wait=1', { raw: Buffer.from(raw).toString('base64') });

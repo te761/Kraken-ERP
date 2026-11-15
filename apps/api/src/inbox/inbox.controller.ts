@@ -8,7 +8,7 @@ import { CurrentUser } from '../auth/auth';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
-import { processMessage, queueMessage, storeMail } from './intake';
+import { queueMessage, storeMail } from './intake';
 import { ModuleOn } from '../core/modules';
 
 const BODY = z.object({ raw: z.string().min(10), from: z.string().max(320).nullish(), to: z.array(z.string().max(320)).max(50).default([]) });
@@ -35,6 +35,6 @@ export class InboxController {
   async reprocess(@CurrentUser() user: UserContext, @Body() body: { id?: number }) {
     if (!hasPermission(user.permissions, 'inbox_message', 'write')) throw new ForbiddenException('Keine Berechtigung');
     if (!Number.isInteger(body?.id)) throw new UserError('id fehlt', 400);
-    return processMessage(body.id!);
+    return queueMessage(body.id!);
   }
 }

@@ -7,7 +7,7 @@
  * und „Summe laut Beleg“ ab. Nichts wird freigegeben – ein Mensch prüft immer.
  */
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { simpleParser } from 'mailparser';
 import { db, Tx } from '../db/client';
 import { attachments, companies, inboxMessages, ticketTeams, messages, partnerBanks, partners, products, purchaseOrderLines, purchaseOrders, users, vendorBillLines, vendorBills } from '../db/schema';
@@ -498,15 +498,30 @@ async function ticketTeamFor(mailTo: string | null): Promise<number | null | und
 }
 
 let chain: Promise<unknown> = Promise.resolve();
+let waiting = 0;
+/** Mails, die auf die Verarbeitung warten (der SMTP-Empfang nimmt bei zu vielen vorerst nichts mehr an) */
+export const inboxBacklog = () => waiting;
 /** Mails nacheinander verarbeiten (Texterkennung braucht Speicher) */
 export function queueMessage(id: number) {
+  waiting++;
   const job = chain.then(() => processMessage(id));
   chain = job.catch(() => undefined);
+  const done = () => void waiting--;
+  job.then(done, done);
   return job;
+}
+
+/** Größe aller Mails der letzten 24 Stunden (Byte) – für die Tagesgrenze im SMTP-Empfang */
+export async function inboxBytesLastDay(): Promise<number> {
+  const [r] = await db.select({ n: sql<string>`coalesce(sum(${inboxMessages.size}), 0)` }).from(inboxMessages).where(gte(inboxMessages.receivedAt, sql`now() - interval '24 hours'`));
+  return Number(r?.n ?? 0);
 }
 
 export async function processMessage(id: number): Promise<{ state: string; note: string }> {
   const user = await inboxUser();
+  // Versuch sofort zählen, nicht erst am Ende: eine Mail, bei der der Server abstürzt, wird nach 3 Versuchen nicht mehr aufgegriffen
+  // (sonst Absturzschleife bei jedem Start). Der Stand bleibt „new“, bis die Verarbeitung ausgeht.
+  await db.update(inboxMessages).set({ attempts: sql`${inboxMessages.attempts} + 1`, updatedAt: new Date(), updatedBy: user.id }).where(eq(inboxMessages.id, id));
   const [msg] = await db.select().from(inboxMessages).where(eq(inboxMessages.id, id));
   const [eml] = await db
     .select({ data: attachments.data })
@@ -514,7 +529,7 @@ export async function processMessage(id: number): Promise<{ state: string; note:
     .where(and(eq(attachments.model, 'inbox_message'), eq(attachments.recordId, id), eq(attachments.purpose, 'email')))
     .limit(1);
   const finish = async (state: string, noteText: string, extra: Record<string, unknown> = {}) => {
-    await db.update(inboxMessages).set({ state, note: noteText, attempts: msg.attempts + 1, updatedAt: new Date(), updatedBy: user.id, ...extra }).where(eq(inboxMessages.id, id));
+    await db.update(inboxMessages).set({ state, note: noteText, updatedAt: new Date(), updatedBy: user.id, ...extra }).where(eq(inboxMessages.id, id));
     return { state, note: noteText };
   };
   if (!msg || !eml) return { state: 'error', note: 'E-Mail nicht gefunden' };
@@ -572,11 +587,17 @@ export async function processMessage(id: number): Promise<{ state: string; note:
 
 /** Beim Start: liegengebliebene Mails (neu oder Fehler, höchstens 3 Versuche) nachholen */
 export async function resumePending() {
+  // dreimal angefangen, nie fertig geworden (Absturz, Speichermangel, Zeitüberschreitung): aufgeben, damit der Server nicht immer wieder daran scheitert
+  const user = await inboxUser();
+  await db
+    .update(inboxMessages)
+    .set({ state: 'error', note: 'Die Verarbeitung wurde dreimal abgebrochen (Absturz oder Zeitüberschreitung) – bitte die Anhänge prüfen und die Rechnung von Hand erfassen.', updatedAt: new Date(), updatedBy: user.id })
+    .where(and(eq(inboxMessages.state, 'new'), gte(inboxMessages.attempts, 3)));
   const rows = await db
     .select({ id: inboxMessages.id })
     .from(inboxMessages)
-    .where(or(eq(inboxMessages.state, 'new'), and(eq(inboxMessages.state, 'error'), sql`${inboxMessages.attempts} < 3`)))
+    .where(and(or(eq(inboxMessages.state, 'new'), eq(inboxMessages.state, 'error')), lt(inboxMessages.attempts, 3)))
     .orderBy(inboxMessages.id);
-  for (const r of rows) void queueMessage(r.id);
+  for (const r of rows) queueMessage(r.id).catch(() => undefined);
   return rows.length;
 }

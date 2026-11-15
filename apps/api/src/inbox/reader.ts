@@ -6,9 +6,11 @@
  *  - gescanntes PDF oder Foto: Texterkennung mit Tesseract (Apache-2.0, tesseract.js) und deutschem Sprachmodell
  */
 import { createRequire } from 'node:module';
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFString, PDFHexString } from 'pdf-lib';
+import path from 'node:path';
+import { Worker as Thread } from 'node:worker_threads';
 import { PNG } from 'pngjs';
 import { EInvoice, parseEInvoice } from './einvoice';
+import { assertReadableImage } from './imageSize';
 
 export interface DocumentFile {
   name: string;
@@ -27,6 +29,18 @@ export interface ReadResult {
 
 const MAX_OCR_PAGES = 5;
 const OCR_DPI = 300;
+/** Text wird aus höchstens so vielen Seiten bzw. Zeichen gelesen (eine Rechnung hat selten mehr als ein paar Seiten) */
+const MAX_TEXT_PAGES = 100;
+const MAX_TEXT_CHARS = 1_000_000;
+/** Seitenbild für die Texterkennung: höchstens so viele Pixel (eine als riesig angegebene Seite wird kleiner gerechnet) */
+const MAX_RENDER_PIXELS = 60_000_000;
+/** PDFs über dieser Größe werden nicht nach eingebetteten Dateien durchsucht (ZUGFeRD-PDFs sind klein; große sind Scans) */
+const MAX_EMBEDDED_SCAN = 20 * 1024 * 1024;
+/** Zeit und Speicher für die Suche nach der eingebetteten Rechnung; danach wird der Thread beendet */
+const EMBEDDED_MAX_GROWTH = 1024 * 1024 * 1024;
+const embeddedTimeout = () => Number(process.env.EMBEDDED_TIMEOUT_MS) || 20_000;
+/** höchstens so lange darf die Erkennung an einem Dokument arbeiten */
+const ocrTimeout = () => Number(process.env.OCR_TIMEOUT_MS) || 120_000;
 
 export const isPdf = (f: DocumentFile) => f.data.subarray(0, 5).toString('latin1') === '%PDF-';
 export const isXml = (f: DocumentFile) => /\.xml$/i.test(f.name) || /xml/.test(f.mimeType) || /^\s*(﻿)?<\?xml/.test(f.data.subarray(0, 100).toString('utf8'));
@@ -56,48 +70,36 @@ export async function readDocument(f: DocumentFile): Promise<ReadResult | null> 
 
 /* ───────────── ZUGFeRD: eingebettete XML ───────────── */
 
-const INVOICE_XML = /^(factur-x|zugferd-invoice|xrechnung|order-x)\.xml$/i;
-
-/** Sucht in den eingebetteten Dateien des PDFs nach der Rechnungs-XML (Name-Tree „EmbeddedFiles“ und /AF). */
-export async function embeddedInvoiceXml(pdf: Buffer): Promise<Buffer | null> {
-  const doc = await PDFDocument.load(pdf, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false });
-  const ctx = doc.context;
-  const specs: PDFDict[] = [];
-  const walk = (node: PDFDict | undefined, depth = 0) => {
-    if (!node || depth > 10) return;
-    const names = node.lookupMaybe(PDFName.of('Names'), PDFArray);
-    if (names) for (let i = 1; i < names.size(); i += 2) {
-      const spec = names.lookup(i);
-      if (spec instanceof PDFDict) specs.push(spec);
-    }
-    const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray);
-    if (kids) for (let i = 0; i < kids.size(); i++) walk(kids.lookup(i) as PDFDict, depth + 1);
-  };
-  const namesDict = doc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict);
-  walk(namesDict?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict));
-  const af = doc.catalog.lookupMaybe(PDFName.of('AF'), PDFArray);
-  if (af) for (let i = 0; i < af.size(); i++) {
-    const spec = af.lookup(i);
-    if (spec instanceof PDFDict) specs.push(spec);
-  }
-  const files = specs
-    .map((spec) => {
-      const nameObj = spec.lookup(PDFName.of('UF')) ?? spec.lookup(PDFName.of('F'));
-      const name = nameObj instanceof PDFString || nameObj instanceof PDFHexString ? nameObj.decodeText() : '';
-      const ef = spec.lookupMaybe(PDFName.of('EF'), PDFDict);
-      const stream = ef?.lookup(PDFName.of('F')) ?? ef?.lookup(PDFName.of('UF'));
-      return { name, stream };
-    })
-    .filter((x) => x.stream instanceof PDFRawStream);
-  // bekannte Namen zuerst, dann jede XML
-  files.sort((a, b) => Number(INVOICE_XML.test(b.name)) - Number(INVOICE_XML.test(a.name)));
-  for (const f of files) {
-    if (!INVOICE_XML.test(f.name) && !/\.xml$/i.test(f.name)) continue;
-    const data = Buffer.from(decodePDFRawStream(f.stream as PDFRawStream).decode());
-    if (parseEInvoice(data)) return data;
-  }
-  void ctx;
-  return null;
+/**
+ * Sucht die Rechnungs-XML im PDF – in einem eigenen Thread mit Zeit- und Speichergrenze (siehe embedded.ts):
+ * ein präpariertes PDF kann dort nur den Thread beenden, der Server läuft weiter. Wirft bei Fehler, Zeit- oder Speicherüberschreitung.
+ */
+export function embeddedInvoiceXml(pdf: Buffer): Promise<Buffer | null> {
+  if (pdf.length > MAX_EMBEDDED_SCAN) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const thread = new Thread(path.join(__dirname, 'embeddedWorker.js'), {
+      workerData: { pdf },
+      resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 64 },
+    });
+    const baseline = process.memoryUsage.rss();
+    let done = false;
+    const end = (settle: () => void) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearInterval(watch);
+      void thread.terminate();
+      settle();
+    };
+    const timer = setTimeout(() => end(() => reject(new Error('PDF-Anhänge lesen dauerte zu lange'))), embeddedTimeout());
+    // Dekompressionsbomben wachsen schnell: Speicher des Servers beobachten, nicht nur die Zeit
+    const watch = setInterval(() => process.memoryUsage.rss() - baseline > EMBEDDED_MAX_GROWTH && end(() => reject(new Error('PDF-Anhänge lesen braucht zu viel Speicher'))), 50);
+    timer.unref();
+    watch.unref();
+    thread.on('message', (m: { ok: boolean; xml?: Uint8Array | null; error?: string }) => end(() => (m.ok ? resolve(m.xml ? Buffer.from(m.xml) : null) : reject(new Error(m.error ?? 'PDF nicht lesbar')))));
+    thread.on('error', (e) => end(() => reject(e)));
+    thread.on('exit', (code) => end(() => reject(new Error(`PDF-Thread beendet (${code})`))));
+  });
 }
 
 /* ───────────── PDF-Text und Seitenbilder (PDFium) ───────────── */
@@ -116,8 +118,13 @@ async function pdfText(data: Buffer) {
   try {
     const pages = doc.getPageCount();
     const texts: string[] = [];
-    for (let i = 0; i < pages; i++) texts.push(doc.getPage(i).getText());
-    const text = texts.join('\n\f\n');
+    let chars = 0;
+    for (let i = 0; i < Math.min(pages, MAX_TEXT_PAGES) && chars < MAX_TEXT_CHARS; i++) {
+      const t = doc.getPage(i).getText();
+      texts.push(t);
+      chars += t.length;
+    }
+    const text = texts.join('\n\f\n').slice(0, MAX_TEXT_CHARS);
     // Scan: kaum lesbare Zeichen auf den Seiten
     const meaningful = text.replace(/[^\p{L}\p{N}]/gu, '').length;
     return { text, pages, needsOcr: meaningful < 40 * Math.min(pages, 2) };
@@ -134,8 +141,12 @@ export async function renderPdfPages(data: Buffer, opts: { dpi?: number; maxPage
   try {
     const pages = doc.getPageCount();
     for (let i = 0; i < Math.min(pages, opts.maxPages ?? MAX_OCR_PAGES); i++) {
-      const img = await doc.getPage(i).render({
-        scale: (opts.dpi ?? OCR_DPI) / 72,
+      const page = doc.getPage(i);
+      // als riesig angegebene Seite (z. B. 14 400 × 14 400 pt): kleiner rechnen statt Gigabyte zu belegen
+      const { originalWidth, originalHeight } = page.getOriginalSize();
+      const scale = Math.min((opts.dpi ?? OCR_DPI) / 72, Math.sqrt(MAX_RENDER_PIXELS / Math.max(1, originalWidth * originalHeight)));
+      const img = await page.render({
+        scale,
         // die Bibliothek liefert die Pixel schon als RGBA
         render: async ({ data: rgba, width, height }) => {
           const png = new PNG({ width, height });
@@ -172,8 +183,15 @@ function ocrWorker() {
     const req = createRequire(__filename);
     const { createWorker } = req('tesseract.js') as typeof import('tesseract.js');
     const deu = req('@tesseract.js-data/deu') as { langPath: string };
-    // Sprachmodell aus dem npm-Paket, kein Nachladen aus dem Internet
-    worker = createWorker('deu', 1, { langPath: deu.langPath, gzip: true, cacheMethod: 'none', logger: () => undefined });
+    // Sprachmodell aus dem npm-Paket, kein Nachladen aus dem Internet.
+    // errorHandler: tesseract.js meldet einen Fehler (z. B. „Bild nicht lesbar“) erst über das Versprechen und wirft ihn dann
+    // zusätzlich noch einmal aus dem Ereignis – ohne eigenen Handler beendet das den ganzen Server (Absturz durch eine einzige E-Mail).
+    const w = createWorker('deu', 1, { langPath: deu.langPath, gzip: true, cacheMethod: 'none', logger: () => undefined, errorHandler: () => undefined });
+    worker = w;
+    // Start gescheitert: nicht für immer merken, der nächste Aufruf versucht es neu
+    w.catch(() => {
+      if (worker === w) worker = null;
+    });
   }
   return worker;
 }
@@ -181,18 +199,45 @@ function ocrWorker() {
 /** Erkennt Text auf Seitenbildern; eine Erkennung nach der anderen (Speicher), Worker wird nach 2 min Ruhe beendet. */
 export function recognize(images: Buffer[]): Promise<{ text: string; confidence: number }> {
   const job = queue.then(async () => {
+    // Größe aus dem Dateikopf prüfen, bevor etwas entpackt wird (Dekompressionsbomben, unbekannte Formate)
+    for (const img of images) assertReadableImage(img);
     clearTimeout(idle);
-    const w = await ocrWorker();
-    const texts: string[] = [];
-    let conf = 0;
-    for (const img of images) {
-      const { data } = await w.recognize(img);
-      texts.push(data.text);
-      conf += data.confidence;
+    let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    try {
+      const work = (async () => {
+        const w = await ocrWorker();
+        const texts: string[] = [];
+        let conf = 0;
+        for (const img of images) {
+          // Nach der Zeitgrenze nie mehr an den (beendeten) Worker: tesseract.js wirft dann aus seinem Inneren einen Fehler, der
+          // nirgends abgefangen werden kann und den ganzen Server beendet
+          if (timedOut) throw new Error('Texterkennung abgebrochen: dauerte zu lange');
+          const { data } = await w.recognize(img);
+          texts.push(data.text);
+          conf += data.confidence;
+        }
+        return { text: texts.join('\n\f\n'), confidence: images.length ? Math.round(conf / images.length) : 0 };
+      })();
+      work.catch(() => undefined);
+      return await Promise.race([
+        work,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error('Texterkennung abgebrochen: dauerte zu lange'));
+          }, ocrTimeout());
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      // hängende Erkennung: Worker beenden, die nächste Datei bekommt einen frischen
+      if (timedOut) await stopOcr().catch(() => undefined);
+      else if (worker) {
+        idle = setTimeout(() => void stopOcr(), 120_000);
+        idle.unref();
+      }
     }
-    idle = setTimeout(() => void stopOcr(), 120_000);
-    idle.unref();
-    return { text: texts.join('\n\f\n'), confidence: images.length ? Math.round(conf / images.length) : 0 };
   });
   queue = job.catch(() => undefined);
   return job;
