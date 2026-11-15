@@ -145,11 +145,18 @@ before(async () => {
   await sleep(2500);
 });
 
-after(() => {
-  nodered?.kill();
-  api?.kill();
+// Prozesse erst beenden lassen, dann aufräumen: Node-RED schreibt beim Beenden noch in sein Verzeichnis (sonst ENOTEMPTY)
+const stop = (proc) =>
+  new Promise((resolve) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return resolve();
+    const timer = setTimeout(() => (proc.kill('SIGKILL'), resolve()), 8000);
+    proc.once('exit', () => (clearTimeout(timer), resolve()));
+    proc.kill();
+  });
+after(async () => {
+  await Promise.all([stop(nodered), stop(api)]);
   smtp?.close();
-  if (userDir) rmSync(userDir, { recursive: true, force: true });
+  if (userDir) rmSync(userDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 const inject = (id) => http(NR, nrToken, 'POST', `/inject/${id}`);
