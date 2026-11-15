@@ -80,7 +80,7 @@ export const API_KEY_PREFIX = 'kr_';
 export const hashApiKey = (key: string) => createHash('sha256').update(key).digest('hex');
 const lastUse = new Map<number, number>();
 
-async function userOfApiKey(key: string): Promise<number | null> {
+export async function userOfApiKey(key: string): Promise<number | null> {
   const [k] = await db
     .select({ id: apiKeys.id, userId: apiKeys.userId })
     .from(apiKeys)
