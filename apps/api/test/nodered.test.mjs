@@ -306,6 +306,31 @@ describe('Node-RED: Beispielabläufe im echten Node-RED', () => {
     assert.ok(m.attachments.some((a) => /\.pdf$/.test(a)));
   });
 
+  test('Auftrag nicht erledigt → Hinweis an die Disposition; Montagsübersicht offener Aufträge je Projekt', async () => {
+    const project = ok(await admin.post('/models/project', { name: 'Vorlagenprojekt' }));
+    const unit = ok(await admin.post('/models/work_unit_type', { name: 'Vorlage Einheit', unitLabel: 'Stück', bonusRate: '1' }));
+    const wo = ok(await admin.post('/models/work_order', { projectId: project.id, unitTypeId: unit.id, reference: 'V-1', street: 'Testweg 1', zip: '10115', city: 'Berlin' }));
+    ok(await admin.post('/performance/orders/assign', { ids: [wo.id], employeeId: fitterEmp.id, day: today(0) }));
+    ok(await fitter.post(`/performance/self/orders/${wo.id}/report`, { done: false, reason: 'Zugang verwehrt' }));
+    const n = await waitFor(async () => ok(await dispo.get('/notifications')).items.find((i) => i.title.startsWith('Nicht erledigt: V-1')), 'Hinweis an die Disposition');
+    assert.match(n.title, /Testweg 1, Berlin/);
+    assert.match(n.body, /Grund: Zugang verwehrt/);
+    assert.match(n.body, /wieder offen/);
+    assert.match(n.url, new RegExp(`projectId=${project.id}`));
+    assert.equal((await inject('i-ww')).status, 200);
+    const w = await waitFor(async () => ok(await dispo.get('/notifications')).items.find((i) => /Vorlagenprojekt: 1 Aufträge offen/.test(i.title)), 'Übersicht offener Aufträge');
+    assert.ok(w);
+  });
+
+  test('Neue Anfrage (Lead) → Hinweis an den Vertrieb', async () => {
+    const roles = ok(await admin.get('/models/role?limit=100')).items;
+    ok(await admin.post('/models/user', { name: 'Vera Vertrieb', login: 'vera@example.com', password: 'vertrieb-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Vertrieb').id] }));
+    const sales = await login('vera@example.com', 'vertrieb-1234');
+    const lead = ok(await admin.post('/models/lead', { customerType: 'private', contactName: 'Anna Anfrage', city: 'Kassel', description: 'Wärmepumpe' }));
+    const l = await waitFor(async () => ok(await sales.get('/notifications')).items.find((i) => i.title.startsWith(`Neue Anfrage ${lead.number}`)), 'Hinweis an den Vertrieb');
+    assert.match(l.body, /Kassel/);
+  });
+
   test('E-Mail-Baustein: Rechte, Empfänger und Fehler', async () => {
     const r = await fitter.post('/mail', { model: 'partner', recordId: customer.id, toContact: true, subject: 'x', message: 'y' });
     assert.equal(r.status, 403);

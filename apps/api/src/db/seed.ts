@@ -154,7 +154,7 @@ export async function seed() {
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
           'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
-        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write']),
+        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
       },
       {
         name: 'Dashboards gestalten',

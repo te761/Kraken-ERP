@@ -215,4 +215,33 @@ flow("Service-Formular – als Ticket anlegen", "tab-web-ticket", "Service-Formu
       {"id": "x-wt", "type": "catch", "name": "Fehler", "scope": ["w-wt", "g-wt"], "uncaught": False, "x": 160, "y": 220, "wires": [["xr-wt"]]},
       change("xr-wt", "Fehlerantwort", [setr("payload", '{"ok": false, "fehler": error.message}', "jsonata"), setr("statusCode", "400", "num")], ["xo-wt"]) | {"x": 370, "y": 220},
       {"id": "xo-wt", "type": "http response", "name": "400", "statusCode": "", "headers": {}, "x": 560, "y": 220}])
+
+# 10 ─ Auftrag nicht erledigt → Disposition
+flow("Auftrag nicht erledigt – Hinweis an die Disposition", "tab-wo-notdone", "Auftrag nicht erledigt",
+     "Meldet ein Monteur einen Auftrag im Projekt als „nicht erledigt“, bekommt die Disposition sofort Kennung, Adresse und Grund.",
+     [comment("c-wn", "Auftrag nicht erledigt → Hinweis an die Disposition",
+              "Gilt für jede Leistungsart. Rolle im letzten Baustein anpassen; mit „Gelesen“ ist es für die Person erledigt. "
+              "Der Auftrag selbst bleibt zugeteilt, die Disposition kann ihn umplanen."),
+      event("e-wn", "Grund „nicht erledigt“ gesetzt", "work_order", ["n-wn"], ops=("updated",), field="notDoneReason"),
+      notify("n-wn", "an die Disposition", "Nicht erledigt: {{record.reference}} – {{record.street}}, {{record.city}}",
+             text="Grund: {{record.notDoneReason}}\nVersuch {{record.attempts}}\nDer Auftrag ist wieder offen und kann neu zugeteilt werden.",
+             roles="Disposition", url="/auftraege?projectId={{record.projectId}}")])
+
+# 11 ─ Neue Anfrage (Lead) → Vertrieb
+flow("Neue Anfrage – Hinweis an den Vertrieb", "tab-lead-new", "Neue Anfrage",
+     "Jede neue Anfrage (Lead) – egal ob von der Website, per Telefon oder von Hand angelegt – meldet sich beim Vertrieb mit Name, Ort und Quelle.",
+     [comment("c-ln", "Lead angelegt → Hinweis an den Vertrieb",
+              "Ergänzt den Ablauf „Website-Anfrage als Lead“. Rolle im Baustein anpassen oder einzelne Personen eintragen."),
+      event("e-ln", "Lead angelegt", "lead", ["n-ln"], ops=("created",)),
+      notify("n-ln", "an den Vertrieb", "Neue Anfrage {{record.number}}: {{record.name}}",
+             text="{{record.city}} · Quelle: {{record._display.sourceId}}\n{{record.description}}", roles="Vertrieb", url="/m/lead/{{record.id}}")])
+
+# 12 ─ Offene Aufträge je Projekt (montags)
+flow("Offene Aufträge – wöchentliche Übersicht für die Disposition", "tab-wo-week", "Offene Aufträge je Projekt",
+     "Montags um 7 Uhr: für jedes Projekt, in dem noch Aufträge offen oder zugeteilt sind, eine Nachricht mit der Zahl.",
+     [comment("c-ww", "Montag 7 Uhr: offene Aufträge je Projekt → Disposition",
+              "Nur Projekte mit Rest. Anzahl und Verteilung stehen unter Aufträge im Projekt; der Hinweis öffnet die Liste."),
+      inject("i-ww", "montags 7:00", "00 07 * * 1", ["g-ww"]),
+      get("g-ww", "offene und zugeteilte Aufträge", "work_order", "f.state=open,assigned", ["n-ww"], limit=5000, groupBy="projectId", readable=False),
+      notify("n-ww", "an die Disposition", "{{group.label}}: {{total}} Aufträge offen", roles="Disposition", url="/auftraege?projectId={{group.value}}")])
 print('Beispiele geschrieben:', OUT)

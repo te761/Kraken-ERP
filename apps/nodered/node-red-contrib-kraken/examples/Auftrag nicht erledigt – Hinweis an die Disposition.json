@@ -1,0 +1,66 @@
+[
+ {
+  "id": "tab-wo-notdone",
+  "type": "tab",
+  "label": "Auftrag nicht erledigt",
+  "disabled": false,
+  "info": "Meldet ein Monteur einen Auftrag im Projekt als „nicht erledigt“, bekommt die Disposition sofort Kennung, Adresse und Grund."
+ },
+ {
+  "id": "c-wn",
+  "type": "comment",
+  "name": "Auftrag nicht erledigt → Hinweis an die Disposition",
+  "info": "Gilt für jede Leistungsart. Rolle im letzten Baustein anpassen; mit „Gelesen“ ist es für die Person erledigt. Der Auftrag selbst bleibt zugeteilt, die Disposition kann ihn umplanen.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-wo-notdone",
+  "wires": []
+ },
+ {
+  "id": "e-wn",
+  "type": "kraken-event",
+  "name": "Grund „nicht erledigt“ gesetzt",
+  "server": "kraken-server",
+  "model": "work_order",
+  "stateTo": "",
+  "field": "notDoneReason",
+  "withRecord": true,
+  "store": "",
+  "wires": [
+   [
+    "n-wn"
+   ]
+  ],
+  "op_created": false,
+  "op_updated": true,
+  "op_deleted": false,
+  "z": "tab-wo-notdone",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "n-wn",
+  "type": "kraken-notify",
+  "name": "an die Disposition",
+  "server": "kraken-server",
+  "roles": "Disposition",
+  "logins": "",
+  "employees": "",
+  "title": "Nicht erledigt: {{record.reference}} – {{record.street}}, {{record.city}}",
+  "text": "Grund: {{record.notDoneReason}}\nVersuch {{record.attempts}}\nDer Auftrag ist wieder offen und kann neu zugeteilt werden.",
+  "url": "/auftraege?projectId={{record.projectId}}",
+  "deputy": true,
+  "wires": [
+   []
+  ],
+  "z": "tab-wo-notdone",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

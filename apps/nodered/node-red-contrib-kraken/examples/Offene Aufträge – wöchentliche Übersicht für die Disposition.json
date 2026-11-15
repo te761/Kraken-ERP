@@ -1,0 +1,91 @@
+[
+ {
+  "id": "tab-wo-week",
+  "type": "tab",
+  "label": "Offene Aufträge je Projekt",
+  "disabled": false,
+  "info": "Montags um 7 Uhr: für jedes Projekt, in dem noch Aufträge offen oder zugeteilt sind, eine Nachricht mit der Zahl."
+ },
+ {
+  "id": "c-ww",
+  "type": "comment",
+  "name": "Montag 7 Uhr: offene Aufträge je Projekt → Disposition",
+  "info": "Nur Projekte mit Rest. Anzahl und Verteilung stehen unter Aufträge im Projekt; der Hinweis öffnet die Liste.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-wo-week",
+  "wires": []
+ },
+ {
+  "id": "i-ww",
+  "type": "inject",
+  "name": "montags 7:00",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "00 07 * * 1",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "wires": [
+   [
+    "g-ww"
+   ]
+  ],
+  "z": "tab-wo-week",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "g-ww",
+  "type": "kraken-get",
+  "name": "offene und zugeteilte Aufträge",
+  "server": "kraken-server",
+  "model": "work_order",
+  "mode": "search",
+  "recordId": "",
+  "filter": "f.state=open,assigned",
+  "limit": 5000,
+  "split": false,
+  "groupBy": "projectId",
+  "readable": false,
+  "wires": [
+   [
+    "n-ww"
+   ]
+  ],
+  "z": "tab-wo-week",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "n-ww",
+  "type": "kraken-notify",
+  "name": "an die Disposition",
+  "server": "kraken-server",
+  "roles": "Disposition",
+  "logins": "",
+  "employees": "",
+  "title": "{{group.label}}: {{total}} Aufträge offen",
+  "text": "",
+  "url": "/auftraege?projectId={{group.value}}",
+  "deputy": true,
+  "wires": [
+   []
+  ],
+  "z": "tab-wo-week",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]

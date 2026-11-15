@@ -1,0 +1,66 @@
+[
+ {
+  "id": "tab-lead-new",
+  "type": "tab",
+  "label": "Neue Anfrage",
+  "disabled": false,
+  "info": "Jede neue Anfrage (Lead) – egal ob von der Website, per Telefon oder von Hand angelegt – meldet sich beim Vertrieb mit Name, Ort und Quelle."
+ },
+ {
+  "id": "c-ln",
+  "type": "comment",
+  "name": "Lead angelegt → Hinweis an den Vertrieb",
+  "info": "Ergänzt den Ablauf „Website-Anfrage als Lead“. Rolle im Baustein anpassen oder einzelne Personen eintragen.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-lead-new",
+  "wires": []
+ },
+ {
+  "id": "e-ln",
+  "type": "kraken-event",
+  "name": "Lead angelegt",
+  "server": "kraken-server",
+  "model": "lead",
+  "stateTo": "",
+  "field": "",
+  "withRecord": true,
+  "store": "",
+  "wires": [
+   [
+    "n-ln"
+   ]
+  ],
+  "op_created": true,
+  "op_updated": false,
+  "op_deleted": false,
+  "z": "tab-lead-new",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "n-ln",
+  "type": "kraken-notify",
+  "name": "an den Vertrieb",
+  "server": "kraken-server",
+  "roles": "Vertrieb",
+  "logins": "",
+  "employees": "",
+  "title": "Neue Anfrage {{record.number}}: {{record.name}}",
+  "text": "{{record.city}} · Quelle: {{record._display.sourceId}}\n{{record.description}}",
+  "url": "/m/lead/{{record.id}}",
+  "deputy": true,
+  "wires": [
+   []
+  ],
+  "z": "tab-lead-new",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]
