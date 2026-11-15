@@ -1,0 +1,66 @@
+/**
+ * Sicherheitsköpfe der Weboberfläche (apps/web/nginx.conf) – ohne Datenbank, nur die Konfiguration wird gelesen.
+ * Hintergrund: Sobald ein location-Block ein eigenes add_header hat, erbt er NICHTS vom server-Block. Wer dort eine Zeile
+ * ergänzt oder entfernt, verliert sonst unbemerkt HSTS oder die Content-Security-Policy.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+const conf = readFileSync(path.join(import.meta.dirname, '..', '..', 'web', 'nginx.conf'), 'utf8').replace(/^\s*#.*$/gm, '');
+
+/** location-Blöcke (Kopfzeile + Inhalt); die Konfiguration hat keine geschachtelten Blöcke in location */
+const locations = [...conf.matchAll(/location\s+([^{]+?)\s*\{([^}]*)\}/g)].map((m) => ({ name: m[1].trim(), body: m[2] }));
+const serverBody = conf.replace(/location\s+[^{]+\{[^}]*\}/g, '');
+// Werte in Anführungszeichen dürfen Semikolons enthalten (Content-Security-Policy)
+const headers = (body) => [...body.matchAll(/add_header\s+([A-Za-z-]+)\s+((?:"[^"]*"|[^;"])+);/g)].map((m) => [m[1].toLowerCase(), m[2].trim().replace(/\s+always$/, '')]);
+const names = (body) => headers(body).map(([n]) => n);
+const spa = () => locations.find((l) => l.name === '/');
+
+test('Weboberfläche: HSTS nur über den vorgeschalteten HTTPS-Proxy, nie über reines http', () => {
+  assert.match(conf, /map\s+\$http_x_forwarded_proto\s+\$hsts\s*\{[^}]*https\s+"max-age=\d+";[^}]*default\s+"";/);
+  assert.ok(names(serverBody).includes('strict-transport-security'), 'server-Block ohne HSTS');
+});
+
+test('Weboberfläche: Orte mit eigenem add_header wiederholen die Sicherheitsköpfe des server-Blocks', () => {
+  const must = ['x-content-type-options', 'referrer-policy', 'strict-transport-security'];
+  for (const l of locations) {
+    const own = names(l.body);
+    if (!own.length) continue; // erbt alles vom server-Block
+    // SCORM-Rahmen: nosniff, Referrer und Schutz vor Einbettung setzt die API selbst (CSP sandbox) – hier zählt nur HSTS
+    const need = l.name.startsWith('/api/lms/run') ? ['strict-transport-security'] : must;
+    for (const h of need) assert.ok(own.includes(h), `location ${l.name}: ${h} fehlt (add_header erbt nicht!)`);
+  }
+  // Rahmen-Schutz überall außer dem SCORM-Rahmen (dort schottet die API per CSP sandbox ab) – Node-RED darf sich selbst einrahmen
+  for (const l of locations) {
+    if (l.name.startsWith('/api/lms/run') || !names(l.body).length) continue;
+    assert.ok(names(l.body).includes('x-frame-options'), `location ${l.name}: X-Frame-Options fehlt`);
+  }
+  assert.match(locations.find((l) => l.name.startsWith('/prozesse')).body, /X-Frame-Options SAMEORIGIN/);
+  assert.match(serverBody, /X-Frame-Options DENY/);
+});
+
+test('Weboberfläche: strenge Content-Security-Policy für die App – ohne unsafe-inline/unsafe-eval bei Skripten', () => {
+  const csp = headers(spa().body).find(([n]) => n === 'content-security-policy')?.[1].replace(/^"|"$/g, '');
+  assert.ok(csp, 'location / ohne Content-Security-Policy');
+  const dir = Object.fromEntries(csp.split(';').map((d) => d.trim()).filter(Boolean).map((d) => [d.split(/\s+/)[0], d.split(/\s+/).slice(1)]));
+  assert.deepEqual(dir['default-src'], ["'self'"]);
+  assert.ok(!dir['script-src'].some((v) => /^'unsafe-|\*|https?:|data:|blob:/.test(v)), `script-src zu offen: ${dir['script-src']}`);
+  assert.deepEqual(dir['script-src'].filter((v) => v !== "'self'"), ["'wasm-unsafe-eval'"], 'nur WebAssembly (Barcode-Scanner) zusätzlich');
+  assert.deepEqual(dir['connect-src'], ["'self'"], 'Anfragen der App nur an den eigenen Server');
+  assert.deepEqual(dir['frame-ancestors'], ["'none'"]);
+  assert.deepEqual(dir['base-uri'], ["'self'"]);
+  assert.deepEqual(dir['form-action'], ["'self'"]);
+  // gebraucht: Fotos/Unterschriften/PDF als blob:/data:, Kartenkacheln von frei wählbarer Adresse
+  assert.ok(dir['img-src'].includes('blob:') && dir['img-src'].includes('data:'));
+  assert.ok(dir['frame-src'].includes('blob:'), 'PDF-Vorschau');
+});
+
+test('Weboberfläche: die Content-Security-Policy gilt nur für die App, nicht für API, SCORM-Rahmen und Node-RED', () => {
+  for (const l of locations) {
+    if (l.name === '/') continue;
+    assert.ok(!names(l.body).includes('content-security-policy'), `location ${l.name} darf keine eigene CSP der App erhalten`);
+  }
+  assert.ok(!names(serverBody).includes('content-security-policy'), 'im server-Block würde sie an API und Node-RED vererbt');
+});

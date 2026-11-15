@@ -23,7 +23,7 @@ import { apiKeys, companies, employees, roles, userCompanies, userRoles, users }
 import { createHash } from 'node:crypto';
 import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
-import { hashPassword, needsRehash, verifyPassword } from './password';
+import { hashPassword, needsRehash, verifyDecoy, verifyPassword } from './password';
 import { issueToken, verifyToken } from './token';
 import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
@@ -171,6 +171,8 @@ export class AuthController {
       }
       // Verzeichnisdienst (Active Directory / LDAP); unbekannte Anmeldenamen ebenso (z. B. Windows-Anmeldename)
       userId = await ldapLogin(login, password, u?.authProviderId ? u : undefined);
+      // nichts Kostspieliges geprüft (kein Kraken-Passwort, kein Verzeichnisdienst): gleich lange warten wie bei einem echten Konto
+      if (!userId && !u?.authProviderId) await verifyDecoy(password);
     }
     if (!userId) throw fail();
     failures.delete(login);

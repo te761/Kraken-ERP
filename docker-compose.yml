@@ -39,6 +39,12 @@ services:
       INBOX_SMTP_ALLOW: ${INBOX_SMTP_ALLOW:-}
       INBOX_SMTP_USER: ${INBOX_SMTP_USER:-}
       INBOX_SMTP_PASSWORD: ${INBOX_SMTP_PASSWORD:-}
+      # Adresse, auf der der Port im Netz erreichbar ist (nur für die Warnung „ohne Anmeldung im Netz“) und Grenzen gegen Überlastung
+      INBOX_SMTP_BIND: ${INBOX_SMTP_BIND:-127.0.0.1}
+      INBOX_SMTP_MAX_CLIENTS: ${INBOX_SMTP_MAX_CLIENTS:-}
+      INBOX_SMTP_RATE: ${INBOX_SMTP_RATE:-}
+      INBOX_SMTP_BACKLOG: ${INBOX_SMTP_BACKLOG:-}
+      INBOX_SMTP_DAILY_MB: ${INBOX_SMTP_DAILY_MB:-}
       # Benachrichtigungen per E-Mail (Ausgang über den Mailserver der Firma)
       MAIL_SMTP_HOST: ${MAIL_SMTP_HOST:-}
       MAIL_SMTP_PORT: ${MAIL_SMTP_PORT:-587}

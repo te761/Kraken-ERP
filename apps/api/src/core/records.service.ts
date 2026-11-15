@@ -13,6 +13,7 @@ import { nextSequence } from './sequences';
 import { isModuleOn } from './modules';
 import { actionSchema, createSchema, updateSchema } from './validation';
 import { docExpression, searchTerms, termsCondition } from '../search/search';
+import { namesFor, relatedIds } from './history';
 
 export interface ListParams {
   q?: string;
@@ -173,20 +174,16 @@ export class RecordsService {
       .orderBy(desc(messages.createdAt))
       .limit(200);
 
-    // Für geänderte Verknüpfungen die Namen mitliefern: names.feld["5"] = "Muster GmbH"
-    const audit = await Promise.all(
-      entries.map(async (e) => {
-        const names: Record<string, Record<string, string>> = {};
-        for (const [key, pair] of Object.entries((e.changes ?? {}) as Record<string, unknown>)) {
-          const f = def.fields[key];
-          if (!f || !['many2one', 'many2many'].includes(f.type) || !Array.isArray(pair)) continue;
-          const ids = pair.flat().filter((v): v is number => typeof v === 'number');
-          const found = await this.displayNames(db, getModel(f.relation!)!, [...new Set(ids)]);
-          names[key] = Object.fromEntries(found.map((d) => [String(d.id), d.name]));
-        }
-        return { ...e, names };
+    // Für geänderte Verknüpfungen die Namen mitliefern: names.feld["5"] = "Muster GmbH" – eine Abfrage je verknüpftem Modell
+    const lookup = new Map<string, Map<number, string>>();
+    await Promise.all(
+      [...relatedIds(def, entries)].map(async ([model, ids]) => {
+        const target = getModel(model);
+        if (!target) return;
+        lookup.set(model, new Map((await this.displayNames(db, target, [...ids])).map((d) => [d.id, d.name])));
       }),
     );
+    const audit = entries.map((e) => ({ ...e, names: namesFor(def, e.changes, lookup) }));
     const merged = [
       ...audit,
       ...notes.map((n) => ({ id: -n.id, action: 'note', changes: { body: n.body }, at: n.at, userId: null, userName: n.userName, names: {} })),

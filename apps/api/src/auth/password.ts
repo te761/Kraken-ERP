@@ -31,3 +31,16 @@ export function needsRehash(stored: string | null): boolean {
   const [algo, cost] = stored.split('$');
   return algo === 'scrypt' && Number(cost) < COST;
 }
+
+/**
+ * Scheinprüfung für Anmeldeversuche, bei denen kein Kraken-Passwort zu prüfen war (unbekannter Name, Konto ohne eigenes Passwort):
+ * kostet so viel Zeit wie eine echte Prüfung, damit die Antwortzeit nicht verrät, welche Konten es gibt.
+ * Der Vergleichswert entsteht einmal beim Start (zufälliges Passwort, nie gültig).
+ */
+const decoy = hashPassword(randomBytes(18).toString('base64'));
+decoy.catch(() => undefined);
+
+export async function verifyDecoy(password: string): Promise<false> {
+  await verifyPassword(password, await decoy);
+  return false;
+}

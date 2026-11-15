@@ -24,7 +24,7 @@ import { renderRecordPdf } from './recordPdf';
 import { hasDuplicateCheck } from '../search/search';
 import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
-import { ListParams } from './records.service';
+import { listParams } from './query';
 import { UserError } from './errors';
 import { parseEInvoice } from '../inbox/einvoice';
 import { renderEInvoice } from '../inbox/einvoice-view';
@@ -350,12 +350,6 @@ const bulkSchema = z.object({
 });
 
 /** Gemeinsame Auswertung der Listen-Parameter: q, f.<feld>, active, sort, offset. */
-function listParams(query: Record<string, string>): Omit<ListParams, 'limit'> {
-  const filters: Record<string, string> = {};
-  for (const [k, v] of Object.entries(query)) if (k.startsWith('f.')) filters[k.slice(2)] = String(v);
-  const active = query.active === 'false' || query.active === 'all' ? query.active : 'true';
-  return { q: query.q, filters, active, sort: query.sort, offset: Math.max(Number(query.offset) || 0, 0) };
-}
 
 /** Dateiname mit Umlauten korrekt übertragen (RFC 6266). */
 /** Auswahl einschränken: { Zielfeld: 'feld' | 'feld.feldImVerknüpften' } → wie die Oberfläche den Wert findet */

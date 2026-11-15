@@ -20,7 +20,8 @@ import { db } from '../db/client';
 import { dashboards, roles, userRoles, users } from '../db/schema';
 import { DEFAULT_DASHBOARDS } from './defaults';
 import { areaPathOf, panelSchema, RANGES, runModelQuery, runSql, type Panel, type Range } from './query';
-import { HIDDEN_COLUMNS, HIDDEN_TABLES, ReaderService } from './reader';
+import { HIDDEN_COLUMNS, HIDDEN_TABLES, isReadableTable } from './access';
+import { ReaderService } from './reader';
 
 type Dashboard = typeof dashboards.$inferSelect;
 
@@ -155,7 +156,7 @@ export class DashboardsController {
     const fk = new Map(fks.map((f) => [`${f.t}.${f.c}`, `${f.rt}.${f.rc}`]));
     const tables = new Map<string, { name: string; model: string | null; label: string | null; app: string | null; columns: unknown[] }>();
     for (const c of cols) {
-      if (HIDDEN_TABLES.includes(c.t) || HIDDEN_COLUMNS[c.t]?.includes(c.c)) continue;
+      if (!isReadableTable(c.t) || HIDDEN_COLUMNS[c.t]?.includes(c.c)) continue;
       if (!tables.has(c.t)) {
         const m = byTable.get(c.t);
         tables.set(c.t, { name: c.t, model: m?.name ?? null, label: m?.labelPlural ?? null, app: m?.app ?? null, columns: [] });

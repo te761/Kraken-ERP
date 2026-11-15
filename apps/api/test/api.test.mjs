@@ -2074,6 +2074,57 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     assert.equal((await processed('Ohne Anhang')).state, 'ignored');
   });
 
+  test('Unlesbare oder präparierte Anhänge bringen den Server nicht zum Absturz; Versuche werden gezählt', async () => {
+    const { PNG } = createRequire(import.meta.url)('pngjs');
+    const { zlib } = { zlib: createRequire(import.meta.url)('node:zlib') };
+    // 1) gültiger PNG-Kopf, beschädigte Daten: erreicht die Texterkennung (früher: nicht abgefangener Fehler beendete den ganzen Server)
+    const noise = new PNG({ width: 150, height: 150 });
+    for (let i = 0; i < noise.data.length; i++) noise.data[i] = (i * 2654435761) >>> 24;
+    const corrupt = Buffer.from(PNG.sync.write(noise));
+    corrupt.fill(0x41, 60, corrupt.length - 20);
+    assert.ok(corrupt.length > 30_000, 'groß genug, um nicht als Signatur-Bild übergangen zu werden');
+    // 2) beliebige Bytes als „Foto“
+    const garbage = Buffer.from('kein Bild '.repeat(5000));
+    // 3) PNG, das 40 000 × 40 000 Pixel ankündigt (winzige Datei, Dekompressionsbombe)
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(40000, 0);
+    ihdr.writeUInt32BE(40000, 4);
+    ihdr[8] = 8;
+    const chunk = (type, data) => {
+      const b = Buffer.alloc(12 + data.length);
+      b.writeUInt32BE(data.length, 0);
+      b.write(type, 4, 'latin1');
+      data.copy(b, 8);
+      b.writeUInt32BE(zlib.crc32(Buffer.concat([Buffer.from(type, 'latin1'), data])) >>> 0, 8 + data.length);
+      return b;
+    };
+    const bomb = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.alloc(200_000), { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+    const padded = Buffer.concat([bomb, Buffer.alloc(40_000)]);
+    const raw = mime('Kaputte Anhänge', [
+      { name: 'scan.png', type: 'image/png', data: corrupt },
+      { name: 'foto.jpg', type: 'image/jpeg', data: garbage },
+      { name: 'riesig.png', type: 'image/png', data: padded },
+    ]);
+    await smtpSend({ raw });
+    const m = await processed('Kaputte Anhänge');
+    assert.equal(m.state, 'error', m.note);
+    assert.match(m.note, /Fehler/);
+    assert.match(m.note, /nicht erkannt|zu groß|nicht lesbar|read image/i);
+    const db = new pg.Client(DB);
+    await db.connect();
+    const attempts = async () => Number((await db.query('SELECT attempts FROM inbox_messages WHERE id = $1', [m.id])).rows[0].attempts);
+    assert.equal(await attempts(), 1, 'der Versuch wird einmal gezählt (vor der Verarbeitung), nicht doppelt');
+    // der Server lebt und verarbeitet weiter: normale Rechnung danach
+    assert.equal((await admin.get('/models/partner?limit=1')).status, 200);
+    await smtpSend({ raw: mime('Nach dem Absturzversuch', [file('rechnung-text.pdf', 'application/pdf')]) });
+    assert.equal((await processed('Nach dem Absturzversuch')).state, 'done');
+    // erneut verarbeiten zählt als weiterer Versuch
+    const again = await admin.post('/inbox/messages/reprocess', { id: m.id });
+    assert.equal(again.status, 201, JSON.stringify(again.data));
+    assert.equal(await attempts(), 2);
+    await db.end();
+  });
+
   test('Über die API (z. B. Node-RED/IMAP): UBL mit § 13b, unbekannter Lieferant bis zur Freigabe nachtragen', async () => {
     const raw = mime('HB 0412', [file('xrechnung-ubl.xml', 'application/xml')]).replace(/\r?\n/g, '\r\n');
     const r = await admin.post('/inbox/messages?wait=1', { raw: Buffer.from(raw).toString('base64') });
@@ -4435,6 +4486,16 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
       ['SELECT password_hash FROM users', /Keine Leserechte/],
       ['SELECT birthday FROM employees', /Keine Leserechte/],
       ['SELECT * FROM notifications', /Keine Leserechte/],
+      ['SELECT * FROM lms_scorm_files', /Keine Leserechte/],
+      ['SELECT * FROM payroll_master_exports', /Keine Leserechte/],
+      ['SELECT counterparty_iban FROM bank_statement_lines', /Keine Leserechte/],
+      ['SELECT remittance FROM bank_statement_lines', /Keine Leserechte/],
+      ['SELECT iban FROM debit_run_lines', /Keine Leserechte/],
+      ['SELECT * FROM debit_run_lines', /Keine Leserechte/],
+      ['SELECT iban FROM bank_statements', /Keine Leserechte/],
+      ['SELECT number FROM vehicle_cards', /Keine Leserechte/],
+      ['SELECT note FROM leaves', /Keine Leserechte/],
+      ['SELECT document_text FROM vendor_bills', /Keine Leserechte/],
       ['DELETE FROM partners', /Nur Abfragen mit SELECT/],
       ['WITH x AS (DELETE FROM partners RETURNING id) SELECT * FROM x', /SQL:/],
       ["SELECT set_config('role', 'erp', false)", /SQL:/],
@@ -4447,6 +4508,17 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
       assert.match(r.data.message, msg, sql);
     }
     assert.ok((await admin.get('/models/partner?limit=1')).data.total > 0, 'nichts gelöscht');
+    // Auswertungen bleiben möglich: nur die heiklen Spalten fehlen, der Rest der Tabelle ist lesbar
+    for (const ok of [
+      'SELECT count(*), sum(amount) FROM bank_statement_lines',
+      'SELECT count(*), sum(amount) FROM debit_run_lines',
+      'SELECT provider, valid_until FROM vehicle_cards',
+      'SELECT state, count(*) FROM leaves GROUP BY 1',
+      'SELECT count(*) FROM vendor_bills',
+    ]) {
+      r = await q(entwickler, { panel: sqlPanel(ok), range: '30d' });
+      assert.equal(r.status, 200, `${ok}: ${JSON.stringify(r.data)}`);
+    }
     // gespeichert und geteilt: Betrachter ohne SQL-Recht sieht das Ergebnis
     sqlDash = (await entwickler.post('/dashboards', { name: 'SQL geteilt', visibility: 'all', panels: [sqlPanel('SELECT name FROM partners ORDER BY id LIMIT 2')] })).data;
     r = await q(lesend, { dashboardId: sqlDash.id, panelId: 's1', range: '30d' });
@@ -4458,11 +4530,27 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
     assert.equal((await gestalter.put(`/dashboards/${c.id}`, { ...c, panels: [sqlPanel('SELECT 2')] })).status, 403);
   });
 
+  test('SQL-Panels: jede Tabelle ist eingeordnet (lesbar oder gesperrt) – eine neue Tabelle ist erst gesperrt, bis sie in dashboards/access.ts steht', async () => {
+    const { READABLE_TABLES, HIDDEN_TABLES, HIDDEN_COLUMNS } = createRequire(import.meta.url)('../dist/dashboards/access.js');
+    const c = new pg.Client(DB);
+    await c.connect();
+    const tables = (await c.query(`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)).rows.map((r) => r.tablename);
+    await c.end();
+    assert.deepEqual(tables.filter((t) => !READABLE_TABLES.includes(t) && !HIDDEN_TABLES.includes(t)), [], 'Tabelle ohne Einstufung: bitte in src/dashboards/access.ts eintragen');
+    assert.deepEqual(READABLE_TABLES.filter((t) => HIDDEN_TABLES.includes(t)), [], 'nicht zugleich lesbar und gesperrt');
+    assert.deepEqual(READABLE_TABLES.filter((t) => !tables.includes(t)), [], 'Eintrag ohne Tabelle (umbenannt oder gelöscht?)');
+    assert.deepEqual(HIDDEN_TABLES.filter((t) => !t.startsWith('__') && !tables.includes(t)), [], 'gesperrter Eintrag ohne Tabelle');
+    assert.deepEqual(Object.keys(HIDDEN_COLUMNS).filter((t) => !READABLE_TABLES.includes(t)), [], 'gesperrte Spalten nur an lesbaren Tabellen');
+  });
+
   test('Datenmodell: Tabellen mit Beschriftungen und Verweisen, ohne gesperrte; Kommentare in PostgreSQL', async () => {
     assert.equal((await gestalter.get('/dashboards/schema')).status, 403);
     const s = (await entwickler.get('/dashboards/schema')).data;
     assert.equal(s.available, true, s.reason);
     assert.ok(!s.tables.some((t) => t.name === 'api_keys'));
+    assert.ok(!s.tables.some((t) => ['lms_scorm_files', 'payroll_master_exports'].includes(t.name)));
+    assert.ok(!s.tables.find((t) => t.name === 'debit_run_lines').columns.some((c) => ['iban', 'bic', 'account_holder'].includes(c.name)));
+    assert.ok(s.tables.find((t) => t.name === 'debit_run_lines').columns.some((c) => c.name === 'amount'));
     const users = s.tables.find((t) => t.name === 'users');
     assert.ok(!users.columns.some((c) => c.name === 'password_hash'));
     const inv = s.tables.find((t) => t.name === 'invoices');

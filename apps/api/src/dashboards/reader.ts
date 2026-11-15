@@ -1,7 +1,8 @@
 /**
  * Nur-Lese-Zugang für SQL-Panels der Dashboards (wie in Grafana, aber sicher):
  * eigene Datenbank-Anmeldung <datenbank>_reader, bei jedem Start mit neuem Zufallspasswort, nur SELECT,
- * jede Transaktion nur lesend, Zeitlimit. Sensible Tabellen und Spalten sind gar nicht lesbar.
+ * jede Transaktion nur lesend, Zeitlimit. Lesbar sind nur die Tabellen aus access.ts (READABLE_TABLES) und dort nur die Spalten,
+ * die nicht in HIDDEN_COLUMNS stehen – was nicht eingeordnet ist (z. B. eine neue Tabelle), bleibt gesperrt.
  * Eine Abfrage kann deshalb nicht auf den Hauptbenutzer umschalten (anders als SET ROLE in derselben Verbindung).
  * Statt der automatischen Anmeldung lässt sich READONLY_DATABASE_URL setzen (z. B. bei verwalteten Datenbanken).
  *
@@ -15,31 +16,9 @@ import { Pool } from 'pg';
 import { config } from '../config';
 import { allModels, tableOf } from '../core/registry';
 import { db } from '../db/client';
+import { HIDDEN_COLUMNS, isClassified, READABLE_TABLES } from './access';
 
-/** gar nicht lesbar: Zugangsdaten, Dateien, Notizen und Verläufe, Postfächer, Gesundheitsdaten, Bankdaten, Lohn */
-export const HIDDEN_TABLES = [
-  'api_keys',
-  'auth_providers',
-  'auth_group_roles',
-  'attachments',
-  'audit_log',
-  'events',
-  'messages',
-  'notifications',
-  'mail_outbox',
-  'inbox_messages',
-  'health_checks',
-  'injuries',
-  'injury_body_parts',
-  'partner_banks',
-  'payroll_exports',
-  '__drizzle_migrations',
-];
-/** Spalten, die fehlen (Rest der Tabelle lesbar) */
-export const HIDDEN_COLUMNS: Record<string, string[]> = {
-  users: ['password_hash', 'notify_email', 'last_login_at', 'external_id'],
-  employees: ['private_street', 'private_house_number', 'private_zip', 'private_city', 'birthday', 'notes', 'badge'],
-};
+export { HIDDEN_COLUMNS, HIDDEN_TABLES, READABLE_TABLES } from './access';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
 const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
@@ -88,18 +67,21 @@ export class ReaderService implements OnModuleInit, OnModuleDestroy {
         u.password = password;
         url = u.toString();
       }
-      // Rechte jedes Mal neu: neue Tabellen lesbar, gesperrte bleiben gesperrt
+      // Rechte jedes Mal neu aus access.ts: neue, noch nicht eingeordnete Tabellen bleiben gesperrt
       await db.execute(sql.raw(`GRANT CONNECT ON DATABASE ${ident(dbName)} TO ${r}`));
       await db.execute(sql.raw(`GRANT USAGE ON SCHEMA public TO ${r}`));
       await db.execute(sql.raw(`REVOKE CREATE ON SCHEMA public FROM ${r}`));
       await db.execute(sql.raw(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM ${r}`));
-      await db.execute(sql.raw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${r}`));
       const tables = new Set(
         ((await db.execute(sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)).rows as { tablename: string }[]).map((t) => t.tablename),
       );
-      for (const t of HIDDEN_TABLES) if (tables.has(t)) await db.execute(sql.raw(`REVOKE ALL ON ${ident(t)} FROM ${r}`));
+      // nur die eingeordneten Tabellen freigeben; alles andere (auch neue Tabellen) bleibt gesperrt
+      const readable = READABLE_TABLES.filter((t) => tables.has(t));
+      if (readable.length) await db.execute(sql.raw(`GRANT SELECT ON ${readable.map(ident).join(', ')} TO ${r}`));
+      const unclassified = [...tables].filter((t) => !isClassified(t));
+      if (unclassified.length) this.log.warn(`Tabellen ohne Einstufung (für SQL-Panels gesperrt, bitte in dashboards/access.ts eintragen): ${unclassified.join(', ')}`);
       for (const [t, hidden] of Object.entries(HIDDEN_COLUMNS)) {
-        if (!tables.has(t)) continue;
+        if (!tables.has(t) || !READABLE_TABLES.includes(t)) continue;
         const cols = ((await db.execute(sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${t}`)).rows as {
           column_name: string;
         }[])
