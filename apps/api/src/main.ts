@@ -6,6 +6,7 @@ import { AppModule } from './app.module';
 import { config } from './config';
 import { verifyToken } from './auth/token';
 import { limitAnonymousBodies } from './auth/bodyLimit';
+import { parseQuery } from './core/query';
 import { runMigrations } from './db/client';
 import { seed } from './db/seed';
 import { registerAllModels } from './models';
@@ -49,6 +50,8 @@ async function bootstrap() {
   });
   // hinter dem mitgelieferten nginx (oder einem anderen Proxy): echte Client-Adresse aus X-Forwarded-For (Anmelde-Sperre je IP)
   if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY === 'true' ? 1 : process.env.TRUST_PROXY);
+  // Abfrageparameter immer als einfacher Text (`?q=a&q=b` wäre sonst eine Liste und `q.trim()` ein Absturz = 500)
+  app.set('query parser', parseQuery);
   app.setGlobalPrefix('api');
   app.enableShutdownHooks();
   if (!config.isProduction) app.enableCors();

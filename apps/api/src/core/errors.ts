@@ -19,6 +19,9 @@ const PG_MESSAGES: Record<string, [number, string]> = {
   '23P01': [409, 'Die Zeiten überschneiden sich mit einem anderen Eintrag'],
 };
 
+/** Ungültige Eingabe, die erst die Datenbank bemerkt (z. B. Filter `f.datum=abc`, Zahl zu groß, Nullzeichen im Text): 400 statt 500 */
+const PG_BAD_INPUT = new Set(['22P02', '22007', '22008', '22003', '22021', '22023']);
+
 const known_ = (code?: string) => !!code && code in PG_MESSAGES;
 
 /** Genauere Meldung für bestimmte Bedingungen (Name der Bedingung in der Datenbank) */
@@ -65,6 +68,10 @@ export class ErrorFilter implements ExceptionFilter {
     if (known) {
       const detail = (pg as { detail?: string }).detail;
       res.status(known[0]).json({ message: known[1], detail });
+      return;
+    }
+    if (code && PG_BAD_INPUT.has(code)) {
+      res.status(400).json({ message: 'Ein Wert hat ein ungültiges Format oder liegt außerhalb des erlaubten Bereichs' });
       return;
     }
     this.log.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
