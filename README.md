@@ -37,7 +37,7 @@ Einstellungen (Umgebung): `BACKUP_DIR` (Standard `./backups`), `BACKUP_KEEP_DAYS
 
 **Überwachung** – Einstellungen › System (nur Administratoren): Version, Migrationsstand, Datenbankgröße, letzte Sicherungen, Hinweise zu fehlender Sicherung, `SECRET_KEY`, `APP_URL`, Mailserver und fehlgeschlagenen E-Mails. Für eine Überwachung von außen genügt `GET /api/health` (liefert `{"status":"ok"}`, prüft die Datenbank; Docker nutzt es als Healthcheck).
 
-Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Caddy oder Traefik).
+Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Caddy oder Traefik). Der Proxy muss `X-Forwarded-Proto: https` mitschicken (Caddy und Traefik tun das von selbst, bei nginx `proxy_set_header X-Forwarded-Proto $scheme;`) – nur dann sendet Kraken `Strict-Transport-Security` (ein Jahr, ohne Unterdomänen); über reines http oder direkt auf Port 8080 wird nichts festgeschrieben. Die Oberfläche läuft mit einer strengen Content-Security-Policy (`apps/web/nginx.conf`): Skripte nur aus der App selbst, Anfragen nur an den eigenen Server, Einbetten fremder Seiten verboten; Bilder dürfen von jeder Adresse kommen, damit ein eigener Kartenkachel-Server (`MAP_TILE_URL`) funktioniert. Braucht eine Erweiterung etwas anderes (z. B. ein externes Skript), blockiert der Browser es – die Meldung steht in der Konsole der Entwicklerwerkzeuge.
 
 ## Rechnungseingang und Kundendienst per E-Mail einrichten
 
