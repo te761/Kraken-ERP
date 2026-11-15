@@ -4435,6 +4435,16 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
       ['SELECT password_hash FROM users', /Keine Leserechte/],
       ['SELECT birthday FROM employees', /Keine Leserechte/],
       ['SELECT * FROM notifications', /Keine Leserechte/],
+      ['SELECT * FROM lms_scorm_files', /Keine Leserechte/],
+      ['SELECT * FROM payroll_master_exports', /Keine Leserechte/],
+      ['SELECT counterparty_iban FROM bank_statement_lines', /Keine Leserechte/],
+      ['SELECT remittance FROM bank_statement_lines', /Keine Leserechte/],
+      ['SELECT iban FROM debit_run_lines', /Keine Leserechte/],
+      ['SELECT * FROM debit_run_lines', /Keine Leserechte/],
+      ['SELECT iban FROM bank_statements', /Keine Leserechte/],
+      ['SELECT number FROM vehicle_cards', /Keine Leserechte/],
+      ['SELECT note FROM leaves', /Keine Leserechte/],
+      ['SELECT document_text FROM vendor_bills', /Keine Leserechte/],
       ['DELETE FROM partners', /Nur Abfragen mit SELECT/],
       ['WITH x AS (DELETE FROM partners RETURNING id) SELECT * FROM x', /SQL:/],
       ["SELECT set_config('role', 'erp', false)", /SQL:/],
@@ -4447,6 +4457,17 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
       assert.match(r.data.message, msg, sql);
     }
     assert.ok((await admin.get('/models/partner?limit=1')).data.total > 0, 'nichts gelöscht');
+    // Auswertungen bleiben möglich: nur die heiklen Spalten fehlen, der Rest der Tabelle ist lesbar
+    for (const ok of [
+      'SELECT count(*), sum(amount) FROM bank_statement_lines',
+      'SELECT count(*), sum(amount) FROM debit_run_lines',
+      'SELECT provider, valid_until FROM vehicle_cards',
+      'SELECT state, count(*) FROM leaves GROUP BY 1',
+      'SELECT count(*) FROM vendor_bills',
+    ]) {
+      r = await q(entwickler, { panel: sqlPanel(ok), range: '30d' });
+      assert.equal(r.status, 200, `${ok}: ${JSON.stringify(r.data)}`);
+    }
     // gespeichert und geteilt: Betrachter ohne SQL-Recht sieht das Ergebnis
     sqlDash = (await entwickler.post('/dashboards', { name: 'SQL geteilt', visibility: 'all', panels: [sqlPanel('SELECT name FROM partners ORDER BY id LIMIT 2')] })).data;
     r = await q(lesend, { dashboardId: sqlDash.id, panelId: 's1', range: '30d' });
@@ -4458,11 +4479,27 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
     assert.equal((await gestalter.put(`/dashboards/${c.id}`, { ...c, panels: [sqlPanel('SELECT 2')] })).status, 403);
   });
 
+  test('SQL-Panels: jede Tabelle ist eingeordnet (lesbar oder gesperrt) – eine neue Tabelle ist erst gesperrt, bis sie in dashboards/access.ts steht', async () => {
+    const { READABLE_TABLES, HIDDEN_TABLES, HIDDEN_COLUMNS } = createRequire(import.meta.url)('../dist/dashboards/access.js');
+    const c = new pg.Client(DB);
+    await c.connect();
+    const tables = (await c.query(`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)).rows.map((r) => r.tablename);
+    await c.end();
+    assert.deepEqual(tables.filter((t) => !READABLE_TABLES.includes(t) && !HIDDEN_TABLES.includes(t)), [], 'Tabelle ohne Einstufung: bitte in src/dashboards/access.ts eintragen');
+    assert.deepEqual(READABLE_TABLES.filter((t) => HIDDEN_TABLES.includes(t)), [], 'nicht zugleich lesbar und gesperrt');
+    assert.deepEqual(READABLE_TABLES.filter((t) => !tables.includes(t)), [], 'Eintrag ohne Tabelle (umbenannt oder gelöscht?)');
+    assert.deepEqual(HIDDEN_TABLES.filter((t) => !t.startsWith('__') && !tables.includes(t)), [], 'gesperrter Eintrag ohne Tabelle');
+    assert.deepEqual(Object.keys(HIDDEN_COLUMNS).filter((t) => !READABLE_TABLES.includes(t)), [], 'gesperrte Spalten nur an lesbaren Tabellen');
+  });
+
   test('Datenmodell: Tabellen mit Beschriftungen und Verweisen, ohne gesperrte; Kommentare in PostgreSQL', async () => {
     assert.equal((await gestalter.get('/dashboards/schema')).status, 403);
     const s = (await entwickler.get('/dashboards/schema')).data;
     assert.equal(s.available, true, s.reason);
     assert.ok(!s.tables.some((t) => t.name === 'api_keys'));
+    assert.ok(!s.tables.some((t) => ['lms_scorm_files', 'payroll_master_exports'].includes(t.name)));
+    assert.ok(!s.tables.find((t) => t.name === 'debit_run_lines').columns.some((c) => ['iban', 'bic', 'account_holder'].includes(c.name)));
+    assert.ok(s.tables.find((t) => t.name === 'debit_run_lines').columns.some((c) => c.name === 'amount'));
     const users = s.tables.find((t) => t.name === 'users');
     assert.ok(!users.columns.some((c) => c.name === 'password_hash'));
     const inv = s.tables.find((t) => t.name === 'invoices');
