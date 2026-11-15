@@ -306,6 +306,29 @@ describe('Node-RED: Beispielabläufe im echten Node-RED', () => {
     assert.ok(m.attachments.some((a) => /\.pdf$/.test(a)));
   });
 
+  test('Zahlungserinnerung (wenn eingeschaltet): überfällige, noch nicht gemahnte Rechnung bekommt Stufe 1 per E-Mail', async () => {
+    const uom = ok(await admin.get('/models/uom?limit=1')).items[0];
+    const mk = async (due) => {
+      const inv = ok(await admin.post('/models/invoice', { partnerId: customer.id, invoiceDate: today(-40), dueDate: due }));
+      ok(await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Leistung', quantity: '1', uomId: uom.id, unitPrice: '100', taxRate: '19' }));
+      ok(await admin.post(`/models/invoice/${inv.id}/actions/post`, {}));
+      return ok(await admin.get(`/models/invoice/${inv.id}`));
+    };
+    const late = await mk(today(-10));
+    const fresh = await mk(today(-3));
+    assert.equal((await inject('i-dn')).status, 200);
+    const m = await waitFor(() => outbox.find((x) => x.subject?.includes(late.number) && /erinnerung/i.test(x.subject)), 'Zahlungserinnerung per E-Mail');
+    assert.deepEqual(m.to, ['buchhaltung@kundin.example']);
+    assert.ok(m.attachments.some((a) => /\.pdf$/.test(a)));
+    assert.equal(ok(await admin.get(`/models/invoice/${late.id}`)).dunningLevel, 1);
+    assert.equal(ok(await admin.get(`/models/invoice/${fresh.id}`)).dunningLevel ?? 0, 0, 'erst nach 7 Tagen überfällig');
+    // zweiter Lauf: nicht noch einmal
+    const before = outbox.length;
+    assert.equal((await inject('i-dn')).status, 200);
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(outbox.length, before);
+  });
+
   test('Auftrag nicht erledigt → Hinweis an die Disposition; Montagsübersicht offener Aufträge je Projekt', async () => {
     const project = ok(await admin.post('/models/project', { name: 'Vorlagenprojekt' }));
     const unit = ok(await admin.post('/models/work_unit_type', { name: 'Vorlage Einheit', unitLabel: 'Stück', bonusRate: '1' }));

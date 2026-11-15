@@ -244,4 +244,16 @@ flow("Offene Aufträge – wöchentliche Übersicht für die Disposition", "tab-
       inject("i-ww", "montags 7:00", "00 07 * * 1", ["g-ww"]),
       get("g-ww", "offene und zugeteilte Aufträge", "work_order", "f.state=open,assigned", ["n-ww"], limit=5000, groupBy="projectId", readable=False),
       notify("n-ww", "an die Disposition", "{{group.label}}: {{total}} Aufträge offen", roles="Disposition", url="/auftraege?projectId={{group.value}}")])
+
+# 13 ─ Zahlungserinnerung (aus)
+flow("Rechnung überfällig – Zahlungserinnerung per E-Mail", "tab-dun", "Zahlungserinnerung",
+     "AUSGESCHALTET. Werktags um 9 Uhr: Rechnungen, die seit mehr als 7 Tagen überfällig sind und noch nicht gemahnt wurden, bekommen die Zahlungserinnerung als PDF per E-Mail an die Rechnungsadresse des Kunden.",
+     [comment("c-dn", "Werktags 9 Uhr: überfällig seit 7 Tagen → Zahlungserinnerung (Mahnstufe 1) per E-Mail",
+              "Erst einschalten, wenn Mahntexte und Rechnungsadressen der Kunden stimmen – es gehen echte E-Mails an Kunden. "
+              "Dieselbe Aktion wie der Knopf „Mahnen“ (Mahnstufe 1, Vermerk, PDF im Verlauf); weitere Stufen bleiben Handarbeit. "
+              "Der Dienstzugang braucht dafür „Rechnungen: Bearbeiten“. Wartefrist im Filter ändern ({{heute-7}}). Danach Reiter über „Ablauf aktivieren“ einschalten."),
+      inject("i-dn", "werktags 9:00", "00 09 * * 1,2,3,4,5", ["g-dn"]),
+      get("g-dn", "überfällig, noch nicht gemahnt", "invoice", "f.state=posted&f.kind=invoice&f.dunningLevel=0&f.dueDate__lt={{heute-7}}&sort=dueDate", ["a-dn"], limit=200, split=True, readable=False),
+      action("a-dn", "Zahlungserinnerung senden", "invoice", "dun", ["d-dn"], useDefaults=True, usePayload=False),
+      debug("d-dn")], disabled=True)
 print('Beispiele geschrieben:', OUT)

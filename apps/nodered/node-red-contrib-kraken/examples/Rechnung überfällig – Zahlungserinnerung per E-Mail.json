@@ -1,0 +1,106 @@
+[
+ {
+  "id": "tab-dun",
+  "type": "tab",
+  "label": "Zahlungserinnerung",
+  "disabled": true,
+  "info": "AUSGESCHALTET. Werktags um 9 Uhr: Rechnungen, die seit mehr als 7 Tagen überfällig sind und noch nicht gemahnt wurden, bekommen die Zahlungserinnerung als PDF per E-Mail an die Rechnungsadresse des Kunden."
+ },
+ {
+  "id": "c-dn",
+  "type": "comment",
+  "name": "Werktags 9 Uhr: überfällig seit 7 Tagen → Zahlungserinnerung (Mahnstufe 1) per E-Mail",
+  "info": "Erst einschalten, wenn Mahntexte und Rechnungsadressen der Kunden stimmen – es gehen echte E-Mails an Kunden. Dieselbe Aktion wie der Knopf „Mahnen“ (Mahnstufe 1, Vermerk, PDF im Verlauf); weitere Stufen bleiben Handarbeit. Der Dienstzugang braucht dafür „Rechnungen: Bearbeiten“. Wartefrist im Filter ändern ({{heute-7}}). Danach Reiter über „Ablauf aktivieren“ einschalten.",
+  "x": 330,
+  "y": 60,
+  "z": "tab-dun",
+  "wires": []
+ },
+ {
+  "id": "i-dn",
+  "type": "inject",
+  "name": "werktags 9:00",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "",
+  "crontab": "00 09 * * 1,2,3,4,5",
+  "once": false,
+  "onceDelay": 0.1,
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "wires": [
+   [
+    "g-dn"
+   ]
+  ],
+  "z": "tab-dun",
+  "x": 370,
+  "y": 140
+ },
+ {
+  "id": "g-dn",
+  "type": "kraken-get",
+  "name": "überfällig, noch nicht gemahnt",
+  "server": "kraken-server",
+  "model": "invoice",
+  "mode": "search",
+  "recordId": "",
+  "filter": "f.state=posted&f.kind=invoice&f.dunningLevel=0&f.dueDate__lt={{heute-7}}&sort=dueDate",
+  "limit": 200,
+  "split": true,
+  "groupBy": "",
+  "readable": false,
+  "wires": [
+   [
+    "a-dn"
+   ]
+  ],
+  "z": "tab-dun",
+  "x": 580,
+  "y": 140
+ },
+ {
+  "id": "a-dn",
+  "type": "kraken-action",
+  "name": "Zahlungserinnerung senden",
+  "server": "kraken-server",
+  "model": "invoice",
+  "action": "dun",
+  "recordId": "",
+  "useDefaults": true,
+  "usePayload": false,
+  "wires": [
+   [
+    "d-dn"
+   ]
+  ],
+  "z": "tab-dun",
+  "x": 790,
+  "y": 140
+ },
+ {
+  "id": "d-dn",
+  "type": "debug",
+  "name": "Protokoll",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "true",
+  "targetType": "full",
+  "z": "tab-dun",
+  "x": 1000,
+  "y": 140,
+  "wires": []
+ },
+ {
+  "id": "kraken-server",
+  "type": "kraken-config",
+  "name": "Kraken",
+  "url": "http://api:3000"
+ }
+]
