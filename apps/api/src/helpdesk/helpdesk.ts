@@ -11,6 +11,7 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { queueMail } from '../billing/mailing';
 import { ensureProject } from '../contracts/contracts';
+import { normalizeEmail, senderBelongs, splitAddresses, stripTicketRef } from './sender';
 
 /** Ticketnummer im Betreff, z. B. „AW: [TK-00012] Heizung fällt aus“ */
 export const TICKET_REF = /\[([A-Z][A-Z0-9]{0,9}-[A-Z0-9-]{1,20})\]/;
@@ -68,6 +69,28 @@ async function partnerByEmail(tx: Tx, email: string | null, companyId: number) {
   return rows.length === 1 ? rows[0].id : null;
 }
 
+/** Alle Adressen, von denen eine Antwort an dieses Ticket kommen darf */
+export async function ticketAddresses(tx: Tx, t: typeof tickets.$inferSelect): Promise<string[]> {
+  const out: string[] = splitAddresses(t.contactEmail);
+  const userAddresses = async (cond: ReturnType<typeof sql>) => {
+    const rows = ((await tx.execute(sql`SELECT u.login, e.work_email FROM users u LEFT JOIN employees e ON e.user_id = u.id WHERE u.active AND ${cond}`)).rows) as { login: string; work_email: string | null }[];
+    for (const r of rows) out.push(...splitAddresses(r.login), ...splitAddresses(r.work_email));
+  };
+  // Anfragende Person und Zuständige (Kraken-Benutzer), alle Mitglieder des Teams
+  const ids = [t.requesterId, t.userId].filter((x): x is number => !!x);
+  if (ids.length) await userAddresses(sql`u.id IN (${sql.join(ids.map((i) => sql`${i}`), sql`, `)})`);
+  if (t.teamId) await userAddresses(sql`u.id IN (SELECT user_id FROM ticket_team_members WHERE team_id = ${t.teamId})`);
+  // Empfänger der Antworten, die zu diesem Ticket verschickt wurden (Antwort an eine frei eingetippte Adresse)
+  const sent = ((await tx.execute(sql`SELECT recipients FROM mail_outbox WHERE model = 'ticket' AND record_id = ${t.id}`)).rows) as { recipients: unknown }[];
+  for (const r of sent) out.push(...splitAddresses(Array.isArray(r.recipients) ? (r.recipients as unknown[]).join(',') : String(r.recipients ?? '')));
+  // Kunde des Tickets und dessen Ansprechpartner
+  if (t.partnerId) {
+    const rows = ((await tx.execute(sql`SELECT email, invoice_email FROM partners WHERE active AND (id = ${t.partnerId} OR parent_id = ${t.partnerId})`)).rows) as { email: string | null; invoice_email: string | null }[];
+    for (const r of rows) out.push(...splitAddresses(r.email), ...splitAddresses(r.invoice_email));
+  }
+  return out;
+}
+
 async function attachFiles(tx: Tx, id: number, mail: ParsedMail, userId: number) {
   let n = 0;
   for (const a of mail.attachments) {
@@ -99,7 +122,11 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
   const subject = (m.mail.subject ?? '').trim() || '(ohne Betreff)';
   const text = stripQuoted(m.mail.text ?? '');
   const fromName = m.mail.from?.value[0]?.name || null;
-  const existing = await findTicketByRef(tx, subject);
+  const found = await findTicketByRef(tx, subject);
+  // Antwort nur an ein Ticket hängen, wenn der Absender dazugehört – die Nummer im Betreff allein genügt nicht (sonst könnte jeder
+  // beliebigen Tickets mit Text füllen und wieder öffnen). Sonst wird ein neues Ticket angelegt; nichts geht verloren.
+  const existing = found && senderBelongs(await ticketAddresses(tx, found), m.from) ? found : null;
+  const foreign = found && !existing ? found : null;
   if (existing) {
     const files = await attachFiles(tx, existing.id, m.mail, user.id);
     await note(tx, existing.id, `E-Mail von ${fromName ? `${fromName} <${m.from}>` : m.from}:\n\n${text || '(kein Text)'}${files ? `\n\n${files} Anhang/Anhänge` : ''}`, user.id);
@@ -111,16 +138,17 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
     await tx.execute(sql`SELECT kraken_notify(
       ticket_audience(${existing.userId}::int, ${existing.teamId}::int, ${existing.companyId}::int),
       ${`Antwort zu ${existing.number}: ${existing.name}`}, ${text.slice(0, 200)}, ${`/m/ticket/${existing.id}`}, 'ticket_reply', 'ticket', ${existing.id})`);
-    return { id: existing.id, number: existing.number, created: false };
+    return { id: existing.id, number: existing.number, created: false, foreignRef: null as string | null };
   }
   // Mitarbeitende (eigenes Konto) sind Anfragende, sonst ein Kunde zur Absenderadresse
-  const requesterId = await userByEmail(tx, m.from);
+  // Wer ist die anfragende Person? Aus der Absenderadresse – die der Mailserver nicht geprüft hat; INBOX_REQUESTER_FROM_SENDER=0 schaltet es ab
+  const requesterId = process.env.INBOX_REQUESTER_FROM_SENDER === '0' ? null : await userByEmail(tx, m.from);
   const partnerId = requesterId ? null : await partnerByEmail(tx, m.from, m.companyId);
   const [t] = await tx
     .insert(tickets)
     .values({
       number: await nextSequence(tx, 'ticket'),
-      name: subject.slice(0, 300),
+      name: (foreign ? stripTicketRef(subject, TICKET_REF) || '(ohne Betreff)' : subject).slice(0, 300),
       description: text || null,
       partnerId,
       requesterId,
@@ -135,7 +163,9 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
     .returning({ id: tickets.id, number: tickets.number });
   await attachFiles(tx, t.id, m.mail, user.id);
   await note(tx, t.id, `Aus E-Mail von ${m.from ?? 'unbekannt'} angelegt.`, user.id);
-  return { id: t.id, number: t.number, created: true };
+  if (foreign) await note(tx, t.id, `Der Betreff nannte ${foreign.number}, die Absenderadresse gehört aber nicht zu diesem Ticket – deshalb nicht dort angehängt. Bei Bedarf von Hand zuordnen.`, user.id);
+  if (requesterId) await note(tx, t.id, 'Anfragende Person laut Absenderadresse zugeordnet (Absender nicht geprüft).', user.id);
+  return { id: t.id, number: t.number, created: true, foreignRef: foreign?.number ?? null };
 }
 
 /** Antwort an den Kunden über den Postausgang; Betreff mit Ticketnummer, damit die Rückantwort zugeordnet wird */

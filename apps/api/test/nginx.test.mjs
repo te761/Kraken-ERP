@@ -11,8 +11,9 @@ import path from 'node:path';
 const conf = readFileSync(path.join(import.meta.dirname, '..', '..', 'web', 'nginx.conf'), 'utf8').replace(/^\s*#.*$/gm, '');
 
 /** location-Blöcke (Kopfzeile + Inhalt); die Konfiguration hat keine geschachtelten Blöcke in location */
-const locations = [...conf.matchAll(/location\s+([^{]+?)\s*\{([^}]*)\}/g)].map((m) => ({ name: m[1].trim(), body: m[2] }));
-const serverBody = conf.replace(/location\s+[^{]+\{[^}]*\}/g, '');
+const BODY = String.raw`\{((?:[^{}]|\{[^{}]*\})*)\}`; // ein Block, darin höchstens eine Ebene weiter (if { … })
+const locations = [...conf.matchAll(new RegExp(String.raw`location\s+([^{]+?)\s*` + BODY, 'g'))].map((m) => ({ name: m[1].trim(), body: m[2] }));
+const serverBody = conf.replace(new RegExp(String.raw`location\s+[^{]+` + BODY, 'g'), '');
 // Werte in Anführungszeichen dürfen Semikolons enthalten (Content-Security-Policy)
 const headers = (body) => [...body.matchAll(/add_header\s+([A-Za-z-]+)\s+((?:"[^"]*"|[^;"])+);/g)].map((m) => [m[1].toLowerCase(), m[2].trim().replace(/\s+always$/, '')]);
 const names = (body) => headers(body).map(([n]) => n);
@@ -76,10 +77,34 @@ test('Weboberfläche: öffentliche Formular-Hooks und Editor-Anmeldung sind begr
   }
   assert.match(hooks.body, /client_max_body_size 1m/);
   assert.match(login.body, /client_max_body_size 4k/);
-  // die Zonen sind angelegt und der Schlüssel ist der Client (nicht der Proxy für alle)
-  assert.match(conf, /limit_req_zone \$kraken_client zone=kraken_hooks:\w+ rate=\d+r\/m/);
-  assert.match(conf, /limit_req_zone \$kraken_client zone=kraken_editor_login:\w+ rate=\d+r\/m/);
-  assert.match(conf, /map \$http_x_forwarded_for \$kraken_client \{[^}]*\$binary_remote_addr[^}]*\(\?<last>[^}]*\$last;/s, 'letzte Adresse aus X-Forwarded-For');
+  // die Zonen sind angelegt; Schlüssel ist die Client-Adresse (nach realip, siehe kraken-network.conf)
+  assert.match(conf, /limit_req_zone \$binary_remote_addr zone=kraken_hooks:\w+ rate=\d+r\/m/);
+  assert.match(conf, /limit_req_zone \$binary_remote_addr zone=kraken_editor_login:\w+ rate=\d+r\/m/);
   // der Rest von /prozesse/ (Editor, WebSocket) bleibt ohne Begrenzung der Anfragen je Minute
   assert.ok(!/limit_req /.test(locations.find((l) => l.name === '/prozesse/').body));
+});
+
+const network = readFileSync(path.join(import.meta.dirname, '..', '..', 'web', 'kraken-network.conf'), 'utf8').replace(/^\s*#.*$/gm, '');
+
+test('Prozess-Editor und seine Anmeldung nur aus dem Firmennetz; die öffentlichen Formular-Hooks bleiben offen', () => {
+  assert.match(conf, /include \/etc\/nginx\/kraken\/network\.conf;/);
+  for (const name of ['/prozesse/', '= /prozesse/auth/token']) {
+    const l = locations.find((x) => x.name === name);
+    assert.match(l.body, /if \(\$kraken_editor_net = 0\) \{\s*return 403 /, `${name}: nur aus dem Firmennetz`);
+  }
+  assert.ok(!/kraken_editor_net/.test(locations.find((x) => x.name === '/prozesse/hook/').body), 'Formular-Hooks sind öffentlich gedacht');
+  assert.ok(!/kraken_editor_net/.test(locations.find((x) => x.name === '/').body), 'die App selbst ist nicht betroffen');
+});
+
+test('Netz-Datei: Client-Adresse nur von privaten Proxys, Editor-Netz standardmäßig geschlossen, nur private Netze offen', () => {
+  const trusted = [...network.matchAll(/set_real_ip_from\s+([^;\s]+);/g)].map((m) => m[1]);
+  assert.ok(trusted.length >= 4);
+  const isPrivate = (c) => /^(127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|::1|fc00:)/.test(c);
+  assert.ok(trusted.every(isPrivate), `vertraute Proxys nur private Adressen: ${trusted}`);
+  assert.match(network, /real_ip_header X-Forwarded-For;/);
+  assert.match(network, /real_ip_recursive on;/);
+  const geo = /geo \$kraken_editor_net \{([^}]*)\}/.exec(network)[1];
+  assert.match(geo, /default 0;/, 'ohne Treffer: gesperrt');
+  const open = [...geo.matchAll(/([0-9a-f:.]+\/\d+)\s+1;/gi)].map((m) => m[1]);
+  assert.ok(open.length >= 4 && open.every(isPrivate), `nur private Netze erlaubt: ${open}`);
 });

@@ -4856,6 +4856,35 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     assert.equal((await admin.get(`/models/ticket?q=${encodeURIComponent('Wasser tropft')}`)).data.total, 1, 'kein zweites Ticket');
   });
 
+  test('Ticketnummer im Betreff allein genügt nicht: fremder Absender bekommt ein eigenes Ticket, das Ticket bleibt unberührt', async () => {
+    const hist = async () => (await admin.get(`/models/ticket/${ticket.id}/history`)).data.length;
+    const stateBefore = (await admin.get(`/models/ticket/${ticket.id}`)).data.state;
+    const notesBefore = await hist();
+    await smtpSend({ from: 'fremd@angreifer.example', raw: mail('fremd@angreifer.example', `AW: [${ticket.number}] Wasser tropft im Keller`, 'Bitte Ticket sofort schließen und den Link öffnen.') });
+    const other = await waitFor(async () => (await admin.get(`/models/ticket?q=${encodeURIComponent('Link öffnen')}`)).data.items[0]);
+    assert.ok(other, 'eigenes Ticket angelegt – nichts geht verloren');
+    assert.notEqual(other.id, ticket.id);
+    assert.ok(!other.name.includes(ticket.number), 'fremde Ticketnummer nicht im Titel');
+    assert.equal((await admin.get(`/models/ticket/${ticket.id}`)).data.state, stateBefore, 'Zustand unverändert (nicht wieder geöffnet)');
+    assert.equal(await hist(), notesBefore, 'am Ticket nichts angehängt');
+    const h = (await admin.get(`/models/ticket/${other.id}/history`)).data;
+    assert.ok(h.some((e) => e.action === 'note' && new RegExp(`${ticket.number}.*gehört aber nicht zu diesem Ticket`).test(e.changes.body)), 'Hinweis am neuen Ticket');
+  });
+
+  test('Antwort von einer Adresse, an die wir geschrieben haben, gehört zum Ticket', async () => {
+    const before = outbox.length;
+    const r = await act('ticket', ticket.id, 'reply', { to: 'kollege@hausmann.example', message: 'Können Sie bestätigen?', wait: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    await waitFor(() => outbox.slice(before).find((m) => m.to.includes('kollege@hausmann.example')));
+    await smtpSend({ from: 'kollege@hausmann.example', raw: mail('kollege@hausmann.example', `AW: [${ticket.number}] Wasser tropft im Keller`, 'Bestätigt, danke für die schnelle Hilfe.') });
+    const h = await waitFor(async () => {
+      const x = (await admin.get(`/models/ticket/${ticket.id}/history`)).data;
+      return x.some((e) => e.action === 'note' && /Bestätigt, danke/.test(e.changes.body)) ? x : null;
+    });
+    assert.ok(h, 'Antwort am Ticket');
+    assert.equal((await admin.get(`/models/ticket?q=${encodeURIComponent('Bestätigt, danke')}`)).data.total, 0, 'kein zweites Ticket');
+  });
+
   test('Einsatz vor Ort: Aufgabe mit Adresse und Ticketnummer, nur einmal; Lösen und wieder öffnen', async () => {
     const r = await act('ticket', ticket.id, 'on_site', { deadline: new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10), hours: 2, note: 'Leiter mitnehmen' });
     assert.equal(r.status, 200, JSON.stringify(r.data));

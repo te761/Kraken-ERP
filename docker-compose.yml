@@ -55,6 +55,8 @@ services:
       INBOX_SMTP_RATE: ${INBOX_SMTP_RATE:-}
       INBOX_SMTP_BACKLOG: ${INBOX_SMTP_BACKLOG:-}
       INBOX_SMTP_DAILY_MB: ${INBOX_SMTP_DAILY_MB:-}
+      # 0 = die anfragende Person eines Tickets nicht aus der (ungeprüften) Absenderadresse ableiten
+      INBOX_REQUESTER_FROM_SENDER: ${INBOX_REQUESTER_FROM_SENDER:-}
       # Benachrichtigungen per E-Mail (Ausgang über den Mailserver der Firma)
       MAIL_SMTP_HOST: ${MAIL_SMTP_HOST:-}
       MAIL_SMTP_PORT: ${MAIL_SMTP_PORT:-587}

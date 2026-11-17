@@ -541,7 +541,7 @@ export async function processMessage(id: number): Promise<{ state: string; note:
     const teamId = isModuleOn('helpdesk') ? await ticketTeamFor(msg.mailTo) : undefined;
     if (isModuleOn('helpdesk') && (teamId !== undefined || (subject && TICKET_REF.test(subject) && !(await isInvoiceInbox(msg.mailTo))))) {
       const t = await db.transaction((tx) => ticketFromMail(tx, user, { mail, from, companyId: msg.companyId!, inboxMessageId: id, teamId }));
-      if (t) return finish('done', t.created ? `Ticket ${t.number} angelegt` : `Als Nachricht an Ticket ${t.number}`, { subject, mailFrom: from });
+      if (t) return finish('done', t.created ? `Ticket ${t.number} angelegt${t.foreignRef ? ` (Betreff nannte ${t.foreignRef}, Absender gehört nicht dazu – nicht angehängt)` : ''}` : `Als Nachricht an Ticket ${t.number}`, { subject, mailFrom: from });
     }
     const files: DocumentFile[] = mail.attachments
       .map((a) => ({ name: a.filename || `anhang.${(a.contentType.split('/')[1] ?? 'bin').replace(/[^a-z0-9]/gi, '')}`, mimeType: a.contentType, data: a.content, related: a.related, size: a.size }))
