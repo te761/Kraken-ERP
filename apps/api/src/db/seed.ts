@@ -142,7 +142,7 @@ export async function seed() {
       },
       {
         name: 'Prozessverantwortliche',
-        description: 'Darf im Prozess-Editor (Node-RED, /prozesse/) Abläufe bearbeiten und übernehmen. ACHTUNG: Das ist wie ein Serverzugang – im Editor lassen sich Befehle im Prozess-Container ausführen, und die Abläufe arbeiten mit dem Dienstzugang von Kraken. Nur an vertrauenswürdige Personen vergeben.',
+        description: 'Darf im Prozess-Editor (Node-RED, /prozesse/) Abläufe bearbeiten und übernehmen. Im Standard (ohne Programmierbausteine) lösen die Abläufe nur Kraken-Aktionen aus – mit dem Dienstzugang von Kraken, also mit dessen Rechten. Mit NODERED_ALLOW_CODE=1 ist das Recht einem Serverzugang gleichzusetzen. Nur an vertrauenswürdige Personen vergeben.',
         permissions: ['prozesse.edit', 'prozesse.view'],
       },
       {

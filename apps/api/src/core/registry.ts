@@ -143,7 +143,7 @@ export const PERMISSION_ACTIONS = [
 /** Alle vergebbaren Rechte, z. B. "partner.read" → "Kontakt: Lesen". */
 /** Rechte, die an keinem Modell hängen (z. B. für den Prozess-Editor Node-RED) */
 export const EXTRA_PERMISSIONS: [string, string][] = [
-  ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen – ACHTUNG: gleichzusetzen mit Serverzugang (Befehle im Prozess-Container, Dienstzugang von Kraken), nur an vertrauenswürdige Personen'],
+  ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen – die Abläufe handeln mit dem Dienstzugang von Kraken; mit NODERED_ALLOW_CODE=1 zusätzlich gleichzusetzen mit Serverzugang'],
   ['prozesse.view', 'Prozess-Editor (Node-RED): Abläufe nur ansehen'],
   ['attendance.self', 'Zeiterfassung: selbst Kommen/Gehen buchen (App)'],
   ['attendance.kiosk', 'Zeiterfassung: Stempel-Terminal/Kiosk (RFID-Ausweise aller Mitarbeiter)'],

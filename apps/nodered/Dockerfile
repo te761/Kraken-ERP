@@ -7,7 +7,7 @@ COPY package.json package-lock.json ./
 COPY node-red-contrib-kraken ./node-red-contrib-kraken
 # npm install mit Sperrdatei statt npm ci: npm ci scheitert an den gebündelten Abhängigkeiten des E-Mail-Bausteins
 RUN npm install --omit=dev --no-audit --no-fund && npm cache clean --force
-COPY settings.js auth.js ./
+COPY settings.js auth.js hardening.js ./
 COPY theme ./theme
 RUN mkdir -p /data && chown node:node /data
 USER node

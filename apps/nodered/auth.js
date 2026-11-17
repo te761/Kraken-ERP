@@ -2,8 +2,8 @@
  * Anmeldung am Prozess-Editor (Node-RED) mit dem Kraken-Konto.
  * Eigene Datei, damit sie ohne Node-RED geprüft werden kann (apps/api/test/nodered-auth.test.mjs).
  *
- * Wichtig: Wer hier „bearbeiten“ darf, kann im Container Befehle ausführen (die Function-Bausteine sind keine Sicherheitsgrenze) –
- * „prozesse.edit“ ist deshalb einem Serverzugang gleichzusetzen.
+ * Hinweis: Im Standard (ohne Programmierbausteine, siehe hardening.js) kann „prozesse.edit“ nur Kraken-Aktionen auslösen; mit
+ * NODERED_ALLOW_CODE=1 kann wer bearbeitet im Container Befehle ausführen – dann einem Serverzugang gleichzusetzen.
  *
  * Sitzungen werden regelmäßig bei Kraken nachgeprüft (`/api/auth/me` mit dem Token der Anmeldung): wird das Konto deaktiviert oder
  * verliert es das Recht, endet der Zugang nach spätestens `recheckMs` – nicht erst nach Ablauf der Sitzung (8 Stunden).

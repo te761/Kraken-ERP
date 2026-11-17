@@ -20,10 +20,14 @@ const need = (name) => {
  * Notzugang ohne Kraken: NODERED_ADMIN_USER / NODERED_ADMIN_PASSWORD (optional).
  */
 const { createAuth } = require('./auth');
+const { nodesExcludes, takeSecrets } = require('./hardening');
+// Geheimnisse lesen und aus der Umgebung entfernen (sonst gibt sie $env(…) in einem change-Baustein aus) – siehe hardening.js
+need('NODERED_CREDENTIAL_SECRET');
+const secrets = takeSecrets();
 const adminAuth = createAuth({
   krakenUrl: process.env.KRAKEN_URL,
   emergencyUser: process.env.NODERED_ADMIN_USER,
-  emergencyPassword: process.env.NODERED_ADMIN_PASSWORD,
+  emergencyPassword: secrets.emergencyPassword,
   bcrypt,
 });
 
@@ -34,7 +38,7 @@ module.exports = {
   httpNodeRoot: '/prozesse/hook',
   flowFile: 'flows.json',
   flowFilePretty: true,
-  credentialSecret: need('NODERED_CREDENTIAL_SECRET'),
+  credentialSecret: secrets.credentialSecret,
 
   adminAuth,
 
@@ -43,6 +47,9 @@ module.exports = {
     default: { module: 'localfilesystem', config: { flushInterval: 5 } },
     memory: { module: 'memory' },
   },
+
+  // Ohne Programmierung (Standard): Bausteine mit Code, Dateien und freien Netzverbindungen fehlen (NODERED_ALLOW_CODE=1 stellt sie bereit)
+  nodesExcludes: nodesExcludes(),
 
   // Keine nachinstallierten npm-Module aus Function-Bausteinen und keine Paletten-Installation im Betrieb:
   // was läuft, steht im Image und ist geprüft.

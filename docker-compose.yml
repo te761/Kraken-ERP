@@ -102,6 +102,8 @@ services:
       NODERED_ADMIN_USER: ${NODERED_ADMIN_USER:-}
       NODERED_ADMIN_PASSWORD: ${NODERED_ADMIN_PASSWORD:-}
       NODERED_CREDENTIAL_SECRET: ${NODERED_CREDENTIAL_SECRET:?NODERED_CREDENTIAL_SECRET in .env setzen}
+      # leer = Prozess-Editor ohne Programmierbausteine (Standard); 1 = Function-, exec-, Datei- und Netzbausteine verfügbar (siehe README)
+      NODERED_ALLOW_CODE: ${NODERED_ALLOW_CODE:-}
     volumes:
       - nodered:/data
 
