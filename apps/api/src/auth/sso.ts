@@ -8,6 +8,7 @@
  * eigenes Passwort) oder anlegen, Rollen und Unternehmen aus den Gruppen setzen, Mitarbeiter über die dienstliche
  * E-Mail verknüpfen. Lokale Benutzer mit Kraken-Passwort (z. B. der Administrator) bleiben unberührt – Notzugang.
  */
+import { Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import * as oidc from 'openid-client';
@@ -29,6 +30,30 @@ export interface Identity {
 }
 
 export const appUrl = () => (process.env.APP_URL || '').replace(/\/$/, '');
+
+const log = new Logger('Anmeldung');
+
+/**
+ * Text für die Anmeldeseite (ohne Anmeldung sichtbar): Meldungen, die für Benutzer gedacht sind (UserError), unverändert; alles andere
+ * – Fehler der Verzeichnisse und Anbieter mit internen Adressen, Ports, DNs – nur ins Protokoll, dem Benutzer die Ersatzmeldung.
+ */
+export function publicMessage(e: unknown, fallback: string): string {
+  if (e instanceof UserError) return (e.getResponse() as { message?: string }).message ?? fallback;
+  log.warn(`${fallback} – ${(e as Error)?.message ?? String(e)}`);
+  return fallback;
+}
+
+/**
+ * E-Mail der Person aus den Ansprüchen. Meldet der Anbieter die Adresse ausdrücklich als ungeprüft (email_verified = false), wird weder
+ * „email“ noch der Anmeldename (preferred_username, oft dieselbe Adresse) als E-Mail genommen – nur „upn“ (Entra, vom Verzeichnis vergeben).
+ * Die E-Mail verknüpft sonst Konten und prüft die erlaubte Domain.
+ */
+export function identityEmail(c: Record<string, unknown>, preferredUsername: string | null): string | null {
+  const unverified = c.email_verified === false || c.email_verified === 'false';
+  const upn = (c.upn as string | undefined) ?? null;
+  const e = unverified ? upn : ((c.email as string | undefined) ?? upn ?? (preferredUsername?.includes('@') ? preferredUsername : null));
+  return e?.toLowerCase() ?? null;
+}
 
 /* ───────────── LDAP ───────────── */
 
@@ -156,7 +181,17 @@ async function oidcConfig(p: Provider) {
 }
 
 /** offene Anmeldungen (state → PKCE und nonce), 10 Minuten gültig */
-const pending = new Map<string, { providerId: number; verifier: string; nonce: string; until: number }>();
+type Pending = { providerId: number; verifier: string; nonce: string; until: number };
+const pending = new Map<string, Pending>();
+/** Die Adresse zum Start der Anmeldung ist öffentlich: ohne Obergrenze könnte jeder den Speicher füllen */
+export const MAX_PENDING_LOGINS = 5000;
+
+/** offene Anmeldung merken; abgelaufene entfernen, bei Überschreitung der Obergrenze die ältesten */
+export function rememberPending(map: Map<string, Pending>, state: string, entry: Pending, max = MAX_PENDING_LOGINS, now = Date.now()) {
+  for (const [k, v] of map) if (v.until < now) map.delete(k);
+  while (map.size >= max) map.delete(map.keys().next().value as string);
+  map.set(state, entry);
+}
 export const callbackUrl = () => `${appUrl()}/api/auth/oidc/callback`;
 
 export async function oidcStart(p: Provider) {
@@ -165,8 +200,7 @@ export async function oidcStart(p: Provider) {
   const verifier = oidc.randomPKCECodeVerifier();
   const state = randomBytes(24).toString('base64url');
   const nonce = randomBytes(24).toString('base64url');
-  for (const [k, v] of pending) if (v.until < Date.now()) pending.delete(k);
-  pending.set(state, { providerId: p.id, verifier, nonce, until: Date.now() + 600_000 });
+  rememberPending(pending, state, { providerId: p.id, verifier, nonce, until: Date.now() + 600_000 });
   return oidc
     .buildAuthorizationUrl(config, {
       redirect_uri: callbackUrl(),
@@ -213,7 +247,7 @@ export async function oidcFinish(currentUrl: URL): Promise<{ provider: Provider;
       externalId: String(p.vendor === 'entra' && c.oid ? c.oid : claims.sub),
       login: pu,
       // Entra liefert die E-Mail nur als optionalen Anspruch; sonst ist der Anmeldename (UPN) die Adresse
-      email: ((c.email as string) ?? (c.upn as string) ?? (pu?.includes('@') ? pu : null))?.toLowerCase() ?? null,
+      email: identityEmail(c, pu),
       name: (c.name as string) ?? ([c.given_name, c.family_name].filter(Boolean).join(' ') || null),
       groups,
     },
@@ -402,7 +436,9 @@ export async function ldapLogin(login: string, password: string, known?: typeof 
     try {
       id = await ldapAuthenticate(p, login, password);
     } catch (e) {
-      throw new UserError(`Anmeldedienst „${p.name}“ nicht erreichbar: ${(e as Error).message}`, 503);
+      // Einzelheiten (Adresse, Port, Fehlertext des Servers) nur ins Protokoll – die Meldung sieht auch, wer nicht angemeldet ist
+      log.warn(`LDAP-Dienst „${p.name}“ nicht erreichbar: ${(e as Error).message}`);
+      throw new UserError(`Anmeldedienst „${p.name}“ ist gerade nicht erreichbar – bitte später noch einmal versuchen oder die IT fragen`, 503);
     }
     if (!id) continue;
     if (known?.authProviderId && known.externalId && known.externalId !== id.externalId) continue;

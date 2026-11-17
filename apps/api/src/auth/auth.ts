@@ -28,7 +28,7 @@ import { issueToken, verifyToken } from './token';
 import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
 import { authProviders } from '../db/schema';
-import { appUrl, endSessionUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser } from './sso';
+import { appUrl, endSessionUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser, publicMessage } from './sso';
 
 export const PUBLIC = 'isPublic';
 /** Route ohne Anmeldung erreichbar. */
@@ -201,7 +201,7 @@ export class AuthController {
     try {
       res.redirect(await oidcStart(p));
     } catch (e) {
-      res.redirect(`${appUrl()}/#ssoerror=${encodeURIComponent(`Anmeldedienst nicht erreichbar: ${(e as Error).message}`)}`);
+      res.redirect(`${appUrl()}/#ssoerror=${encodeURIComponent(publicMessage(e, 'Anmeldedienst nicht erreichbar – bitte später noch einmal versuchen oder die IT fragen'))}`);
     }
   }
 
@@ -214,7 +214,7 @@ export class AuthController {
       const userId = await provisionUser(provider, identity);
       res.redirect(`${appUrl()}/#sso=${issueToken(userId)}`);
     } catch (e) {
-      res.redirect(`${appUrl()}/#ssoerror=${encodeURIComponent((e as Error).message)}`);
+      res.redirect(`${appUrl()}/#ssoerror=${encodeURIComponent(publicMessage(e, 'Anmeldung nicht möglich – bitte noch einmal versuchen oder die IT fragen'))}`);
     }
   }
 

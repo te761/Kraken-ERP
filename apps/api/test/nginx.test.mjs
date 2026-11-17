@@ -108,3 +108,13 @@ test('Netz-Datei: Client-Adresse nur von privaten Proxys, Editor-Netz standardm�
   const open = [...geo.matchAll(/([0-9a-f:.]+\/\d+)\s+1;/gi)].map((m) => m[1]);
   assert.ok(open.length >= 4 && open.every(isPrivate), `nur private Netze erlaubt: ${open}`);
 });
+
+test('Start der Anmeldung über einen Verzeichnisdienst (öffentlich) ist je Adresse begrenzt, Rückkehr und Anbieterliste nicht', () => {
+  const sso = locations.find((l) => l.name.startsWith('~ ^/api/auth/oidc/'));
+  assert.ok(sso, 'eigener Ort für den Start');
+  assert.match(sso.name, /\/start\$/, 'nur /start, nicht die Rückkehr (callback)');
+  assert.match(sso.body, /limit_req zone=kraken_sso_start burst=\d+/);
+  assert.match(sso.body, /limit_req_status 429/);
+  assert.match(conf, /limit_req_zone \$binary_remote_addr zone=kraken_sso_start:\w+ rate=\d+r\/m/);
+  assert.ok(!/limit_req /.test(locations.find((l) => l.name === '/api/').body), 'übrige API unbegrenzt');
+});

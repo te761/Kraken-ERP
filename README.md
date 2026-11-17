@@ -78,7 +78,7 @@ In `.env` den Mailserver der Firma eintragen (`MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`
 
 ## Anmeldung über Active Directory, LDAP oder Microsoft/Keycloak (OIDC) einrichten
 
-Unter **Einstellungen › Anmeldedienste** einen Dienst anlegen, „Verbindung testen“, Gruppen den Rollen zuordnen – fertig. Der Administrator mit Kraken-Passwort bleibt immer als Notzugang (die eigene Anmeldung lässt sich nicht umstellen).
+Unter **Einstellungen › Anmeldedienste** einen Dienst anlegen, „Verbindung testen“, Gruppen den Rollen zuordnen – fertig. Der Administrator mit Kraken-Passwort bleibt immer als Notzugang (die eigene Anmeldung lässt sich nicht umstellen). Fehler der Verzeichnisse (Adresse, Port, Fehlertext des Servers) stehen im Protokoll der API (`docker compose logs api`, „Anmeldung“), die Anmeldeseite zeigt nur eine allgemeine Meldung. Gibt der Anbieter `email_verified = false` an, wird die E-Mail nicht zum Verknüpfen von Konten und für die Domain-Prüfung benutzt (Entra sendet den Anspruch nicht – dort gilt `upn`). Der Start der Anmeldung (`/api/auth/oidc/<Nr>/start`) ist öffentlich und je Adresse auf 30 Aufrufe je Minute begrenzt; die API merkt sich höchstens 5000 offene Anmeldungen.
 
 - **Active Directory / LDAP** (Anmeldung mit Windows-Anmeldename oder E-Mail und Windows-Passwort): Server `ldaps://dc1.firma.local` (oder `ldap://` mit STARTTLS), ein Dienstkonto nur mit Leserechten, Basis-DN. Ohne eigenen Suchfilter sucht Kraken im AD nach `sAMAccountName`, `userPrincipalName` oder `mail` und lässt gesperrte Konten aus; Gruppen kommen aus `memberOf`, auf Wunsch auch verschachtelt. „Anmeldung ausprobieren“ zeigt, was Kraken über eine Person sieht und welche Zuordnungen greifen.
 - **Microsoft Entra ID (Microsoft 365)** – Anbieter „Microsoft Entra ID“ wählen:

@@ -390,16 +390,24 @@ export function evaluateSco(version: ScormVersion, flat: Flat | undefined, passP
   return { done, passed, failed, score, satisfied };
 }
 
-/** Daten einer Lerneinheit prüfen: nur cmi.*-Schlüssel mit einfachen Werten */
+/** größte Datenmenge einer Lerneinheit je Speichern (Zeichen) */
+export const MAX_CMI_CHARS = 1024 * 1024;
+
+/** Daten einer Lerneinheit prüfen: nur cmi.*-Schlüssel mit einfachen Werten, in begrenzter Menge */
 export function cleanCmi(body: unknown): Flat {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new UserError('Ungültige SCORM-Daten', 400);
   const out: Flat = {};
   let n = 0;
+  let chars = 0;
   for (const [k, v] of Object.entries(body as Record<string, unknown>)) {
     if (!/^cmi\.[A-Za-z0-9_.]{1,250}$/.test(k)) continue;
     if (v !== null && typeof v === 'object') continue;
     if (++n > 10_000) throw new UserError('Zu viele SCORM-Daten', 400);
     out[k] = v === null || v === undefined ? '' : String(v).slice(0, 70_000);
+    // Gesamtgröße je Lerneinheit: SCORM sieht höchstens ~64 000 Zeichen Zwischenstand vor, übliche Pakete bleiben weit darunter –
+    // ohne Grenze könnte ein Lernender je Aufruf bis zum Anfragelimit (25 MB) in die Datenbank schreiben
+    chars += k.length + out[k].length;
+    if (chars > MAX_CMI_CHARS) throw new UserError('Zu viele SCORM-Daten (höchstens 1 MB je Lerneinheit)', 413);
   }
   return out;
 }
