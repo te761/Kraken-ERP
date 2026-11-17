@@ -108,6 +108,8 @@ docker compose cp ./odoo-export api:/tmp/odoo-export
 docker compose exec api node dist/importer/cli.js --csv /tmp/odoo-export
 ```
 
+**Schutz beim Import:** Die Odoo-Adresse muss mit `https://` beginnen – der API-Schlüssel steht im Anfragetext und ginge sonst unverschlüsselt durchs Netz (nur der eigene Rechner ist ausgenommen; `ODOO_ALLOW_HTTP=1` erlaubt `http://` ausdrücklich, z. B. im internen Netz). Umleitungen folgt der Import nicht. Jeder Aufruf hat eine Zeitgrenze (120 s, `ODOO_TIMEOUT_MS`) und Antworten sind auf 256 MB begrenzt. Anhänge werden erst nach ihrer Größe geprüft und nur geladen, wenn sie höchstens 15 MB groß sind. **`--demo` bricht ab, wenn die Datenbank schon eigene Daten enthält** (Kontakte, Mitarbeiter, Projekte oder Produkte ohne Odoo-Herkunft) – es würde erfundene Kunden und Bankkonten danebenlegen; mit `--force` trotzdem. Die Berichtsdatei (`--report`) wird nur für den Benutzer lesbar gespeichert (Rechte 600), sie enthält Namen von Datensätzen.
+
 Am Ende steht ein Bericht: neu, geändert, unverändert, Fehler – und für jeden nicht übernommenen Datensatz der Grund (z. B. ungültige IBAN). Die Demodaten enthalten absichtlich eine falsche IBAN, damit man das sieht. `--report bericht.json` speichert den Bericht, `--strict` beendet mit Fehlercode, sobald etwas nicht übernommen wurde.
 
 Abbildung der Odoo-Felder (u. a.):

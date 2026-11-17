@@ -11,13 +11,14 @@
  * Vorlagenpaket vorher installieren (z. B. eigene Felder mit Importfeld): --package <paket>
  */
 import 'reflect-metadata';
-import { writeFileSync } from 'node:fs';
+import { chmodSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pool, runMigrations } from '../db/client';
 import { seed } from '../db/seed';
 import { registerAllModels } from '../models';
 import { loadCustomFields } from '../core/customFields';
 import { installPackage } from '../packages/packages';
+import { demoBlockedBy } from './limits';
 import { ImportReport, OdooImport } from './run';
 import { CsvSource, OdooApiSource, Source } from './source';
 
@@ -90,15 +91,35 @@ async function main() {
   if (arg('demo') !== undefined) source = new CsvSource(path.join(__dirname, '..', '..', 'demo', 'odoo-export'));
   else if (arg('csv')) source = new CsvSource(path.resolve(arg('csv')!));
   else if (arg('odoo') !== undefined) {
-    source = new OdooApiSource({ url: need('ODOO_URL'), db: need('ODOO_DB'), user: need('ODOO_USER'), apiKey: need('ODOO_API_KEY') });
+    source = new OdooApiSource({
+      url: need('ODOO_URL'),
+      db: need('ODOO_DB'),
+      user: need('ODOO_USER'),
+      apiKey: need('ODOO_API_KEY'),
+      allowHttp: process.env.ODOO_ALLOW_HTTP === '1',
+      timeoutMs: Number(process.env.ODOO_TIMEOUT_MS) || undefined,
+    });
   } else {
-    console.log('Aufruf: --demo | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict] [--package <vorlagenpaket>]');
+    console.log('Aufruf: --demo | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict] [--package <vorlagenpaket>] [--force]');
     process.exit(2);
   }
 
   registerAllModels();
   await runMigrations();
   await seed();
+  // Demodaten legen erfundene Kunden, Mitarbeiter und Bankkonten an: nie neben echten Daten (ohne Odoo-Herkunft) – außer mit --force
+  if (arg('demo') !== undefined && arg('force') === undefined) {
+    const { rows } = await pool.query(
+      `SELECT (SELECT count(*) FROM partners WHERE odoo_ref IS NULL)::int AS partners, (SELECT count(*) FROM employees WHERE odoo_ref IS NULL)::int AS employees,
+              (SELECT count(*) FROM projects WHERE odoo_ref IS NULL)::int AS projects, (SELECT count(*) FROM products WHERE odoo_ref IS NULL)::int AS products`,
+    );
+    const blocked = demoBlockedBy(rows[0]);
+    if (blocked) {
+      console.error(`\n${blocked}`);
+      await pool.end();
+      process.exit(2);
+    }
+  }
   for (const code of process.argv.flatMap((a, i) => (a === '--package' && process.argv[i + 1] ? [process.argv[i + 1]] : []))) {
     const r = await installPackage(code, null);
     console.log(`Vorlagenpaket ${code} installiert (${r.installed.join(', ')})`);
@@ -110,7 +131,11 @@ async function main() {
   const report = await job.run();
   printReport(report);
   const file = arg('report');
-  if (file) writeFileSync(file, JSON.stringify(report, null, 2));
+  if (file) {
+    // enthält Namen von Datensätzen: nur für den Benutzer lesbar (auch wenn die Datei schon mit anderen Rechten existierte)
+    writeFileSync(file, JSON.stringify(report, null, 2), { mode: 0o600 });
+    chmodSync(file, 0o600);
+  }
   await pool.end();
   // Exit-Code 1 nur mit --strict, damit einzelne Datenfehler einen Lauf nicht als gescheitert markieren
   process.exit(report.errors.length && arg('strict') !== undefined ? 1 : 0);

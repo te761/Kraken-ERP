@@ -3,7 +3,7 @@
  * Setzt die Testdatenbank zurück und ruft den Import wie im Betrieb über die Kommandozeile auf.
  */
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -296,6 +296,33 @@ describe('Import aus CSV (Demodaten)', () => {
   });
 });
 
+describe('Demodaten nur auf einer Datenbank ohne eigene Daten (oder mit --force); Bericht nur für den Benutzer lesbar', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bericht-'));
+  const report = path.join(dir, 'bericht.json');
+  before(resetDb);
+
+  test('leere Datenbank: --demo läuft, ein zweiter Lauf auf den Demodaten ebenso; Berichtsdatei mit Rechten 600', async () => {
+    writeFileSync(report, '{}', { mode: 0o644 }); // schon vorhanden und für alle lesbar
+    const first = await runImport(['--demo', '--report', report]);
+    assert.equal(first.code, 0, first.out);
+    assert.equal(statSync(report).mode & 0o777, 0o600, 'Bericht enthält Namen: nur für den Benutzer');
+    assert.ok(JSON.parse(readFileSync(report, 'utf8')).models);
+    assert.equal((await runImport(['--demo'])).code, 0, 'Demodaten haben eine Odoo-Herkunft – erneutes Laden ist erlaubt');
+  });
+
+  test('eigene Daten ohne Odoo-Herkunft: --demo bricht ab, ohne etwas anzulegen; mit --force geht es', async () => {
+    await q(`update partners set odoo_ref = null where id = (select min(id) from partners)`);
+    const before = (await q(`select count(*)::int n from partners`))[0].n;
+    const r = await runImport(['--demo']);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /enthält schon eigene Daten \(1 Kontakte\)/);
+    assert.match(r.out, /--force/);
+    assert.equal((await q(`select count(*)::int n from partners`))[0].n, before, 'nichts angelegt');
+    const forced = await runImport(['--demo', '--force']);
+    assert.equal(forced.code, 0, forced.out);
+  });
+});
+
 describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
   let server;
   let url;
@@ -324,13 +351,15 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
 
   const PDF = Buffer.from('%PDF-1.4 Testdatei').toString('base64');
   DATA['ir.attachment'] = {
-    fields: { name: { type: 'char' }, res_model: { type: 'char' }, res_id: { type: 'integer' }, mimetype: { type: 'char' }, type: { type: 'selection' }, datas: { type: 'binary' }, create_date: { type: 'datetime' } },
+    fields: { name: { type: 'char' }, res_model: { type: 'char' }, res_id: { type: 'integer' }, mimetype: { type: 'char' }, type: { type: 'selection' }, file_size: { type: 'integer' }, datas: { type: 'binary' }, create_date: { type: 'datetime' } },
     rows: [
-      { id: 1, name: 'Vertrag.pdf', res_model: 'res.partner', res_id: 7, mimetype: 'application/pdf', type: 'binary', datas: PDF, create_date: '2025-03-04 09:30:00' },
-      { id: 2, name: 'Foto.jpg', res_model: 'res.partner', res_id: 8, mimetype: 'image/jpeg', type: 'binary', datas: PDF, create_date: '2025-03-05 10:00:00' },
-      { id: 3, name: 'Webseite', res_model: 'res.partner', res_id: 7, mimetype: false, type: 'url', datas: false, create_date: '2025-03-05 10:00:00' },
-      { id: 4, name: 'bundle.css', res_model: false, res_id: 0, mimetype: 'text/css', type: 'binary', datas: PDF, create_date: '2025-03-05 10:00:00' },
-      { id: 5, name: 'Rechnung.pdf', res_model: 'account.move', res_id: 3, mimetype: 'application/pdf', type: 'binary', datas: PDF, create_date: '2025-03-05 10:00:00' },
+      { id: 1, name: 'Vertrag.pdf', res_model: 'res.partner', res_id: 7, mimetype: 'application/pdf', type: 'binary', file_size: 18, datas: PDF, create_date: '2025-03-04 09:30:00' },
+      { id: 2, name: 'Foto.jpg', res_model: 'res.partner', res_id: 8, mimetype: 'image/jpeg', type: 'binary', file_size: 18, datas: PDF, create_date: '2025-03-05 10:00:00' },
+      { id: 3, name: 'Webseite', res_model: 'res.partner', res_id: 7, mimetype: false, type: 'url', file_size: 0, datas: false, create_date: '2025-03-05 10:00:00' },
+      { id: 4, name: 'bundle.css', res_model: false, res_id: 0, mimetype: 'text/css', type: 'binary', file_size: 18, datas: PDF, create_date: '2025-03-05 10:00:00' },
+      { id: 5, name: 'Rechnung.pdf', res_model: 'account.move', res_id: 3, mimetype: 'application/pdf', type: 'binary', file_size: 18, datas: PDF, create_date: '2025-03-05 10:00:00' },
+      // 20 MB laut Odoo: über der Grenze von 15 MB – der Inhalt darf gar nicht erst angefordert werden
+      { id: 6, name: 'Riesig.pdf', res_model: 'res.partner', res_id: 7, mimetype: 'application/pdf', type: 'binary', file_size: 20_000_000, datas: PDF, create_date: '2025-03-05 10:00:00' },
     ],
   };
   DATA['mail.message'] = {
@@ -364,6 +393,10 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
           const page = m.rows.slice(kwargs.offset ?? 0, (kwargs.offset ?? 0) + (kwargs.limit ?? 1e9));
           return reply(page.map((r) => Object.fromEntries([['id', r.id], ...fields.map((f) => [f, r[f]])])));
         }
+        if (method === 'read') {
+          const fields = kwargs.fields;
+          return reply(m.rows.filter((r) => args[0].includes(r.id)).map((r) => Object.fromEntries([['id', r.id], ...fields.map((f) => [f, r[f]])])));
+        }
         res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { message: `Methode ${method} unbekannt` } }));
       });
     });
@@ -392,6 +425,12 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
     assert.ok(!empReads[0].args[6].fields.includes('x_studio_weekly_hours'), 'nicht vorhandene Felder werden nicht angefragt');
     assert.equal(empReads[0].args[6].context.active_test, false, 'auch archivierte Datensätze');
 
+    // Anhänge: erst die Angaben ohne Inhalt; Inhalt nur je Datei, die gebraucht wird (nicht URL-Verweise, nicht zu große, nicht fremde Modelle)
+    const attSearch = calls.filter((c) => c.args?.[3] === 'ir.attachment' && c.args[4] === 'search_read');
+    assert.ok(attSearch.every((c) => !c.args[6].fields.includes('datas') && c.args[6].fields.includes('file_size')), 'Seitenabfrage ohne Dateiinhalt');
+    const attRead = calls.filter((c) => c.args?.[3] === 'ir.attachment' && c.args[4] === 'read').map((c) => c.args[5][0]).sort();
+    assert.deepEqual(attRead, [1, 2], 'Inhalt nur der zwei übernommenen Dateien – die 20-MB-Datei (6) wird nicht heruntergeladen');
+    assert.match(r.out, /Anhang „Riesig\.pdf“ .* ist größer als 15 MB – nicht übernommen/);
     const [wien] = await q(`select * from partners where odoo_ref = 'res.partner,7'`);
     assert.equal(wien.country_code, 'AT');
     assert.equal(wien.debitor_number, 12000);
@@ -403,7 +442,9 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
   });
 
   test('erneuter Lauf: alles unverändert', async () => {
+    calls.length = 0;
     const r = await runImport(['--odoo'], env('richtig'));
+    assert.equal(calls.filter((c) => c.args?.[3] === 'ir.attachment' && c.args[4] === 'read').length, 0, 'schon übernommene Dateien werden nicht erneut geladen');
     assert.deepEqual(counts(r.out, 'Kontakte'), [0, 0, 2, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [0, 0, 503, 0]);
     assert.deepEqual(counts(r.out, 'Anhänge'), [0, 0, 2, 0]);

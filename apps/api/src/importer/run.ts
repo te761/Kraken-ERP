@@ -51,6 +51,7 @@ import {
 import { ModelDef, UserContext } from '../core/model';
 import { RecordsService } from '../core/records.service';
 import { getModel } from '../core/registry';
+import { decodeBase64Limited } from './limits';
 import { OdooRecord, Ref, Source } from './source';
 
 export interface ImportReport {
@@ -1448,9 +1449,11 @@ export class OdooImport {
     // Dateien: in kleinen Paketen, jede Datei nur einmal
     const haveFiles = await known(attachments);
     const skipped = { url: 0, unknown: 0, large: 0 };
+    // Erst nur die Angaben zu den Dateien (ohne Inhalt), den Inhalt je Datei erst, wenn sie gebraucht wird und nicht zu groß ist:
+    // sonst liegen 20 große Dateien als Base64 gleichzeitig im Speicher, bevor die Größe geprüft werden kann
     await src.readEach(
       'ir.attachment',
-      ['name', 'res_model', 'res_id', 'mimetype', 'type', 'datas', 'create_date'],
+      ['name', 'res_model', 'res_id', 'mimetype', 'type', 'file_size', 'create_date'],
       async (rows) => {
         for (const r of rows) {
           const t = target(r.res_model, r.res_id);
@@ -1458,7 +1461,7 @@ export class OdooImport {
             if (str(r.res_model) && CHATTER_MODELS[str(r.res_model)!] === undefined && str(r.res_model) !== 'ir.ui.view') skipped.unknown++;
             continue;
           }
-          if (str(r.type) === 'url' || !str(r.datas)) {
+          if (str(r.type) === 'url' || num(r.file_size) === 0) {
             skipped.url++;
             continue;
           }
@@ -1466,11 +1469,24 @@ export class OdooImport {
             bump('attachment', 'unchanged');
             continue;
           }
+          const tooLarge = () => {
+            skipped.large++;
+            this.report.warnings.push(`Anhang „${str(r.name) ?? r._key}“ (${label(t.model)} #${t.id}) ist größer als ${MAX_ATTACHMENT / 1024 / 1024} MB – nicht übernommen`);
+          };
+          const declared = num(r.file_size);
+          if (declared !== null && declared > MAX_ATTACHMENT) {
+            tooLarge();
+            continue;
+          }
           try {
-            const data = Buffer.from(String(r.datas), 'base64');
-            if (data.length > MAX_ATTACHMENT) {
-              skipped.large++;
-              this.report.warnings.push(`Anhang „${str(r.name) ?? r._key}“ (${label(t.model)} #${t.id}) ist größer als ${MAX_ATTACHMENT / 1024 / 1024} MB – nicht übernommen`);
+            const content = src.readField ? await src.readField('ir.attachment', Number(r._key.split(',')[1]), 'datas') : null;
+            if (!str(content)) {
+              skipped.url++;
+              continue;
+            }
+            const data = decodeBase64Limited(String(content), MAX_ATTACHMENT);
+            if (!data) {
+              tooLarge();
               continue;
             }
             await db.insert(attachments).values({
@@ -1492,7 +1508,7 @@ export class OdooImport {
           }
         }
       },
-      20,
+      200,
     );
     if (skipped.url) this.report.warnings.push(`${skipped.url} Anhänge ohne Datei (Verweise auf Webadressen) nicht übernommen`);
 
