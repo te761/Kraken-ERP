@@ -382,3 +382,11 @@ Reihenfolge so gewählt, dass jede Stufe für sich nutzbar ist und Odoo schrittw
 | 10 ◐ | ✔ Monatsexport nach DATEV LODAS (Stunden, Abwesenheiten mit Ausfallschlüssel, Nachweis) Spesen je Lohnart (steuerfrei/steuerpflichtig getrennt) · ✔ Zuschläge (frei einstellbare Regeln: Zeitfenster, Wochentage, Feiertag, Datum → Lohnart), Überstundenauszahlung mit Freigabe, Kostenstellen am Projekt (Satzart 22), Lohnvorschau · ✔ Stammdaten-Übergabe (neue/geänderte Mitarbeiter als LODAS-Datei) · offen: Testimport beim Steuerbüro (Bearbeitungsschlüssel 02, Satzart 11 und 22 prüfen) | Payroll |
 
 Empfehlung: Finanzbuchhaltung und Lohnabrechnung nicht selbst nachbauen, sondern sauber an DATEV übergeben (Stufen 9 und 10). Das erspart Zertifizierungs- und Haftungsfragen.
+
+## Korrekturen aus der Logik-Prüfung
+
+- **Mahnen:** Die nächste Mahnstufe ist erst nach `DUNNING_GAP_DAYS` Tagen (Standard 7, die Frist des vorigen Schreibens) möglich; vorher meldet Kraken das früheste Datum.
+- **Leistungsbonus:** Die eigene Tagesleistung gibt eine andere Person frei (Datenbank-Regel); „Monat freigeben“ überspringt die eigenen Einträge.
+- **Serviceverträge:** Die Preisanpassung läuft vor der Rechnungserstellung (gilt ab dem Stichtag), der Tageslauf wird nie doppelt gestartet, und ein Vertrag endet erst, wenn die letzte Rechnung (nachträgliche Abrechnung) erzeugt ist.
+- **Bestellungen:** Kam die Ware vor „als bestellt markieren“, springt die Bestellung beim Markieren sofort auf „geliefert“.
+- **Meine Tickets:** Dateien der Bearbeitenden (intern) sind für die anfragende Person nicht abrufbar.

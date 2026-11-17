@@ -195,7 +195,8 @@ export class MyTicketsController {
       .select({ name: attachments.name, data: attachments.data })
       .from(attachments)
       .innerJoin(tickets, eq(tickets.id, attachments.recordId))
-      .where(and(eq(attachments.id, fid), eq(attachments.model, 'ticket'), eq(attachments.recordId, id), eq(tickets.requesterId, user.id)));
+      // wie in der Liste: nur eigene Anhänge – Dateien der Bearbeitenden (intern) bleiben verborgen
+      .where(and(eq(attachments.id, fid), eq(attachments.model, 'ticket'), eq(attachments.recordId, id), eq(tickets.requesterId, user.id), eq(attachments.createdBy, user.id)));
     if (!f) throw new NotFoundException({ message: 'Datei nicht gefunden' });
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`);

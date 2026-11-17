@@ -428,7 +428,7 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
     // Anhänge: erst die Angaben ohne Inhalt; Inhalt nur je Datei, die gebraucht wird (nicht URL-Verweise, nicht zu große, nicht fremde Modelle)
     const attSearch = calls.filter((c) => c.args?.[3] === 'ir.attachment' && c.args[4] === 'search_read');
     assert.ok(attSearch.every((c) => !c.args[6].fields.includes('datas') && c.args[6].fields.includes('file_size')), 'Seitenabfrage ohne Dateiinhalt');
-    const attRead = calls.filter((c) => c.args?.[3] === 'ir.attachment' && c.args[4] === 'read').map((c) => c.args[5][0]).sort();
+    const attRead = calls.filter((c) => c.args?.[3] === 'ir.attachment' && c.args[4] === 'read').map((c) => c.args[5][0][0]).sort();
     assert.deepEqual(attRead, [1, 2], 'Inhalt nur der zwei übernommenen Dateien – die 20-MB-Datei (6) wird nicht heruntergeladen');
     assert.match(r.out, /Anhang „Riesig\.pdf“ .* ist größer als 15 MB – nicht übernommen/);
     const [wien] = await q(`select * from partners where odoo_ref = 'res.partner,7'`);

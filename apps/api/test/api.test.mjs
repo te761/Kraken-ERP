@@ -851,11 +851,24 @@ describe('Faktura: Angebot, ZUGFeRD, Mahnung, DATEV', () => {
   test('Mahnen: drei Stufen mit Schreiben, danach Schluss; Rechnung bleibt gesperrt', async () => {
     const { data } = await admin.get(`/models/invoice?f.orderId=${orderId}`);
     const id = data.items[0].id;
-    for (const level of [1, 2, 3]) {
-      const r = await act('invoice', id, 'dun');
-      assert.equal(r.status, 200, JSON.stringify(r.data));
-      assert.equal(r.data.record.dunningLevel, level);
-      assert.ok(r.data.download);
+    const pgc = new pg.Client({ connectionString: DB });
+    await pgc.connect();
+    try {
+      for (const level of [1, 2, 3]) {
+        const r = await act('invoice', id, 'dun');
+        assert.equal(r.status, 200, JSON.stringify(r.data));
+        assert.equal(r.data.record.dunningLevel, level);
+        assert.ok(r.data.download);
+        if (level < 3) {
+          // die Frist des Schreibens läuft noch: nächste Stufe erst nach 7 Tagen
+          const early = await act('invoice', id, 'dun');
+          assert.equal(early.status, 409);
+          assert.match(early.data.message, /Frist des letzten Schreibens/);
+          await pgc.query(`UPDATE invoices SET dunned_at = current_date - 7 WHERE id = $1`, [id]);
+        }
+      }
+    } finally {
+      await pgc.end();
     }
     assert.equal((await act('invoice', id, 'dun')).status, 409);
     const files = (await admin.get(`/models/invoice/${id}/attachments`)).data;
@@ -2079,7 +2092,12 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     const { zlib } = { zlib: createRequire(import.meta.url)('node:zlib') };
     // 1) gültiger PNG-Kopf, beschädigte Daten: erreicht die Texterkennung (früher: nicht abgefangener Fehler beendete den ganzen Server)
     const noise = new PNG({ width: 150, height: 150 });
-    for (let i = 0; i < noise.data.length; i++) noise.data[i] = (i * 2654435761) >>> 24;
+    // Rauschen, das sich nicht zusammendrücken lässt (xorshift, immer dieselbe Folge)
+    let x = 123456789;
+    for (let i = 0; i < noise.data.length; i++) {
+      x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+      noise.data[i] = x & 0xff;
+    }
     const corrupt = Buffer.from(PNG.sync.write(noise));
     corrupt.fill(0x41, 60, corrupt.length - 20);
     assert.ok(corrupt.length > 30_000, 'groß genug, um nicht als Signatur-Bild übergangen zu werden');
@@ -7118,33 +7136,39 @@ describe('Leistungsvorgaben: Abwesenheit', () => {
   });
 
   test('ganzer Tag abwesend: keine Vorgabe; halber Tag: halbe Vorgabe; nachträgliche Genehmigung bewertet neu', async () => {
+    // zwei aufeinanderfolgende Werktage (Abwesenheit gibt es nur an Arbeitstagen) – unabhängig vom Wochentag des Testlaufs
+    const isWorkday = (n) => ![0, 6].includes(new Date(`${ago(n)}T12:00:00Z`).getUTCDay());
+    let k = 3;
+    while (!(isWorkday(k) && isWorkday(k - 1))) k++;
+    const D3 = ago(k);
+    const D2 = ago(k - 1);
     const put = (day, quantity) => worker.post('/performance/self', { projectId: project.id, unitTypeId: unit.id, day, quantity });
     // Tag vor einer späteren Abwesenheit: 25 geschafft, Vorgabe 21 → Bonus 8
-    let r = await put(ago(3), 25);
+    let r = await put(D3, 25);
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.bonus, 8);
     const vacation = types.find((t) => t.kind === 'vacation') ?? types[0];
-    const leave = (await admin.post('/models/leave', { employeeId: emp.id, typeId: vacation.id, dateFrom: ago(3), dateTo: ago(3) })).data;
+    const leave = (await admin.post('/models/leave', { employeeId: emp.id, typeId: vacation.id, dateFrom: D3, dateTo: D3 })).data;
     assert.equal((await act('leave', leave.id, 'approve')).status, 200);
-    const o = (await admin.get(`/models/work_output?f.employeeId=${emp.id}&limit=20`)).data.items.find((x) => x.day === ago(3));
+    const o = (await admin.get(`/models/work_output?f.employeeId=${emp.id}&limit=20`)).data.items.find((x) => x.day === D3);
     assert.equal(o.target, null, 'Vorgabe entfällt');
     assert.equal(o.bonusAmount, '0.00');
     const s = (await worker.get('/performance/self')).data;
-    assert.deepEqual(s.absences.filter((a) => a.day === ago(3)).map((a) => a.part), ['full']);
+    assert.deepEqual(s.absences.filter((a) => a.day === D3).map((a) => a.part), ['full']);
     // neu eintragen geht an diesem Tag nicht
-    r = await put(ago(3), 30);
+    r = await put(D3, 30);
     assert.equal(r.status, 409);
     assert.match(r.data.message, /abwesend/);
     // halber Tag: Vorgabe 21 → 11
-    const half = (await admin.post('/models/leave', { employeeId: emp.id, typeId: vacation.id, dateFrom: ago(2), dateTo: ago(2), dayPart: 'am' })).data;
+    const half = (await admin.post('/models/leave', { employeeId: emp.id, typeId: vacation.id, dateFrom: D2, dateTo: D2, dayPart: 'am' })).data;
     assert.equal((await act('leave', half.id, 'approve')).status, 200);
-    r = await put(ago(2), 15);
+    r = await put(D2, 15);
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.target, 11);
     assert.equal(r.data.bonus, 8);
     // Abwesenheit zurückgenommen → Vorgabe wieder da
     assert.equal((await act('leave', leave.id, 'cancel')).status, 200);
-    const back = (await admin.get(`/models/work_output?f.employeeId=${emp.id}&limit=20`)).data.items.find((x) => x.day === ago(3));
+    const back = (await admin.get(`/models/work_output?f.employeeId=${emp.id}&limit=20`)).data.items.find((x) => x.day === D3);
     assert.equal(back.target, 21);
     assert.equal(back.bonusAmount, '8.00');
   });
@@ -7738,5 +7762,80 @@ describe('QM: Prüfung und Freigabe der Prozesse', () => {
     const [snap] = await sql(`SELECT version_id FROM qm_process_snapshots WHERE process_id = $1 ORDER BY version_id DESC LIMIT 1`, [proc.id]);
     await assert.rejects(() => sql(`UPDATE qm_process_snapshots SET data = '{}'::jsonb WHERE version_id = $1`, [snap.version_id]), /unveränderlich/);
     await assert.rejects(() => sql(`DELETE FROM qm_process_snapshots WHERE version_id = $1`, [snap.version_id]), /unveränderlich/);
+  });
+});
+
+describe('Logik-Korrekturen in der Datenbank (Issues #19, #25)', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  let companyId, partnerId;
+
+  before(async () => {
+    [{ id: companyId }] = await sql(`SELECT min(id) AS id FROM companies`);
+    [{ id: partnerId }] = await sql(`INSERT INTO partners (name, is_company, company_id) VALUES ('Korrektur-Kunde', true, $1) RETURNING id`, [companyId]);
+  });
+
+  test('Leistungsbonus: die eigene Tagesleistung gibt eine andere Person frei', async () => {
+    const [a] = await sql(`INSERT INTO users (login, name, company_id, active) VALUES ('self-approve-a@test.example', 'A', $1, true) RETURNING id`, [companyId]);
+    const [b] = await sql(`INSERT INTO users (login, name, company_id, active) VALUES ('self-approve-b@test.example', 'B', $1, true) RETURNING id`, [companyId]);
+    const [emp] = await sql(`INSERT INTO employees (first_name, last_name, user_id, company_id, active) VALUES ('Selbst', 'Freigabe', $1, $2, true) RETURNING id`, [a.id, companyId]);
+    const [prj] = await sql(`INSERT INTO projects (name, company_id) VALUES ('Korrektur-Projekt', $1) RETURNING id`, [companyId]);
+    const [unit] = await sql(`INSERT INTO work_unit_types (name, unit_label, bonus_rate) VALUES ('Korrektur-Einheit', 'Stk', 1) RETURNING id`);
+    const [out] = await sql(`INSERT INTO work_outputs (employee_id, project_id, unit_type_id, day, quantity) VALUES ($1, $2, $3, current_date, 5) RETURNING id`, [emp.id, prj.id, unit.id]);
+    await assert.rejects(() => sql(`UPDATE work_outputs SET state = 'approved', approved_by = $2 WHERE id = $1`, [out.id, a.id]), /eigene Tagesleistung/);
+    const [ok] = await sql(`UPDATE work_outputs SET state = 'approved', approved_by = $2 WHERE id = $1 RETURNING state`, [out.id, b.id]);
+    assert.equal(ok.state, 'approved');
+  });
+
+  test('Servicevertrag mit nachträglicher Abrechnung endet erst nach der letzten Rechnung', async () => {
+    const [c] = await sql(
+      `INSERT INTO service_contracts (number, name, partner_id, company_id, state, start_date, billing_months, billing_mode, min_term_months, renew_months, notice_days)
+       VALUES ('SV-KORR-1', 'Korrektur-Vertrag', $1, $2, 'draft', current_date - 200, 3, 'arrears', 6, 0, 30) RETURNING id`,
+      [partnerId, companyId],
+    );
+    await sql(`UPDATE service_contracts SET state = 'active' WHERE id = $1`, [c.id]);
+    // Ende gestern, letzte Rechnung heute fällig: der Vertrag bleibt noch aktiv
+    await sql(`UPDATE service_contracts SET end_date = current_date - 1, next_invoice_on = current_date WHERE id = $1`, [c.id]);
+    await sql(`SELECT service_contracts_daily()`);
+    assert.equal((await sql(`SELECT state FROM service_contracts WHERE id = $1`, [c.id]))[0].state, 'active');
+    // Rechnung erzeugt (der Lauf leert den Termin): jetzt endet er
+    await sql(`UPDATE service_contracts SET next_invoice_on = NULL WHERE id = $1`, [c.id]);
+    await sql(`SELECT service_contracts_daily()`);
+    assert.equal((await sql(`SELECT state FROM service_contracts WHERE id = $1`, [c.id]))[0].state, 'ended');
+    // hängt die Rechnung länger als 60 Tage, endet er trotzdem
+    const [d] = await sql(
+      `INSERT INTO service_contracts (number, name, partner_id, company_id, state, start_date, billing_months, billing_mode, min_term_months, renew_months, notice_days)
+       VALUES ('SV-KORR-2', 'Korrektur-Vertrag 2', $1, $2, 'draft', current_date - 400, 3, 'arrears', 6, 0, 30) RETURNING id`,
+      [partnerId, companyId],
+    );
+    await sql(`UPDATE service_contracts SET state = 'active' WHERE id = $1`, [d.id]);
+    await sql(`UPDATE service_contracts SET end_date = current_date - 70, next_invoice_on = current_date - 69 WHERE id = $1`, [d.id]);
+    await sql(`SELECT service_contracts_daily()`);
+    assert.equal((await sql(`SELECT state FROM service_contracts WHERE id = $1`, [d.id]))[0].state, 'ended');
+  });
+
+  test('Bestellung: Ware vor „bestellt“ gebucht – beim Wechsel auf „bestellt“ ist sie geliefert', async () => {
+    await sql(`UPDATE companies SET purchase_approval_threshold = 100000 WHERE id = $1`, [companyId]);
+    const [sup] = await sql(`INSERT INTO stock_locations (name, kind) VALUES ('Korrektur-Lieferant', 'supplier') RETURNING id`);
+    const [lager] = await sql(`INSERT INTO stock_locations (name, kind, company_id) VALUES ('Korrektur-Lager', 'internal', $1) RETURNING id`, [companyId]);
+    const [uom] = await sql(`SELECT id FROM uoms ORDER BY id LIMIT 1`);
+    const [p] = await sql(`INSERT INTO products (name, type, uom_id) VALUES ('Korrektur-Kabel', 'storable', $1) RETURNING id`, [uom.id]);
+    const [o] = await sql(`INSERT INTO purchase_orders (number, partner_id, company_id, location_id) VALUES ('BE-KORR-1', $1, $2, $3) RETURNING id`, [partnerId, companyId, lager.id]);
+    const [l] = await sql(`INSERT INTO purchase_order_lines (order_id, product_id, description, quantity, unit_price) VALUES ($1, $2, 'K', 10, 2) RETURNING id`, [o.id, p.id]);
+    await sql(`UPDATE purchase_orders SET state = 'approved' WHERE id = $1`, [o.id]);
+    await sql(
+      `INSERT INTO stock_moves (reference, product_id, quantity, from_location_id, to_location_id, state, purchase_line_id) VALUES ('WE', $1, 10, $2, $3, 'done', $4)`,
+      [p.id, sup.id, lager.id, l.id],
+    );
+    assert.deepEqual((await sql(`SELECT state, receipt_state FROM purchase_orders WHERE id = $1`, [o.id]))[0], { state: 'approved', receipt_state: 'full' });
+    await sql(`UPDATE purchase_orders SET state = 'sent' WHERE id = $1`, [o.id]);
+    assert.deepEqual((await sql(`SELECT state, receipt_state FROM purchase_orders WHERE id = $1`, [o.id]))[0], { state: 'received', receipt_state: 'full' });
   });
 });

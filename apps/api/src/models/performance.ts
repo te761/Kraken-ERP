@@ -161,6 +161,8 @@ export const workOutputModel = defineModel({
           UPDATE work_outputs SET state = 'approved', approved_by = ${ctx.user.id}
           WHERE active AND state = 'entered' AND day >= ${month}::date AND day < (${month}::date + interval '1 month')
             AND company_id = ${ctx.user.companyId} AND (${emp}::int IS NULL OR employee_id = ${emp}::int)
+            -- die eigene Leistung gibt eine andere Person frei (die Datenbank erzwingt es)
+            AND employee_id NOT IN (SELECT e.id FROM employees e WHERE e.user_id = ${ctx.user.id})
           RETURNING bonus_amount::float AS bonus`);
         const total = res.rows.reduce((n, r) => n + Number((r as { bonus: number }).bonus), 0);
         return { message: res.rows.length ? `${res.rows.length} Tagesleistungen freigegeben, Bonus zusammen ${total.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}` : 'Nichts freizugeben – alles ist schon freigegeben oder es gibt keine Einträge' };

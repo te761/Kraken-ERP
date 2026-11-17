@@ -191,27 +191,11 @@ export async function scheduleContract(tx: Tx, contractId: number, asOf: string,
 
 /** Tageslauf: Laufzeiten (Datenbank), fällige Rechnungen, fällige Termine */
 export async function runContractJobs(tx: Tx, asOf = today()) {
+  // Tageslauf und manuelle Aktion nacheinander, nie gleichzeitig (sonst würde eine Preisanpassung doppelt angewendet)
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('kraken_contract_jobs'))`);
   const status = (await tx.execute(sql`SELECT service_contracts_daily() AS r`)).rows[0] as { r: { renewed: number; ended: number; reminded: number } };
-  const due = await tx
-    .select({ id: serviceContracts.id })
-    .from(serviceContracts)
-    .where(and(inArray(serviceContracts.state, ['active', 'notice']), isNotNull(serviceContracts.nextInvoiceOn), lte(serviceContracts.nextInvoiceOn, asOf)));
-  const invoiced: number[] = [];
-  for (const c of due) invoiced.push(...(await invoiceContract(tx, c.id, asOf, null)));
-  const visits = await tx
-    .select({ id: serviceContracts.id })
-    .from(serviceContracts)
-    .where(
-      and(
-        inArray(serviceContracts.state, ['active', 'notice']),
-        isNotNull(serviceContracts.nextServiceOn),
-        sql`${serviceContracts.nextServiceOn} - ${serviceContracts.serviceLeadDays} <= ${asOf}::date`,
-      ),
-    );
-  let scheduled = 0;
-  for (const c of visits) if (await scheduleContract(tx, c.id, asOf, null)) scheduled++;
-
-  // Preisanpassung am Stichtag: alle Positionen um den Prozentsatz, Vermerk, nächster Stichtag +12 Monate
+  // Preisanpassung zuerst: fällt der Stichtag auf den Rechnungstag, gilt der neue Preis schon für diesen Zeitraum
+  // (alle Positionen um den Prozentsatz, Vermerk, nächster Stichtag +12 Monate)
   const adjust = await tx
     .select()
     .from(serviceContracts)
@@ -240,6 +224,25 @@ export async function runContractJobs(tx: Tx, asOf = today()) {
         ${`${c.name} – Kunden rechtzeitig informieren (Textform, § 315 BGB bzw. Vertragsklausel).`}, ${`/m/service_contract/${c.id}`}, 'service_contract_end', 'service_contract', ${c.id})`);
     }
   }
+  const due = await tx
+    .select({ id: serviceContracts.id })
+    .from(serviceContracts)
+    .where(and(inArray(serviceContracts.state, ['active', 'notice']), isNotNull(serviceContracts.nextInvoiceOn), lte(serviceContracts.nextInvoiceOn, asOf)));
+  const invoiced: number[] = [];
+  for (const c of due) invoiced.push(...(await invoiceContract(tx, c.id, asOf, null)));
+  const visits = await tx
+    .select({ id: serviceContracts.id })
+    .from(serviceContracts)
+    .where(
+      and(
+        inArray(serviceContracts.state, ['active', 'notice']),
+        isNotNull(serviceContracts.nextServiceOn),
+        sql`${serviceContracts.nextServiceOn} - ${serviceContracts.serviceLeadDays} <= ${asOf}::date`,
+      ),
+    );
+  let scheduled = 0;
+  for (const c of visits) if (await scheduleContract(tx, c.id, asOf, null)) scheduled++;
+
   if (invoiced.length) {
     // Faktura Bescheid geben: Entwürfe prüfen und buchen
     await tx.execute(sql`SELECT kraken_notify(u.ids, ${`${invoiced.length} Vertragsrechnung${invoiced.length === 1 ? '' : 'en'} als Entwurf erstellt`},

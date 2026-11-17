@@ -8,6 +8,7 @@ import { invoiceLines, invoices, measurementLines, measurements, partners, produ
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
 import { addPayment } from '../billing/payments';
+import { dunningTooSoon } from '../billing/dunning';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
 import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
@@ -703,6 +704,8 @@ export const invoiceModel = defineModel({
         const level = Number(record.dunningLevel ?? 0);
         if (level >= 3) throw new UserError('Die letzte Mahnung ist bereits verschickt – bitte Inkasso oder Mahnbescheid prüfen', 409);
         const next = (level + 1) as 1 | 2 | 3;
+        const tooSoon = level > 0 ? dunningTooSoon(record.dunnedAt as string | null, today()) : null;
+        if (tooSoon) throw new UserError(tooSoon, 409);
         const letter = await dunningLetter(ctx.tx, record.id as number, next);
         const id = await ctx.attach({ name: letter.fileName, mimeType: 'application/pdf', data: letter.pdf, purpose: 'dunning' });
         await ctx.set({ dunningLevel: next, dunnedAt: today() });
