@@ -39,6 +39,18 @@ Einstellungen (Umgebung): `BACKUP_DIR` (Standard `./backups`), `BACKUP_KEEP_DAYS
 
 Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Caddy oder Traefik). Der Proxy muss `X-Forwarded-Proto: https` mitschicken (Caddy und Traefik tun das von selbst, bei nginx `proxy_set_header X-Forwarded-Proto $scheme;`) – nur dann sendet Kraken `Strict-Transport-Security` (ein Jahr, ohne Unterdomänen); über reines http oder direkt auf Port 8080 wird nichts festgeschrieben. Die Oberfläche läuft mit einer strengen Content-Security-Policy (`apps/web/nginx.conf`): Skripte nur aus der App selbst, Anfragen nur an den eigenen Server, Einbetten fremder Seiten verboten; Bilder dürfen von jeder Adresse kommen, damit ein eigener Kartenkachel-Server (`MAP_TILE_URL`) funktioniert. Braucht eine Erweiterung etwas anderes (z. B. ein externes Skript), blockiert der Browser es – die Meldung steht in der Konsole der Entwicklerwerkzeuge.
 
+## Prozess-Editor (Node-RED) absichern
+
+**Das Recht „Prozesse bearbeiten“ (`prozesse.edit`) ist wie ein Serverzugang:** Die Function-Bausteine von Node-RED sind keine Sicherheitsgrenze, wer Abläufe bearbeitet, kann im Prozess-Container Befehle ausführen, dessen Zugangsdaten lesen (u. a. den Dienstzugang von Kraken) und die Abläufe von außen aufrufbar machen. Nur an vertrauenswürdige Personen vergeben; „Prozesse ansehen“ (`prozesse.view`) ist unkritisch.
+
+Was Kraken dafür tut:
+- **Anmeldung mit dem Kraken-Konto**, Notzugang über `NODERED_ADMIN_USER`/`NODERED_ADMIN_PASSWORD`. Bestehende Sitzungen werden **jede Minute bei Kraken nachgeprüft**: wird ein Konto deaktiviert oder verliert es das Recht, endet der Zugang nach spätestens einer Minute (Rechte „bearbeiten“ → „ansehen“ gelten ebenso sofort). Ist Kraken gerade nicht erreichbar (z. B. beim Update), bleibt die Sitzung bestehen.
+- **Netz:** Node-RED hängt nur am Netz `front` und erreicht die Datenbank nicht; es läuft ohne Linux-Rechte (`cap_drop: ALL`, `no-new-privileges`) und mit begrenzter Prozesszahl. Veröffentlicht ist kein Port – erreichbar nur über den Web-Container unter `/prozesse/`.
+- **Begrenzungen im Web-Container:** die öffentlichen Formular-Hooks `/prozesse/hook/…` (Website-Anfrage, Service-Formular – absichtlich ohne Anmeldung) höchstens 30 Anfragen je Minute und Adresse (Spitze bis 20 mehr) und 1 MB je Anfrage, die Anmeldung am Editor 10 Versuche je Minute und Adresse. Als Adresse gilt die letzte in `X-Forwarded-For` (vom Proxy davor gesetzt); steht Kraken ohne Proxy im Netz, kann ein Client diesen Kopf selbst setzen – dann die Begrenzung im Proxy davor einrichten. Bei vielen Besuchern über **einen** gemeinsamen Proxy-Eintrag ohne `X-Forwarded-For` teilen sie sich das Kontingent.
+- Node-RED sperrt einen Namen nach 5 Fehlversuchen für 10 Minuten (auch bei richtigem Passwort).
+- **Empfehlung:** den Editor (`/prozesse/` außer `/prozesse/hook/`) im Proxy davor auf das Firmennetz beschränken – er muss nicht im Internet erreichbar sein.
+- Abhängigkeiten: `body-parser` und `multer` sind auf behobene Versionen angehoben (`overrides` in `apps/nodered/package.json`). Der E-Mail-Baustein (`node-red-node-email`) bringt eigene, ältere Mail-Bibliotheken mit, die sich nicht überschreiben lassen – nur nutzen, wenn nötig, und keine Adresslisten aus ungeprüften Eingaben verwenden.
+
 ## Rechnungseingang und Kundendienst per E-Mail einrichten
 
 1. In Kraken unter Einstellungen › Unternehmen die Rechnungsadresse (z. B. `eingangsrechnungen@firma.de`) und die Kundendienst-Adresse (z. B. `service@firma.de`) eintragen.

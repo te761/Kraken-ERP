@@ -1,4 +1,12 @@
 # Kraken (ERP) – Start: `cp .env.example .env`, Werte anpassen, dann `docker compose up -d --build`
+# Zwei Netze: „back“ (intern, ohne Zugang nach außen) verbindet nur Datenbank und API. Prozess-Editor (Node-RED), Web und
+# Dokumentenwandlung hängen nur an „front“ und erreichen die Datenbank nicht – wer im Editor Abläufe bearbeiten darf, kann im
+# Container Befehle ausführen (Function-Bausteine sind keine Sicherheitsgrenze).
+networks:
+  front:
+  back:
+    internal: true
+
 services:
   db:
     image: postgres:16-alpine
@@ -8,6 +16,7 @@ services:
       POSTGRES_USER: erp
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD in .env setzen}
       TZ: Europe/Berlin
+    networks: [back]
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -19,6 +28,7 @@ services:
   api:
     build: ./apps/api
     restart: unless-stopped
+    networks: [front, back]
     depends_on:
       db:
         condition: service_healthy
@@ -70,11 +80,17 @@ services:
     image: gotenberg/gotenberg:8
     restart: unless-stopped
     command: ["gotenberg", "--chromium-disable-routes=true", "--api-timeout=120s"]
+    networks: [front]
 
   # Prozess-Editor ohne Programmierung (Node-RED), erreichbar unter http://server:8080/prozesse/
   nodered:
     build: ./apps/nodered
     restart: unless-stopped
+    networks: [front]
+    # Härtung (der Editor erlaubt Befehle im Container): keine Linux-Rechte, kein Rechtegewinn, begrenzte Prozesszahl
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
     depends_on:
       - api
     environment:
@@ -90,6 +106,7 @@ services:
   web:
     build: ./apps/web
     restart: unless-stopped
+    networks: [front]
     depends_on:
       - api
     ports:

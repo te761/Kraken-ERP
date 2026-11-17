@@ -37,7 +37,7 @@ test('Weboberfläche: Orte mit eigenem add_header wiederholen die Sicherheitskö
     if (l.name.startsWith('/api/lms/run') || !names(l.body).length) continue;
     assert.ok(names(l.body).includes('x-frame-options'), `location ${l.name}: X-Frame-Options fehlt`);
   }
-  assert.match(locations.find((l) => l.name.startsWith('/prozesse')).body, /X-Frame-Options SAMEORIGIN/);
+  assert.match(locations.find((l) => l.name === '/prozesse/').body, /X-Frame-Options SAMEORIGIN/);
   assert.match(serverBody, /X-Frame-Options DENY/);
 });
 
@@ -63,4 +63,23 @@ test('Weboberfläche: die Content-Security-Policy gilt nur für die App, nicht f
     assert.ok(!names(l.body).includes('content-security-policy'), `location ${l.name} darf keine eigene CSP der App erhalten`);
   }
   assert.ok(!names(serverBody).includes('content-security-policy'), 'im server-Block würde sie an API und Node-RED vererbt');
+});
+
+test('Weboberfläche: öffentliche Formular-Hooks und Editor-Anmeldung sind begrenzt (Rate und Größe)', () => {
+  const hooks = locations.find((l) => l.name === '/prozesse/hook/');
+  const login = locations.find((l) => l.name === '= /prozesse/auth/token');
+  assert.ok(hooks && login, 'eigene Orte für /prozesse/hook/ und /prozesse/auth/token');
+  for (const l of [hooks, login]) {
+    assert.match(l.body, /limit_req zone=\w+ burst=\d+/, `${l.name}: limit_req fehlt`);
+    assert.match(l.body, /limit_req_status 429/);
+    assert.match(l.body, /proxy_pass \$nodered/, `${l.name}: leitet an Node-RED weiter`);
+  }
+  assert.match(hooks.body, /client_max_body_size 1m/);
+  assert.match(login.body, /client_max_body_size 4k/);
+  // die Zonen sind angelegt und der Schlüssel ist der Client (nicht der Proxy für alle)
+  assert.match(conf, /limit_req_zone \$kraken_client zone=kraken_hooks:\w+ rate=\d+r\/m/);
+  assert.match(conf, /limit_req_zone \$kraken_client zone=kraken_editor_login:\w+ rate=\d+r\/m/);
+  assert.match(conf, /map \$http_x_forwarded_for \$kraken_client \{[^}]*\$binary_remote_addr[^}]*\(\?<last>[^}]*\$last;/s, 'letzte Adresse aus X-Forwarded-For');
+  // der Rest von /prozesse/ (Editor, WebSocket) bleibt ohne Begrenzung der Anfragen je Minute
+  assert.ok(!/limit_req /.test(locations.find((l) => l.name === '/prozesse/').body));
 });
