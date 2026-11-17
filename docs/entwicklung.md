@@ -1,0 +1,61 @@
+# Entwickeln ohne Docker
+
+Voraussetzungen: Node.js 22, PostgreSQL 16 mit Datenbank `erp` (Benutzer/Passwort `erp`).
+
+```bash
+cd apps/api && npm install && npm run dev     # API auf Port 3000
+cd apps/web && npm install && npm run dev     # Oberfläche auf http://localhost:5173
+```
+
+Anmeldung lokal: `admin@example.com` / `admin1234`.
+
+Tests (brauchen eine leere Datenbank `erp_test`, die bei jedem Lauf zurückgesetzt wird):
+
+```bash
+cd apps/api && npm test
+```
+
+# Aufbau
+
+```
+apps/api/src
+  db/schema.ts        Tabellen (Drizzle ORM) – eine Quelle für Datenbank und Typen
+  db/seed.ts          Grunddaten: Rollen, Nummernkreise, Einheiten, Administrator
+  models/*.ts         Modell-Definitionen: Felder, Beschriftungen, Geschäftsregeln
+  core/               generische API, Validierung, Rechte, Mandanten, Verlauf
+  auth/               Anmeldung, Token, Passwort-Hashing
+apps/web/src
+  pages/              Startseite, Liste, Formular, Anmeldung
+  components/         Felder, Verknüpfungen, Verlauf, Navigation
+```
+
+## Das Prinzip: Modelle beschreiben, nicht programmieren
+
+Wie in Odoo wird jedes Fachobjekt einmal beschrieben. API, Validierung, Rechte, Mandantentrennung, Änderungsprotokoll, Listen- und Formularansicht entstehen daraus automatisch. Fachlogik steckt in `hooks` (vor dem Anlegen, vor dem Ändern, nach dem Anlegen) – das ist der Ersatz für Odoo-Automatisierungsregeln und Serveraktionen.
+
+**Neues Modell anlegen** (Beispiel: Fahrzeuge):
+
+1. Tabelle in `apps/api/src/db/schema.ts` ergänzen
+2. Definition in `apps/api/src/models/fleet.ts` schreiben (Vorlage: `models/hr.ts`)
+3. In `apps/api/src/models/index.ts` registrieren
+4. `cd apps/api && npm run db:generate` erzeugt die Migration in `drizzle/`
+5. Neu starten – Menüpunkt, Liste, Formular und Rechte sind da
+
+Feldtypen: `char`, `text`, `email`, `phone`, `url`, `int`, `money`, `bool`, `date`, `datetime`, `selection`, `multiselect`, `many2one`, `many2many`, `one2many`, `password`.
+
+## Was schon eingebaut ist
+
+- **Rechte:** Rollen mit Rechten je Modell (Lesen/Anlegen/Bearbeiten/Löschen); wirken sofort ohne Neuanmeldung
+- **Mehrere Unternehmen:** Datensätze mit `company_id` sind nur für Benutzer dieses Unternehmens sichtbar; leer = für alle
+- **Archivieren statt Löschen** für Stammdaten; Löschen nur, wenn nichts mehr darauf verweist
+- **Änderungsprotokoll** jeder Anlage/Änderung mit Benutzer, Zeit, alt → neu (Grundlage für GoBD)
+- **Nummernkreise** atomar vergeben: Kontaktnummer, Personalnummer, DATEV-Debitoren (ab 10000) und -Kreditoren (ab 70000)
+- **IBAN-Prüfung** (Prüfziffer), Straße und Hausnummer getrennt beim Mitarbeiter (für LODAS)
+- Anmeldung mit Schutz gegen Passwort-Raten, Passwörter mit scrypt gehasht
+- **Listen:** Spalten ein-/ausblenden (jedes Feld), Breite ziehen (Doppelklick setzt zurück), Einstellungen bleiben im Browser gespeichert
+- **Mehrfachauswahl:** markierte Datensätze exportieren, archivieren, wiederherstellen oder löschen
+- **Export** jeder Liste nach Excel oder CSV (für deutsches Excel: Semikolon, Komma, Umlaute) mit aktueller Suche und Spaltenauswahl
+- **Drucken:** Stammdatenblatt jedes Datensatzes als PDF nach DIN 5008 mit Firmenbriefkopf. Register, Geschäftsführung und Bank pflegt man unter Einstellungen › Unternehmen
+
+Welche Bibliotheken unter welchen Lizenzen verwendet werden: [BIBLIOTHEKEN.md](../BIBLIOTHEKEN.md).
+

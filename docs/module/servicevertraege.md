@@ -1,0 +1,10 @@
+## Serviceverträge (Wartung, Service, Miete, Bereitschaft …)
+
+- **Verträge** (Verträge › Serviceverträge) mit Kunde, Geschäftsbereich und verantwortlicher Person. Was der Vertrag abdeckt, sagen Positionen (Preis je Abrechnungszeitraum), Geräte beim Kunden und das vorgesehene Formular – der Code kennt keine Branche.
+- **Laufzeit**: Beginn, Mindestlaufzeit, automatische Verlängerung (z. B. um 12 Monate) und Kündigungsfrist. „Kündigung erfassen“ rechnet aus dem Eingangsdatum das frühestmögliche Ende aus (Frist verpasst → Ende der nächsten Verlängerung; unbefristet → zum Monatsende). Kündigung lässt sich zurücknehmen. Die Regeln stehen in der Datenbank (`service_contract_notice_end`, Statusfolge Entwurf → Läuft → Gekündigt → Beendet).
+- **Wiederkehrende Rechnungen**: monatlich bis alle 2 Jahre, im Voraus oder nachträglich. Fällige Zeiträume werden als Rechnungsentwürfe angelegt (auch nachgeholt), mit Leistungszeitraum, Vertragsnummer als Kundenreferenz und Zahlungsziel. Endet der Vertrag mitten im Zeitraum, wird anteilig nach Tagen berechnet. Faktura wird benachrichtigt und bucht wie gewohnt.
+- **Termine vor Ort**: Intervall (monatlich bis alle 5 Jahre), Vorlaufzeit, geplante Stunden. Rechtzeitig vor dem Termin entsteht eine Aufgabe mit Frist, Einsatzort, Geräteliste und dem **vorgesehenen Formular**, das „Mein Tag“ zuerst anbietet (Vorlagenpaket „Außendienst Basis“ liefert ein allgemeines Wartungsprotokoll). Nach Vertragsende keine Termine mehr.
+- **Tageslauf** (auch per Knopf „Fällige abrechnen und Termine anlegen“): verlängert, beendet, erinnert 60 Tage vor einem endgültigen Ende, legt Rechnungen und Termine an. Kalenderansicht der nächsten Termine; Verträge lösen Ereignisse für Node-RED aus.
+- **Preisanpassung**: Prozent pro Jahr und Stichtag am Vertrag; am Stichtag passt der Tageslauf alle Positionen an, vermerkt es am Vertrag, benachrichtigt die verantwortliche Person und setzt den nächsten Stichtag 12 Monate später.
+- Modul **Serviceverträge** lässt sich ausschalten; Rollen Faktura und Vertrieb pflegen Verträge.
+
