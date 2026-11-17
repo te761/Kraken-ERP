@@ -20,10 +20,23 @@ const need = (name) => {
  * Notzugang ohne Kraken: NODERED_ADMIN_USER / NODERED_ADMIN_PASSWORD (optional).
  */
 const { createAuth } = require('./auth');
-const { nodesExcludes, takeSecrets } = require('./hardening');
+const { excludedUsage, excludedUsageMessage, nodesExcludes, takeSecrets } = require('./hardening');
 // Geheimnisse lesen und aus der Umgebung entfernen (sonst gibt sie $env(…) in einem change-Baustein aus) – siehe hardening.js
 need('NODERED_CREDENTIAL_SECRET');
 const secrets = takeSecrets();
+// Beim Start: gespeicherte Abläufe mit ausgeblendeten Bausteinen melden (sie würden sonst still ausfallen)
+try {
+  const argv = process.argv;
+  const at = argv.findIndex((a) => a === '--userDir' || a === '-u');
+  const userDir = at >= 0 ? argv[at + 1] : '/data';
+  const file = path.join(userDir, 'flows.json');
+  if (require('node:fs').existsSync(file)) {
+    const message = excludedUsageMessage(excludedUsage(JSON.parse(require('node:fs').readFileSync(file, 'utf8'))));
+    if (message) console.warn('[Kraken] ' + message);
+  }
+} catch (err) {
+  console.warn('[Kraken] Gespeicherte Abläufe konnten nicht geprüft werden:', err.message);
+}
 const adminAuth = createAuth({
   krakenUrl: process.env.KRAKEN_URL,
   emergencyUser: process.env.NODERED_ADMIN_USER,
