@@ -1,0 +1,9 @@
+## Projekte, Aufgaben, Einsatzplanung (Stufe 3)
+
+- **Projekte** mit Auftraggeber, Projektleitung, Status, Kostenstelle und optionaler Kurzbezeichnung für die Plantafel.
+- **Aufgaben** als Board nach Phasen (Karten ziehen oder Alt + ← / →) oder als Liste. Neue Aufgaben bekommen eine Nummer (A-00001), die erste Phase, den Kunden des Projekts und die Baustellenadresse des Kunden. Felder für Hausanschlüsse wie in Odoo: Netzbetreiber, Belegnummer, EQ_NA, NVP-Status, Anschlusszusage, Angebotsdaten, Besuchsdauer, Ankunftsfenster.
+- **Plantafel:** Mitarbeiter als Zeilen, Einsätze als Balken, Woche/Tag/2 bzw. 4 Wochen, Filter nach Abteilung. Ziehen verschiebt (auch zu einem anderen Mitarbeiter), am Rand ziehen ändert die Dauer, Doppelklick legt einen Einsatz 7–16 Uhr an. Überschneidungen werden rot markiert: dieselbe Person doppelt oder ein Fahrzeug gleichzeitig auf zwei verschiedenen Projekten (eine Kolonne im selben Fahrzeug ist kein Konflikt).
+- Wie die Odoo-Automatisierungen: Ein Einsatz übernimmt das Projekt seiner Aufgabe und die Kurzbezeichnung des Projekts als Label; wird das Projekt gewechselt, zieht ein automatisches Label mit, ein selbst eingetragenes bleibt.
+- **Fahrzeuge** als Grundlage; Wartung, Karten und Übergaben folgen in Stufe 7.
+- Rolle **Disposition**: plant Projekte, Aufgaben und Einsätze, sieht Stammdaten nur lesend.
+
