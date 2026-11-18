@@ -106,6 +106,10 @@ export interface CamtLine {
   remittance: string | null;
   endToEndId: string | null;
   bankRef: string | null;
+  /** Rückbuchung (RvslInd = true), z. B. Rücklastschrift */
+  reversal: boolean;
+  /** Rückgabegrund (RtrInf/Rsn/Cd), z. B. AM04, MD06 */
+  returnReason: string | null;
 }
 
 export interface CamtStatement {
@@ -117,6 +121,8 @@ export interface CamtStatement {
   opening: number | null;
   closing: number | null;
   lines: CamtLine[];
+  /** Tagesauszug (camt.053) mit Anfangs- und Endsaldo: Endsaldo − (Anfangssaldo + Summe der Umsätze); 0 = vollständig */
+  balanceGap: number | null;
 }
 
 const camtParser = new XMLParser({
@@ -173,23 +179,29 @@ export function parseCamt(data: Buffer | string): CamtStatement[] {
       const status = txt(at(e, 'Sts', 'Cd')) ?? txt(e.Sts);
       if (status && status !== 'BOOK') continue;
       const sign = txt(e.CdtDbtInd) === 'DBIT' ? -1 : 1;
-      if (txt(e.RvslInd) === 'true') continue; // Rückbuchung als eigener Umsatz in Gegenrichtung reicht
+      // Rückbuchungen (RvslInd = true) sind eigene Umsätze, z. B. die Rücklastschrift: Sie stornieren eine frühere Gutschrift
+      // und bewegen Geld (die Bank bucht es zurück). Früher wurden sie übersprungen – dann blieb die Rechnung „bezahlt“.
+      const reversal = txt(e.RvslInd) === 'true';
       const bookingDate = dateOf(e.BookgDt) ?? dateOf(e.ValDt);
       if (!bookingDate) continue;
       const details = ((e.NtryDtls as Record<string, unknown>[]) ?? []).flatMap((d) => (d.TxDtls as Record<string, unknown>[]) ?? []);
       const entryAmount = amountOf(e.Amt) ?? 0;
-      const parts = details.length ? details : [undefined];
+      const txAmount = (d: Record<string, unknown>) => amountOf(at(d, 'Amt')) ?? amountOf(at(d, 'AmtDtls', 'TxAmt', 'Amt'));
+      // Sammelbuchung ohne Einzelbeträge: als ein Umsatz übernehmen (sonst bekäme jede Einzelzeile den ganzen Betrag)
+      const parts = details.length > 1 && details.some((d) => txAmount(d) == null) ? [undefined] : details.length ? details : [undefined];
       for (const d of parts) {
         const txSign = d && txt(d.CdtDbtInd) ? (txt(d.CdtDbtInd) === 'DBIT' ? -1 : 1) : sign;
-        const amt = (d && (amountOf(at(d, 'Amt')) ?? amountOf(at(d, 'AmtDtls', 'TxAmt', 'Amt')))) ?? entryAmount;
+        const amt = (d && txAmount(d)) ?? entryAmount;
         const incoming = txSign > 0;
-        const party = incoming ? 'Dbtr' : 'Cdtr';
+        // bei einer Rücklastschrift ist der Kunde der ursprüngliche Zahler (Dbtr), auch wenn das Geld jetzt abgeht
+        const party = reversal ? (incoming ? 'Cdtr' : 'Dbtr') : incoming ? 'Dbtr' : 'Cdtr';
         const name = txt(at(d, 'RltdPties', party, 'Nm')) ?? txt(at(d, 'RltdPties', party, 'Pty', 'Nm')) ?? txt(at(d, 'RltdPties', `Ultmt${party}`, 'Nm'));
         const ciban = cleanIban(txt(at(d, 'RltdPties', `${party}Acct`, 'Id', 'IBAN')));
         const ustrd = ((at(d, 'RmtInf', 'Ustrd') as unknown[]) ?? []).map(txt).filter(Boolean);
         const strd = ((at(d, 'RmtInf', 'Strd') as unknown[]) ?? []).map((x) => txt(at(x, 'CdtrRefInf', 'Ref'))).filter(Boolean);
         const info = txt(e.AddtlNtryInf);
         const remittance = [...ustrd, ...strd].join(' ') || info;
+        const returnReason = txt(at(d, 'RtrInf', 'Rsn', 'Cd'))?.slice(0, 10) ?? null;
         lines.push({
           bookingDate,
           valueDate: dateOf(e.ValDt),
@@ -200,19 +212,25 @@ export function parseCamt(data: Buffer | string): CamtStatement[] {
           remittance: remittance ? remittance.replace(/\s+/g, ' ').trim() : null,
           endToEndId: ((v) => (v && v !== 'NOTPROVIDED' ? v : null))(txt(at(d, 'Refs', 'EndToEndId'))),
           bankRef: txt(at(d, 'Refs', 'AcctSvcrRef')) ?? txt(e.AcctSvcrRef),
+          reversal,
+          returnReason,
         });
       }
     }
     const dates = lines.map((l) => l.bookingDate).sort();
+    const opening = bal('OPBD') ?? bal('PRCD');
+    const closing = bal('CLBD') ?? bal('CLAV');
+    const balanceGap = m[1] === 'camt.053' && opening != null && closing != null ? r2(closing - (opening + lines.reduce((a, l) => a + l.amount, 0))) : null;
     return {
       format: m[1],
       iban,
       ref: txt(b.Id) ?? txt(b.ElctrncSeqNb) ?? `${iban}-${dates[0] ?? ''}-${dates.at(-1) ?? ''}`,
       from: dateOf(at(b, 'FrToDt', 'FrDtTm')) ?? txt(at(b, 'FrToDt', 'FrDtTm'))?.slice(0, 10) ?? dates[0] ?? null,
       to: txt(at(b, 'FrToDt', 'ToDtTm'))?.slice(0, 10) ?? dates.at(-1) ?? null,
-      opening: bal('OPBD') ?? bal('PRCD'),
-      closing: bal('CLBD') ?? bal('CLAV'),
+      opening,
+      closing,
       lines,
+      balanceGap,
     };
   });
 }
@@ -274,6 +292,8 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
           remittance: l.remittance,
           endToEndId: l.endToEndId?.slice(0, 100) ?? null,
           bankRef: l.bankRef?.slice(0, 100) ?? null,
+          reversal: l.reversal,
+          returnReason: l.returnReason,
           dedupeKey: dedupeKey(st.iban, l),
           companyId: company.id,
           createdBy: user.id,
@@ -285,7 +305,12 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
     }
     await tx.update(bankStatements).set({ lineCount: inserted, openCount: inserted }).where(eq(bankStatements.id, row.id));
     const matched = await autoMatch(tx, user, { statementId: row.id });
-    results.push({ id: row.id, name: row.name, company: company.name, lines: inserted, duplicates: st.lines.length - inserted, matched, already: false });
+    // Saldoprüfung (Tagesauszug): fehlt etwas, stimmt der Endsaldo nicht mit Anfangssaldo + Umsätzen überein
+    const warning =
+      st.balanceGap != null && Math.abs(st.balanceGap) >= 0.005
+        ? `Der Auszug geht nicht auf: Endsaldo weicht um ${eur(st.balanceGap)} von Anfangssaldo + Umsätzen ab – bitte den vollständigen Auszug bei der Bank holen`
+        : null;
+    results.push({ id: row.id, name: row.name, company: company.name, lines: inserted, duplicates: st.lines.length - inserted, matched, already: false, warning });
   }
   return results;
 }
@@ -296,7 +321,8 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
 const norm = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export interface Suggestion {
-  model: 'invoice' | 'vendor_bill';
+  /** return = Rücklastschrift: die Zahlung (id = Zahlung) wird zurückgenommen, die Rechnung ist wieder offen */
+  model: 'invoice' | 'vendor_bill' | 'return';
   id: number;
   label: string;
   /** Betrag, der zugeordnet würde */
@@ -328,6 +354,7 @@ const invLabel = (inv: InvoiceRow, partnerName: string) =>
 
 /** Vorschläge für einen Kontoumsatz; `sure` = eindeutig genug für die automatische Zuordnung. */
 export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
+  if (line.reversal && num(line.amount) < 0) return returnSuggestions(tx, line);
   const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
   const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
   const items: Suggestion[] = [];
@@ -435,6 +462,108 @@ export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Sugge
   return { items: items.slice(0, 6), partnerId };
 }
 
+/* ───────────── Rücklastschrift ───────────── */
+
+const RETURN_REASONS: Record<string, string> = {
+  AM04: 'Deckung fehlt', MD06: 'Widerspruch des Kunden', MS02: 'vom Kunden abgelehnt', MS03: 'Grund nicht angegeben', AC04: 'Konto erloschen',
+  AC01: 'IBAN falsch', AC06: 'Konto gesperrt', MD01: 'kein Mandat', MD07: 'Kontoinhaber verstorben', SL01: 'Bank lehnt ab', FF05: 'Lastschriftart falsch',
+};
+export const returnReasonText = (code: string | null) => (code ? `${code}${RETURN_REASONS[code] ? ` – ${RETURN_REASONS[code]}` : ''}` : null);
+
+/**
+ * Welche Zahlung wird mit dieser Rücklastschrift zurückgebucht? Nie automatisch (eine Zahlung zurückzunehmen bestätigt ein Mensch).
+ *  1. End-to-End-ID des Einzugslaufs („LL-00007-42“ = Lauf und Zeile) → Rechnung und die Zahlung „Lastschrift LL-00007“
+ *  2. dieselbe End-to-End-ID an einem früher zugeordneten Zahlungseingang
+ *  3. Zahlung mit gleichem Betrag vom Konto des Kunden (IBAN) in den letzten 120 Tagen
+ */
+async function returnSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
+  const amount = r2(Math.abs(num(line.amount)));
+  const items: Suggestion[] = [];
+  const seen = new Set<number>();
+  const push = (rows: Record<string, unknown>[], reason: string) => {
+    for (const r of rows) {
+      const id = Number(r.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      items.push({
+        model: 'return',
+        id,
+        label: `Rücklastschrift: ${r.number} · ${r.partner} · Zahlung ${eur(Number(r.amount))} vom ${String(r.date).split('-').reverse().join('.')}`,
+        amount: Number(r.amount),
+        reason: `${reason}${line.returnReason ? ` · Grund ${returnReasonText(line.returnReason)}` : ''}`,
+        sure: false,
+      });
+    }
+  };
+  const cols = sql`p.id, p.amount::float8 AS amount, p.date::text AS date, i.number, pa.name AS partner, i.partner_id`;
+  if (line.endToEndId) {
+    const run = (await tx.execute(sql`
+      SELECT ${cols} FROM debit_run_lines dl JOIN debit_runs r ON r.id = dl.run_id
+        JOIN invoice_payments p ON p.invoice_id = dl.invoice_id AND p.note = 'Lastschrift ' || r.number
+        JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
+      WHERE r.number || '-' || dl.id = ${line.endToEndId} AND i.company_id IS NOT DISTINCT FROM ${line.companyId}
+      ORDER BY p.id DESC LIMIT 3`)).rows as Record<string, unknown>[];
+    push(run, 'Einzugslauf (End-to-End-ID)');
+    const earlier = (await tx.execute(sql`
+      SELECT ${cols} FROM bank_statement_lines b JOIN invoice_payments p ON p.bank_line_id = b.id
+        JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
+      WHERE b.end_to_end_id = ${line.endToEndId} AND b.id <> ${line.id} AND b.amount > 0 AND b.company_id IS NOT DISTINCT FROM ${line.companyId}
+      ORDER BY p.id DESC LIMIT 3`)).rows as Record<string, unknown>[];
+    push(earlier, 'Zahlungseingang mit gleicher End-to-End-ID');
+  }
+  if (line.counterpartyIban) {
+    const byIban = (await tx.execute(sql`
+      SELECT ${cols} FROM invoice_payments p JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
+      WHERE abs(p.amount - ${amount}) < 0.005 AND p.date >= ${line.bookingDate}::date - 120 AND p.date <= ${line.bookingDate}::date
+        AND i.company_id IS NOT DISTINCT FROM ${line.companyId}
+        AND EXISTS (SELECT 1 FROM partner_banks pb WHERE pb.partner_id = i.partner_id AND upper(replace(pb.iban, ' ', '')) = ${line.counterpartyIban})
+      ORDER BY p.date DESC, p.id DESC LIMIT 5`)).rows as Record<string, unknown>[];
+    push(byIban, 'Kunde (IBAN) und Betrag passen');
+  }
+  return { items: items.slice(0, 6), partnerId: null };
+}
+
+/**
+ * Rücklastschrift buchen: die Zahlung an der Rechnung zurücknehmen (die Rechnung ist wieder offen und kann gemahnt oder neu
+ * eingezogen werden); Rücklastschrift und – falls zugeordnet – der ursprüngliche Zahlungseingang werden als erledigt abgelegt,
+ * weil sich beide Bankbuchungen aufheben. War die Zahlung schon an DATEV übergeben, lehnt die Datenbank das ab.
+ */
+export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paymentId: number) {
+  const [line] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, lineId)).for('update');
+  if (!line || (line.companyId != null && !user.companyIds.includes(line.companyId))) throw new UserError('Kontoumsatz nicht gefunden', 404);
+  if (!(num(line.amount) < 0)) throw new UserError('Eine Rücklastschrift ist eine Abbuchung', 409);
+  if (line.state !== 'open') throw new UserError('Der Umsatz ist schon zugeordnet oder abgelegt', 409);
+  const [p] = await tx
+    .select({ id: invoicePayments.id, amount: invoicePayments.amount, bankLineId: invoicePayments.bankLineId, invoiceId: invoicePayments.invoiceId, number: invoices.number, companyId: invoices.companyId })
+    .from(invoicePayments)
+    .innerJoin(invoices, eq(invoices.id, invoicePayments.invoiceId))
+    .where(eq(invoicePayments.id, paymentId));
+  if (!p || (p.companyId != null && !user.companyIds.includes(p.companyId)) || p.companyId !== line.companyId) throw new UserError('Zahlung nicht gefunden', 404);
+  if (Math.abs(num(p.amount) - Math.abs(num(line.amount))) >= 0.005) {
+    throw new UserError(`Die Rücklastschrift (${eur(Math.abs(num(line.amount)))}) passt nicht zur Zahlung (${eur(num(p.amount))})`, 409);
+  }
+  await removePayment(tx, user, p.id); // wirft, wenn schon an DATEV übergeben
+  const reason = returnReasonText(line.returnReason);
+  const day = line.bookingDate.split('-').reverse().join('.');
+  await tx.insert(messages).values({
+    model: 'invoice',
+    recordId: p.invoiceId,
+    body: `Rücklastschrift am ${day}${reason ? ` (${reason})` : ''}: Zahlung über ${eur(num(p.amount))} zurückgenommen – die Rechnung ist wieder offen.`,
+    createdBy: user.id,
+  });
+  const note = `Rücklastschrift zu ${p.number}${reason ? ` (${reason})` : ''} – Zahlung zurückgenommen`.slice(0, 300);
+  await tx.update(bankStatementLines).set({ state: 'ignored', note, suggestions: [], updatedBy: user.id, updatedAt: new Date() }).where(eq(bankStatementLines.id, line.id));
+  if (p.bankLineId) {
+    // der ursprüngliche Zahlungseingang ist durch die Rückbuchung aufgehoben
+    await tx
+      .update(bankStatementLines)
+      .set({ state: 'ignored', note: `durch Rücklastschrift vom ${day} aufgehoben (${p.number})`.slice(0, 300), updatedBy: user.id, updatedAt: new Date() })
+      .where(eq(bankStatementLines.id, p.bankLineId));
+  }
+  // open_count pflegt der Trigger bank_line_state_changed
+  return { invoiceId: p.invoiceId, number: p.number };
+}
+
 /** Zuordnung ausführen: Zahlungen anlegen bzw. Eingangsrechnungen als bezahlt markieren. */
 export async function assignLine(
   tx: Tx,
@@ -496,7 +625,8 @@ export async function autoMatch(tx: Tx, user: UserContext, where: { statementId?
   let matched = 0;
   for (const line of lines) {
     const { items, partnerId } = await suggestionsFor(tx, line);
-    const sure = items.filter((i) => i.sure);
+    // Rücklastschriften werden nie automatisch gebucht (eine Zahlung nimmt ein Mensch zurück)
+    const sure = items.filter((i): i is Suggestion & { model: 'invoice' | 'vendor_bill' } => i.sure && i.model !== 'return');
     if (sure.length && line.state === 'open') {
       await assignLine(tx, user, line.id, sure.map((s) => ({ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoff ? 'skonto' : null })));
       matched++;

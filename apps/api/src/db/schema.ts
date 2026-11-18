@@ -2268,6 +2268,10 @@ export const bankStatementLines = pgTable(
     remittance: text('remittance'),
     endToEndId: varchar('end_to_end_id', { length: 100 }),
     bankRef: varchar('bank_ref', { length: 100 }),
+    /** Rückbuchung (camt RvslInd), z. B. Rücklastschrift: storniert eine frühere Buchung */
+    reversal: boolean('reversal').notNull().default(false),
+    /** Rückgabegrund der Bank (camt RtrInf/Rsn/Cd, z. B. AM04 = Deckung fehlt, MD06 = Widerspruch) */
+    returnReason: varchar('return_reason', { length: 10 }),
     /** gleiche Buchung aus überlappenden Auszügen nur einmal */
     dedupeKey: varchar('dedupe_key', { length: 64 }).notNull(),
     /** open / partial / matched / ignored */

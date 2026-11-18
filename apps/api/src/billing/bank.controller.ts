@@ -4,6 +4,7 @@
  *  - GET  /api/bank/lines?state=open|done|all&statementId=
  *  - POST /api/bank/lines/:id/assign        { items: [{ model: 'invoice'|'vendor_bill', id, amount?, writeoff?, writeoffReason? }] }
  *  - POST /api/bank/lines/:id/unassign      Zuordnung lösen (Zahlungen zurücknehmen)
+ *  - POST /api/bank/lines/:id/return        { paymentId } – Rücklastschrift: die Zahlung zurücknehmen, Rechnung wieder offen
  *  - POST /api/bank/lines/:id/ignore        { note } – Umsatz ohne Beleg (Gebühren, Löhne, Steuern …)
  *  - POST /api/bank/lines/:id/reopen
  *  - POST /api/bank/rematch                 offene Umsätze erneut zuordnen (z. B. nach neuen Rechnungen)
@@ -18,7 +19,7 @@ import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import { bankStatementLines, bankStatements, invoicePayments, invoices, partners, vendorBills } from '../db/schema';
-import { assignLine, autoMatch, importStatement, suggestionsFor, unassignLine } from './payments';
+import { assignLine, autoMatch, bookReturn, importStatement, suggestionsFor, unassignLine } from './payments';
 import { ModuleOn } from '../core/modules';
 
 const UPLOAD = z.object({ name: z.string().max(200), data: z.string().max(30_000_000) });
@@ -36,6 +37,7 @@ const ASSIGN = z.object({
     .min(1)
     .max(50),
 });
+const RETURN = z.object({ paymentId: z.number().int().positive() });
 const NOTE = z.object({ note: z.string().trim().max(300).optional() });
 
 function need(user: UserContext, model: string, action: string) {
@@ -131,6 +133,18 @@ export class BankController {
       const s = await suggestionsFor(tx, l);
       await tx.update(bankStatementLines).set({ suggestions: s.items, note: null }).where(eq(bankStatementLines.id, id));
       return { removed: n };
+    });
+  }
+
+  @Post('lines/:id/return')
+  @HttpCode(200)
+  async bookReturn(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
+    need(user, 'bank_statement_line', 'write');
+    need(user, 'invoice_payment', 'delete');
+    const { paymentId } = RETURN.parse(body);
+    return db.transaction(async (tx) => {
+      await this.line(tx, user, id);
+      return bookReturn(tx, user, id, paymentId);
     });
   }
 

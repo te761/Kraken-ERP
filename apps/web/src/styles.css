@@ -546,6 +546,11 @@ td.right {
   color: var(--ink-2);
 }
 
+.badge.warn {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .banner {
   margin: 0 0 1rem;
   padding: 0.6rem 0.9rem;

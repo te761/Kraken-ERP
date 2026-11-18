@@ -9,7 +9,8 @@ import { PageHead } from '../components/PageHead';
  * der Rest steht hier mit Vorschlägen – ein Klick ordnet zu, eine Suche findet jede offene Rechnung.
  */
 interface Suggestion {
-  model: 'invoice' | 'vendor_bill';
+  /** return = Rücklastschrift: id ist die Zahlung, die zurückgenommen wird */
+  model: 'invoice' | 'vendor_bill' | 'return';
   id: number;
   label: string;
   amount: number;
@@ -31,6 +32,8 @@ interface Line {
   counterpartyName: string | null;
   counterpartyIban: string | null;
   remittance: string | null;
+  reversal: boolean;
+  returnReason: string | null;
   state: 'open' | 'partial' | 'matched' | 'ignored';
   matchedAmount: string;
   note: string | null;
@@ -71,7 +74,7 @@ export function BankReconcile() {
       const out: string[] = [];
       for (const f of Array.from(files)) {
         const u = await fileToUpload(f);
-        const r = await api<{ statements: { name: string; lines: number; duplicates: number; matched: number; already: boolean }[] }>('/bank/statements', {
+        const r = await api<{ statements: { name: string; lines: number; duplicates: number; matched: number; already: boolean; warning?: string | null }[] }>('/bank/statements', {
           method: 'POST',
           body: { name: u.name, data: u.data },
         });
@@ -79,7 +82,7 @@ export function BankReconcile() {
           out.push(
             s.already
               ? `${f.name}: schon eingelesen`
-              : `${s.lines} Umsätze eingelesen, ${s.matched} automatisch zugeordnet${s.duplicates ? `, ${s.duplicates} schon bekannt` : ''}`,
+              : `${s.lines} Umsätze eingelesen, ${s.matched} automatisch zugeordnet${s.duplicates ? `, ${s.duplicates} schon bekannt` : ''}${s.warning ? ` – ${s.warning}` : ''}`,
           );
         }
       }
@@ -196,6 +199,7 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
         <div className="bank-who">
           <span className="bank-date num">{date(line.bookingDate)}</span>
           <strong>{line.counterpartyName ?? '—'}</strong>
+          {line.reversal && <span className="badge warn" title={line.returnReason ? `Rückgabegrund ${line.returnReason}` : undefined}>Rücklastschrift{line.returnReason ? ` ${line.returnReason}` : ''}</span>}
           {line.partnerName && line.partnerName !== line.counterpartyName && <span className="muted">· {line.partnerName}</span>}
         </div>
         <p className="bank-text">{line.remittance ?? <span className="muted">ohne Verwendungszweck</span>}</p>
@@ -223,7 +227,11 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
       {!done && (
         <div className="bank-do">
           {(line.suggestions ?? []).map((s) => (
-            <button key={`${s.model}${s.id}`} type="button" className="bank-sugg" disabled={run.isPending} onClick={() => assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }])}>
+            <button key={`${s.model}${s.id}`} type="button" className="bank-sugg" disabled={run.isPending} onClick={() => {
+                if (s.model === 'return') {
+                  if (window.confirm('Die Zahlung an der Rechnung zurücknehmen? Die Rechnung ist danach wieder offen.')) run.mutate({ url: `/bank/lines/${line.id}/return`, body: { paymentId: s.id } });
+                } else assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }]);
+              }}>
               <span className="bank-sugg-label">{s.label}</span>
               <span className="bank-sugg-why">
                 {s.reason}

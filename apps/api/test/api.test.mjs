@@ -4712,6 +4712,63 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.equal((await act('debit_run', run.id, 'execute')).status, 200);
   });
 
+  test('Rücklastschrift (Issue #20): wird eingelesen, findet die Zahlung über die End-to-End-ID, Rechnung wieder offen', async () => {
+    const inv = await invoice(kunde.id);
+    const run = (await admin.post('/models/debit_run', {})).data;
+    await act('debit_run', run.id, 'collect');
+    assert.equal((await act('debit_run', run.id, 'execute')).status, 200);
+    const dl = (await admin.get(`/models/debit_run_line?f.runId=${run.id}`)).data.items.find((l) => l.invoiceId === inv.id);
+    assert.ok(dl, 'Rechnung im Lauf');
+    assert.equal((await admin.get(`/models/invoice/${inv.id}`)).data.state, 'paid');
+    const day = today();
+    const own = String((await admin.get('/models/company/1')).data.iban).replace(/\s/g, '');
+    assert.ok(own, 'Unternehmen hat eine IBAN');
+    const camt = (closing, seq) => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>R${seq}</MsgId><CreDtTm>${day}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>RUECK-${run.number}-${seq}</Id><ElctrncSeqNb>${seq}</ElctrncSeqNb><Acct><Id><IBAN>${own}</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${day}</Dt></Dt></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">${closing}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${day}</Dt></Dt></Bal>
+<Ntry><Amt Ccy="EUR">119.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><RvslInd>true</RvslInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${day}</Dt></BookgDt><ValDt><Dt>${day}</Dt></ValDt><AcctSvcrRef>RL-${run.number}-${seq}</AcctSvcrRef>
+<NtryDtls><TxDtls><Refs><EndToEndId>${run.number}-${dl.id}</EndToEndId></Refs><RltdPties><Dbtr><Pty><Nm>Baeckerei Mueller + Soehne KG</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct></RltdPties>
+<RmtInf><Ustrd>RUECKLASTSCHRIFT ${inv.number}</Ustrd></RmtInf><RtrInf><Rsn><Cd>AM04</Cd></Rsn></RtrInf></TxDtls></NtryDtls></Ntry>
+</Stmt></BkToCstmrStmt></Document>`;
+    const up = (xml, name) => admin.post('/bank/statements', { name, data: Buffer.from(xml).toString('base64') });
+    let r = await up(camt('881.00', 1), 'rueck.xml');
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].lines, 1, 'früher übersprungen');
+    assert.equal(r.data.statements[0].matched, 0, 'nie automatisch');
+    assert.equal(r.data.statements[0].warning, null, 'Saldo geht auf');
+    const line = (await admin.get('/bank/lines?state=open')).data.items.find((l) => l.bankRef === `RL-${run.number}-1`);
+    assert.ok(line);
+    assert.equal(line.reversal, true);
+    assert.equal(line.returnReason, 'AM04');
+    assert.equal(Number(line.amount), -119);
+    const sugg = line.suggestions[0];
+    assert.equal(sugg?.model, 'return', JSON.stringify(line.suggestions));
+    assert.match(sugg.reason, /End-to-End-ID.*AM04 – Deckung fehlt/);
+    const pay = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv.id}`)).data.items[0];
+    assert.equal(sugg.id, pay.id);
+    // falsche Zahlung (anderer Betrag) wird abgelehnt
+    const other = await invoice(kunde.id);
+    await act('invoice', other.id, 'pay', { date: today(), amount: '50', rest: 'open' });
+    const otherPay = (await admin.get(`/models/invoice_payment?f.invoiceId=${other.id}`)).data.items[0];
+    assert.equal((await admin.post(`/bank/lines/${line.id}/return`, { paymentId: otherPay.id })).status, 409);
+    r = await admin.post(`/bank/lines/${line.id}/return`, { paymentId: pay.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const again = (await admin.get(`/models/invoice/${inv.id}`)).data;
+    assert.equal(again.state, 'posted', 'wieder offen');
+    assert.equal(Number(again.amountResidual), 119);
+    const msgs = JSON.stringify((await admin.get(`/models/invoice/${inv.id}/history`)).data);
+    assert.match(msgs, /Rücklastschrift am .*AM04 – Deckung fehlt/);
+    const done = (await admin.get('/bank/lines?state=done')).data.items.find((l) => l.id === line.id);
+    assert.equal(done.state, 'ignored');
+    assert.match(done.note, /Rücklastschrift zu RE-/);
+    assert.equal((await admin.post(`/bank/lines/${line.id}/return`, { paymentId: pay.id })).status, 409, 'nur einmal');
+    // unvollständiger Auszug: Endsaldo passt nicht → Hinweis
+    r = await up(camt('900.00', 2), 'rueck2.xml');
+    assert.match(r.data.statements[0].warning ?? '', /geht nicht auf.*19,00/);
+  });
+
   test('Vertrag: Preisanpassung zum Stichtag erhöht Positionen, vermerkt und verschiebt den Stichtag', async () => {
     const c = (await admin.post('/models/service_contract', {
       name: 'Wartung mit Preisgleitklausel', partnerId: kunde.id, startDate: '2026-01-01', minTermMonths: 12, renewMonths: 12, noticeDays: 90,

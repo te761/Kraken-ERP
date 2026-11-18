@@ -147,3 +147,46 @@ test('Steuer je Satz: 20.000 Zufallsrechnungen – Summe stimmt immer mit der Re
     assert.equal(got, want, JSON.stringify({ groups, reverse }));
   }
 });
+
+/* ───────────── Kontoauszug: Rücklastschriften, Sammelbuchungen, Saldo (Issue #20) ───────────── */
+
+const { parseCamt } = createRequire(import.meta.url)('../dist/billing/payments.js');
+const stmt = (entries, closing = '1000.00') => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>M</MsgId></GrpHdr>
+<Stmt><Id>S1</Id><Acct><Id><IBAN>DE89370400440532013000</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">${closing}</Amt><CdtDbtInd>CRDT</CdtDbtInd></Bal>
+${entries}</Stmt></BkToCstmrStmt></Document>`;
+
+test('camt: Rücklastschrift wird eingelesen (früher übersprungen) – Kunde, Grund und End-to-End-ID', () => {
+  const [s] = parseCamt(stmt(`<Ntry><Amt Ccy="EUR">119.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><RvslInd>true</RvslInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-03-05</Dt></BookgDt>
+<NtryDtls><TxDtls><Refs><EndToEndId>LL-00007-42</EndToEndId></Refs><RltdPties><Cdtr><Nm>Wir GmbH</Nm></Cdtr><Dbtr><Nm>Kunde KG</Nm></Dbtr><DbtrAcct><Id><IBAN>DE02120300000000202051</IBAN></Id></DbtrAcct></RltdPties>
+<RtrInf><Rsn><Cd>AM04</Cd></Rsn></RtrInf></TxDtls></NtryDtls></Ntry>`, '881.00'));
+  assert.equal(s.lines.length, 1);
+  const l = s.lines[0];
+  assert.equal(l.amount, -119);
+  assert.equal(l.reversal, true);
+  assert.equal(l.returnReason, 'AM04');
+  assert.equal(l.endToEndId, 'LL-00007-42');
+  assert.equal(l.counterpartyName, 'Kunde KG', 'der Kunde (Zahler der Lastschrift), nicht wir');
+  assert.equal(l.counterpartyIban, 'DE02120300000000202051');
+  assert.equal(s.balanceGap, 0);
+});
+
+test('camt: Sammelbuchung ohne Einzelbeträge wird ein Umsatz (nicht n-mal der ganze Betrag); Saldo-Lücke wird gemeldet', () => {
+  const tx = (n) => `<TxDtls><Refs><EndToEndId>E${n}</EndToEndId></Refs><RltdPties><Dbtr><Nm>K${n}</Nm></Dbtr></RltdPties></TxDtls>`;
+  const [s] = parseCamt(stmt(`<Ntry><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-03-05</Dt></BookgDt>
+<NtryDtls>${tx(1)}${tx(2)}${tx(3)}</NtryDtls></Ntry>`, '1250.00'));
+  assert.equal(s.lines.length, 1);
+  assert.equal(s.lines[0].amount, 300);
+  assert.equal(s.lines[0].reversal, false);
+  assert.equal(s.balanceGap, -50, 'Endsaldo 1.250 statt 1.300');
+});
+
+test('camt: Sammelbuchung mit Einzelbeträgen wird aufgeteilt', () => {
+  const tx = (n, a) => `<TxDtls><Amt Ccy="EUR">${a}</Amt><Refs><EndToEndId>E${n}</EndToEndId></Refs></TxDtls>`;
+  const [s] = parseCamt(stmt(`<Ntry><Amt Ccy="EUR">300.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-03-05</Dt></BookgDt>
+<NtryDtls>${tx(1, '100.00')}${tx(2, '200.00')}</NtryDtls></Ntry>`, '1300.00'));
+  assert.deepEqual(s.lines.map((l) => l.amount), [100, 200]);
+  assert.equal(s.balanceGap, 0);
+});
