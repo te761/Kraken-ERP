@@ -27,9 +27,10 @@ export const config = {
 };
 
 if (config.isProduction) {
-  const problems = productionSecretProblems(process.env);
-  if (problems.length && !weakAllowed()) {
-    throw new Error(`Unsichere Zugangsdaten in Produktion – bitte in .env setzen (siehe .env.example):\n- ${problems.join('\n- ')}\n(Nur für einen Test: ALLOW_WEAK_SECRETS=1)`);
+  // JWT_SECRET wird bei jedem Start geprüft; Schlüssel und Datenbank-Passwort beim ersten Start (siehe db/seed.ts)
+  const { jwt } = productionSecretProblems(process.env);
+  if (jwt.length && !weakAllowed()) {
+    throw new Error(`Unsichere Zugangsdaten in Produktion – bitte in .env setzen (siehe .env.example):\n- ${jwt.join('\n- ')}\n(Nur für einen Test: ALLOW_WEAK_SECRETS=1)`);
   }
-  if (problems.length) console.warn(`[Kraken] ALLOW_WEAK_SECRETS=1: unsichere Zugangsdaten werden akzeptiert (${problems.join('; ')})`);
+  if (jwt.length) console.warn(`[Kraken] ALLOW_WEAK_SECRETS=1: unsichere Zugangsdaten werden akzeptiert (${jwt.join('; ')})`);
 }

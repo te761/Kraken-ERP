@@ -90,17 +90,22 @@ function weakSecretProblem(value, min) {
   if (new Set(v).size < 5) return 'besteht fast nur aus gleichen Zeichen';
   return null;
 }
-/** Probleme der Umgebung (leer = in Ordnung); nur in Produktion */
-function secretProblems(env) {
-  if (env.NODE_ENV !== 'production') return [];
-  const out = [];
+/**
+ * Probleme der Umgebung, nur in Produktion. `errors` brechen den Start ab, `warnings` stehen nur im Protokoll:
+ * Das Schlüsselwort für gespeicherte Zugangsdaten (NODERED_CREDENTIAL_SECRET) lässt sich bei laufendem Betrieb nicht einfach
+ * wechseln (die gespeicherten Zugangsdaten wären danach unlesbar) – dort bricht Node-RED nur beim ersten Start ab (`existing` = false).
+ */
+function secretProblems(env, existing) {
+  if (env.NODE_ENV !== 'production') return { errors: [], warnings: [] };
+  const errors = [];
+  const warnings = [];
   const p = weakSecretProblem(env.NODERED_CREDENTIAL_SECRET, 32);
-  if (p) out.push(`NODERED_CREDENTIAL_SECRET ${p}`);
+  if (p) (existing ? warnings : errors).push(`NODERED_CREDENTIAL_SECRET ${p}`);
   if (env.NODERED_ADMIN_PASSWORD) {
     const q = weakSecretProblem(env.NODERED_ADMIN_PASSWORD, 12);
-    if (q) out.push(`NODERED_ADMIN_PASSWORD ${q}`);
+    if (q) errors.push(`NODERED_ADMIN_PASSWORD ${q}`);
   }
-  return out;
+  return { errors, warnings };
 }
 
 module.exports = { weakSecretProblem, secretProblems, CODE_NODES, CODE_TYPES, allowCode, nodesExcludes, takeSecrets, excludedUsage, excludedUsageMessage };

@@ -24,11 +24,15 @@ const { excludedUsage, excludedUsageMessage, nodesExcludes, secretProblems, take
 // Geheimnisse lesen und aus der Umgebung entfernen (sonst gibt sie $env(…) in einem change-Baustein aus) – siehe hardening.js
 need('NODERED_CREDENTIAL_SECRET');
 {
-  const problems = secretProblems(process.env);
-  if (problems.length && process.env.ALLOW_WEAK_SECRETS !== '1') {
-    throw new Error(`Unsichere Zugangsdaten in Produktion – bitte in .env setzen (siehe .env.example):\n- ${problems.join('\n- ')}\n(Nur für einen Test: ALLOW_WEAK_SECRETS=1)`);
+  // erster Start = es gibt noch keine verschlüsselten Zugangsdaten (flows_cred.json) im Datenverzeichnis
+  const at = process.argv.findIndex((a) => a === '--userDir' || a === '-u');
+  const dir = at >= 0 ? process.argv[at + 1] : '/data';
+  const existing = require('node:fs').existsSync(require('node:path').join(dir, 'flows_cred.json'));
+  const { errors, warnings } = secretProblems(process.env, existing);
+  if (errors.length && process.env.ALLOW_WEAK_SECRETS !== '1') {
+    throw new Error(`Unsichere Zugangsdaten in Produktion – bitte in .env setzen (siehe .env.example):\n- ${errors.join('\n- ')}\n(Nur für einen Test: ALLOW_WEAK_SECRETS=1)`);
   }
-  if (problems.length) console.warn('[Kraken] ALLOW_WEAK_SECRETS=1: unsichere Zugangsdaten werden akzeptiert (' + problems.join('; ') + ')');
+  for (const w of [...errors, ...warnings]) console.warn('[Kraken] Schwache Zugangsdaten: ' + w + (existing ? ' (bei laufendem Betrieb nicht erzwungen – Wechsel macht gespeicherte Zugangsdaten unlesbar, bitte planen)' : ''));
 }
 const secrets = takeSecrets();
 // Beim Start: gespeicherte Abläufe mit ausgeblendeten Bausteinen melden (sie würden sonst still ausfallen)

@@ -32,30 +32,32 @@ test('Datenbank-Passwort wird aus der URL gelesen (auch mit Sonderzeichen)', () 
   assert.equal(passwordOfUrl('postgres://erp@db/erp'), null);
 });
 
-test('Produktion: gute Werte bestehen, Beispielwerte aus .env.example fallen auf', () => {
-  assert.deepEqual(productionSecretProblems(GOOD), []);
+test('Produktion: gute Werte bestehen, Beispielwerte aus .env.example fallen auf (JWT bei jedem Start, Rest beim ersten Start)', () => {
+  assert.deepEqual(productionSecretProblems(GOOD), { jwt: [], stored: [] });
   const example = productionSecretProblems({
     JWT_SECRET: 'bitte-aendern-mindestens-32-zeichen-lang',
     DATABASE_URL: 'postgres://erp:bitte-aendern@db:5432/erp',
     SECRET_KEY: '',
   });
-  assert.equal(example.length, 2);
-  assert.match(example.join(' '), /JWT_SECRET/);
-  assert.match(example.join(' '), /POSTGRES_PASSWORD/);
-  assert.ok(productionSecretProblems({ ...GOOD, SECRET_KEY: 'zu-kurz' }).some((p) => p.startsWith('SECRET_KEY')), 'gesetzter Schlüssel wird geprüft');
+  assert.equal(example.jwt.length, 1);
+  assert.match(example.jwt[0], /JWT_SECRET/);
+  assert.equal(example.stored.length, 1, 'leerer SECRET_KEY ist erlaubt (dann gilt JWT_SECRET)');
+  assert.match(example.stored[0], /POSTGRES_PASSWORD/);
+  assert.ok(productionSecretProblems({ ...GOOD, SECRET_KEY: 'zu-kurz' }).stored.some((p) => p.startsWith('SECRET_KEY')), 'gesetzter Schlüssel wird geprüft');
 });
 
 const load = (env) =>
   spawnSync(process.execPath, ['-e', "require('./dist/config.js')"], { cwd: new URL('..', import.meta.url).pathname, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
 
-test('Start in Produktion mit Beispielwerten bricht ab – mit klarer Meldung; mit guten Werten oder ALLOW_WEAK_SECRETS nicht', () => {
-  const bad = load({ NODE_ENV: 'production', JWT_SECRET: 'bitte-aendern-mindestens-32-zeichen-lang', DATABASE_URL: 'postgres://erp:bitte-aendern@db/erp' });
+test('Start in Produktion mit Beispiel-JWT_SECRET bricht ab – mit klarer Meldung; mit guten Werten oder ALLOW_WEAK_SECRETS nicht', () => {
+  const bad = load({ NODE_ENV: 'production', JWT_SECRET: 'bitte-aendern-mindestens-32-zeichen-lang', DATABASE_URL: 'postgres://erp:Rt7%24kLm92xQv@db/erp' });
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /Unsichere Zugangsdaten in Produktion/);
   assert.match(bad.stderr, /JWT_SECRET/);
-  assert.match(bad.stderr, /POSTGRES_PASSWORD/);
   assert.equal(load({ NODE_ENV: 'production', ...GOOD }).status, 0);
-  const allowed = load({ NODE_ENV: 'production', JWT_SECRET: 'bitte-aendern-mindestens-32-zeichen-lang', DATABASE_URL: 'postgres://erp:bitte-aendern@db/erp', ALLOW_WEAK_SECRETS: '1' });
+  // Datenbank-Passwort und Schlüssel bricht erst der Seed beim ersten Start ab; laufende Installationen werden nicht ausgesperrt
+  assert.equal(load({ NODE_ENV: 'production', ...GOOD, DATABASE_URL: 'postgres://erp:bitte-aendern@db/erp' }).status, 0);
+  const allowed = load({ NODE_ENV: 'production', JWT_SECRET: 'bitte-aendern-mindestens-32-zeichen-lang', DATABASE_URL: 'postgres://erp:Rt7%24kLm92xQv@db/erp', ALLOW_WEAK_SECRETS: '1' });
   assert.equal(allowed.status, 0);
   assert.match(allowed.stderr, /ALLOW_WEAK_SECRETS=1/);
   // Entwicklung (nicht Produktion): Standardwerte bleiben möglich
@@ -65,16 +67,23 @@ test('Start in Produktion mit Beispielwerten bricht ab – mit klarer Meldung; m
 test('Erster Start: ADMIN_PASSWORD wird in Produktion geprüft (Seed)', () => {
   const seed = readFileSync(new URL('../src/db/seed.ts', import.meta.url), 'utf8');
   assert.match(seed, /weakSecretProblem\(config\.seed\.adminPassword, 12\)/);
-  assert.match(seed, /config\.isProduction && weak && !weakAllowed\(\)/);
+  assert.match(seed, /config\.isProduction && problems\.length && !weakAllowed\(\)/);
+  assert.match(seed, /productionSecretProblems\(process\.env\)\.stored/);
+  assert.match(seed, /n > 0 && config\.isProduction[\s\S]*Bei laufendem Betrieb nicht erzwungen/, 'laufende Installationen: nur Warnung');
 });
 
-test('Node-RED: NODERED_CREDENTIAL_SECRET und Notzugang werden in Produktion geprüft', () => {
+test('Node-RED: Schlüssel beim ersten Start, Notzugang immer; laufende Installation nur Warnung', () => {
   const ok = 'Qw3rty-Zx9-Lm4-Pp8-Vb2-Nk7-Hs5-Jt6';
-  assert.deepEqual(nr.secretProblems({ NODE_ENV: 'production', NODERED_CREDENTIAL_SECRET: ok }), []);
-  assert.equal(nr.secretProblems({ NODE_ENV: 'production', NODERED_CREDENTIAL_SECRET: 'bitte-aendern-mindestens-32-zeichen-lang' }).length, 1);
-  assert.equal(nr.secretProblems({ NODE_ENV: 'production', NODERED_CREDENTIAL_SECRET: ok, NODERED_ADMIN_PASSWORD: 'kurz' }).length, 1);
-  assert.deepEqual(nr.secretProblems({ NODE_ENV: 'production', NODERED_CREDENTIAL_SECRET: ok, NODERED_ADMIN_PASSWORD: '' }), [], 'Notzugang ist optional');
-  assert.deepEqual(nr.secretProblems({ NODERED_CREDENTIAL_SECRET: 'x' }), [], 'außerhalb der Produktion nicht geprüft');
+  const bad = 'bitte-aendern-mindestens-32-zeichen-lang';
+  const env = (e) => ({ NODE_ENV: 'production', ...e });
+  assert.deepEqual(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: ok }), false), { errors: [], warnings: [] });
+  assert.equal(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: bad }), false).errors.length, 1, 'erster Start: Abbruch');
+  const existing = nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: bad }), true);
+  assert.deepEqual([existing.errors.length, existing.warnings.length], [0, 1], 'laufende Installation: Warnung');
+  assert.equal(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: ok, NODERED_ADMIN_PASSWORD: 'kurz' }), true).errors.length, 1, 'Notzugang immer');
+  assert.deepEqual(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: ok, NODERED_ADMIN_PASSWORD: '' }), false), { errors: [], warnings: [] }, 'Notzugang ist optional');
+  assert.deepEqual(nr.secretProblems({ NODERED_CREDENTIAL_SECRET: 'x' }, false), { errors: [], warnings: [] }, 'außerhalb der Produktion nicht geprüft');
   const settings = readFileSync(new URL('../../nodered/settings.js', import.meta.url), 'utf8');
-  assert.match(settings, /secretProblems\(process\.env\)[\s\S]*ALLOW_WEAK_SECRETS !== '1'/);
+  assert.match(settings, /flows_cred\.json/);
+  assert.match(settings, /errors\.length && process\.env\.ALLOW_WEAK_SECRETS !== '1'/);
 });

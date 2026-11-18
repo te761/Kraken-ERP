@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
-import { weakAllowed, weakSecretProblem } from '../core/weak';
+import { productionSecretProblems, weakAllowed, weakSecretProblem } from '../core/weak';
 import { db } from './client';
 import { bodyParts, stockLocations, companies, findingStages, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
 
@@ -276,11 +276,18 @@ export async function seed() {
     }
 
     const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(users);
+    if (n > 0 && config.isProduction) {
+      const { stored } = productionSecretProblems(process.env);
+      if (stored.length) console.warn(`[Kraken] Schwache Zugangsdaten in .env: ${stored.join('; ')}. Bei laufendem Betrieb nicht erzwungen – bitte planen und ändern (gespeicherte Geheimnisse danach neu eingeben).`);
+    }
     if (n === 0) {
-      // erster Start: das Administratorkennwort ist das erste, das jemand errät – kein Beispielwert in Produktion
+      // erster Start einer leeren Datenbank: Beispielwerte und schwache Zugangsdaten gar nicht erst zulassen
+      // (bei laufenden Installationen nur Warnung beim Start, siehe unten – ein Wechsel dort ist aufwendig)
       const weak = weakSecretProblem(config.seed.adminPassword, 12);
-      if (config.isProduction && weak && !weakAllowed()) {
-        throw new Error(`ADMIN_PASSWORD ${weak} – bitte in .env ein eigenes Kennwort setzen (mindestens 12 Zeichen). Nur für einen Test: ALLOW_WEAK_SECRETS=1`);
+      const stored = config.isProduction ? productionSecretProblems(process.env).stored : [];
+      const problems = [...(weak ? [`ADMIN_PASSWORD ${weak}`] : []), ...stored];
+      if (config.isProduction && problems.length && !weakAllowed()) {
+        throw new Error(`Unsichere Zugangsdaten beim ersten Start – bitte in .env setzen (siehe .env.example):\n- ${problems.join('\n- ')}\n(Nur für einen Test: ALLOW_WEAK_SECRETS=1)`);
       }
       const [admin] = await tx
         .insert(users)

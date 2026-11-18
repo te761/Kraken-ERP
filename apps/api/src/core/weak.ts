@@ -27,17 +27,22 @@ export function passwordOfUrl(url: string): string | null {
   }
 }
 
-/** Alle Probleme der Umgebung (leer = in Ordnung); nur die Werte, die beim Start gebraucht werden */
-export function productionSecretProblems(env: NodeJS.ProcessEnv): string[] {
-  const out: string[] = [];
-  const check = (name: string, value: string | undefined, min: number, optional = false) => {
+/**
+ * Probleme der Umgebung. `jwt`: wird bei jedem Start geprüft (das galt schon immer). `stored`: Schlüssel und Datenbank-Passwort –
+ * ein Wechsel bei laufendem Betrieb ist aufwendig (gespeicherte Geheimnisse müssten neu eingegeben werden), deshalb bricht
+ * Kraken nur beim ersten Start einer leeren Datenbank ab und warnt sonst im Protokoll.
+ */
+export function productionSecretProblems(env: NodeJS.ProcessEnv): { jwt: string[]; stored: string[] } {
+  const jwt: string[] = [];
+  const stored: string[] = [];
+  const check = (into: string[], name: string, value: string | undefined, min: number, optional = false) => {
     if (optional && !value) return;
     const p = weakSecretProblem(value, min);
-    if (p) out.push(`${name} ${p}`);
+    if (p) into.push(`${name} ${p}`);
   };
-  check('JWT_SECRET', env.JWT_SECRET, 32);
-  check('SECRET_KEY', env.SECRET_KEY, 32, true);
+  check(jwt, 'JWT_SECRET', env.JWT_SECRET, 32);
+  check(stored, 'SECRET_KEY', env.SECRET_KEY, 32, true);
   const dbPw = passwordOfUrl(env.DATABASE_URL ?? '');
-  if (dbPw !== null) check('Das Datenbank-Passwort (POSTGRES_PASSWORD)', dbPw, 12);
-  return out;
+  if (dbPw !== null) check(stored, 'Das Datenbank-Passwort (POSTGRES_PASSWORD)', dbPw, 12);
+  return { jwt, stored };
 }
