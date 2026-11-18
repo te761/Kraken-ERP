@@ -31,6 +31,7 @@ import {
   workReports,
 } from '../db/schema';
 import { UserError } from '../core/errors';
+import { splitTax } from './tax-split';
 import type { UserContext } from '../core/model';
 import { BRAND, formatDate, formatIban, GREY, mm, money, renderLetter } from '../core/pdf';
 import { buildXRechnung } from './xrechnung';
@@ -1016,9 +1017,11 @@ export async function datevExportBills(tx: Tx, companyId: number, from: string, 
       .from(vendorBillLines)
       .where(and(eq(vendorBillLines.billId, bill.id), eq(vendorBillLines.active, true)))
       .groupBy(vendorBillLines.taxRate, vendorBillLines.account);
-    for (const g of groups) {
-      const net = num(g.net);
-      const gross = bill.reverseCharge ? net : r2(net + r2((net * Number(g.taxRate)) / 100));
+    // Steuer je Steuersatz wie in der Rechnung rechnen und anteilig auf die Konten verteilen (Summe = Rechnungsbetrag)
+    const split = splitTax(groups.map((g) => ({ rate: g.taxRate, account: g.account, net: num(g.net) })), bill.reverseCharge);
+    for (const s of split) {
+      const g = { taxRate: s.rate, account: s.account };
+      const gross = s.gross;
       if (!gross) continue;
       lines.push(
         [

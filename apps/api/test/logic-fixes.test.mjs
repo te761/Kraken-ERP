@@ -99,3 +99,51 @@ test('XRechnung: Lastschrift nennt Mandat, Gläubiger-ID und Konto des Kunden (Z
   assert.ok(xml.indexOf('<ram:DueDateDateTime>') < xml.indexOf('DirectDebitMandateID'));
   assert.ok(new XMLParser({ removeNSPrefix: true }).parse(xml).CrossIndustryInvoice, 'wohlgeformtes XML');
 });
+
+/* ───────────── Eingangsrechnungen: Steuer je Satz auf mehrere Konten (Issue #17) ───────────── */
+
+const { splitTax } = createRequire(import.meta.url)('../dist/billing/tax-split.js');
+const sum = (xs) => Math.round(xs.reduce((a, b) => a + b, 0) * 100);
+
+test('Steuer je Satz: zwei Konten mit gleichem Satz ergeben genau die Rechnungssumme (früher ein Cent daneben)', () => {
+  const groups = [
+    { rate: '19', account: '3400', net: 10.03 },
+    { rate: '19', account: '4930', net: 10.03 },
+  ];
+  // Rechnung: Steuer = round(20,06 × 19 %) = 3,81 → brutto 23,87. Früher je Konto 1,91 + 1,91 = 3,82 → 23,88.
+  const lines = splitTax(groups, false);
+  assert.equal(sum(lines.map((l) => l.gross)), 2387);
+  assert.deepEqual(lines.map((l) => l.account), ['3400', '4930']);
+});
+
+test('Steuer je Satz: Reverse-Charge ohne Steuer, mehrere Sätze getrennt, Gutschriften (negativ) von Null weg gerundet', () => {
+  assert.equal(sum(splitTax([{ rate: '19', account: null, net: 100 }, { rate: '19', account: '3120', net: 50.5 }], true).map((l) => l.gross)), 15050);
+  const mixed = splitTax([{ rate: '19', account: 'a', net: 100 }, { rate: '7', account: 'b', net: 100 }, { rate: '0', account: 'c', net: 10 }], false);
+  assert.deepEqual(mixed.map((l) => l.gross), [119, 107, 10]);
+  // −0,05 × 19 % = −0,0095 → −0,01 (von Null weg), brutto −0,06
+  assert.equal(sum(splitTax([{ rate: '19', account: 'a', net: -0.05 }], false).map((l) => l.gross)), -6);
+  // Nettosumme 0 (Gutschrift hebt Zeile auf): keine Steuer, keine Division durch 0
+  assert.equal(sum(splitTax([{ rate: '19', account: 'a', net: 5 }, { rate: '19', account: 'b', net: -5 }], false).map((l) => l.gross)), 0);
+});
+
+test('Steuer je Satz: 20.000 Zufallsrechnungen – Summe stimmt immer mit der Rechnung überein', () => {
+  let x = 20260101;
+  const rnd = (n) => ((x = (Math.imul(x, 1103515245) + 12345) >>> 0), x % n);
+  for (let t = 0; t < 20_000; t++) {
+    const groups = Array.from({ length: 1 + rnd(5) }, () => ({
+      rate: ['19', '7', '0'][rnd(3)],
+      account: ['3400', '4930', null][rnd(3)],
+      net: (rnd(200_000) - 20_000) / 100,
+    }));
+    const reverse = rnd(8) === 0;
+    // Maßstab: Steuer je Satz aus der Summe aller Netto-Beträge dieses Satzes (wie die Datenbank), kaufmännisch gerundet
+    let want = 0;
+    for (const rate of new Set(groups.map((g) => g.rate))) {
+      const n = Math.round(groups.filter((g) => g.rate === rate).reduce((a, g) => a + Math.round(g.net * 100), 0));
+      const tax = reverse ? 0 : Math.sign(n) * Math.floor((Math.abs(n) * Number(rate) + 50) / 100);
+      want += n + tax;
+    }
+    const got = sum(splitTax(groups, reverse).map((l) => l.gross));
+    assert.equal(got, want, JSON.stringify({ groups, reverse }));
+  }
+});
