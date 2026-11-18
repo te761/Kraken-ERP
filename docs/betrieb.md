@@ -1,0 +1,48 @@
+# Betrieb: Sicherung, Wiederherstellung, Update
+
+Alle Skripte liegen in `scripts/` und werden im Projektordner aufgerufen (Voraussetzung: `docker compose`, `bash`).
+
+**Sicherung** – `scripts/backup.sh` legt unter `backups/JJJJ-MM-TT_HHMMSS/` ab: die Datenbank (komprimiert, auf Lesbarkeit geprüft), die Node-RED-Abläufe, die `.env` (**mit den Schlüsseln `JWT_SECRET`, `SECRET_KEY`, `NODERED_CREDENTIAL_SECRET` – ohne sie sind gespeicherte Zugangsdaten nach einer Wiederherstellung nicht lesbar**) und Prüfsummen. Alle Dateien, Fotos, Unterschriften und Belege liegen in der Datenbank, mehr gibt es nicht zu sichern. Täglich einplanen, z. B. `crontab -e`:
+
+```
+30 2 * * * cd /opt/kraken && scripts/backup.sh >> backups/backup.log 2>&1
+```
+
+Einstellungen (Umgebung): `BACKUP_DIR` (Standard `./backups`), `BACKUP_KEEP_DAYS` (14; ältere werden entfernt, die neuesten 3 bleiben immer), `BACKUP_AFTER_CMD` (Befehl, der mit dem Sicherungsordner als Argument läuft, z. B. `rsync -a` auf einen zweiten Ort – **eine Sicherung nur auf demselben Server schützt nicht vor dem Ausfall des Servers**). Exit-Code 0 = ok, 1 = fehlgeschlagen, 2 = gesichert, aber die Kopie an den zweiten Ort ist fehlgeschlagen. Jede Sicherung steht im Betriebsprotokoll (Einstellungen › System). Gibt es 48 Stunden keine erfolgreiche Sicherung, melden sich die Administratoren in der App (einmal am Tag).
+
+**Wiederherstellung** – `scripts/restore.sh backups/<Ordner>`: prüft die Prüfsummen, sichert vorsichtshalber den jetzigen Stand noch einmal, spielt die Sicherung in eine **neue** Datenbank ein und tauscht erst danach um – bei einem Fehler bleibt die laufende Datenbank unberührt. Die bisherige Datenbank bleibt als `erp_old_<Zeit>` liegen und wird mit `scripts/drop-old-db.sh erp_old_<Zeit>` gelöscht, wenn alles stimmt. Auf einem neuen Server: Projekt und `.env` (aus `env.backup`) bereitstellen, `docker compose up -d db`, dann `restore.sh`. **Die Wiederherstellung einmal im Quartal auf einem Testserver üben** – eine ungeprüfte Sicherung ist keine.
+
+**Update** – `scripts/update.sh` (oder `--pull` mit vorherigem `git pull --ff-only`): sichert, baut, startet und wartet, bis Kraken antwortet. Migrationen laufen beim Start automatisch. Schlägt etwas fehl, nennt das Skript den Rückweg (alte Version mit `git checkout`, Datenbank mit `restore.sh`).
+
+**Externe Datenbank ohne Docker-Datenbank:** `KRAKEN_DIRECT_DB=postgres://benutzer:passwort@host:5432/erp` setzen; die Skripte arbeiten dann mit `pg_dump`, `pg_restore` und `psql` direkt (müssen installiert sein, gleiche Hauptversion wie der Server). `update.sh` bleibt bei docker compose.
+
+**Überwachung** – Einstellungen › System (nur Administratoren): Version, Migrationsstand, Datenbankgröße, letzte Sicherungen, Hinweise zu fehlender Sicherung, `SECRET_KEY`, `APP_URL`, Mailserver und fehlgeschlagenen E-Mails. Für eine Überwachung von außen genügt `GET /api/health` (liefert `{"status":"ok"}`, prüft die Datenbank; Docker nutzt es als Healthcheck).
+
+Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Caddy oder Traefik). Der Proxy muss `X-Forwarded-Proto: https` mitschicken (Caddy und Traefik tun das von selbst, bei nginx `proxy_set_header X-Forwarded-Proto $scheme;`) – nur dann sendet Kraken `Strict-Transport-Security` (ein Jahr, ohne Unterdomänen); über reines http oder direkt auf Port 8080 wird nichts festgeschrieben. Die Oberfläche läuft mit einer strengen Content-Security-Policy (`apps/web/nginx.conf`): Skripte nur aus der App selbst, Anfragen nur an den eigenen Server, Einbetten fremder Seiten verboten; Bilder dürfen von jeder Adresse kommen, damit ein eigener Kartenkachel-Server (`MAP_TILE_URL`) funktioniert. Braucht eine Erweiterung etwas anderes (z. B. ein externes Skript), blockiert der Browser es – die Meldung steht in der Konsole der Entwicklerwerkzeuge.
+
+# Prozess-Editor (Node-RED) absichern
+
+**Prozess-Editor ohne Programmierung (Standard):** Die Function-Bausteine von Node-RED sind keine Sicherheitsgrenze – wer sie nutzen darf, kann im Prozess-Container Befehle ausführen. Deshalb fehlen im Standard alle Bausteine mit Code (Function, exec), Dateizugriff (file, watch), freien Netzverbindungen (http request, tcp, udp, websocket, mqtt) und der E-Mail-Baustein von Node-RED; Kraken-Bausteine, change, switch, template, inject, debug, catch und http in/out bleiben. Alle mitgelieferten Abläufe laufen so (ein Test stellt das sicher). Außerdem entfernt der Editor `NODERED_CREDENTIAL_SECRET` und `NODERED_ADMIN_PASSWORD` nach dem Start aus seiner Umgebung – sonst gäbe sie der Ausdruck `$env("…")` in einem change-Baustein im Klartext aus. Wer „Prozesse bearbeiten“ (`prozesse.edit`) hat, kann dann **nur noch Kraken-Aktionen auslösen, mit den Rechten des Dienstzugangs** (der Benutzer des API-Schlüssels im Kraken-Baustein) – diesem Benutzer deshalb nur die Rechte geben, die die Abläufe brauchen; die Aktionen erscheinen unter ihm, nicht unter der bearbeitenden Person. Übrig bleiben außerdem öffentliche Webhooks (begrenzt, s. u.) und Ressourcenverbrauch durch Endlosschleifen (Prozesszahl begrenzt).
+
+**Beim Update:** Gespeicherte Abläufe, die ausgeblendete Bausteine benutzen (z. B. eine Function aus früheren Versionen), laufen nicht mehr. Das steht beim Start im Protokoll des Dienstes `nodered` (`docker compose logs nodered`, Zeile „[Kraken] Gespeicherte Abläufe nutzen Bausteine …“) mit Typen, Anzahl und dem Namen der Abläufe. Dann entweder die Abläufe ohne diese Bausteine umbauen oder `NODERED_ALLOW_CODE=1` setzen.
+
+**Mit `NODERED_ALLOW_CODE=1`** (in `.env`) stehen alle Bausteine wieder bereit (z. B. Function oder E-Mail abrufen per IMAP). Dann ist das Recht `prozesse.edit` **wie ein Serverzugang**: Befehle im Container, Lesen der gespeicherten Zugangsdaten, Aufrufe interner Dienste. Nur an vertrauenswürdige Administratoren vergeben. „Prozesse ansehen“ (`prozesse.view`) ist in beiden Fällen unkritisch.
+
+Was Kraken dafür tut:
+- **Anmeldung mit dem Kraken-Konto**, Notzugang über `NODERED_ADMIN_USER`/`NODERED_ADMIN_PASSWORD`. Bestehende Sitzungen werden **jede Minute bei Kraken nachgeprüft**: wird ein Konto deaktiviert oder verliert es das Recht, endet der Zugang nach spätestens einer Minute (Rechte „bearbeiten“ → „ansehen“ gelten ebenso sofort). Ist Kraken gerade nicht erreichbar (z. B. beim Update), bleibt die Sitzung bestehen.
+- **Netz:** Node-RED hängt nur am Netz `front` und erreicht die Datenbank nicht; es läuft ohne Linux-Rechte (`cap_drop: ALL`, `no-new-privileges`) und mit begrenzter Prozesszahl. Veröffentlicht ist kein Port – erreichbar nur über den Web-Container unter `/prozesse/`.
+- **Begrenzungen im Web-Container:** die öffentlichen Formular-Hooks `/prozesse/hook/…` (Website-Anfrage, Service-Formular – absichtlich ohne Anmeldung) höchstens 30 Anfragen je Minute und Adresse (Spitze bis 20 mehr) und 1 MB je Anfrage, die Anmeldung am Editor 10 Versuche je Minute und Adresse.
+- **Der Editor ist nur aus dem Firmennetz erreichbar:** `/prozesse/` (Editor und Anmeldung) antwortet Adressen außerhalb der privaten Netze mit 403; die Formular-Hooks bleiben offen. Als Client-Adresse gilt die erste Adresse in `X-Forwarded-For` von rechts, die nicht zu einem vertrauten Proxy gehört – nur von Proxys in privaten Netzen wird der Kopf überhaupt beachtet, ein Client kann ihn also nicht erfinden. Der Proxy davor muss `X-Forwarded-For` setzen (Caddy und Traefik tun das; bei nginx `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). **Anpassen** (z. B. VPN-Netz freigeben, Proxy mit öffentlicher Adresse als vertraut eintragen, Beschränkung abschalten): `apps/web/kraken-network.conf` als eigene Datei einhängen – `- ./mein-netz.conf:/etc/nginx/kraken/network.conf:ro` beim Dienst `web`. Den Port 8080 nicht direkt ins Internet stellen. Wegen dieser Adresse sieht auch die API (Anmelde-Sperre je Adresse) jetzt die echte Client-Adresse statt der des Proxys.
+- Node-RED sperrt einen Namen nach 5 Fehlversuchen für 10 Minuten (auch bei richtigem Passwort).
+- Abhängigkeiten: `body-parser` und `multer` sind auf behobene Versionen angehoben (`overrides` in `apps/nodered/package.json`). Der E-Mail-Baustein (`node-red-node-email`) bringt eigene, ältere Mail-Bibliotheken mit, die sich nicht überschreiben lassen – nur nutzen, wenn nötig, und keine Adresslisten aus ungeprüften Eingaben verwenden.
+
+
+## Korrekturen aus der Logik-Prüfung
+
+- **Mahnen:** Die nächste Mahnstufe ist erst nach `DUNNING_GAP_DAYS` Tagen (Standard 7, die Frist des vorigen Schreibens) möglich; vorher meldet Kraken das früheste Datum.
+- **Leistungsbonus:** Die eigene Tagesleistung gibt eine andere Person frei (Datenbank-Regel); „Monat freigeben“ überspringt die eigenen Einträge.
+- **Serviceverträge:** Die Preisanpassung läuft vor der Rechnungserstellung (gilt ab dem Stichtag), der Tageslauf wird nie doppelt gestartet, und ein Vertrag endet erst, wenn die letzte Rechnung (nachträgliche Abrechnung) erzeugt ist.
+- **Bestellungen:** Kam die Ware vor „als bestellt markieren“, springt die Bestellung beim Markieren sofort auf „geliefert“.
+- **Meine Tickets:** Dateien der Bearbeitenden (intern) sind für die anfragende Person nicht abrufbar.
+- **XRechnung bei Lastschrift:** Rechnungen mit Zahlart Lastschrift nennen in der XML Zahlart 59 mit Mandatsreferenz, Gläubiger-ID und dem Konto des Kunden, nicht mehr die Überweisung auf das eigene Konto (das PDF sagte es schon so). Fehlen Gläubiger-ID oder Kundenkonto, steht ein Hinweis im Verlauf.
+- **Inventur:** Der Abschluss bucht die Differenz zum Buchbestand **zum Zählzeitpunkt**. Wareneingänge und Entnahmen zwischen Zählen und Abschluss bleiben erhalten; bei nicht gezählten Positionen mit „mit 0 buchen“ und bei inzwischen entnommenem Bestand wird nie unter 0 gebucht.
