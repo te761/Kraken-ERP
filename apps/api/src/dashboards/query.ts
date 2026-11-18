@@ -20,7 +20,7 @@ import { UserError } from '../core/errors';
 import { resolveOptions, type ModelDef, type UserContext } from '../core/model';
 import { isModelOn } from '../core/modules';
 import type { RecordsService } from '../core/records.service';
-import { columns, getModel, hasPermission } from '../core/registry';
+import { canSeeField, columns, getModel, hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import type { ReaderService } from './reader';
 
@@ -161,6 +161,7 @@ export async function runModelQuery(
     if (!key) return undefined;
     const f = def.fields[key];
     if (!f || !cols[key] || !kinds.includes(f.type)) throw new UserError(`${what}: Feld „${key}“ passt nicht in ${def.labelPlural}`, 400);
+    if (f.restricted && !canSeeField(user, f)) throw new UserError(`${what}: Feld „${key}“ ist nur mit dem Recht „${f.restricted.perm}“ auswertbar`, 403);
     return f;
   };
   const measureField = q.measure === 'count' ? undefined : fieldOf(q.field, NUMERIC, 'Kennzahl');

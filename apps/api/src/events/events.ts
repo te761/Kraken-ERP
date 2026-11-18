@@ -18,7 +18,7 @@ import { config } from '../config';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { resolveOptions } from '../core/model';
-import { allModels, hasPermission } from '../core/registry';
+import { allModels, canSeeField, getModel, hasPermission } from '../core/registry';
 import { db } from '../db/client';
 
 const camel = (s: string) => s.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
@@ -120,6 +120,18 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
       userId: h.user_id as number | null,
       at: h.created_at as string,
     }));
+    // Felder mit Feldrecht (z. B. Privatdaten der Mitarbeiter) gehen nur an Abnehmer mit dem Recht – oder bei der eigenen Zeile
+    for (const h of hits) {
+      const def = getModel(h.model);
+      if (!def) continue;
+      for (const [key, f] of Object.entries(def.fields)) {
+        if (!f.restricted || canSeeField(user, f) || !(key in h.data)) continue;
+        const self = f.restricted.self;
+        if (self && h.data[self] === user.id) continue;
+        delete h.data[key];
+      }
+      h.changed = h.changed.filter((k) => !(def.fields[k]?.restricted && !canSeeField(user, def.fields[k]) && !(def.fields[k].restricted!.self && h.data[def.fields[k].restricted!.self!] === user.id)));
+    }
     // Weiterrücken: bis zum letzten Treffer, wenn das Limit erreicht ist, sonst bis zum Ende des gelesenen Bereichs
     const next = hits.length >= limit ? hits[hits.length - 1].cursor : row.top ? `${row.top.x}:${row.top.id}` : `${cursor[0]}:${cursor[1]}`;
     return { events: hits, cursor: next };

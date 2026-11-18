@@ -7871,3 +7871,107 @@ describe('Logik-Korrekturen in der Datenbank (Issues #19, #25)', () => {
   });
 
 });
+
+describe('Mitarbeiter-Privatdaten: Feldrecht employee.private (Issue #26)', () => {
+  let spy, spyEmp, other, personal, editor;
+  const PRIVATE = ['badge', 'birthday', 'privateStreet', 'privateCity', 'notes', 'wageType', 'vacationDays', 'overtimeMinutes'];
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const noPriv = (await admin.post('/models/role', { name: 'Mitarbeiter ohne Privat', permissions: ['employee.read', 'employee.write', 'department.read'] })).data;
+    const mk = async (name, login, roleId) => (await admin.post('/models/user', { name, login, password: 'geheim-1234', companyId: 1, roleIds: [roleId] })).data;
+    const uSpy = await mk('Neugierig', 'neugierig@example.com', role('Monteur'));
+    await mk('Personalerin', 'personalerin.privat@example.com', role('Personal'));
+    await mk('Bearbeiter', 'bearbeiter.privat@example.com', noPriv.id);
+    spyEmp = (await admin.post('/models/employee', { firstName: 'Neu', lastName: 'Gierig', userId: uSpy.id, birthday: '1990-05-05', badge: '555111', privateCity: 'Eigenstadt' })).data;
+    other = (await admin.post('/models/employee', { firstName: 'Anna', lastName: 'Privat', birthday: '1985-03-02', badge: '987654', privateStreet: 'Geheimweg', privateCity: 'Hinterdorf', notes: 'Vertraulich', wageType: 'hourly', vacationDays: '30' })).data;
+    spy = await login('neugierig@example.com', 'geheim-1234');
+    personal = await login('personalerin.privat@example.com', 'geheim-1234');
+    editor = await login('bearbeiter.privat@example.com', 'geheim-1234');
+  });
+
+  test('ohne Recht: Privatdaten anderer sind leer – in Detail, Liste und Export; Name und Arbeitsdaten bleiben', async () => {
+    const r = (await spy.get(`/models/employee/${other.id}`)).data;
+    assert.equal(r.firstName, 'Anna');
+    for (const k of PRIVATE) assert.equal(r[k] ?? null, null, `${k} bleibt verborgen`);
+    const list = (await spy.get('/models/employee?limit=100')).data.items.find((x) => x.id === other.id);
+    for (const k of PRIVATE) assert.equal(list[k] ?? null, null, `${k} nicht in der Liste`);
+  });
+
+  test('mit Recht (Personal, Administrator) sieht und ändert alles', async () => {
+    for (const c of [personal, admin]) {
+      const r = (await c.get(`/models/employee/${other.id}`)).data;
+      assert.equal(r.badge, '987654');
+      assert.equal(r.birthday, '1985-03-02');
+      assert.equal(r.privateCity, 'Hinterdorf');
+    }
+    assert.equal((await personal.patch(`/models/employee/${other.id}`, { notes: 'Neu vermerkt' })).status, 200);
+  });
+
+  test('die eigene Zeile sieht die Person selbst', async () => {
+    const r = (await spy.get(`/models/employee/${spyEmp.id}`)).data;
+    assert.equal(r.birthday, '1990-05-05');
+    assert.equal(r.privateCity, 'Eigenstadt');
+    assert.equal(r.badge, '555111');
+  });
+
+  test('ohne Recht lässt sich nichts erraten: Filter und Bereichsfilter auf Privatfelder werden abgelehnt', async () => {
+    assert.equal((await spy.get('/models/employee?f.badge=987654')).status, 400);
+    assert.equal((await spy.get('/models/employee?f.birthday__lt=1990-01-01')).status, 400);
+    assert.equal((await personal.get('/models/employee?f.badge=987654')).data.items.length, 1);
+    // Suche findet die Ausweisnummer nicht
+    assert.equal((await spy.get('/models/employee?q=987654')).data.items.length, 0);
+    // Sortieren nach einem Privatfeld ändert die Reihenfolge nicht (wird ignoriert), liefert aber keine Werte
+    const sorted = await spy.get('/models/employee?sort=-birthday&limit=100');
+    assert.equal(sorted.status, 200);
+  });
+
+  test('ohne Recht lassen sich Privatfelder nicht schreiben, andere Felder schon', async () => {
+    const bad = await editor.patch(`/models/employee/${other.id}`, { privateCity: 'Anderswo' });
+    assert.equal(bad.status, 403, JSON.stringify(bad.data));
+    assert.equal((await editor.post('/models/employee', { firstName: 'Neu', lastName: 'Angelegt', birthday: '2000-01-01' })).status, 403);
+    assert.equal((await editor.patch(`/models/employee/${other.id}`, { jobTitle: 'Technikerin' })).status, 200);
+    assert.equal((await admin.get(`/models/employee/${other.id}`)).data.privateCity, 'Hinterdorf', 'unverändert');
+  });
+
+  test('der Verlauf zeigt ohne Recht keine Privatfelder', async () => {
+    assert.equal((await admin.patch(`/models/employee/${other.id}`, { birthday: '1985-03-03', jobTitle: 'Leitung' })).status, 200);
+    const keys = (h) => h.flatMap((e) => Object.keys(e.changes ?? {}));
+    const seen = keys((await spy.get(`/models/employee/${other.id}/history`)).data);
+    assert.ok(seen.includes('jobTitle'), 'Arbeitsdaten bleiben im Verlauf');
+    assert.ok(!seen.includes('birthday') && !seen.includes('notes') && !seen.includes('badge'), 'Privatfelder fehlen im Verlauf');
+    assert.ok(keys((await admin.get(`/models/employee/${other.id}/history`)).data).includes('birthday'));
+  });
+
+  test('Ereignisse (Node-RED): ohne Recht fehlen die Privatfelder', async () => {
+    const start = (await spy.get('/events')).data.cursor;
+    assert.equal((await admin.patch(`/models/employee/${other.id}`, { jobTitle: 'Chefin', birthday: '1985-03-04' })).status, 200);
+    let ev;
+    for (let i = 0; i < 20 && !ev; i++) {
+      ev = (await spy.get(`/events?after=${start}&models=employee`)).data.events.find((e) => e.recordId === other.id);
+      if (!ev) await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.ok(ev, 'Ereignis kommt an');
+    assert.equal(ev.data.jobTitle, 'Chefin');
+    assert.ok(!('birthday' in ev.data) && !('badge' in ev.data) && !('privateCity' in ev.data), 'keine Privatfelder');
+    assert.ok(!ev.changed.includes('birthday'));
+  });
+
+  test('Dashboards: Privatfelder lassen sich ohne Recht nicht auswerten', async () => {
+    const panel = (model) => ({ id: 'p1', title: 'x', type: 'bar', x: 0, y: 0, w: 3, h: 3, source: 'model', model, options: {} });
+    const bad = await spy.post('/dashboards/query', { panel: panel({ model: 'employee', measure: 'count', groupBy: 'wageType' }), range: '30d' });
+    assert.equal(bad.status, 403, JSON.stringify(bad.data));
+    // Arbeitsdaten lassen sich weiter auswerten, und mit dem Recht auch die Privatfelder
+    assert.equal((await spy.post('/dashboards/query', { panel: panel({ model: 'employee', measure: 'count', groupBy: 'employmentType' }), range: '30d' })).status, 200);
+    assert.equal((await personal.post('/dashboards/query', { panel: panel({ model: 'employee', measure: 'count', groupBy: 'wageType' }), range: '30d' })).status, 200);
+  });
+
+  test('Meta: Privatfelder sind markiert (Oberfläche blendet sie ohne Recht aus)', async () => {
+    const f = (await spy.get('/meta')).data.find((m) => m.name === 'employee').fields;
+    assert.deepEqual(f.find((x) => x.key === 'birthday').restricted, { canSee: false, self: 'userId' });
+    assert.equal(f.find((x) => x.key === 'lastName').restricted, undefined);
+    const p = (await personal.get('/meta')).data.find((m) => m.name === 'employee').fields;
+    assert.equal(p.find((x) => x.key === 'birthday').restricted.canSee, true);
+  });
+});

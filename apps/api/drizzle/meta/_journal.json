@@ -862,6 +862,13 @@
       "when": 1794704366816,
       "tag": "0122_inventory_close_logic",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1794704376816,
+      "tag": "0123_employee_private",
+      "breakpoints": true
     }
   ]
 }

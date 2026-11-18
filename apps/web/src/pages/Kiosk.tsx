@@ -10,6 +10,7 @@ import { formatMinutes } from '../format';
 const KEY = 'erp.kiosk.key';
 const DEVICE = 'erp.kiosk.device';
 const QUEUE = 'erp.kiosk.queue';
+const REJECTED = 'erp.kiosk.rejected';
 
 type Result =
   | { status: 'in' | 'out' | 'ignored'; name: string; firstName?: string; at: string; todayMinutes?: number; todayNetMinutes?: number; balanceMinutes?: number }
@@ -17,6 +18,7 @@ type Result =
   | { status: 'queued' }
   | { status: 'error'; message: string };
 type Queued = { badge: string; at: string };
+type Rejected = Queued & { error: string };
 
 const store = {
   get: (k: string) => {
@@ -38,6 +40,14 @@ const store = {
 const readQueue = (): Queued[] => {
   try {
     return JSON.parse(store.get(QUEUE) ?? '[]');
+  } catch {
+    return [];
+  }
+};
+
+const readRejected = (): Rejected[] => {
+  try {
+    return JSON.parse(store.get(REJECTED) ?? '[]');
   } catch {
     return [];
   }
@@ -70,6 +80,7 @@ export function Kiosk() {
   const [now, setNow] = useState(() => new Date());
   const [result, setResult] = useState<Result | null>(null);
   const [pending, setPending] = useState(() => readQueue().length);
+  const [rejected, setRejected] = useState<Rejected[]>(readRejected);
   const [settings, setSettings] = useState(false);
   const buffer = useRef('');
   const lastKey = useRef(0);
@@ -110,8 +121,11 @@ export function Kiosk() {
         await call(key, 'POST', '/attendance/badge', { badge: q[0].badge, at: q[0].at, device });
       } catch (e) {
         if (!(e instanceof HttpError)) break;
-        // abgelehnt (z. B. Reihenfolge) – nicht ewig wiederholen, Personal trägt von Hand nach
-        console.warn('Gemerkte Buchung abgelehnt', q[0], e.message);
+        // abgelehnt (z. B. Reihenfolge, falsche Uhr) – nicht ewig wiederholen, aber nicht verschweigen:
+        // die Buchung bleibt mit Grund auf dem Gerät stehen, das Personal trägt sie von Hand nach
+        const list = [...readRejected(), { ...q[0], error: e.message }];
+        store.set(REJECTED, JSON.stringify(list));
+        setRejected(list);
       }
       q = q.slice(1);
       store.set(QUEUE, JSON.stringify(q));
@@ -198,9 +212,37 @@ export function Kiosk() {
       </div>
 
       <footer className="kiosk-foot">
-        <span>{pending > 0 ? `${pending} Buchung${pending === 1 ? '' : 'en'} ohne Netz gemerkt – wird übertragen` : device}</span>
+        <span>
+          {pending > 0 ? `${pending} Buchung${pending === 1 ? '' : 'en'} ohne Netz gemerkt – wird übertragen` : device}
+          {rejected.length > 0 && (
+            <strong className="kiosk-warn" role="alert">
+              {' '}
+              · {rejected.length} Buchung{rejected.length === 1 ? '' : 'en'} abgelehnt – bitte dem Personal melden (Einrichtung)
+            </strong>
+          )}
+        </span>
         {settings ? (
           <span className="kiosk-settings">
+            {rejected.length > 0 && (
+              <ul className="kiosk-rejected">
+                {rejected.map((r, i) => (
+                  <li key={i}>
+                    Ausweis …{r.badge.slice(-3)}, {new Date(r.at).toLocaleString('de-DE')}: {r.error}
+                  </li>
+                ))}
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      store.set(REJECTED, null);
+                      setRejected([]);
+                    }}
+                  >
+                    Liste geprüft – leeren
+                  </button>
+                </li>
+              </ul>
+            )}
             <button type="button" onClick={() => setSettings(false)}>
               Abbrechen
             </button>
@@ -267,10 +309,6 @@ function KioskResult({ r }: { r: Result }) {
           <div>
             <dt>Heute</dt>
             <dd className="num">{formatMinutes(r.todayNetMinutes ?? r.todayMinutes ?? 0)} h</dd>
-          </div>
-          <div>
-            <dt>Zeitkonto bis gestern</dt>
-            <dd className="num">{formatMinutes(r.balanceMinutes ?? 0, true)} h</dd>
           </div>
         </dl>
       )}

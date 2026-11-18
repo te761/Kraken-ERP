@@ -29,7 +29,7 @@ import { UserError } from './errors';
 import { parseEInvoice } from '../inbox/einvoice';
 import { renderEInvoice } from '../inbox/einvoice-view';
 import { RecordsService } from './records.service';
-import { allModels, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
+import { allModels, canSeeField, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
 import { isModelOn, isModuleOn } from './modules';
 
 @Controller()
@@ -100,6 +100,8 @@ export class RecordsController {
           domain: f.domain ? domainMeta(m, f.domain) : undefined,
           digits: f.digits,
           custom: f.custom ? true : undefined,
+          // Feldrecht: ohne das Recht bleiben die Werte leer (außer in der eigenen Zeile) – die Oberfläche blendet sie dann aus
+          restricted: f.restricted ? { canSee: canSeeField(user, f), self: f.restricted.self } : undefined,
           default: staticDefault(m, key),
         })),
       }));

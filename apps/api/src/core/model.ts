@@ -79,6 +79,12 @@ export interface FieldDef {
   domain?: Record<string, string>;
   /** decimal: Nachkommastellen (Standard 2), z. B. 3 für Leistung in kW */
   digits?: number;
+  /**
+   * Nur mit diesem Recht (z. B. „employee.private“) lesen und schreiben; ohne das Recht liefert die API leer, Filter,
+   * Sortierung, Suche, Verlauf, Auswertungen und Ereignisse blenden das Feld aus. `self` = Feld dieses Modells mit dem
+   * Benutzer des Datensatzes: die Person sieht ihre eigenen Werte.
+   */
+  restricted?: { perm: string; self?: string };
 }
 
 /** Bedingung { feld: wert } bzw. { feld: [wert1, wert2] } gegen einen Datensatz prüfen. */

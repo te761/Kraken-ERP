@@ -10,7 +10,7 @@ import { FieldRow } from '../components/Fields';
 import { FormDataInput, FormSchema, FormSchemaEditor } from '../components/FormBuilder';
 import { History, One2Many } from '../components/Related';
 import { displayName, matches } from '../format';
-import { useMeta, useModel } from '../session';
+import { useMeta, useModel, useSession } from '../session';
 
 export function FormView() {
   const { model = '', id: idParam = '' } = useParams();
@@ -21,6 +21,7 @@ export function FormView() {
 }
 
 function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
+  const { me } = useSession();
   const isNew = idParam === 'new';
   const id = isNew ? null : Number(idParam);
   const navigate = useNavigate();
@@ -193,7 +194,9 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   }
   if (!isNew && !record) return <div className="page"><p className="muted">Lädt …</p></div>;
 
-  const visible = (f: FieldMeta) => !f.hidden && matches(f.showIf, values);
+  // Felder mit Feldrecht, die der Benutzer nicht sehen darf, nur zeigen, wenn es der eigene Datensatz ist (dann kommen Werte mit)
+  const ownRecord = (f: FieldMeta) => !!f.restricted?.self && values[f.restricted.self] === me?.id;
+  const visible = (f: FieldMeta) => !f.hidden && (!f.restricted || f.restricted.canSee || ownRecord(f)) && matches(f.showIf, values);
   const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
   const title = isNew ? `${def.label} anlegen` : displayName(record, def.displayField);
 

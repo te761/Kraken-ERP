@@ -140,6 +140,8 @@ export interface FieldMeta {
   domain?: { target: string; field: string; via?: { model: string; field: string } }[];
   /** decimal: Nachkommastellen */
   digits?: number;
+  /** Feldrecht: ohne canSee sind die Werte leer (außer in der eigenen Zeile, `self` = Feld mit dem Benutzer des Datensatzes) */
+  restricted?: { canSee: boolean; self?: string };
   default?: unknown;
 }
 

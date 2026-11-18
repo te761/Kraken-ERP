@@ -3,6 +3,9 @@ import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
 import { recomputeAction } from './attendance';
 
+/** Privatdaten: nur mit dem Recht „employee.private“ – die eigene Zeile sieht die Person selbst */
+const PRIV = { perm: 'employee.private', self: 'userId' } as const;
+
 export const departmentModel = defineModel({
   name: 'department',
   label: 'Abteilung',
@@ -110,10 +113,10 @@ export const employeeModel = defineModel({
       group: 'time',
       help: 'Ziffern 1 = Montag … 7 = Sonntag, z. B. 12345 für Montag bis Freitag',
     },
-    badge: { label: 'RFID-Ausweis', type: 'char', maxLength: 64, search: true, group: 'time', help: 'Nummer wie vom Lesegerät gelesen (am Kiosk wird unbekannte Nummer angezeigt)' },
-    overtimeMinutes: { label: 'Überstunden-Saldo', type: 'minutes', readonly: true, list: true, group: 'time', help: 'Summe der abgeschlossenen Tage seit Eintritt' },
+    badge: { restricted: PRIV, label: 'RFID-Ausweis', type: 'char', maxLength: 64, group: 'time', help: 'Nummer wie vom Lesegerät gelesen (am Kiosk wird unbekannte Nummer angezeigt)' },
+    overtimeMinutes: { restricted: PRIV, label: 'Überstunden-Saldo', type: 'minutes', readonly: true, list: true, group: 'time', help: 'Summe der abgeschlossenen Tage seit Eintritt' },
     attendanceDayIds: { label: 'Tagesübersicht', type: 'one2many', relation: 'attendance_day', inverse: 'employeeId', group: 'time', readonly: true },
-    wageType: {
+    wageType: { restricted: PRIV,
       label: 'Entlohnung',
       type: 'selection',
       options: [
@@ -122,20 +125,20 @@ export const employeeModel = defineModel({
       ],
       group: 'time',
     },
-    vacationDays: { label: 'Urlaubstage im Jahr', type: 'decimal', group: 'leave', help: 'Leer = Wert des Unternehmens, anteilig nach Arbeitstagen' },
-    vacationDaysLeft: { label: 'Resturlaub (dieses Jahr)', type: 'decimal', readonly: true, list: true, group: 'leave', help: 'Anspruch + Übertrag + Korrekturen − genommen (genehmigt)' },
+    vacationDays: { restricted: PRIV, label: 'Urlaubstage im Jahr', type: 'decimal', group: 'leave', help: 'Leer = Wert des Unternehmens, anteilig nach Arbeitstagen' },
+    vacationDaysLeft: { restricted: PRIV, label: 'Resturlaub (dieses Jahr)', type: 'decimal', readonly: true, list: true, group: 'leave', help: 'Anspruch + Übertrag + Korrekturen − genommen (genehmigt)' },
     leaveApproverId: { label: 'Abwesenheiten genehmigt durch', type: 'many2one', relation: 'user', group: 'leave', help: 'Leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal' },
     deputyId: { label: 'Vertretung', type: 'many2one', relation: 'employee', group: 'leave', help: 'Entscheidet während einer Abwesenheit über Anträge und bekommt Fristen und Wiedervorlagen – private Nachrichten nicht' },
     leaveIds: { label: 'Abwesenheiten', type: 'one2many', relation: 'leave', inverse: 'employeeId', group: 'leave' },
     leaveAdjustmentIds: { label: 'Urlaubskorrekturen', type: 'one2many', relation: 'leave_adjustment', inverse: 'employeeId', group: 'leave' },
     // Straße und Hausnummer getrennt – so verlangt es der Lohn-Export (DATEV LODAS).
-    privateStreet: { label: 'Straße', type: 'char', group: 'private' },
-    privateHouseNumber: { label: 'Hausnummer', type: 'char', maxLength: 20, group: 'private' },
-    privateZip: { label: 'PLZ', type: 'char', maxLength: 20, group: 'private' },
-    privateCity: { label: 'Ort', type: 'char', group: 'private' },
-    birthday: { label: 'Geburtsdatum', type: 'date', group: 'private' },
+    privateStreet: { restricted: PRIV, label: 'Straße', type: 'char', group: 'private' },
+    privateHouseNumber: { restricted: PRIV, label: 'Hausnummer', type: 'char', maxLength: 20, group: 'private' },
+    privateZip: { restricted: PRIV, label: 'PLZ', type: 'char', maxLength: 20, group: 'private' },
+    privateCity: { restricted: PRIV, label: 'Ort', type: 'char', group: 'private' },
+    birthday: { restricted: PRIV, label: 'Geburtsdatum', type: 'date', group: 'private' },
     healthCheckIds: { label: 'Vorsorge', type: 'one2many', relation: 'health_check', inverse: 'employeeId', group: 'safety' },
-    notes: { label: 'Notizen', type: 'text', group: 'notes' },
+    notes: { restricted: PRIV, label: 'Notizen', type: 'text', group: 'notes' },
   },
   actions: [recomputeAction],
   hooks: {

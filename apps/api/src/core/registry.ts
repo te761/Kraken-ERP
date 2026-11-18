@@ -143,6 +143,7 @@ export const PERMISSION_ACTIONS = [
 /** Alle vergebbaren Rechte, z. B. "partner.read" → "Kontakt: Lesen". */
 /** Rechte, die an keinem Modell hängen (z. B. für den Prozess-Editor Node-RED) */
 export const EXTRA_PERMISSIONS: [string, string][] = [
+  ['employee.private', 'Mitarbeiter: Privatdaten sehen und ändern (Anschrift, Geburtsdatum, Notizen, Ausweisnummer, Entlohnung, Urlaubsanspruch und -rest, Überstunden-Saldo) – alle anderen sehen nur ihre eigenen'],
   ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen – die Abläufe handeln mit dem Dienstzugang von Kraken; mit NODERED_ALLOW_CODE=1 zusätzlich gleichzusetzen mit Serverzugang'],
   ['prozesse.view', 'Prozess-Editor (Node-RED): Abläufe nur ansehen'],
   ['attendance.self', 'Zeiterfassung: selbst Kommen/Gehen buchen (App)'],
@@ -172,6 +173,11 @@ export function permissionOptions(): [string, string][] {
     for (const [a, l] of PERMISSION_ACTIONS) opts.push([`${m.name}.${a}`, `${m.labelPlural}: ${l}`]);
   }
   return opts;
+}
+
+/** Darf der Benutzer dieses Feld sehen? (Feldrecht, siehe FieldDef.restricted; die Ausnahme „eigener Datensatz“ gilt je Zeile) */
+export function canSeeField(user: { permissions: Set<string> }, f: FieldDef): boolean {
+  return !f.restricted || user.permissions.has('*') || user.permissions.has(f.restricted.perm);
 }
 
 export function hasPermission(perms: Set<string>, model: string, action: string) {

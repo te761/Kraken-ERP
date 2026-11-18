@@ -37,7 +37,7 @@ const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
 export function docExpression(def: ModelDef): string | null {
   const cols = columns(def);
   const names = Object.entries(def.fields)
-    .filter(([k, f]) => f.search && !f.custom && TEXT_TYPES.includes(f.type) && (cols[k] as PgColumn | undefined)?.name)
+    .filter(([k, f]) => f.search && !f.custom && !f.restricted && TEXT_TYPES.includes(f.type) && (cols[k] as PgColumn | undefined)?.name)
     .map(([k]) => (cols[k] as PgColumn).name);
   if (!names.length) return null;
   return `kraken_norm(${names.map((n) => `coalesce(${q(n)}, '')`).join(` || ' ' || `)})`;

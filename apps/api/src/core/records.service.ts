@@ -8,7 +8,7 @@ import { encryptSecret } from './secrets';
 import { hashPassword } from '../auth/password';
 import { UserError } from './errors';
 import { ActionContext, ActionResult, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
-import { columns, getModel } from './registry';
+import { canSeeField, columns, getModel } from './registry';
 import { nextSequence } from './sequences';
 import { isModuleOn } from './modules';
 import { actionSchema, createSchema, updateSchema } from './validation';
@@ -50,14 +50,14 @@ export class RecordsService {
     if (p.q?.trim()) {
       // wie die Suche in der Menüleiste: jedes Wort kommt vor oder ist ähnlich (Tippfehler, Umlaute); eigene Felder per Textvergleich
       const doc = docExpression(def);
-      const custom = Object.entries(def.fields).filter(([k, f]) => f.search && f.custom && cols[k]);
+      const custom = Object.entries(def.fields).filter(([k, f]) => f.search && f.custom && cols[k] && !f.restricted);
       const customHit = (t: { like: string }) =>
         custom.length ? or(...custom.map(([k]) => ilike(sql`(${cols[k]})::text`, `%${t.like}%`))) : undefined;
       if (doc) where.push(termsCondition(doc, searchTerms(p.q), customHit));
       else {
         const term = `%${p.q.trim().replace(/[\\%_]/g, (c) => '\\' + c)}%`;
         const searchCols = Object.entries(def.fields)
-          .filter(([k, f]) => f.search && cols[k])
+          .filter(([k, f]) => f.search && cols[k] && !f.restricted)
           .map(([k, f]) => (f.custom ? ilike(sql`(${cols[k]})::text`, term) : ilike(cols[k], term)));
         if (searchCols.length) where.push(or(...searchCols)!);
       }
@@ -70,6 +70,7 @@ export class RecordsService {
         const [, key, op] = m;
         const col = cols[key];
         const f = def.fields[key];
+        if (f?.restricted && !canSeeField(user, f)) throw new UserError(`Filter auf "${key}" nicht möglich`);
         if (!col || !f || !['date', 'datetime', 'int', 'money', 'decimal', 'minutes'].includes(f.type)) {
           throw new UserError(`Bereichsfilter auf "${key}" nicht möglich`);
         }
@@ -84,6 +85,8 @@ export class RecordsService {
       const col = cols[key];
       const f = def.fields[key];
       if (!col || (!f && key !== 'id')) throw new UserError(`Filter auf unbekanntes Feld "${key}"`);
+      // Felder mit Feldrecht: ohne das Recht auch nicht filterbar (sonst ließen sich Werte erraten)
+      if (f?.restricted && !canSeeField(user, f)) throw new UserError(`Filter auf "${key}" nicht möglich`);
       if (raw === 'null') where.push(isNull(col));
       else if (f?.type === 'bool') where.push(eq(col, raw === 'true'));
       else if (key === 'id' || ['many2one', 'int'].includes(f!.type)) {
@@ -106,10 +109,10 @@ export class RecordsService {
     const total = await db.$count(def.table, cond);
 
     const rows = await db
-      .select(this.selection(def))
+      .select(this.selection(def, user))
       .from(def.table as any)
       .where(cond)
-      .orderBy(...this.ordering(def, p.sort))
+      .orderBy(...this.ordering(def, p.sort, user))
       .limit(p.limit)
       .offset(p.offset);
 
@@ -183,7 +186,13 @@ export class RecordsService {
         lookup.set(model, new Map((await this.displayNames(db, target, [...ids])).map((d) => [d.id, d.name])));
       }),
     );
-    const audit = entries.map((e) => ({ ...e, names: namesFor(def, e.changes, lookup) }));
+    // Felder mit Feldrecht bleiben auch im Verlauf verborgen (außer bei der eigenen Zeile)
+    const hidden = Object.entries(def.fields).filter(([, f]) => f.restricted && !canSeeField(user, f)).map(([k]) => k);
+    const ownRow = hidden.length && def.fields[hidden[0]].restricted?.self ? (await this.fetchRow(db, def, user, id))[def.fields[hidden[0]].restricted!.self!] === user.id : false;
+    const audit = entries.map((e) => ({
+      ...e,
+      changes: hidden.length && !ownRow && e.changes && typeof e.changes === 'object' ? Object.fromEntries(Object.entries(e.changes as Row).filter(([k]) => !hidden.includes(k))) : e.changes,
+    })).map((e) => ({ ...e, names: namesFor(def, e.changes, lookup) }));
     const merged = [
       ...audit,
       ...notes.map((n) => ({ id: -n.id, action: 'note', changes: { body: n.body }, at: n.at, userId: null, userName: n.userName, names: {} })),
@@ -314,6 +323,7 @@ export class RecordsService {
    */
   async create(def: ModelDef, user: UserContext, input: unknown, opts: WriteOptions = {}) {
     const data: Row = createSchema(def).parse(input ?? {});
+    this.checkRestrictedWrite(def, user, data);
     const id = await db.transaction(async (tx) => {
       const ctx = this.hookContext(tx, user);
       if (def.companyField && def.companyField !== 'id' && data[def.companyField] === undefined) {
@@ -343,6 +353,7 @@ export class RecordsService {
 
   async update(def: ModelDef, user: UserContext, id: number, input: unknown, opts: WriteOptions = {}) {
     const data: Row = updateSchema(def).parse(input ?? {});
+    this.checkRestrictedWrite(def, user, data);
     let changed = false;
     await db.transaction(async (tx) => {
       const old = await this.fetchRow(tx, def, user, id, true);
@@ -434,7 +445,7 @@ export class RecordsService {
   async fetchRow(tx: Tx, def: ModelDef, user: UserContext, id: number, forUpdate = false) {
     if (!Number.isInteger(id)) throw new NotFoundException({ message: 'Datensatz nicht gefunden' });
     let q = tx
-      .select(this.selection(def))
+      .select(this.selection(def, user))
       .from(def.table as any)
       .where(and(eq(columns(def).id, id), ...this.accessFilter(def, user)))
       .$dynamic();
@@ -444,17 +455,34 @@ export class RecordsService {
     return row as Row;
   }
 
-  private selection(def: ModelDef): Record<string, PgColumn> {
+  private selection(def: ModelDef, user?: UserContext): Record<string, PgColumn> {
     const cols = columns(def);
     const sel: Record<string, PgColumn> = {};
     for (const k of SYSTEM_COLUMNS) if (cols[k]) sel[k] = cols[k];
-    for (const [k, f] of Object.entries(def.fields)) if (isColumnField(f)) sel[k] = cols[k];
+    for (const [k, f] of Object.entries(def.fields)) {
+      if (!isColumnField(f)) continue;
+      if (user && f.restricted && !canSeeField(user, f)) {
+        // Feldrecht fehlt: leer – außer bei der eigenen Zeile (Feld `self` = Benutzer des Datensatzes)
+        const own = f.restricted.self && cols[f.restricted.self];
+        sel[k] = (own ? sql`CASE WHEN ${own} = ${user.id} THEN ${cols[k]} END` : sql`NULL`) as unknown as PgColumn;
+      } else sel[k] = cols[k];
+    }
     return sel;
   }
 
-  private ordering(def: ModelDef, sort?: string): SQL[] {
+  /** Schreibt jemand ohne Feldrecht in ein Feld mit Feldrecht? → 403 */
+  private checkRestrictedWrite(def: ModelDef, user: UserContext, data: Row) {
+    for (const key of Object.keys(data)) {
+      const f = def.fields[key];
+      if (f?.restricted && !canSeeField(user, f)) {
+        throw new UserError(`„${f.label}“ ändert nur, wer das Recht „${f.restricted.perm}“ hat`, 403, { [key]: 'Nicht erlaubt' });
+      }
+    }
+  }
+
+  private ordering(def: ModelDef, sort?: string, user?: UserContext): SQL[] {
     const cols = columns(def);
-    const allowed = (k: string) => cols[k] && (def.fields[k] ? isColumnField(def.fields[k]) : SYSTEM_COLUMNS.includes(k));
+    const allowed = (k: string) => cols[k] && (def.fields[k] ? isColumnField(def.fields[k]) && !(user && def.fields[k].restricted && !canSeeField(user, def.fields[k])) : SYSTEM_COLUMNS.includes(k));
     const spec = sort && allowed(sort.replace(/^-/, '')) ? sort : (def.order ?? def.displayField);
     const key = spec.replace(/^-/, '');
     const order = [spec.startsWith('-') ? desc(cols[key]) : asc(cols[key])];
