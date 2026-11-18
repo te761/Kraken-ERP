@@ -2202,11 +2202,10 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     assert.match(rl.description, /^Spülbohrung bis da63, HA Ginsterweg 3–11 \(Fremdleistung\/Material, Beleg vom 28\.10\.2026\)$/);
     assert.deepEqual([rl.quantity, rl.unitPrice, rl.taxRate], ['48.00', '41.80', '19']);
     assert.equal((await admin.get(`/models/vendor_bill_line/${line.id}`)).data.rebillInvoiceId, inv.data.open.id);
-    // nicht doppelt: ein weiterer Entwurf enthält die Kosten nicht noch einmal
+    // nicht doppelt: weder die Kosten noch die Auftragsmengen kommen in einen zweiten Entwurf (Issue #20)
     const again = await act(admin, 'sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered', rebill: true });
-    assert.equal(again.status, 200, JSON.stringify(again.data));
-    assert.ok(!(await admin.get(`/models/invoice_line?f.invoiceId=${again.data.open.id}`)).data.items.some((l) => l.vendorBillLineId));
-    await admin.del(`/models/invoice/${again.data.open.id}`);
+    assert.equal(again.status, 409, JSON.stringify(again.data));
+    assert.match(again.data.message, /schon in einem Rechnungsentwurf/);
     // nach dem Weiterberechnen gesperrt
     assert.equal((await admin.patch(`/models/vendor_bill_line/${line.id}`, { rebillMarkup: '0' })).status, 409);
     // buchen, stornieren → Kosten wieder offen
@@ -3247,6 +3246,51 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     assert.match(sugg.reason, /Achtung: Umsatz in USD/);
     assert.equal((await admin.post('/bank/rematch', {})).status, 200);
     assert.equal((await admin.get(`/models/invoice/${inv.id}`)).data.state, 'posted', 'auch der Neuabgleich bucht nicht');
+  });
+
+  test('Auftrag nicht doppelt abrechnen (Issue #20): zweiter Entwurf abgelehnt, Buchen prüft die Menge, Teil- und Mehrmengen bleiben', async () => {
+    const order = async (qty) => {
+      const o = (await admin.post('/models/sale_order', { partnerId: kunde2.id, billingMethod: 'ordered' })).data.id;
+      await admin.post('/models/sale_order_line', { orderId: o, description: 'Kabel verlegen', quantity: String(qty), unitPrice: '10' });
+      await act('sale_order', o, 'confirm');
+      return o;
+    };
+    const bill = (o) => act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    const lineOf = async (inv) => (await admin.get(`/models/invoice_line?f.invoiceId=${inv}`)).data.items[0];
+
+    // zwei Klicks: der zweite Entwurf würde dieselbe Menge noch einmal abrechnen
+    const o1 = await order(10);
+    const a = (await bill(o1)).data.open.id;
+    let r = await bill(o1);
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`schon in einem Rechnungsentwurf \\(Entwurf #${a}\\)`));
+
+    // Teilrechnung: 4 von 10 im Entwurf → der nächste Entwurf bekommt die restlichen 6
+    assert.equal((await admin.patch(`/models/invoice_line/${(await lineOf(a)).id}`, { quantity: '4' })).status, 200);
+    const b = (await bill(o1)).data.open.id;
+    assert.equal(Number((await lineOf(b)).quantity), 6);
+    assert.equal((await act('invoice', a, 'post')).status, 200);
+    assert.equal((await act('invoice', b, 'post')).status, 200, 'zusammen genau die Auftragsmenge');
+
+    // Entwurf am Programm vorbei (z. B. gleichzeitig angelegt): Buchen lehnt die Doppelabrechnung ab
+    const o2 = await order(5);
+    const c = (await bill(o2)).data.open.id;
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    const d = (await admin.post('/models/invoice', { partnerId: kunde2.id, invoiceDate: TODAY })).data.id;
+    await cl.query(`INSERT INTO invoice_lines (invoice_id, description, quantity, unit_price, tax_rate, order_line_id, sequence)
+      SELECT $1, description, quantity, unit_price, tax_rate, order_line_id, sequence FROM invoice_lines WHERE invoice_id = $2`, [d, c]);
+    await cl.end();
+    assert.equal((await act('invoice', c, 'post')).status, 200);
+    r = await act('invoice', d, 'post');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /ist schon mit 5 von 5 abgerechnet \(RE-.*\) – diese Rechnung käme auf 10/);
+
+    // bewusste Mehrmenge in einer einzigen Rechnung (Nachtrag) bleibt möglich
+    const o3 = await order(3);
+    const e = (await bill(o3)).data.open.id;
+    await admin.patch(`/models/invoice_line/${(await lineOf(e)).id}`, { quantity: '4' });
+    assert.equal((await act('invoice', e, 'post')).status, 200);
   });
 
   test('Rechnung per E-Mail an die Rechnungsadresse – ZUGFeRD-PDF als Anhang, Antwort an das Unternehmen', async () => {

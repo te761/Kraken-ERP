@@ -219,6 +219,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
   const [partner] = await tx.select().from(partners).where(eq(partners.id, order.partnerId as number));
 
   const lines: NewLine[] = [];
+  const draftIds = new Set<number>();
   let periodStart: string | null = null;
   let periodEnd: string | null = null;
   const multi = orders.length > 1;
@@ -291,8 +292,28 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
           }
         }
       } else {
+        // Mengen, die schon in einem Rechnungsentwurf stehen, nicht noch einmal abrechnen (zwei Klicks, zwei Mitarbeitende)
+        const drafted = olines.length
+          ? await tx
+              .select({ lineId: invoiceLines.orderLineId, qty: sql<string>`sum(${invoiceLines.quantity})`, invoiceId: sql<number>`min(${invoices.id})` })
+              .from(invoiceLines)
+              .innerJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
+              .where(
+                and(
+                  inArray(invoiceLines.orderLineId, olines.map((l) => l.id)),
+                  eq(invoiceLines.active, true),
+                  eq(invoiceLines.isDownPayment, false),
+                  isNull(invoiceLines.deductsInvoiceId),
+                  eq(invoices.kind, 'invoice'),
+                  eq(invoices.state, 'draft'),
+                ),
+              )
+              .groupBy(invoiceLines.orderLineId)
+          : [];
         for (const ol of olines) {
-          const open = r2(num(ol.quantity) - num(ol.qtyInvoiced));
+          const d = drafted.find((x) => x.lineId === ol.id);
+          if (d && num(d.qty) > 0) draftIds.add(Number(d.invoiceId));
+          const open = r2(num(ol.quantity) - num(ol.qtyInvoiced) - Math.max(0, num(d?.qty)));
           if (open <= 0) continue;
           lines.push({
             invoiceId: 0,
@@ -347,6 +368,12 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
   }
 
   if (!lines.length || lines.every((l) => l.deductsInvoiceId)) {
+    if (draftIds.size) {
+      throw new UserError(
+        `Die offenen Auftragsmengen stehen schon in einem Rechnungsentwurf (${draftIds.size === 1 ? 'Entwurf' : 'Entwürfe'} ${[...draftIds].map((id) => `#${id}`).join(', ')}) – bitte diesen buchen oder löschen`,
+        409,
+      );
+    }
     throw new UserError(
       opts.basis === 'ordered' || (!opts.basis && order.billingMethod === 'ordered')
         ? 'Es gibt nichts mehr abzurechnen – alle Auftragsmengen sind berechnet'

@@ -876,6 +876,13 @@
       "when": 1794704386816,
       "tag": "0124_bank_reversal",
       "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1794704396816,
+      "tag": "0125_invoice_order_qty",
+      "breakpoints": true
     }
   ]
 }
