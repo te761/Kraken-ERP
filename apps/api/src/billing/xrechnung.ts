@@ -21,6 +21,8 @@ export interface XInvoice {
   precedingInvoice?: { number: string; date: string } | null;
   /** Skonto: Prozent bei Zahlung innerhalb von Tagen (XRechnung-Konvention #SKONTO# in BT-20) */
   skonto?: { days: number; percent: number } | null;
+  /** SEPA-Basislastschrift: Zahlart 59 mit Mandat (BT-89), Gläubiger-ID (BT-90) und Konto des Kunden (BT-91) statt Überweisung */
+  debit?: { mandateRef: string; creditorId: string; iban: string } | null;
   amountUntaxed: number;
   amountTax: number;
   amountTotal: number;
@@ -153,12 +155,21 @@ export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[]
     inv.serviceStart && inv.serviceEnd
       ? `<ram:BillingSpecifiedPeriod><ram:StartDateTime><udt:DateTimeString format="102">${d102(inv.serviceStart)}</udt:DateTimeString></ram:StartDateTime><ram:EndDateTime><udt:DateTimeString format="102">${d102(inv.serviceEnd)}</udt:DateTimeString></ram:EndDateTime></ram:BillingSpecifiedPeriod>`
       : '';
-  const termsText = inv.dueDate ? `Zahlbar ohne Abzug bis ${inv.dueDate.split('-').reverse().join('.')}` : 'Zahlbar sofort ohne Abzug';
+  const termsText = inv.debit
+    ? `Der Betrag wird ${inv.dueDate ? `zum ${inv.dueDate.split('-').reverse().join('.')} ` : 'zur Fälligkeit '}per SEPA-Basislastschrift eingezogen`
+    : inv.dueDate
+      ? `Zahlbar ohne Abzug bis ${inv.dueDate.split('-').reverse().join('.')}`
+      : 'Zahlbar sofort ohne Abzug';
   const skontoText = inv.skonto ? `\n#SKONTO#TAGE=${inv.skonto.days}#PROZENT=${inv.skonto.percent.toFixed(2)}#\n` : '';
-  const terms = `<ram:SpecifiedTradePaymentTerms><ram:Description>${esc(termsText)}${skontoText}</ram:Description>${inv.dueDate ? `<ram:DueDateDateTime><udt:DateTimeString format="102">${d102(inv.dueDate)}</udt:DateTimeString></ram:DueDateDateTime>` : ''}</ram:SpecifiedTradePaymentTerms>`;
+  const terms = `<ram:SpecifiedTradePaymentTerms><ram:Description>${esc(termsText)}${skontoText}</ram:Description>${inv.dueDate ? `<ram:DueDateDateTime><udt:DateTimeString format="102">${d102(inv.dueDate)}</udt:DateTimeString></ram:DueDateDateTime>` : ''}${inv.debit ? `<ram:DirectDebitMandateID>${esc(inv.debit.mandateRef)}</ram:DirectDebitMandateID>` : ''}</ram:SpecifiedTradePaymentTerms>`;
   const preceding = inv.precedingInvoice
     ? `<ram:InvoiceReferencedDocument><ram:IssuerAssignedID>${esc(inv.precedingInvoice.number)}</ram:IssuerAssignedID><ram:FormattedIssueDateTime><qdt:DateTimeString format="102">${d102(inv.precedingInvoice.date)}</qdt:DateTimeString></ram:FormattedIssueDateTime></ram:InvoiceReferencedDocument>`
     : '';
+
+  // Zahlart: Überweisung (58) auf das Konto des Verkäufers – bei Lastschrift (59) zieht der Verkäufer vom Konto des Kunden ein
+  const means = inv.debit
+    ? `<ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>59</ram:TypeCode><ram:PayerPartyDebtorFinancialAccount><ram:IBANID>${esc(inv.debit.iban.replace(/\s/g, ''))}</ram:IBANID></ram:PayerPartyDebtorFinancialAccount></ram:SpecifiedTradeSettlementPaymentMeans>`
+    : `<ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>58</ram:TypeCode>${s.iban ? `<ram:PayeePartyCreditorFinancialAccount><ram:IBANID>${esc(s.iban.replace(/\s/g, ''))}</ram:IBANID></ram:PayeePartyCreditorFinancialAccount>` : ''}${s.bic ? `<ram:PayeeSpecifiedCreditorFinancialInstitution><ram:BICID>${esc(s.bic)}</ram:BICID></ram:PayeeSpecifiedCreditorFinancialInstitution>` : ''}</ram:SpecifiedTradeSettlementPaymentMeans>`;
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
@@ -189,9 +200,9 @@ export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[]
     </ram:ApplicableHeaderTradeAgreement>
     <ram:ApplicableHeaderTradeDelivery/>
     <ram:ApplicableHeaderTradeSettlement>
-      <ram:PaymentReference>${esc(inv.number)}</ram:PaymentReference>
+      ${inv.debit ? `<ram:CreditorReferenceID>${esc(inv.debit.creditorId)}</ram:CreditorReferenceID>` : ''}<ram:PaymentReference>${esc(inv.number)}</ram:PaymentReference>
       <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
-      <ram:SpecifiedTradeSettlementPaymentMeans><ram:TypeCode>58</ram:TypeCode>${s.iban ? `<ram:PayeePartyCreditorFinancialAccount><ram:IBANID>${esc(s.iban.replace(/\s/g, ''))}</ram:IBANID></ram:PayeePartyCreditorFinancialAccount>` : ''}${s.bic ? `<ram:PayeeSpecifiedCreditorFinancialInstitution><ram:BICID>${esc(s.bic)}</ram:BICID></ram:PayeeSpecifiedCreditorFinancialInstitution>` : ''}</ram:SpecifiedTradeSettlementPaymentMeans>${taxes}
+      ${means}${taxes}
       ${period}
       ${terms}
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>

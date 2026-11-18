@@ -1611,7 +1611,7 @@ export const stockInventoryLines = pgTable(
     productId: integer('product_id')
       .notNull()
       .references(() => products.id),
-    /** Buchbestand beim Erstellen der Zählliste */
+    /** Buchbestand beim Erstellen der Zeile bzw. beim Zählen (Vergleichsgröße der Differenz) */
     expectedQty: numeric('expected_qty', { precision: 14, scale: 3 }).notNull().default('0'),
     countedQty: numeric('counted_qty', { precision: 14, scale: 3 }),
     difference: numeric('difference', { precision: 14, scale: 3 }).generatedAlwaysAs(sql`counted_qty - expected_qty`),

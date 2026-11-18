@@ -56,9 +56,46 @@ test('Migration 0121: Selbstfreigabe, Vertragsende nach letzter Rechnung, Warene
   assert.match(m, /next_invoice_on IS NULL OR end_date < current_date - 60/);
   assert.match(m, /NEW\.state = 'sent' AND OLD\.state IS DISTINCT FROM 'sent' THEN\s+PERFORM purchase_receipt_refresh\(NEW\.id\)/);
   const j = JSON.parse(src('drizzle/meta/_journal.json'));
-  assert.equal(j.entries.at(-1).tag, '0121_logic_fixes');
+  assert.ok(j.entries.some((e) => e.tag === '0121_logic_fixes'), '0121 im Journal');
+  assert.ok(j.entries.some((e) => e.tag === '0122_inventory_close_logic'), '0122 im Journal');
 });
 
 test('Monatsfreigabe überspringt die eigene Leistung', () => {
   assert.match(src('src/models/performance.ts'), /employee_id NOT IN \(SELECT e\.id FROM employees e WHERE e\.user_id = \$\{ctx\.user\.id\}\)/);
+});
+
+/* ───────────── XRechnung bei Lastschrift (Issue #17) ───────────── */
+
+const { buildXRechnung } = createRequire(import.meta.url)('../dist/billing/xrechnung.js');
+const { XMLParser } = createRequire(import.meta.url)('fast-xml-parser');
+
+const party = { name: 'Muster GmbH', street: 'Weg 1', zip: '12345', city: 'Stadt', countryCode: 'DE', email: 'a@b.de', vatId: 'DE123456789' };
+const invoice = (extra = {}) => ({
+  number: 'RE-2026-00001', kind: 'invoice', invoiceType: 'standard', invoiceDate: '2026-03-01', dueDate: '2026-03-15',
+  serviceStart: null, serviceEnd: null, buyerReference: null, customerRef: null, frameOrderRef: null, projectName: null,
+  reverseCharge: false, note: null, amountUntaxed: 100, amountTax: 19, amountTotal: 119,
+  seller: { ...party, name: 'Verkäufer', iban: 'DE02120300000000202051', bic: 'BYLADEM1001', taxNumber: null, phone: '1', contactName: 'V' },
+  buyer: party,
+  lines: [{ description: 'Leistung', quantity: 1, unitSymbol: 'h', unitPrice: 100, discount: 0, taxRate: 19, subtotal: 100 }],
+  ...extra,
+});
+
+test('XRechnung: Überweisung nennt das Konto des Verkäufers (Zahlart 58)', () => {
+  const { xml } = buildXRechnung(invoice());
+  assert.match(xml, /<ram:TypeCode>58<\/ram:TypeCode><ram:PayeePartyCreditorFinancialAccount><ram:IBANID>DE02120300000000202051/);
+  assert.doesNotMatch(xml, /DirectDebitMandateID|CreditorReferenceID|PayerPartyDebtorFinancialAccount/);
+  assert.match(xml, /Zahlbar ohne Abzug bis 15\.03\.2026/);
+});
+
+test('XRechnung: Lastschrift nennt Mandat, Gläubiger-ID und Konto des Kunden (Zahlart 59) statt Überweisung', () => {
+  const { xml } = buildXRechnung(invoice({ debit: { mandateRef: 'M-0001', creditorId: 'DE98ZZZ09999999999', iban: 'DE89 3704 0044 0532 0130 00' } }));
+  assert.match(xml, /<ram:TypeCode>59<\/ram:TypeCode><ram:PayerPartyDebtorFinancialAccount><ram:IBANID>DE89370400440532013000<\/ram:IBANID>/);
+  assert.match(xml, /<ram:CreditorReferenceID>DE98ZZZ09999999999<\/ram:CreditorReferenceID>/);
+  assert.match(xml, /<ram:DirectDebitMandateID>M-0001<\/ram:DirectDebitMandateID>/);
+  assert.match(xml, /zum 15\.03\.2026 per SEPA-Basislastschrift eingezogen/);
+  assert.doesNotMatch(xml, /<ram:TypeCode>58<\/ram:TypeCode>|Zahlbar ohne Abzug|PayeePartyCreditorFinancialAccount/, 'keine Überweisungsangaben mehr');
+  // Reihenfolge nach dem Schema: CreditorReferenceID vor PaymentReference, Mandat innerhalb der Zahlungsbedingungen
+  assert.ok(xml.indexOf('CreditorReferenceID') < xml.indexOf('<ram:PaymentReference>'));
+  assert.ok(xml.indexOf('<ram:DueDateDateTime>') < xml.indexOf('DirectDebitMandateID'));
+  assert.ok(new XMLParser({ removeNSPrefix: true }).parse(xml).CrossIndustryInvoice, 'wohlgeformtes XML');
 });

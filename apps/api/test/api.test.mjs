@@ -7838,4 +7838,36 @@ describe('Logik-Korrekturen in der Datenbank (Issues #19, #25)', () => {
     await sql(`UPDATE purchase_orders SET state = 'sent' WHERE id = $1`, [o.id]);
     assert.deepEqual((await sql(`SELECT state, receipt_state FROM purchase_orders WHERE id = $1`, [o.id]))[0], { state: 'received', receipt_state: 'full' });
   });
+
+  test('Inventur: Bewegungen zwischen Zählen und Abschluss bleiben erhalten (Differenz zum Buchbestand beim Zählen)', async () => {
+    const [uom] = await sql(`SELECT id FROM uoms ORDER BY id LIMIT 1`);
+    const [user] = await sql(`SELECT id FROM users ORDER BY id LIMIT 1`);
+    const [sup] = await sql(`SELECT id FROM stock_locations WHERE kind = 'supplier' ORDER BY id LIMIT 1`);
+    const [lager] = await sql(`INSERT INTO stock_locations (name, kind, company_id) VALUES ('Inventur-Korrektur-Lager', 'internal', $1) RETURNING id`, [companyId]);
+    const product = async (name) => (await sql(`INSERT INTO products (name, type, uom_id) VALUES ($1, 'storable', $2) RETURNING id`, [name, uom.id]))[0].id;
+    const move = (p, qty, from, to) =>
+      sql(`INSERT INTO stock_moves (reference, product_id, quantity, from_location_id, to_location_id, state) VALUES ('T', $1, $2, $3, $4, 'done')`, [p, qty, from, to]);
+    const quant = async (p) => Number((await sql(`SELECT coalesce(sum(quantity), 0) AS q FROM stock_quants WHERE product_id = $1 AND location_id = $2`, [p, lager.id]))[0].q);
+    const a = await product('Inventur-Korrektur-A'); // gezählt wie gebucht, danach Wareneingang
+    const b = await product('Inventur-Korrektur-B'); // Schwund von 2, danach Wareneingang
+    const c = await product('Inventur-Korrektur-C'); // gezählt, danach fast alles entnommen
+    for (const p of [a, b, c]) await move(p, 10, sup.id, lager.id);
+
+    const [inv] = await sql(`INSERT INTO stock_inventories (number, location_id, company_id) VALUES ('INV-KORR-1', $1, $2) RETURNING id`, [lager.id, companyId]);
+    assert.equal((await sql(`SELECT stock_inventory_start($1, $2) AS n`, [inv.id, user.id]))[0].n, 3);
+    const count = (p, qty) => sql(`UPDATE stock_inventory_lines SET counted_qty = $3, updated_by = $4 WHERE inventory_id = $1 AND product_id = $2`, [inv.id, p, qty, user.id]);
+    await count(a, 10);
+    await count(b, 8);
+    await count(c, 4);
+    // nach dem Zählen: Ware kommt, Material wird entnommen
+    await move(a, 5, sup.id, lager.id);
+    await move(b, 5, sup.id, lager.id);
+    await move(c, 9, lager.id, (await sql(`SELECT id FROM stock_locations WHERE kind = 'site' ORDER BY id LIMIT 1`))[0].id);
+
+    await sql(`SELECT stock_inventory_apply($1, $2, false)`, [inv.id, user.id]);
+    assert.equal(await quant(a), 15, 'A: Wareneingang nach dem Zählen bleibt');
+    assert.equal(await quant(b), 13, 'B: Schwund 2 gebucht, Wareneingang bleibt');
+    assert.equal(await quant(c), 0, 'C: Fehlmenge 6, aber nur der Rest von 1 ist noch da – nie unter 0');
+  });
+
 });

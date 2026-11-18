@@ -855,6 +855,13 @@
       "when": 1794704356816,
       "tag": "0121_logic_fixes",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1794704366816,
+      "tag": "0122_inventory_close_logic",
+      "breakpoints": true
     }
   ]
 }

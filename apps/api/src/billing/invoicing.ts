@@ -17,6 +17,7 @@ import {
   invoices,
   measurementLines,
   measurements,
+  partnerBanks,
   partners,
   projects,
   saleOrderLines,
@@ -645,7 +646,20 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
   const d = await loadInvoice(tx, id);
   if (!d.company) throw new UserError('Die Rechnung ist keinem Unternehmen zugeordnet');
   const doc = invoiceDocument(d);
+  // Lastschrift: Konto des Mandats (wie im Einzugslauf: das gewählte, sonst das erste aktive)
+  let debit: { mandateRef: string; creditorId: string; iban: string } | null = null;
+  if (d.inv.kind === 'invoice' && d.inv.paymentMethod === 'debit' && d.partner.mandateRef && d.company.creditorId) {
+    const [bank] = await tx
+      .select({ iban: partnerBanks.iban })
+      .from(partnerBanks)
+      .where(and(eq(partnerBanks.partnerId, d.partner.id), d.partner.mandateBankId ? eq(partnerBanks.id, d.partner.mandateBankId) : eq(partnerBanks.active, true)))
+      .orderBy(asc(partnerBanks.id))
+      .limit(1);
+    if (bank) debit = { mandateRef: d.partner.mandateRef, creditorId: d.company.creditorId, iban: bank.iban };
+  }
+  const debitFallback = d.inv.kind === 'invoice' && d.inv.paymentMethod === 'debit' && !debit;
   const { xml, warnings } = buildXRechnung({
+    debit,
     number: d.inv.number!,
     kind: d.inv.kind as 'invoice' | 'credit_note',
     invoiceType: d.inv.invoiceType,
@@ -676,6 +690,7 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
       subtotal: num(l.subtotal),
     })),
   });
+  if (debitFallback) warnings.push('Lastschrift: Gläubiger-ID oder Bankkonto des Kunden fehlt – die XRechnung nennt Überweisung, das PDF Lastschrift');
   const xmlBuf = Buffer.from(xml, 'utf8');
   // Hybride E-Rechnung (ZUGFeRD 2.3, Profil XRECHNUNG): lesbares PDF mit eingebetteten Rechnungsdaten
   const pdf = await renderLetter({

@@ -390,3 +390,5 @@ Empfehlung: Finanzbuchhaltung und Lohnabrechnung nicht selbst nachbauen, sondern
 - **Serviceverträge:** Die Preisanpassung läuft vor der Rechnungserstellung (gilt ab dem Stichtag), der Tageslauf wird nie doppelt gestartet, und ein Vertrag endet erst, wenn die letzte Rechnung (nachträgliche Abrechnung) erzeugt ist.
 - **Bestellungen:** Kam die Ware vor „als bestellt markieren“, springt die Bestellung beim Markieren sofort auf „geliefert“.
 - **Meine Tickets:** Dateien der Bearbeitenden (intern) sind für die anfragende Person nicht abrufbar.
+- **XRechnung bei Lastschrift:** Rechnungen mit Zahlart Lastschrift nennen in der XML Zahlart 59 mit Mandatsreferenz, Gläubiger-ID und dem Konto des Kunden, nicht mehr die Überweisung auf das eigene Konto (das PDF sagte es schon so). Fehlen Gläubiger-ID oder Kundenkonto, steht ein Hinweis im Verlauf.
+- **Inventur:** Der Abschluss bucht die Differenz zum Buchbestand **zum Zählzeitpunkt**. Wareneingänge und Entnahmen zwischen Zählen und Abschluss bleiben erhalten; bei nicht gezählten Positionen mit „mit 0 buchen“ und bei inzwischen entnommenem Bestand wird nie unter 0 gebucht.
