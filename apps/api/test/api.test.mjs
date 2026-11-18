@@ -3216,6 +3216,39 @@ ${entries.lines.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>
     assert.ok(counts.matched.n >= 4 && counts.ignored.n === 1);
   });
 
+  test('Kontoauszug (Issue #20): gleiche Buchungen ohne Bankreferenz bleiben beide, Fremdwährung nie automatisch', async () => {
+    const own = String((await admin.get('/models/company/1')).data.iban).replace(/\s/g, '');
+    const xmlOf = (id, entries) => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>${id}</MsgId></GrpHdr>
+<Stmt><Id>${id}</Id><Acct><Id><IBAN>${own}</IBAN></Id></Acct>
+${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${TODAY}</Dt></BookgDt>
+<NtryDtls><TxDtls><RltdPties><Dbtr><Nm>${e.name}</Nm></Dbtr>${e.iban ? `<DbtrAcct><Id><IBAN>${e.iban}</IBAN></Id></DbtrAcct>` : ''}</RltdPties><RmtInf><Ustrd>${e.text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>`).join('\n')}
+</Stmt></BkToCstmrStmt></Document>`;
+    const cash = { amount: '500.00', name: 'BAREINZAHLUNG', text: 'BAREINZAHLUNG FILIALE' };
+    let r = await upload(xmlOf('DUP-1', [cash, cash]));
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].lines, 2, 'zwei echte Bareinzahlungen, nicht eine Dublette');
+    assert.equal(r.data.statements[0].duplicates, 0);
+    // überlappender Auszug (anderer Auszug, dieselben zwei Buchungen und eine dritte gleiche): nur die dritte ist neu
+    r = await upload(xmlOf('DUP-2', [cash, cash, cash]));
+    assert.equal(r.data.statements[0].lines, 1);
+    assert.equal(r.data.statements[0].duplicates, 2);
+
+    // 490,68 USD vom Konto des Kunden über genau den Rechnungsbetrag: in EUR wäre das eindeutig
+    const inv = await invoiceFor(kunde2.id, 412.34);
+    assert.equal(Number(inv.amountTotal), 490.68);
+    r = await upload(xmlOf('USD-1', [{ amount: '490.68', ccy: 'USD', name: 'WOHNBAU RUHR GMBH', iban: 'DE02300209000106531065', text: 'ZAHLUNG' }]));
+    assert.equal(r.data.statements[0].matched, 0, 'nicht automatisch');
+    assert.match(r.data.statements[0].warning ?? '', /Umsätze in USD werden nicht automatisch zugeordnet/);
+    const line = (await admin.get('/bank/lines?state=open')).data.items.find((l) => l.currency === 'USD');
+    assert.ok(line);
+    const sugg = line.suggestions.find((x) => x.id === inv.id);
+    assert.ok(sugg, 'als Vorschlag da');
+    assert.match(sugg.reason, /Achtung: Umsatz in USD/);
+    assert.equal((await admin.post('/bank/rematch', {})).status, 200);
+    assert.equal((await admin.get(`/models/invoice/${inv.id}`)).data.state, 'posted', 'auch der Neuabgleich bucht nicht');
+  });
+
   test('Rechnung per E-Mail an die Rechnungsadresse – ZUGFeRD-PDF als Anhang, Antwort an das Unternehmen', async () => {
     const inv = await invoiceFor(kunde.id, 300);
     const d = (await admin.get(`/models/invoice/${inv.id}/actions/send/defaults`)).data;

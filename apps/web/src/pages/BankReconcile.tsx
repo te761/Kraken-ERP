@@ -29,6 +29,7 @@ interface Line {
   id: number;
   bookingDate: string;
   amount: string;
+  currency: string;
   counterpartyName: string | null;
   counterpartyIban: string | null;
   remittance: string | null;
@@ -206,7 +207,8 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
         {line.counterpartyIban && <p className="bank-iban muted num">{iban(line.counterpartyIban)}</p>}
       </div>
       <div className="bank-amount">
-        <span className="num">{eur(amount)}</span>
+        <span className="num">{line.currency && line.currency !== 'EUR' ? `${amount.toLocaleString('de-DE', { minimumFractionDigits: 2 })} ${line.currency}` : eur(amount)}</span>
+        {line.currency && line.currency !== 'EUR' && <small className="badge warn">Fremdwährung</small>}
         {line.state === 'partial' && <small className="muted">noch {eur(free)} frei</small>}
         {line.state === 'ignored' && <small className="muted">{line.note ?? 'ohne Beleg'}</small>}
       </div>

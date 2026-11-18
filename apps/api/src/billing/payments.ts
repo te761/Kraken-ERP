@@ -235,10 +235,27 @@ export function parseCamt(data: Buffer | string): CamtStatement[] {
   });
 }
 
-const dedupeKey = (iban: string, l: CamtLine) =>
+/**
+ * Schlüssel gegen doppeltes Einlesen überlappender Auszüge. Zwei echte, gleiche Buchungen am selben Tag (ohne Bankreferenz,
+ * z. B. zwei Bareinzahlungen über 500 €) bekommen eine Laufnummer: die zweite gleiche Buchung im Auszug „#2“ usw.
+ * Ein überlappender Auszug mit denselben Buchungen ergibt dieselben Schlüssel und wird weiter als Dublette erkannt.
+ * Die erste Buchung behält den bisherigen Schlüssel (schon gespeicherte Umsätze bleiben gleich).
+ */
+export const dedupeKey = (iban: string, l: CamtLine, occurrence = 1) =>
   createHash('sha256')
-    .update([iban, l.bookingDate, l.amount.toFixed(2), l.bankRef ?? '', l.endToEndId ?? '', l.counterpartyIban ?? '', l.remittance ?? ''].join('|'))
+    .update([iban, l.bookingDate, l.amount.toFixed(2), l.bankRef ?? '', l.endToEndId ?? '', l.counterpartyIban ?? '', l.remittance ?? ''].join('|') + (occurrence > 1 ? `#${occurrence}` : ''))
     .digest('hex');
+
+/** Schlüssel für alle Umsätze eines Auszugs (gleiche Buchungen durchgezählt) */
+export function dedupeKeys(iban: string, lines: CamtLine[]) {
+  const seen = new Map<string, number>();
+  return lines.map((l) => {
+    const base = dedupeKey(iban, l);
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return n === 1 ? base : dedupeKey(iban, l, n);
+  });
+}
 
 /** Auszug speichern und zuordnen; dieselben Umsätze aus überlappenden Auszügen werden übersprungen. */
 export async function importStatement(tx: Tx, user: UserContext, file: { name: string; data: Buffer }) {
@@ -250,7 +267,9 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
     .where(inArray(companies.id, user.companyIds));
   const results = [];
   for (const st of parsed) {
-    const company = own.find((c) => cleanIban(c.iban) === st.iban);
+    // dasselbe Konto bei mehreren Unternehmen (z. B. Testdaten, Umfirmierung): das aktive Unternehmen zuerst
+    const owners = own.filter((c) => cleanIban(c.iban) === st.iban);
+    const company = owners.find((c) => c.id === user.companyId) ?? owners[0];
     if (!company) throw new UserError(`Das Konto ${st.iban.replace(/(.{4})/g, '$1 ').trim()} gehört zu keinem Ihrer Unternehmen (IBAN im Unternehmen eintragen)`, 400);
     const [exists] = await tx
       .select({ id: bankStatements.id })
@@ -277,7 +296,8 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
       })
       .returning();
     let inserted = 0;
-    for (const l of st.lines) {
+    const keys = dedupeKeys(st.iban, st.lines);
+    for (const [i, l] of st.lines.entries()) {
       if (!l.amount) continue;
       const res = await tx
         .insert(bankStatementLines)
@@ -294,7 +314,7 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
           bankRef: l.bankRef?.slice(0, 100) ?? null,
           reversal: l.reversal,
           returnReason: l.returnReason,
-          dedupeKey: dedupeKey(st.iban, l),
+          dedupeKey: keys[i],
           companyId: company.id,
           createdBy: user.id,
           updatedBy: user.id,
@@ -306,10 +326,13 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
     await tx.update(bankStatements).set({ lineCount: inserted, openCount: inserted }).where(eq(bankStatements.id, row.id));
     const matched = await autoMatch(tx, user, { statementId: row.id });
     // Saldoprüfung (Tagesauszug): fehlt etwas, stimmt der Endsaldo nicht mit Anfangssaldo + Umsätzen überein
-    const warning =
-      st.balanceGap != null && Math.abs(st.balanceGap) >= 0.005
-        ? `Der Auszug geht nicht auf: Endsaldo weicht um ${eur(st.balanceGap)} von Anfangssaldo + Umsätzen ab – bitte den vollständigen Auszug bei der Bank holen`
-        : null;
+    const warnings: string[] = [];
+    if (st.balanceGap != null && Math.abs(st.balanceGap) >= 0.005) {
+      warnings.push(`Der Auszug geht nicht auf: Endsaldo weicht um ${eur(st.balanceGap)} von Anfangssaldo + Umsätzen ab – bitte den vollständigen Auszug bei der Bank holen`);
+    }
+    const foreign = [...new Set(st.lines.filter((l) => l.currency !== 'EUR').map((l) => l.currency))];
+    if (foreign.length) warnings.push(`Umsätze in ${foreign.join(', ')} werden nicht automatisch zugeordnet – Rechnungen sind in EUR`);
+    const warning = warnings.length ? warnings.join(' · ') : null;
     results.push({ id: row.id, name: row.name, company: company.name, lines: inserted, duplicates: st.lines.length - inserted, matched, already: false, warning });
   }
   return results;
@@ -355,6 +378,18 @@ const invLabel = (inv: InvoiceRow, partnerName: string) =>
 /** Vorschläge für einen Kontoumsatz; `sure` = eindeutig genug für die automatische Zuordnung. */
 export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
   if (line.reversal && num(line.amount) < 0) return returnSuggestions(tx, line);
+  const res = await matchSuggestions(tx, line);
+  // Fremdwährung: gleiche Zahl heißt nicht gleicher Betrag – nur als Vorschlag mit Hinweis
+  if (line.currency && line.currency !== 'EUR') {
+    for (const i of res.items) {
+      i.sure = false;
+      i.reason = `${i.reason} · Achtung: Umsatz in ${line.currency}, Rechnung in EUR`;
+    }
+  }
+  return res;
+}
+
+async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
   const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
   const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
   const items: Suggestion[] = [];

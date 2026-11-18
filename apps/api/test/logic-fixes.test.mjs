@@ -190,3 +190,14 @@ test('camt: Sammelbuchung mit Einzelbeträgen wird aufgeteilt', () => {
   assert.deepEqual(s.lines.map((l) => l.amount), [100, 200]);
   assert.equal(s.balanceGap, 0);
 });
+
+test('Dubletten-Schlüssel: gleiche Buchungen im Auszug werden durchgezählt, die erste behält den alten Schlüssel', () => {
+  const { dedupeKey, dedupeKeys } = createRequire(import.meta.url)('../dist/billing/payments.js');
+  const l = { bookingDate: '2026-03-05', amount: 500, bankRef: null, endToEndId: null, counterpartyIban: null, remittance: 'BAR' };
+  const other = { ...l, amount: 20 };
+  const keys = dedupeKeys('DE89370400440532013000', [l, other, l, l]);
+  assert.equal(new Set(keys).size, 4, 'drei gleiche Bareinzahlungen bleiben drei');
+  assert.equal(keys[0], dedupeKey('DE89370400440532013000', l), 'wie bisher gespeichert');
+  // ein überlappender Auszug mit denselben Buchungen ergibt dieselben Schlüssel (Dublette)
+  assert.deepEqual(dedupeKeys('DE89370400440532013000', [l, l]), [keys[0], keys[2]]);
+});
