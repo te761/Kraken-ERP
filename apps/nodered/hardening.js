@@ -76,4 +76,31 @@ function excludedUsageMessage(usage) {
   );
 }
 
-module.exports = { CODE_NODES, CODE_TYPES, allowCode, nodesExcludes, takeSecrets, excludedUsage, excludedUsageMessage };
+
+/**
+ * Zugangsdaten aus der Beispieldatei oder zu kurz: In Produktion startet Node-RED damit nicht (gleiche Regel wie die API,
+ * apps/api/src/core/weak.ts). Mit ALLOW_WEAK_SECRETS=1 lässt es sich für einen Test ausdrücklich abschalten.
+ */
+const PLACEHOLDER = /bitte-?aendern|bitte-?ändern|change-?me|changeit|dev-secret|admin-?1234|admin-?123\b|^(password|passwort|erp|admin|root|test|secret|geheim|kraken)\d*$/i;
+function weakSecretProblem(value, min) {
+  const v = value || '';
+  if (!v) return 'ist leer';
+  if (PLACEHOLDER.test(v)) return 'ist der Beispielwert aus .env.example (oder ein bekanntes Standardpasswort)';
+  if (v.length < min) return `ist zu kurz (mindestens ${min} Zeichen)`;
+  if (new Set(v).size < 5) return 'besteht fast nur aus gleichen Zeichen';
+  return null;
+}
+/** Probleme der Umgebung (leer = in Ordnung); nur in Produktion */
+function secretProblems(env) {
+  if (env.NODE_ENV !== 'production') return [];
+  const out = [];
+  const p = weakSecretProblem(env.NODERED_CREDENTIAL_SECRET, 32);
+  if (p) out.push(`NODERED_CREDENTIAL_SECRET ${p}`);
+  if (env.NODERED_ADMIN_PASSWORD) {
+    const q = weakSecretProblem(env.NODERED_ADMIN_PASSWORD, 12);
+    if (q) out.push(`NODERED_ADMIN_PASSWORD ${q}`);
+  }
+  return out;
+}
+
+module.exports = { weakSecretProblem, secretProblems, CODE_NODES, CODE_TYPES, allowCode, nodesExcludes, takeSecrets, excludedUsage, excludedUsageMessage };

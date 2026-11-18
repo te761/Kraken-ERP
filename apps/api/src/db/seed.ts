@@ -1,6 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
+import { weakAllowed, weakSecretProblem } from '../core/weak';
 import { db } from './client';
 import { bodyParts, stockLocations, companies, findingStages, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
 
@@ -276,6 +277,11 @@ export async function seed() {
 
     const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(users);
     if (n === 0) {
+      // erster Start: das Administratorkennwort ist das erste, das jemand errät – kein Beispielwert in Produktion
+      const weak = weakSecretProblem(config.seed.adminPassword, 12);
+      if (config.isProduction && weak && !weakAllowed()) {
+        throw new Error(`ADMIN_PASSWORD ${weak} – bitte in .env ein eigenes Kennwort setzen (mindestens 12 Zeichen). Nur für einen Test: ALLOW_WEAK_SECRETS=1`);
+      }
       const [admin] = await tx
         .insert(users)
         .values({

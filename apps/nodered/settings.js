@@ -20,9 +20,16 @@ const need = (name) => {
  * Notzugang ohne Kraken: NODERED_ADMIN_USER / NODERED_ADMIN_PASSWORD (optional).
  */
 const { createAuth } = require('./auth');
-const { excludedUsage, excludedUsageMessage, nodesExcludes, takeSecrets } = require('./hardening');
+const { excludedUsage, excludedUsageMessage, nodesExcludes, secretProblems, takeSecrets } = require('./hardening');
 // Geheimnisse lesen und aus der Umgebung entfernen (sonst gibt sie $env(…) in einem change-Baustein aus) – siehe hardening.js
 need('NODERED_CREDENTIAL_SECRET');
+{
+  const problems = secretProblems(process.env);
+  if (problems.length && process.env.ALLOW_WEAK_SECRETS !== '1') {
+    throw new Error(`Unsichere Zugangsdaten in Produktion – bitte in .env setzen (siehe .env.example):\n- ${problems.join('\n- ')}\n(Nur für einen Test: ALLOW_WEAK_SECRETS=1)`);
+  }
+  if (problems.length) console.warn('[Kraken] ALLOW_WEAK_SECRETS=1: unsichere Zugangsdaten werden akzeptiert (' + problems.join('; ') + ')');
+}
 const secrets = takeSecrets();
 // Beim Start: gespeicherte Abläufe mit ausgeblendeten Bausteinen melden (sie würden sonst still ausfallen)
 try {

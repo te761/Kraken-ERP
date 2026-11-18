@@ -58,6 +58,7 @@ services:
       # 0 = die anfragende Person eines Tickets nicht aus der (ungeprüften) Absenderadresse ableiten
       INBOX_REQUESTER_FROM_SENDER: ${INBOX_REQUESTER_FROM_SENDER:-}
       DUNNING_GAP_DAYS: ${DUNNING_GAP_DAYS:-}
+      ALLOW_WEAK_SECRETS: ${ALLOW_WEAK_SECRETS:-}
       # Benachrichtigungen per E-Mail (Ausgang über den Mailserver der Firma)
       MAIL_SMTP_HOST: ${MAIL_SMTP_HOST:-}
       MAIL_SMTP_PORT: ${MAIL_SMTP_PORT:-587}
@@ -103,6 +104,7 @@ services:
       NODERED_ADMIN_USER: ${NODERED_ADMIN_USER:-}
       NODERED_ADMIN_PASSWORD: ${NODERED_ADMIN_PASSWORD:-}
       NODERED_CREDENTIAL_SECRET: ${NODERED_CREDENTIAL_SECRET:?NODERED_CREDENTIAL_SECRET in .env setzen}
+      ALLOW_WEAK_SECRETS: ${ALLOW_WEAK_SECRETS:-}
       # leer = Prozess-Editor ohne Programmierbausteine (Standard); 1 = Function-, exec-, Datei- und Netzbausteine verfügbar (siehe README)
       NODERED_ALLOW_CODE: ${NODERED_ALLOW_CODE:-}
     volumes:

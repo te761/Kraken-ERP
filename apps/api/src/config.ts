@@ -1,3 +1,5 @@
+import { productionSecretProblems, weakAllowed } from './core/weak';
+
 function env(name: string, fallback?: string): string {
   const v = process.env[name];
   if (v === undefined || v === '') {
@@ -24,6 +26,10 @@ export const config = {
   isProduction: env('NODE_ENV', 'development') === 'production',
 };
 
-if (config.isProduction && (config.jwtSecret === DEV_SECRET || config.jwtSecret.startsWith('bitte-aendern') || config.jwtSecret.length < 32)) {
-  throw new Error('JWT_SECRET muss in Produktion gesetzt sein (mindestens 32 Zeichen, nicht der Beispielwert)');
+if (config.isProduction) {
+  const problems = productionSecretProblems(process.env);
+  if (problems.length && !weakAllowed()) {
+    throw new Error(`Unsichere Zugangsdaten in Produktion – bitte in .env setzen (siehe .env.example):\n- ${problems.join('\n- ')}\n(Nur für einen Test: ALLOW_WEAK_SECRETS=1)`);
+  }
+  if (problems.length) console.warn(`[Kraken] ALLOW_WEAK_SECRETS=1: unsichere Zugangsdaten werden akzeptiert (${problems.join('; ')})`);
 }
