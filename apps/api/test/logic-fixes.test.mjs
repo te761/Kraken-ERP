@@ -201,3 +201,24 @@ test('Dubletten-Schlüssel: gleiche Buchungen im Auszug werden durchgezählt, di
   // ein überlappender Auszug mit denselben Buchungen ergibt dieselben Schlüssel (Dublette)
   assert.deepEqual(dedupeKeys('DE89370400440532013000', [l, l]), [keys[0], keys[2]]);
 });
+
+/* ───────────── Skonto: nach welchem Tag die Frist entschieden wird (Issue #20, Punkt 6) ───────────── */
+
+test('Skonto-Tag: Buchungstag (Standard), Wertstellung oder der frühere', () => {
+  const { skontoDay, settle } = createRequire(import.meta.url)('../dist/billing/payments.js');
+  const l = { bookingDate: '2026-03-11', valueDate: '2026-03-10' };
+  assert.equal(skontoDay(l, {}), '2026-03-11');
+  assert.equal(skontoDay(l, { SKONTO_DATE: 'value' }), '2026-03-10');
+  assert.equal(skontoDay(l, { SKONTO_DATE: 'earlier' }), '2026-03-10');
+  assert.equal(skontoDay({ bookingDate: '2026-03-11', valueDate: '2026-03-12' }, { SKONTO_DATE: 'earlier' }), '2026-03-11');
+  assert.equal(skontoDay({ bookingDate: '2026-03-11', valueDate: null }, { SKONTO_DATE: 'value' }), '2026-03-11');
+  assert.equal(skontoDay(l, { SKONTO_DATE: 'unsinn' }), '2026-03-11');
+  // Frist bis 10.03.: am Buchungstag 11.03. kein Skonto, nach Wertstellung schon – die Zahlung trägt dann den 10.03.
+  const inv = { amountResidual: '100.00', amountTotal: '100.00', skontoUntil: '2026-03-10', skontoAmount: '2.00' };
+  assert.deepEqual(settle(inv, 98, '2026-03-11', '2026-03-11'), { date: '2026-03-11', amount: 98 });
+  assert.deepEqual(settle(inv, 98, '2026-03-11', '2026-03-10'), { date: '2026-03-10', amount: 98, writeoff: 2, writeoffReason: 'skonto' });
+});
+
+test('Handlingsfee: fester Satz 19 % ist dokumentiert', () => {
+  assert.match(src('src/billing/invoicing.ts'), /Bewusst immer 19 % USt[\s\S]{0,1200}taxRate: '19'/);
+});

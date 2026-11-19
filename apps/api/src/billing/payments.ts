@@ -40,12 +40,28 @@ export function skontoAllowed(inv: Pick<InvoiceRow, 'skontoUntil' | 'skontoAmoun
   return Math.min(num(inv.skontoAmount), num(inv.amountResidual));
 }
 
-/** Wie viel ein Zahlungsbetrag an einer Rechnung ausgleicht: mit Skonto, wenn die Zahlung genau „Rest − Skonto“ ist. */
-export function settle(inv: InvoiceRow, amount: number, date: string): PaymentInput {
+/**
+ * Nach welchem Tag die Skontofrist entschieden wird (`SKONTO_DATE`): `booking` = Buchungstag der Bank (Standard, Zahlungseingang),
+ * `value` = Wertstellung, `earlier` = der frühere der beiden (kundenfreundlich). Den Überweisungstag des Kunden liefert der
+ * Kontoauszug nicht verlässlich; `earlier` kommt ihm am nächsten.
+ */
+export function skontoDay(l: { bookingDate: string; valueDate: string | null }, env: Record<string, string | undefined> = process.env) {
+  const mode = (env.SKONTO_DATE ?? 'booking').trim().toLowerCase();
+  if (mode === 'value') return l.valueDate ?? l.bookingDate;
+  if (mode === 'earlier') return l.valueDate && l.valueDate < l.bookingDate ? l.valueDate : l.bookingDate;
+  return l.bookingDate;
+}
+
+/**
+ * Wie viel ein Zahlungsbetrag an einer Rechnung ausgleicht: mit Skonto, wenn die Zahlung genau „Rest − Skonto“ ist.
+ * `date` ist das Zahlungsdatum, `skontoOn` der Tag, an dem die Skontofrist geprüft wird (Standard: dasselbe).
+ */
+export function settle(inv: InvoiceRow, amount: number, date: string, skontoOn: string = date): PaymentInput {
   const residual = num(inv.amountResidual);
-  const sk = skontoAllowed(inv, date);
+  const sk = skontoAllowed(inv, skontoOn);
   if (sk > 0 && Math.abs(amount - (residual - sk)) < 0.011) {
-    return { date, amount: r2(amount), writeoff: r2(residual - amount), writeoffReason: 'skonto' };
+    // mit Skonto gilt der Tag, nach dem die Frist entschieden wurde (die Datenbank prüft die Frist am Zahlungsdatum)
+    return { date: skontoOn, amount: r2(amount), writeoff: r2(residual - amount), writeoffReason: 'skonto' };
   }
   return { date, amount: r2(Math.min(amount, residual)) };
 }
@@ -391,6 +407,7 @@ export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Sugge
 
 async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
   const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
+  const sday = skontoDay(line);
   const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
   const items: Suggestion[] = [];
   // Kunde/Lieferant über die IBAN
@@ -411,13 +428,13 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
     const named = open.filter(({ inv }) => inv.number && norm(inv.number).length >= 6 && text.includes(norm(inv.number)));
     if (named.length) {
       const total = named.reduce((s, { inv }) => s + num(inv.amountResidual), 0);
-      const totalSk = named.reduce((s, { inv }) => s + num(inv.amountResidual) - skontoAllowed(inv, line.bookingDate), 0);
+      const totalSk = named.reduce((s, { inv }) => s + num(inv.amountResidual) - skontoAllowed(inv, sday), 0);
       const exact = Math.abs(total - free) < 0.011 || Math.abs(totalSk - free) < 0.011;
       let rest = free;
       for (const { inv, partnerName } of named.sort((a, b) => (a.inv.number! < b.inv.number! ? -1 : 1))) {
         if (rest <= 0) break;
-        const want = Math.abs(totalSk - free) < 0.011 && Math.abs(total - free) >= 0.011 ? num(inv.amountResidual) - skontoAllowed(inv, line.bookingDate) : num(inv.amountResidual);
-        const s = settle(inv, Math.min(r2(want), rest), line.bookingDate);
+        const want = Math.abs(totalSk - free) < 0.011 && Math.abs(total - free) >= 0.011 ? num(inv.amountResidual) - skontoAllowed(inv, sday) : num(inv.amountResidual);
+        const s = settle(inv, Math.min(r2(want), rest), line.bookingDate, sday);
         rest = r2(rest - s.amount);
         items.push({
           model: 'invoice',
@@ -434,18 +451,18 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
       return { items, partnerId: partnerId ?? named[0].inv.partnerId };
     }
     // 2. Kunde über IBAN, genau eine Rechnung mit passendem Betrag (auch mit Skonto)
-    const sameAmount = (inv: InvoiceRow) => Math.abs(num(inv.amountResidual) - free) < 0.011 || Math.abs(num(inv.amountResidual) - skontoAllowed(inv, line.bookingDate) - free) < 0.011;
+    const sameAmount = (inv: InvoiceRow) => Math.abs(num(inv.amountResidual) - free) < 0.011 || Math.abs(num(inv.amountResidual) - skontoAllowed(inv, sday) - free) < 0.011;
     if (partnerId) {
       const mine = open.filter(({ inv }) => inv.partnerId === partnerId);
       const hits = mine.filter(({ inv }) => sameAmount(inv));
       for (const { inv, partnerName } of hits) {
-        const s = settle(inv, free, line.bookingDate);
+        const s = settle(inv, free, line.bookingDate, sday);
         items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: 'Kunde (IBAN) und Betrag passen', sure: hits.length === 1 });
       }
       // sonst die offenen Rechnungen des Kunden, älteste zuerst
       if (!hits.length) {
         for (const { inv, partnerName } of mine.sort((a, b) => ((a.inv.dueDate ?? '') < (b.inv.dueDate ?? '') ? -1 : 1)).slice(0, 5)) {
-          const s = settle(inv, Math.min(free, num(inv.amountResidual)), line.bookingDate);
+          const s = settle(inv, Math.min(free, num(inv.amountResidual)), line.bookingDate, sday);
           items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: 'offene Rechnung desselben Kunden', sure: false });
         }
       }
@@ -457,7 +474,7 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
       const byAmount = sameAmount(inv);
       const byName = nameKey.length >= 5 && norm(partnerName).includes(nameKey);
       if (!byAmount && !byName) continue;
-      const s = settle(inv, Math.min(free, num(inv.amountResidual)), line.bookingDate);
+      const s = settle(inv, Math.min(free, num(inv.amountResidual)), line.bookingDate, sday);
       items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: byAmount && byName ? 'Name und Betrag passen' : byAmount ? 'Betrag passt' : 'Name passt', sure: false });
     }
     items.sort((a, b) => Number(b.reason.includes('Name und')) - Number(a.reason.includes('Name und')));
@@ -625,7 +642,7 @@ export async function assignLine(
     const free = r2(Math.abs(num(line.amount)) - num(cur.matched));
     if (free <= 0) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
     const amount = it.amount ?? Math.min(free, num(inv.amountResidual));
-    const p: PaymentInput = it.writeoff !== undefined ? { date: line.bookingDate, amount, writeoff: it.writeoff, writeoffReason: it.writeoffReason } : settle(inv, amount, line.bookingDate);
+    const p: PaymentInput = it.writeoff !== undefined ? { date: it.writeoffReason === 'skonto' ? skontoDay(line) : line.bookingDate, amount, writeoff: it.writeoff, writeoffReason: it.writeoffReason } : settle(inv, amount, line.bookingDate, skontoDay(line));
     await addPayment(tx, user, inv.id, { ...p, bankLineId: lineId });
     done++;
   }

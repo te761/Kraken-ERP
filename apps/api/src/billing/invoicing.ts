@@ -330,7 +330,9 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
       }
       // Fremdkosten aus freigegebenen Eingangsrechnungen des Projekts, mit Zuschlag
       if (opts.rebill !== false && o.projectId) lines.push(...(await rebillLines(tx, o.projectId, o.companyId, prefix)));
-      // Handlingsfee (Odoo-Feld x_studio_handling_fee) auf die Positionen dieses Auftrags
+      // Handlingsfee (Odoo-Feld x_studio_handling_fee) auf die Positionen dieses Auftrags.
+      // Bewusst immer 19 % USt: Die Gebühr ist eine eigene sonstige Leistung (Abwicklung), keine Nebenleistung zum ermäßigten
+      // Satz der Positionen (Entscheidung, siehe docs/betrieb.md). Wer das anders sieht, ändert den Satz im Entwurf vor dem Buchen.
       const fee = num(o.handlingFeePercent);
       if (fee > 0 && lines.length > before) {
         const net = lines.slice(before).reduce((s, l) => s + r2(num(l.quantity) * num(l.unitPrice) * (1 - num(l.discount) / 100)), 0);
