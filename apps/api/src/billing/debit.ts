@@ -1,20 +1,26 @@
 /**
  * Lastschrift-Läufe: fällige Rechnungen mit Zahlart Lastschrift einsammeln, pain.008-Datei erzeugen
- * und die Zahlungen zum Einzugstag verbuchen. Platzt eine Lastschrift, wird die Zahlung an der
- * Rechnung einfach wieder entfernt (wie jede andere Zahlung).
+ * und die Zahlungen zum Einzugstag verbuchen. Platzt eine einzelne Lastschrift, bucht der Bankabgleich die
+ * Rücklastschrift (die Zahlung wird zurückgenommen). Lehnt die Bank die ganze Datei ab oder wird sie nie
+ * eingereicht, storniert „Lauf stornieren“ alle Zahlungen des Laufs.
+ *
+ * Regeln der Banken: Einzugstag an einem TARGET2-Bankarbeitstag, Datei spätestens einen Bankarbeitstag vorher bei
+ * der Bank (CORE); erster Einzug eines Mandats als FRST, danach RCUR; ein Mandat ohne Einzug seit 36 Monaten ist erloschen.
  */
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import type { Tx } from '../db/client';
-import { attachments, companies, debitRunLines, debitRuns, invoices, messages, partnerBanks, partners } from '../db/schema';
-import { addPayment } from './payments';
+import { attachments, companies, debitRunLines, debitRuns, invoicePayments, invoices, messages, partnerBanks, partners } from '../db/schema';
+import { addPayment, removePayment } from './payments';
 import { buildPain008, validMandateRef } from './sepa';
+import { earliestCollection, isTargetDay, mandateExpired, targetDayAfter } from './target';
 
 type Run = typeof debitRuns.$inferSelect;
 
 const num = (v: unknown) => Number(v ?? 0);
 const de = (d: string) => d.split('-').reverse().join('.');
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
 
 /** fällige Lastschrift-Rechnungen in den Lauf übernehmen; meldet, was übersprungen wurde und warum */
 export async function collectDue(tx: Tx, user: UserContext, run: Run) {
@@ -58,6 +64,14 @@ export async function collectDue(tx: Tx, user: UserContext, run: Run) {
       skipped.push(`${inv.number} (${p.name}: Mandatsreferenz mit unerlaubten Zeichen)`);
       continue;
     }
+    if (p.mandateDate > run.executionDate) {
+      skipped.push(`${inv.number} (${p.name}: Mandat erst am ${de(p.mandateDate)} unterschrieben, nach dem Einzugstag)`);
+      continue;
+    }
+    if (mandateExpired(p.mandateLastUsed, p.mandateDate, run.executionDate)) {
+      skipped.push(`${inv.number} (${p.name}: Mandat erloschen – 36 Monate ohne Einzug seit ${de(p.mandateLastUsed ?? p.mandateDate)}, bitte neues Mandat einholen)`);
+      continue;
+    }
     await tx.insert(debitRunLines).values({
       runId: run.id,
       invoiceId: inv.id,
@@ -69,6 +83,7 @@ export async function collectDue(tx: Tx, user: UserContext, run: Run) {
       bic: bank.bic,
       accountHolder: bank.accountHolder || p.name,
       remittance: `Rechnung ${inv.number}${inv.customerRef ? `, ${inv.customerRef}` : ''}`,
+      seqType: p.mandateLastUsed ? 'RCUR' : 'FRST',
       companyId: run.companyId,
       createdBy: user.id,
       updatedBy: user.id,
@@ -86,8 +101,31 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
   if (!company.creditorId) {
     throw new UserError('Dem Unternehmen fehlt die Gläubiger-ID für Lastschriften (Einstellungen › Unternehmen). Sie wird bei der Bundesbank beantragt.', 400);
   }
+  if (!isTargetDay(run.executionDate)) {
+    throw new UserError(`Der ${de(run.executionDate)} ist kein Bankarbeitstag – nächster: ${de(targetDayAfter(run.executionDate, 0))}`, 400, { executionDate: 'Kein Bankarbeitstag' });
+  }
+  const earliest = earliestCollection(today());
+  if (run.executionDate < earliest) {
+    throw new UserError(
+      `Die Bank braucht die Datei mindestens einen Bankarbeitstag vor dem Einzug – bitte den Einzugstag auf den ${de(earliest)} oder später setzen`,
+      400,
+      { executionDate: `Frühestens ${de(earliest)}` },
+    );
+  }
   const lines = await tx.select().from(debitRunLines).where(eq(debitRunLines.runId, run.id)).orderBy(debitRunLines.id);
   if (!lines.length) throw new UserError('Der Lauf hat keine Zeilen – erst „Fällige einsammeln“', 400);
+  // Erst-/Folgelastschrift nach dem Stand beim Verbuchen (ein anderer Lauf kann das Mandat inzwischen genutzt haben)
+  const used = new Map(
+    (await tx.select({ id: partners.id, ref: partners.mandateRef, last: partners.mandateLastUsed }).from(partners).where(inArray(partners.id, [...new Set(lines.map((l) => l.partnerId))]))).map((p) => [p.id, p]),
+  );
+  for (const l of lines) {
+    const p = used.get(l.partnerId);
+    const seq = p?.last && p.ref === l.mandateRef ? 'RCUR' : 'FRST';
+    if (seq !== l.seqType) {
+      await tx.update(debitRunLines).set({ seqType: seq, updatedAt: new Date() }).where(eq(debitRunLines.id, l.id));
+      l.seqType = seq;
+    }
+  }
 
   // Beträge auffrischen: Zwischenzahlungen verkleinern den Einzug, ausgeglichene Rechnungen fliegen raus
   const invs = await tx.select().from(invoices).where(inArray(invoices.id, lines.map((l) => l.invoiceId)));
@@ -117,6 +155,7 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
       iban: l.iban,
       bic: l.bic,
       remittance: l.remittance,
+      seqType: l.seqType === 'FRST' ? 'FRST' : 'RCUR',
     })),
   });
   const data = Buffer.from(xml, 'utf8');
@@ -128,6 +167,10 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
 
   for (const l of keep) {
     await addPayment(tx, user, l.invoiceId, { date: run.executionDate, amount: num(l.amount), note: `Lastschrift ${run.number}` });
+  }
+  // Mandate gelten ab jetzt als genutzt (nächster Einzug RCUR, 36-Monats-Frist beginnt neu)
+  for (const pid of new Set(keep.map((l) => l.partnerId))) {
+    await tx.update(partners).set({ mandateLastUsed: run.executionDate }).where(eq(partners.id, pid));
   }
   const total = keep.reduce((a, l) => a + num(l.amount), 0);
   await tx
@@ -141,4 +184,38 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
     createdBy: user.id,
   });
   return { fileName, fileId: file.id, count: keep.length, total };
+}
+
+/**
+ * Verbuchten Lauf stornieren (Bank hat die Datei abgelehnt, sie wurde nie eingereicht …): alle Zahlungen „Lastschrift LL-…“
+ * werden zurückgenommen, die Rechnungen sind wieder offen und kommen in den nächsten Lauf. Schon an DATEV übergebene Zahlungen
+ * lehnt die Datenbank ab; einzeln zurückgebuchte (Rücklastschrift) sind schon weg und werden übersprungen.
+ */
+export async function cancelRun(tx: Tx, user: UserContext, run: Run, reason: string) {
+  if (run.state !== 'done') throw new UserError(run.state === 'cancelled' ? 'Der Lauf ist schon storniert' : 'Nur verbuchte Läufe werden storniert – einen Entwurf einfach löschen', 409);
+  const lines = await tx.select().from(debitRunLines).where(eq(debitRunLines.runId, run.id));
+  const note = `Lastschrift ${run.number}`;
+  let removed = 0;
+  for (const l of lines) {
+    const pays = await tx
+      .select({ id: invoicePayments.id })
+      .from(invoicePayments)
+      .where(and(eq(invoicePayments.invoiceId, l.invoiceId), eq(invoicePayments.note, note)));
+    for (const p of pays) {
+      await removePayment(tx, user, p.id);
+      removed++;
+    }
+    await tx.insert(messages).values({ model: 'invoice', recordId: l.invoiceId, body: `Lastschrift-Lauf ${run.number} storniert (${reason}) – die Rechnung ist wieder offen.`, createdBy: user.id });
+  }
+  await tx.update(debitRuns).set({ state: 'cancelled', cancelReason: reason.slice(0, 300), updatedAt: new Date(), updatedBy: user.id }).where(eq(debitRuns.id, run.id));
+  // „zuletzt genutzt“ auf den letzten verbleibenden Einzug zurücksetzen (sonst falsches RCUR bzw. falsche 36-Monats-Frist)
+  for (const pid of new Set(lines.map((l) => l.partnerId))) {
+    await tx.execute(sql`
+      UPDATE partners p SET mandate_last_used = (
+        SELECT max(r.execution_date) FROM debit_run_lines l JOIN debit_runs r ON r.id = l.run_id
+        WHERE l.partner_id = p.id AND l.mandate_ref = p.mandate_ref AND r.state = 'done')
+      WHERE p.id = ${pid}`);
+  }
+  await tx.insert(messages).values({ model: 'debit_run', recordId: run.id, body: `Storniert: ${reason}. ${removed} Zahlung(en) zurückgenommen.`, createdBy: user.id });
+  return { removed, count: lines.length };
 }

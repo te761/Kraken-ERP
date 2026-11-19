@@ -4725,7 +4725,8 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.equal(rr.status, 201, JSON.stringify(rr.data));
     const run = rr.data;
     assert.match(run.number, /^LL-\d{5}$/);
-    assert.equal(run.executionDate, today(2), 'Einzugstag mit Vorlauf');
+    const { targetDayAfter, isTargetDay } = createRequire(import.meta.url)('../dist/billing/target.js');
+    assert.equal(run.executionDate, targetDayAfter(today(), 2), 'Einzugstag: zwei Bankarbeitstage Vorlauf');
     let r = await act('debit_run', run.id, 'collect');
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.match(r.data.message, /^2 Rechnungen übernommen/);
@@ -4757,7 +4758,9 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.equal(file.status, 200);
     const xml = await file.text();
     assert.match(xml, /pain\.008\.001\.08/);
-    assert.match(xml, /<SeqTp>RCUR<\/SeqTp>/);
+    assert.match(xml, /<SeqTp>FRST<\/SeqTp>/, 'erster Einzug mit dem Mandat');
+    assert.doesNotMatch(xml, /<SeqTp>RCUR<\/SeqTp>/);
+    assert.equal((await admin.get(`/models/partner/${kunde.id}`)).data.mandateLastUsed, run.executionDate, 'Mandat genutzt');
     assert.match(xml, /<CtrlSum>219\.00<\/CtrlSum>/);
     assert.match(xml, /<Id>DE98ZZZ09999999999<\/Id>/);
     assert.match(xml, /<Nm>Baeckerei Mueller \+ Soehne KG<\/Nm>/, 'SEPA-Zeichensatz');
@@ -4844,6 +4847,84 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     // unvollständiger Auszug: Endsaldo passt nicht → Hinweis
     r = await up(camt('900.00', 2), 'rueck2.xml');
     assert.match(r.data.statements[0].warning ?? '', /geht nicht auf.*19,00/);
+  });
+
+  test('SEPA-Regeln (Issue #13): Bankarbeitstag, Vorlauf, Folgelastschrift, Mandat abgelaufen, Lauf stornieren', async (t) => {
+    const { targetDayAfter, isTargetDay, addDays } = createRequire(import.meta.url)('../dist/billing/target.js');
+    // Wochenende und TARGET-Feiertag werden abgelehnt (mit dem nächsten Bankarbeitstag in der Meldung)
+    let sat = today(1);
+    while (new Date(`${sat}T12:00:00Z`).getUTCDay() !== 6) sat = addDays(sat, 1);
+    let r = await admin.post('/models/debit_run', { executionDate: sat });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`kein Bankarbeitstag.*nächster Bankarbeitstag: ${targetDayAfter(sat, 0).split('-').reverse().join('\\.')}`));
+    const year = Number(today().slice(0, 4)) + 1;
+    r = await admin.post('/models/debit_run', { executionDate: `${year}-12-25` });
+    assert.equal(r.status, 400);
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    t.after(() => cl.end().catch(() => {}));
+    // Datenbank und Programm haben denselben Kalender (Karfreitag/Ostermontag mehrerer Jahre, Stichproben)
+    for (const d of ['2026-04-03', '2026-04-06', '2027-03-26', '2027-03-29', '2026-05-01', '2026-12-26', '2026-04-07', '2026-11-20', '2026-11-21']) {
+      const db = (await cl.query('SELECT kraken_target_day($1::date) AS t', [d])).rows[0].t;
+      assert.equal(db, isTargetDay(d), d);
+    }
+
+    // zweiter Einzug mit demselben Mandat: Folgelastschrift
+    await invoice(kunde.id);
+    const run = (await admin.post('/models/debit_run', {})).data;
+    await act('debit_run', run.id, 'collect');
+    const lines = (await admin.get(`/models/debit_run_line?f.runId=${run.id}`)).data.items;
+    assert.ok(lines.length >= 1);
+    assert.ok(lines.every((l) => l.seqType === 'RCUR'), JSON.stringify(lines.map((l) => l.seqType)));
+    // Vorlauf: Einzugstag heute geht nicht (Datenbank prüft beim Verbuchen)
+    const todayTarget = isTargetDay(today());
+    if (todayTarget) {
+      await cl.query('UPDATE debit_runs SET execution_date = $1 WHERE id = $2', [today(), run.id]);
+      r = await act('debit_run', run.id, 'execute');
+      assert.equal(r.status, 400, JSON.stringify(r.data));
+      assert.match(r.data.message, /mindestens einen Bankarbeitstag vor dem Einzug/);
+      await cl.query('UPDATE debit_runs SET execution_date = $1 WHERE id = $2', [targetDayAfter(today(), 2), run.id]);
+    }
+    r = await act('debit_run', run.id, 'execute');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const file = await act('debit_run', run.id, 'download');
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const xml = await (await fetch(`${BASE}/attachments/${file.data.download}`, { headers: { authorization: `Bearer ${tok}` } })).text();
+    assert.match(xml, /<SeqTp>RCUR<\/SeqTp>/);
+    const paidIds = lines.map((l) => l.invoiceId);
+    for (const id of paidIds) assert.equal((await admin.get(`/models/invoice/${id}`)).data.state, 'paid');
+
+    // Bank lehnt die Datei ab: Lauf stornieren → Rechnungen wieder offen, Mandat wieder auf dem vorigen Stand
+    r = await act('debit_run', run.id, 'cancel', { reason: 'Datei von der Bank abgelehnt' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Zahlung\(en\) zurückgenommen/);
+    const after = (await admin.get(`/models/debit_run/${run.id}`)).data;
+    assert.equal(after.state, 'cancelled');
+    assert.equal(after.cancelReason, 'Datei von der Bank abgelehnt');
+    for (const id of paidIds) assert.equal((await admin.get(`/models/invoice/${id}`)).data.state, 'posted', 'wieder offen');
+    assert.equal((await act('debit_run', run.id, 'cancel', { reason: 'nochmal' })).status, 409, 'nur einmal');
+    assert.equal((await admin.patch(`/models/debit_run/${run.id}`, { notes: 'x' })).status, 409, 'storniert = unveränderlich');
+    const last = (await cl.query('SELECT max(r.execution_date)::text AS d FROM debit_run_lines l JOIN debit_runs r ON r.id = l.run_id WHERE l.partner_id = $1 AND r.state = $2', [kunde.id, 'done'])).rows[0].d;
+    assert.equal((await admin.get(`/models/partner/${kunde.id}`)).data.mandateLastUsed, last);
+    // die Rechnungen kommen in den nächsten Lauf
+    const next = (await admin.post('/models/debit_run', {})).data;
+    assert.match((await act('debit_run', next.id, 'collect')).data.message, new RegExp(`^${paidIds.length} Rechnung`));
+    await admin.del(`/models/debit_run/${next.id}`);
+
+    // Mandat seit 36 Monaten ungenutzt: wird übersprungen; neues Mandat (andere Referenz) → wieder Erstlastschrift
+    await cl.query(`UPDATE partners SET mandate_last_used = current_date - interval '37 months' WHERE id = $1`, [kunde.id]);
+    const old = (await admin.post('/models/debit_run', {})).data;
+    r = await act('debit_run', old.id, 'collect');
+    assert.match(r.data.message, /^0 Rechnungen.*Mandat erloschen – 36 Monate ohne Einzug/);
+    await admin.del(`/models/debit_run/${old.id}`);
+    assert.equal((await admin.patch(`/models/partner/${kunde.id}`, { mandateRef: 'K-100042-NEU', mandateDate: today() })).status, 200);
+    assert.equal((await admin.get(`/models/partner/${kunde.id}`)).data.mandateLastUsed, null);
+    const fresh = (await admin.post('/models/debit_run', {})).data;
+    await act('debit_run', fresh.id, 'collect');
+    const fl = (await admin.get(`/models/debit_run_line?f.runId=${fresh.id}`)).data.items;
+    assert.ok(fl.length && fl.every((l) => l.seqType === 'FRST'));
+    await admin.del(`/models/debit_run/${fresh.id}`);
+    await admin.patch(`/models/partner/${kunde.id}`, { mandateRef: 'K-100042', mandateDate: today(-30) });
   });
 
   test('Vertrag: Preisanpassung zum Stichtag erhöht Positionen, vermerkt und verschiebt den Stichtag', async () => {

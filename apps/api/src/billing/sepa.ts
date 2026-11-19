@@ -1,6 +1,7 @@
 /**
  * SEPA-Basislastschrift als pain.008.001.08 (ISO 20022, Deutsche Kreditwirtschaft ab Nov. 2025).
- * Eine Datei je Einzugslauf: ein Sammler (CORE, SeqTp RCUR) mit allen Einzügen zum Einzugstag.
+ * Eine Datei je Einzugslauf: je Sequenztyp ein Sammler (CORE; FRST = erster Einzug eines Mandats, RCUR = Folgelastschrift)
+ * mit allen Einzügen zum Einzugstag.
  * Die Datei wird beim Onlinebanking bzw. über EBICS eingereicht.
  */
 import { UserError } from '../core/errors';
@@ -16,6 +17,8 @@ export interface DebitTransaction {
   bic?: string | null;
   /** Verwendungszweck, z. B. Rechnungsnummer */
   remittance: string;
+  /** FRST = erster Einzug mit diesem Mandat, RCUR = Folgelastschrift (Standard) */
+  seqType?: 'FRST' | 'RCUR';
 }
 
 export interface DebitFile {
@@ -67,15 +70,13 @@ export function buildPain008(f: DebitFile): string {
   if (!isValidCreditorId(f.creditor.creditorId)) {
     throw new UserError('Die Gläubiger-ID des Unternehmens ist ungültig (Einstellungen › Unternehmen)', 400, { creditorId: 'Prüfziffer stimmt nicht' });
   }
-  const sum = f.transactions.reduce((a, t) => a + t.amount, 0);
   const amt = (n: number) => n.toFixed(2);
   const name = sepaText(f.creditor.name, 70);
-  const txs = f.transactions
-    .map((t) => {
-      if (!isValidIban(t.iban)) throw new UserError(`Ungültige IBAN bei ${t.debtorName}`, 400);
-      if (!validMandateRef(t.mandateRef)) throw new UserError(`Ungültige Mandatsreferenz bei ${t.debtorName}`, 400);
-      if (!(t.amount > 0)) throw new UserError(`Betrag bei ${t.debtorName} muss größer 0 sein`, 400);
-      return `      <DrctDbtTxInf>
+  const txXml = (t: DebitTransaction) => {
+    if (!isValidIban(t.iban)) throw new UserError(`Ungültige IBAN bei ${t.debtorName}`, 400);
+    if (!validMandateRef(t.mandateRef)) throw new UserError(`Ungültige Mandatsreferenz bei ${t.debtorName}`, 400);
+    if (!(t.amount > 0)) throw new UserError(`Betrag bei ${t.debtorName} muss größer 0 sein`, 400);
+    return `      <DrctDbtTxInf>
         <PmtId><EndToEndId>${esc(sepaText(t.endToEndId, 35))}</EndToEndId></PmtId>
         <InstdAmt Ccy="EUR">${amt(t.amount)}</InstdAmt>
         <DrctDbtTx><MndtRltdInf><MndtId>${esc(t.mandateRef.trim())}</MndtId><DtOfSgntr>${t.mandateDate}</DtOfSgntr></MndtRltdInf></DrctDbtTx>
@@ -84,7 +85,30 @@ export function buildPain008(f: DebitFile): string {
         <DbtrAcct><Id><IBAN>${t.iban.replace(/\s+/g, '').toUpperCase()}</IBAN></Id></DbtrAcct>
         <RmtInf><Ustrd>${esc(sepaText(t.remittance, 140))}</Ustrd></RmtInf>
       </DrctDbtTxInf>`;
-    })
+  };
+  // Summen in Cent, damit CtrlSum der Gruppen und des Kopfs exakt zusammenpassen
+  const cents = (ts: DebitTransaction[]) => ts.reduce((a, t) => a + Math.round(t.amount * 100), 0) / 100;
+  const groups = (['FRST', 'RCUR'] as const)
+    .map((seq) => ({ seq, txs: f.transactions.filter((t) => (t.seqType ?? 'RCUR') === seq) }))
+    .filter((g) => g.txs.length);
+  const pmtInf = groups
+    .map(
+      (g) => `    <PmtInf>
+      <PmtInfId>${esc(sepaText(groups.length > 1 ? `${f.messageId}-${g.seq}` : f.messageId, 35))}</PmtInfId>
+      <PmtMtd>DD</PmtMtd>
+      <BtchBookg>true</BtchBookg>
+      <NbOfTxs>${g.txs.length}</NbOfTxs>
+      <CtrlSum>${amt(cents(g.txs))}</CtrlSum>
+      <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl><LclInstrm><Cd>CORE</Cd></LclInstrm><SeqTp>${g.seq}</SeqTp></PmtTpInf>
+      <ReqdColltnDt>${f.executionDate}</ReqdColltnDt>
+      <Cdtr><Nm>${esc(name)}</Nm></Cdtr>
+      <CdtrAcct><Id><IBAN>${f.creditor.iban.replace(/\s+/g, '').toUpperCase()}</IBAN></Id></CdtrAcct>
+      <CdtrAgt>${agent(f.creditor.bic)}</CdtrAgt>
+      <ChrgBr>SLEV</ChrgBr>
+      <CdtrSchmeId><Id><PrvtId><Othr><Id>${esc(f.creditor.creditorId.replace(/\s+/g, '').toUpperCase())}</Id><SchmeNm><Prtry>SEPA</Prtry></SchmeNm></Othr></PrvtId></Id></CdtrSchmeId>
+${g.txs.map(txXml).join('\n')}
+    </PmtInf>`,
+    )
     .join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.008.001.08">
@@ -93,25 +117,12 @@ export function buildPain008(f: DebitFile): string {
       <MsgId>${esc(sepaText(f.messageId, 35))}</MsgId>
       <CreDtTm>${new Date().toISOString().slice(0, 19)}</CreDtTm>
       <NbOfTxs>${f.transactions.length}</NbOfTxs>
-      <CtrlSum>${amt(sum)}</CtrlSum>
+      <CtrlSum>${amt(cents(f.transactions))}</CtrlSum>
       <InitgPty><Nm>${esc(name)}</Nm></InitgPty>
     </GrpHdr>
-    <PmtInf>
-      <PmtInfId>${esc(sepaText(f.messageId, 35))}</PmtInfId>
-      <PmtMtd>DD</PmtMtd>
-      <BtchBookg>true</BtchBookg>
-      <NbOfTxs>${f.transactions.length}</NbOfTxs>
-      <CtrlSum>${amt(sum)}</CtrlSum>
-      <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl><LclInstrm><Cd>CORE</Cd></LclInstrm><SeqTp>RCUR</SeqTp></PmtTpInf>
-      <ReqdColltnDt>${f.executionDate}</ReqdColltnDt>
-      <Cdtr><Nm>${esc(name)}</Nm></Cdtr>
-      <CdtrAcct><Id><IBAN>${f.creditor.iban.replace(/\s+/g, '').toUpperCase()}</IBAN></Id></CdtrAcct>
-      <CdtrAgt>${agent(f.creditor.bic)}</CdtrAgt>
-      <ChrgBr>SLEV</ChrgBr>
-      <CdtrSchmeId><Id><PrvtId><Othr><Id>${esc(f.creditor.creditorId.replace(/\s+/g, '').toUpperCase())}</Id><SchmeNm><Prtry>SEPA</Prtry></SchmeNm></Othr></PrvtId></Id></CdtrSchmeId>
-${txs}
-    </PmtInf>
+${pmtInf}
   </CstmrDrctDbtInitn>
 </Document>
 `;
 }
+

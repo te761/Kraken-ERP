@@ -883,6 +883,13 @@
       "when": 1794704396816,
       "tag": "0125_invoice_order_qty",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1794704406816,
+      "tag": "0126_sepa_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -264,6 +264,8 @@ export const partners = pgTable(
     mandateDate: date('mandate_date'),
     /** Konto, von dem eingezogen wird (leer = erstes aktives Bankkonto) */
     mandateBankId: integer('mandate_bank_id').references((): AnyPgColumn => partnerBanks.id),
+    /** letzter Einzug mit diesem Mandat (leer = noch nie: Erstlastschrift FRST); nach 36 Monaten ohne Einzug erloschen */
+    mandateLastUsed: date('mandate_last_used'),
     creditorNumber: integer('creditor_number'),
     paymentTermDays: integer('payment_term_days'),
     /** Bauleistungen nach § 13b UStG: Leistungsempfänger schuldet die Steuer */
@@ -2163,8 +2165,9 @@ export const debitRuns = pgTable(
   {
     id: serial('id').primaryKey(),
     number: varchar('number', { length: 30 }).notNull().unique(),
-    /** draft = zusammenstellen, done = Datei erzeugt und Zahlungen verbucht */
+    /** draft = zusammenstellen, done = Datei erzeugt und Zahlungen verbucht, cancelled = storniert (Zahlungen zurückgenommen) */
     state: varchar('state', { length: 10 }).notNull().default('draft'),
+    cancelReason: varchar('cancel_reason', { length: 300 }),
     /** Tag, an dem die Bank einzieht (Fälligkeit der Lastschrift) */
     executionDate: date('execution_date').notNull(),
     amountTotal: amount('amount_total'),
@@ -2202,6 +2205,8 @@ export const debitRunLines = pgTable(
     accountHolder: varchar('account_holder', { length: 70 }).notNull(),
     /** Verwendungszweck (Rechnungsnummer) */
     remittance: varchar('remittance', { length: 140 }).notNull(),
+    /** FRST = erster Einzug mit dem Mandat, RCUR = Folgelastschrift */
+    seqType: varchar('seq_type', { length: 4 }).notNull().default('RCUR'),
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },

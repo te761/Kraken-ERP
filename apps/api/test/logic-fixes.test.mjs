@@ -222,3 +222,54 @@ test('Skonto-Tag: Buchungstag (Standard), Wertstellung oder der frühere', () =>
 test('Handlingsfee: fester Satz 19 % ist dokumentiert', () => {
   assert.match(src('src/billing/invoicing.ts'), /Bewusst immer 19 % USt[\s\S]{0,1200}taxRate: '19'/);
 });
+
+/* ───────────── SEPA-Lastschrift: Kalender, Mandat, Erst-/Folgelastschrift (Issue #13) ───────────── */
+
+const target = createRequire(import.meta.url)('../dist/billing/target.js');
+const { buildPain008 } = createRequire(import.meta.url)('../dist/billing/sepa.js');
+
+test('TARGET2-Kalender: Ostern, Feiertage, Wochenende, Vorlauf', () => {
+  const easter = { 2024: '2024-03-31', 2025: '2025-04-20', 2026: '2026-04-05', 2027: '2027-03-28', 2028: '2028-04-16', 2029: '2029-04-01', 2030: '2030-04-21', 2038: '2038-04-25' };
+  for (const [y, d] of Object.entries(easter)) assert.equal(target.easterSunday(Number(y)), d, y);
+  for (const d of ['2026-01-01', '2026-04-03', '2026-04-06', '2026-05-01', '2026-12-25', '2026-12-26', '2026-11-21', '2026-11-22']) assert.equal(target.isTargetDay(d), false, d);
+  // keine weiteren deutschen Feiertage: Pfingstmontag, 3. Oktober, Heiligabend sind TARGET-Tage
+  for (const d of ['2026-05-25', '2026-10-05', '2026-12-24', '2026-12-28', '2026-11-20']) assert.equal(target.isTargetDay(d), true, d);
+  assert.equal(target.targetDayAfter('2026-12-24', 1), '2026-12-28', 'über Weihnachten');
+  assert.equal(target.targetDayAfter('2026-04-02', 1), '2026-04-07', 'über Ostern');
+  assert.equal(target.targetDayAfter('2026-11-21', 0), '2026-11-23', 'Samstag → Montag');
+  assert.equal(target.earliestCollection('2026-11-20'), '2026-11-23', 'Freitag eingereicht → Montag frühestens');
+});
+
+test('Mandat: 36 Monate nach letztem Einzug (bzw. Unterschrift) erloschen', () => {
+  assert.equal(target.mandateExpired(null, '2023-11-20', '2026-11-20'), false, 'genau 36 Monate');
+  assert.equal(target.mandateExpired(null, '2023-11-19', '2026-11-20'), true);
+  assert.equal(target.mandateExpired('2024-06-01', '2010-01-01', '2026-11-20'), false, 'letzter Einzug zählt');
+  assert.equal(target.mandateExpired('2023-06-01', '2010-01-01', '2026-11-20'), true);
+});
+
+test('pain.008: Erst- und Folgelastschriften in getrennten Sammlern, Kontrollsummen stimmen (5.000 Zufallsläufe)', () => {
+  const creditor = { name: 'Testfirma GmbH', iban: 'DE89370400440532013000', creditorId: 'DE98ZZZ09999999999' };
+  const tx = (i, amount, seqType) => ({ endToEndId: `LL-1-${i}`, amount, mandateRef: `M-${i}`, mandateDate: '2026-01-01', debtorName: `K ${i}`, iban: 'DE02120300000000202051', remittance: `RE ${i}`, seqType });
+  const parse = (xml) => new XMLParser({ removeNSPrefix: true, isArray: (n) => n === 'PmtInf' || n === 'DrctDbtTxInf' }).parse(xml).Document.CstmrDrctDbtInitn;
+  let x = 7;
+  const rnd = (n) => ((x = (Math.imul(x, 1103515245) + 12345) >>> 0), x % n);
+  for (let t = 0; t < 5000; t++) {
+    const txs = Array.from({ length: 1 + rnd(12) }, (_, i) => tx(i, (1 + rnd(500_000)) / 100, rnd(3) === 0 ? 'FRST' : 'RCUR'));
+    const doc = parse(buildPain008({ creditor, executionDate: '2026-11-23', messageId: 'LL-1', transactions: txs }));
+    const cents = (ts) => ts.reduce((a, b) => a + Math.round(Number(b.amount ?? b.InstdAmt?.['#text'] ?? b.InstdAmt) * 100), 0);
+    assert.equal(Math.round(Number(doc.GrpHdr.CtrlSum) * 100), cents(txs));
+    assert.equal(Number(doc.GrpHdr.NbOfTxs), txs.length);
+    const seqs = doc.PmtInf.map((p) => p.PmtTpInf.SeqTp);
+    assert.deepEqual(seqs, ['FRST', 'RCUR'].filter((s) => txs.some((t) => t.seqType === s)));
+    for (const p of doc.PmtInf) {
+      const mine = txs.filter((t) => t.seqType === p.PmtTpInf.SeqTp);
+      assert.equal(Number(p.NbOfTxs), mine.length);
+      assert.equal(p.DrctDbtTxInf.length, mine.length);
+      assert.equal(Math.round(Number(p.CtrlSum) * 100), cents(mine));
+    }
+    assert.equal(new Set(doc.PmtInf.map((p) => p.PmtInfId)).size, doc.PmtInf.length, 'eindeutige PmtInfId');
+  }
+  // ohne Angabe wie bisher: ein Sammler RCUR
+  const one = parse(buildPain008({ creditor, executionDate: '2026-11-23', messageId: 'LL-2', transactions: [{ ...tx(1, 10), seqType: undefined }] }));
+  assert.deepEqual(one.PmtInf.map((p) => p.PmtTpInf.SeqTp), ['RCUR']);
+});
