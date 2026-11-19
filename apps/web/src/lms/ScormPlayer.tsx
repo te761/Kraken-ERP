@@ -138,6 +138,8 @@ interface Session {
   state: string;
   score: number | null;
   completionId: number | null;
+  /** alles erledigt, aber der Abschluss zählt noch nicht (Mindestdauer, Inhalt nicht geöffnet) */
+  hold?: string | null;
   version: '1.2' | '2004';
   title: string;
   scos: ScormSco[];
@@ -194,7 +196,7 @@ export function ScormPlayer({ attemptId, onDone }: { attemptId: number; courseId
         <p className="banner">Dieser Durchgang ist beendet. Öffnen Sie den Kurs neu aus „Meine Schulungen“, um es noch einmal zu versuchen.</p>
       ) : (
         <>
-          <p className="muted lms-hint">Ihr Fortschritt wird automatisch gespeichert. Sie können jederzeit unterbrechen und später weitermachen.</p>
+          {live?.hold ? <p className="banner">{live.hold}</p> : <p className="muted lms-hint">Ihr Fortschritt wird automatisch gespeichert. Sie können jederzeit unterbrechen und später weitermachen.</p>}
           <ScormFrame version={s.version} sco={sco} commitUrl={`/api/lms/attempts/${attemptId}/scorm/${encodeURIComponent(sco.id)}/commit`} onFinish={() => void refresh()} onCommit={() => void refresh()} />
         </>
       )}

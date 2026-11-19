@@ -11,7 +11,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { XMLParser } from 'fast-xml-parser';
 import { unzipSync } from 'fflate';
 import { config } from '../config';
@@ -418,22 +418,43 @@ async function learnerOf(tx: Tx, employeeId: number) {
   return e ? { id: e.id, name: `${e.lastName}, ${e.firstName}` } : null;
 }
 
+/**
+ * Darf ein SCORM-Durchgang als bestanden zählen, obwohl der Browser „bestanden“ meldet? (Issue #2) SCORM meldet den Fortschritt
+ * grundsätzlich vom Browser aus; der Server prüft deshalb nur, was er selbst weiß:
+ *  - Kraken hat für diesen Durchgang eine Seite des Kurses ausgeliefert (sonst wurde der Inhalt nie geöffnet)
+ *  - seit Start des Durchgangs (Serveruhr, über Unterbrechungen hinweg) ist die Mindestdauer des Kurses vergangen
+ * Gibt den Grund zurück, warum noch nicht, sonst null.
+ */
+export function completionHold(a: { contentServedAt: Date | null; startedAt: Date }, minMinutes: number | null, now = new Date()): string | null {
+  if (!a.contentServedAt) return 'Der Kursinhalt wurde für diesen Durchgang nicht geöffnet – bitte den Kurs in Kraken bearbeiten';
+  if (minMinutes) {
+    const left = Math.ceil(minMinutes - (now.getTime() - a.startedAt.getTime()) / 60_000);
+    if (left > 0) {
+      return `Der Kurs ist auf mindestens ${minMinutes} Minuten angelegt – der Abschluss zählt erst in ${left} Minute${left === 1 ? '' : 'n'}. Bitte den Inhalt in Ruhe durcharbeiten; der Stand ist gespeichert.`;
+    }
+  }
+  return null;
+}
+
 /** Start eines SCORM-Durchgangs: Lerneinheiten mit Adresse und Startdaten */
 export async function scormSession(tx: Tx, attemptId: number, employeeId: number) {
   const [a] = await tx.select().from(lmsAttempts).where(eq(lmsAttempts.id, attemptId));
   if (!a || a.employeeId !== employeeId) throw new UserError('Durchgang nicht gefunden', 404);
   if (!a.scormPackageId) throw new UserError('Dieser Durchgang hat kein SCORM-Paket', 400);
   const [pkg] = await tx.select().from(lmsScormPackages).where(eq(lmsScormPackages.id, a.scormPackageId));
-  const [course] = await tx.select({ passPercent: lmsCourses.passPercent }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
+  const [course] = await tx.select({ passPercent: lmsCourses.passPercent, minMinutes: lmsCourses.minMinutes }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
   const learner = await learnerOf(tx, a.employeeId);
   const cmi = (a.cmi ?? {}) as Record<string, Flat>;
   const version = pkg.version as ScormVersion;
   const [done] = a.state === 'passed' ? await tx.select({ id: lmsCompletions.id }).from(lmsCompletions).where(eq(lmsCompletions.attemptId, a.id)) : [];
+  const allDone = pkg.scos.every((s) => evaluateSco(version, cmi[s.id], course.passPercent).satisfied);
   return {
     attemptId: a.id,
     state: a.state,
     score: a.score,
     completionId: done?.id ?? null,
+    /** alles erledigt, aber der Abschluss zählt noch nicht (Mindestdauer, Inhalt nicht geöffnet) */
+    hold: a.state === 'running' && allDone ? completionHold(a, course.minMinutes) : null,
     version,
     title: pkg.title,
     scos: pkg.scos.map((s, i) => {
@@ -486,7 +507,7 @@ export async function scormCommit(tx: Tx, user: UserContext, attemptId: number, 
   if (a.state !== 'running' || !a.scormPackageId) return { result: true, errorCode: 0, state: a.state };
   const [pkg] = await tx.select().from(lmsScormPackages).where(eq(lmsScormPackages.id, a.scormPackageId));
   if (!pkg.scos.some((s) => s.id === scoId)) throw new UserError('Lerneinheit gehört nicht zu diesem Paket', 400);
-  const [course] = await tx.select({ passPercent: lmsCourses.passPercent }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
+  const [course] = await tx.select({ passPercent: lmsCourses.passPercent, minMinutes: lmsCourses.minMinutes }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
   const version = pkg.version as ScormVersion;
   const cmi = { ...((a.cmi ?? {}) as Record<string, Flat>), [scoId]: flat };
   const results = pkg.scos.map((s) => evaluateSco(version, cmi[s.id], course.passPercent));
@@ -494,7 +515,9 @@ export async function scormCommit(tx: Tx, user: UserContext, attemptId: number, 
   const scores = results.map((r) => r.score).filter((x): x is number => x !== null);
   const score = scores.length ? Math.round(scores.reduce((x, y) => x + y, 0) / scores.length) : null;
   const thisFailed = results[pkg.scos.findIndex((s) => s.id === scoId)].failed;
-  const state = all ? 'passed' : final && thisFailed ? 'failed' : 'running';
+  // „bestanden“ vom Browser zählt erst, wenn der Server es für plausibel hält; bis dahin läuft der Durchgang weiter (Stand gespeichert)
+  const hold = all ? completionHold(a, course.minMinutes) : null;
+  const state = all && !hold ? 'passed' : final && thisFailed ? 'failed' : 'running';
   await tx
     .update(lmsAttempts)
     .set({ cmi, score, state, ...(state !== 'running' ? { finishedAt: new Date() } : {}) })
@@ -507,7 +530,7 @@ export async function scormCommit(tx: Tx, user: UserContext, attemptId: number, 
       .returning({ id: lmsCompletions.id });
     completionId = c.id;
   }
-  return { result: true, errorCode: 0, state, score, completionId };
+  return { result: true, errorCode: 0, state, score, completionId, hold };
 }
 
 /* ───────────── Auslieferung ───────────── */
@@ -572,5 +595,9 @@ export async function runFile(tx: Tx, token: RunToken, filePath: string) {
     .select({ mimeType: lmsScormFiles.mimeType, data: lmsScormFiles.data })
     .from(lmsScormFiles)
     .where(and(eq(lmsScormFiles.packageId, packageId), eq(lmsScormFiles.path, filePath)));
+  // erste ausgelieferte Seite des Kurses für diesen Durchgang festhalten (Nachweis „Inhalt geöffnet“, Issue #2)
+  if (f && token.kind === 'a' && /^(text\/html|application\/xhtml)/.test(f.mimeType)) {
+    await tx.update(lmsAttempts).set({ contentServedAt: new Date() }).where(and(eq(lmsAttempts.id, token.id), isNull(lmsAttempts.contentServedAt)));
+  }
   return f ? { ...f, bridge: false } : null;
 }

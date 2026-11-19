@@ -3078,6 +3078,8 @@ export const lmsCourses = pgTable('lms_courses', {
   durationMinutes: integer('duration_minutes'),
   /** Test bzw. SCORM: mindestens so viel Prozent */
   passPercent: integer('pass_percent').notNull().default(80),
+  /** SCORM: Abschluss zählt erst nach so vielen Minuten (vom Server gemessen, ab Start des Durchgangs); leer = keine Mindestdauer */
+  minMinutes: integer('min_minutes'),
   /** Gültigkeit eines Nachweises; leer = unbefristet (Schulungspflichten können kürzer sein) */
   validityMonths: integer('validity_months'),
   /** z. B. die Betriebsanweisung aus dem QM */
@@ -3279,6 +3281,8 @@ export const lmsAttempts = pgTable('lms_attempts', {
   scormPackageId: integer('scorm_package_id').references(() => lmsScormPackages.id),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   finishedAt: timestamp('finished_at', { withTimezone: true }),
+  /** SCORM: wann Kraken die erste Seite des Kurses für diesen Durchgang ausgeliefert hat (ohne: kein Abschluss) */
+  contentServedAt: timestamp('content_served_at', { withTimezone: true }),
 });
 
 /** SCORM-Paket (1.2 oder 2004) eines Kurses; das neueste aktive gilt */

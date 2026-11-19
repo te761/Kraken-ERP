@@ -6402,6 +6402,13 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     s = again;
     sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
     assert.equal(sess.scos[0].cmi['cmi.core.entry'], 'ab-initio');
+    // nur eine POST-Anfrage „bestanden“, ohne den Kurs je geöffnet zu haben: zählt nicht (Issue #2)
+    r = await c({ 'cmi.core.lesson_status': 'passed', 'cmi.core.score.raw': '9', 'cmi.core.score.max': '10', 'cmi.core.score.min': '0' });
+    assert.equal(r.data.state, 'running');
+    assert.match(r.data.hold, /nicht geöffnet/);
+    assert.match((await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data.hold, /nicht geöffnet/);
+    // Kurs geöffnet (Kraken liefert die Startseite aus), dann zählt es
+    assert.equal((await run(sess.scos[0].url)).status, 200);
     r = await c({ 'cmi.core.lesson_status': 'passed', 'cmi.core.score.raw': '9', 'cmi.core.score.max': '10', 'cmi.core.score.min': '0' }, true);
     assert.equal(r.data.state, 'passed');
     assert.equal(r.data.score, 90);
@@ -6415,6 +6422,34 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.ok(!my.open.some((o) => o.courseId === course.id), 'Pflicht erfüllt');
     const pdf = await fetch(`${BASE}/lms/completions/${done.id}/certificate`, { headers: { authorization: `Bearer ${learnerTok}` } });
     assert.equal(pdf.status, 200);
+  });
+
+  test('Mindestdauer (Issue #2): zu schnell zählt nicht, Stand bleibt; nach Ablauf (auch über Unterbrechung) zählt es', async () => {
+    await trainer.patch(`/models/lms_course/${course.id}`, { minMinutes: 20 });
+    const s = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+    const sess = (await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data;
+    assert.equal((await run(sess.scos[0].url)).status, 200);
+    const passed = { 'cmi.core.lesson_status': 'passed', 'cmi.core.score.raw': '95' };
+    let r = await learner.post(`/lms/attempts/${s.attemptId}/scorm/sco1/commit?final=true`, passed);
+    assert.equal(r.data.state, 'running', 'nach wenigen Sekunden: nicht bestanden, aber auch nicht durchgefallen');
+    assert.match(r.data.hold, /mindestens 20 Minuten angelegt – der Abschluss zählt erst in 20 Minuten/);
+    assert.equal(r.data.completionId, null);
+    // Unterbrechung: der Durchgang lief (Serveruhr) schon 25 Minuten – beim Fortsetzen zählt der gespeicherte Stand
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query(`UPDATE lms_attempts SET started_at = now() - interval '25 minutes' WHERE id = $1`, [s.attemptId]);
+    await c.end();
+    assert.equal((await learner.get(`/lms/attempts/${s.attemptId}/scorm`)).data.hold, null);
+    r = await learner.post(`/lms/attempts/${s.attemptId}/scorm/sco1/commit`, passed);
+    assert.equal(r.data.state, 'passed');
+    assert.ok(r.data.completionId);
+    // ohne Mindestdauer wie bisher (nur „Inhalt geöffnet“ nötig)
+    await trainer.patch(`/models/lms_course/${course.id}`, { minMinutes: null });
+    const s2 = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+    const sess2 = (await learner.get(`/lms/attempts/${s2.attemptId}/scorm`)).data;
+    await run(sess2.scos[0].url);
+    assert.equal((await learner.post(`/lms/attempts/${s2.attemptId}/scorm/sco1/commit`, passed)).data.state, 'passed');
+    assert.equal((await trainer.patch(`/models/lms_course/${course.id}`, { minMinutes: 0 })).status, 400, 'Mindestdauer ab 1 Minute');
   });
 
   test('SCORM 2004 mit zwei Lerneinheiten und Parametern; neues Paket ersetzt laufende Durchgänge', async () => {

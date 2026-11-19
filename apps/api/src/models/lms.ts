@@ -79,6 +79,13 @@ export const lmsCourseModel = defineModel({
     durationMinutes: { label: 'Dauer (Minuten)', type: 'int', group: 'main' },
     validityMonths: { label: 'Gültig (Monate)', type: 'int', list: true, group: 'main', help: 'Leer = unbefristet. Eine Schulungspflicht mit kürzerem Intervall geht vor' },
     passPercent: { label: 'Bestanden ab (%)', type: 'int', group: 'main', showIf: { kind: ['online', 'scorm'] } },
+    minMinutes: {
+      label: 'Mindestdauer (Minuten)',
+      type: 'int',
+      group: 'main',
+      showIf: { kind: 'scorm' },
+      help: 'SCORM meldet „bestanden“ aus dem Browser. Der Abschluss zählt erst, wenn seit dem Start mindestens so viele Minuten vergangen sind (Serveruhr). Leer = keine Mindestdauer',
+    },
     documentId: { label: 'Zugehöriges QM-Dokument', type: 'many2one', relation: 'qm_document', group: 'main', help: 'z. B. die Betriebsanweisung' },
     ownerId: { label: 'Verantwortlich', type: 'many2one', relation: 'user', group: 'main' },
     description: { label: 'Beschreibung', type: 'html', group: 'content' },
