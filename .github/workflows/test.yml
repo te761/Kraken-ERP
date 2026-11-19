@@ -38,6 +38,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # pg_dump/pg_restore in derselben Hauptversion wie der Server (der Runner bringt neuere mit; deren Sicherungen
+      # enthalten Befehle, die PostgreSQL 16 nicht kennt – siehe Betriebs-Test Sicherung/Wiederherstellung)
+      - name: PostgreSQL-16-Werkzeuge
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-16; fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - run: scripts/test.sh
       - name: Sicherheitsmeldungen der Abhängigkeiten (nur Hinweis)
         if: always()

@@ -21,6 +21,14 @@ if [ -n "$DIRECT" ]; then
   DBNAME="${DIRECT##*/}"; DBNAME="${DBNAME%%\?*}"
   DBBASE="${DIRECT%/*}"
   command -v pg_dump >/dev/null || die "pg_dump nicht gefunden (KRAKEN_DIRECT_DB gesetzt)"
+  # Werkzeuge einer neueren Hauptversion als der Server schreiben Befehle, die der Server beim Einspielen nicht kennt
+  # (z. B. „SET transaction_timeout“ ab PostgreSQL 17) – dann scheitert die Wiederherstellung. Passende Version verwenden.
+  _cv=$(pg_dump --version 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
+  _sv=$(psql "$DIRECT" -XAtqc 'SHOW server_version_num' 2>/dev/null || true)
+  _sv=$(( ${_sv:-0} / 10000 ))
+  if [ "${_cv:-0}" -gt 0 ] && [ "$_sv" -gt 0 ] && [ "$_cv" -gt "$_sv" ]; then
+    warn "pg_dump/pg_restore sind Version $_cv, der Server $_sv – Sicherungen lassen sich so ggf. nicht einspielen. Werkzeuge der Version $_sv verwenden (z. B. PATH=/usr/lib/postgresql/$_sv/bin:\$PATH)."
+  fi
 fi
 
 # Dump im Custom-Format nach stdout
