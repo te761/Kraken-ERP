@@ -2,6 +2,7 @@
  * Kundendienst: Tickets aus E-Mail (eigene Adresse oder „[TK-…]“ im Betreff), Antworten über den Postausgang,
  * Einsatz vor Ort als Aufgabe. Status, Fristen und Benachrichtigungen rechnet die Datenbank (Migration 0066).
  */
+import { randomBytes } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type { ParsedMail } from 'mailparser';
 import type { Tx } from '../db/client';
@@ -16,7 +17,12 @@ import { normalizeEmail, senderBelongs, splitAddresses, stripTicketRef } from '.
 /** Ticketnummer im Betreff, z. B. „AW: [TK-00012] Heizung fällt aus“ */
 export const TICKET_REF = /\[([A-Z][A-Z0-9]{0,9}-[A-Z0-9-]{1,20})\]/;
 
-export const ticketSubject = (number: string | null, name: string) => `[${number ?? ''}] ${name.replace(/^\s*(AW|RE|WG|FW|Fwd):\s*/i, '')}`;
+/** Betreff für Mails zum Ticket: Nummer und Antwort-Kennung, z. B. „[TK-00012-K7Q2A1] Heizung fällt aus“ */
+export const ticketSubject = (number: string | null, name: string, token?: string | null) =>
+  `[${number ?? ''}${token ? `-${token}` : ''}] ${name.replace(/^\s*(AW|RE|WG|FW|Fwd):\s*/i, '')}`;
+
+/** neue Antwort-Kennung (6 Zeichen 0–9/A–F, wie der Standardwert der Spalte) */
+export const newReplyToken = () => randomBytes(3).toString('hex').toUpperCase();
 
 /** Zitat und Signaturtrenner einer Antwort abschneiden, damit im Verlauf nur das Neue steht */
 export function stripQuoted(text: string) {
@@ -45,11 +51,30 @@ export async function stageOf(tx: Tx, kind: string) {
 
 const note = (tx: Tx, id: number, body: string, userId: number) => tx.insert(messages).values({ model: 'ticket', recordId: id, body, createdBy: userId });
 
-export async function findTicketByRef(tx: Tx, subject: string | null | undefined) {
+/**
+ * Ticket zum Betreff: „[TK-00012-K7Q2A1]“ (Nummer und Kennung) oder „[TK-00012]“ (ältere Mails, nur Nummer).
+ * `token` ist die im Betreff genannte Kennung (null = keine).
+ */
+export async function findTicketByRef(tx: Tx, subject: string | null | undefined): Promise<{ ticket: typeof tickets.$inferSelect; token: string | null } | null> {
   const ref = subject ? TICKET_REF.exec(subject)?.[1] : null;
   if (!ref) return null;
+  const split = /^(.+)-([0-9A-F]{6})$/.exec(ref);
+  if (split) {
+    const [t] = await tx.select().from(tickets).where(eq(tickets.number, split[1])).limit(1);
+    if (t) return { ticket: t, token: split[2] };
+  }
   const [t] = await tx.select().from(tickets).where(eq(tickets.number, ref)).limit(1);
-  return t ?? null;
+  return t ? { ticket: t, token: null } : null;
+}
+
+/**
+ * Gehört die Mail zum Ticket? Mit Antwort-Kennung entscheidet nur die Kennung (auch Kolleginnen des Kunden dürfen antworten);
+ * ein Ticket, das eine Kennung hat, nimmt ohne sie nichts an – Nummer und (fälschbare) Absenderadresse genügen nicht.
+ * Ältere Tickets ohne Kennung: wie bisher über die Absenderadresse.
+ */
+export async function replyMatches(tx: Tx, hit: { ticket: typeof tickets.$inferSelect; token: string | null }, from: string | null) {
+  if (hit.ticket.replyToken) return !!hit.token && hit.token === hit.ticket.replyToken;
+  return senderBelongs(await ticketAddresses(tx, hit.ticket), from);
 }
 
 /** Kunde zur Absenderadresse (E-Mail oder Rechnungs-E-Mail), nur bei eindeutigem Treffer */
@@ -122,10 +147,12 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
   const subject = (m.mail.subject ?? '').trim() || '(ohne Betreff)';
   const text = stripQuoted(m.mail.text ?? '');
   const fromName = m.mail.from?.value[0]?.name || null;
-  const found = await findTicketByRef(tx, subject);
-  // Antwort nur an ein Ticket hängen, wenn der Absender dazugehört – die Nummer im Betreff allein genügt nicht (sonst könnte jeder
-  // beliebigen Tickets mit Text füllen und wieder öffnen). Sonst wird ein neues Ticket angelegt; nichts geht verloren.
-  const existing = found && senderBelongs(await ticketAddresses(tx, found), m.from) ? found : null;
+  const hit = await findTicketByRef(tx, subject);
+  const found = hit?.ticket ?? null;
+  // Antwort nur an ein Ticket hängen, wenn die Antwort-Kennung stimmt (bzw. bei alten Tickets der Absender dazugehört) – die Nummer
+  // im Betreff allein genügt nicht (sonst könnte jeder beliebige Tickets mit Text füllen und wieder öffnen). Sonst wird ein neues
+  // Ticket angelegt; nichts geht verloren.
+  const existing = hit && (await replyMatches(tx, hit, m.from)) ? found : null;
   const foreign = found && !existing ? found : null;
   if (existing) {
     const files = await attachFiles(tx, existing.id, m.mail, user.id);
@@ -163,7 +190,16 @@ export async function ticketFromMail(tx: Tx, user: UserContext, m: { mail: Parse
     .returning({ id: tickets.id, number: tickets.number });
   await attachFiles(tx, t.id, m.mail, user.id);
   await note(tx, t.id, `Aus E-Mail von ${m.from ?? 'unbekannt'} angelegt.`, user.id);
-  if (foreign) await note(tx, t.id, `Der Betreff nannte ${foreign.number}, die Absenderadresse gehört aber nicht zu diesem Ticket – deshalb nicht dort angehängt. Bei Bedarf von Hand zuordnen.`, user.id);
+  if (foreign) {
+    await note(
+      tx,
+      t.id,
+      foreign.replyToken
+        ? `Der Betreff nannte ${foreign.number}, aber ohne die richtige Antwort-Kennung – deshalb nicht dort angehängt (Schutz vor gefälschten Absendern). Bei Bedarf von Hand zuordnen.`
+        : `Der Betreff nannte ${foreign.number}, die Absenderadresse gehört aber nicht zu diesem Ticket – deshalb nicht dort angehängt. Bei Bedarf von Hand zuordnen.`,
+      user.id,
+    );
+  }
   if (requesterId) await note(tx, t.id, 'Anfragende Person laut Absenderadresse zugeordnet (Absender nicht geprüft).', user.id);
   return { id: t.id, number: t.number, created: true, foreignRef: foreign?.number ?? null };
 }
@@ -177,11 +213,16 @@ export async function replyTicket(tx: Tx, user: UserContext, id: number, input: 
   const kind = input.solve ? 'solved' : input.wait ? 'waiting' : t.state === 'new' ? 'progress' : null;
   let to: string[] = [];
   if (input.to?.trim()) {
+    // ältere Tickets ohne Antwort-Kennung bekommen sie mit der ersten Antwort; ab dann zählt nur noch die Kennung
+    if (!t.replyToken) {
+      t.replyToken = newReplyToken();
+      await tx.update(tickets).set({ replyToken: t.replyToken }).where(eq(tickets.id, t.id));
+    }
     const [c] = await tx.select({ support: companies.supportInbox, email: companies.email }).from(companies).where(eq(companies.id, t.companyId));
     const [team] = t.teamId ? await tx.select({ email: ticketTeams.email }).from(ticketTeams).where(eq(ticketTeams.id, t.teamId)) : [];
     const mail = await queueMail(tx, user, {
       to: input.to,
-      subject: ticketSubject(t.number, t.name),
+      subject: ticketSubject(t.number, t.name, t.replyToken),
       message: input.message,
       attachmentIds: [],
       model: 'ticket',

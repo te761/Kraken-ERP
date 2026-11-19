@@ -25,6 +25,7 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
   vehicle_cards: ['number'],
   leaves: ['note', 'reject_reason'],
   vendor_bills: ['document_text'],
+  tickets: ['reply_token'],
 };
 
 /** lesbar (ohne die Spalten aus HIDDEN_COLUMNS) – alles andere bleibt gesperrt */

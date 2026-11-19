@@ -5284,13 +5284,16 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     assert.equal(r.status, 200, JSON.stringify(r.data));
     const sent = await waitFor(() => outbox.slice(before).find((m) => m.to.includes('herta@hausmann.example')));
     assert.ok(sent, 'Mail versendet');
-    assert.equal(sent.subject, `[${ticket.number}] Wasser tropft im Keller`);
+    // Betreff mit Nummer und Antwort-Kennung (Issue #9)
+    const m = new RegExp(`^\\[${ticket.number}-([0-9A-F]{6})\\] Wasser tropft im Keller$`).exec(sent.subject);
+    assert.ok(m, sent.subject);
+    ticket.token = m[1];
     assert.match(sent.replyTo, /service@testfirma\.example/);
     let t = (await admin.get(`/models/ticket/${ticket.id}`)).data;
     assert.equal(t.state, 'waiting');
     assert.ok(t.firstResponseAt);
     // Kunde antwortet (mit Zitat) → Nachricht am Ticket, zurück in Bearbeitung
-    await smtpSend({ from: 'herta@hausmann.example', raw: mail('herta@hausmann.example', `AW: [${ticket.number}] Wasser tropft im Keller`, 'Passt, ab 8 Uhr ist jemand da.\n\nAm 10.11.2026 schrieb Kundendienst:\n> Guten Tag, wir kommen morgen vorbei.') });
+    await smtpSend({ from: 'herta@hausmann.example', raw: mail('herta@hausmann.example', `AW: [${ticket.number}-${ticket.token}] Wasser tropft im Keller`, 'Passt, ab 8 Uhr ist jemand da.\n\nAm 10.11.2026 schrieb Kundendienst:\n> Guten Tag, wir kommen morgen vorbei.') });
     t = await waitFor(async () => {
       const x = (await admin.get(`/models/ticket/${ticket.id}`)).data;
       return x.state === 'progress' ? x : null;
@@ -5315,7 +5318,15 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     assert.equal((await admin.get(`/models/ticket/${ticket.id}`)).data.state, stateBefore, 'Zustand unverändert (nicht wieder geöffnet)');
     assert.equal(await hist(), notesBefore, 'am Ticket nichts angehängt');
     const h = (await admin.get(`/models/ticket/${other.id}/history`)).data;
-    assert.ok(h.some((e) => e.action === 'note' && new RegExp(`${ticket.number}.*gehört aber nicht zu diesem Ticket`).test(e.changes.body)), 'Hinweis am neuen Ticket');
+    assert.ok(h.some((e) => e.action === 'note' && new RegExp(`${ticket.number}.*ohne die richtige Antwort-Kennung`).test(e.changes.body)), 'Hinweis am neuen Ticket');
+    // bekannte (aber fälschbare) Absenderadresse mit nur der Nummer oder falscher Kennung: ebenfalls nicht angehängt (Issue #9)
+    for (const subj of [`AW: [${ticket.number}] Wasser tropft im Keller`, `AW: [${ticket.number}-000000] Wasser tropft im Keller`]) {
+      const marker = `Gefälscht ${subj.includes('000000') ? 'B' : 'A'}`;
+      await smtpSend({ from: 'herta@hausmann.example', raw: mail('herta@hausmann.example', subj, `${marker}: bitte schließen`) });
+      const own = await waitFor(async () => (await admin.get(`/models/ticket?q=${encodeURIComponent(marker)}`)).data.items[0]);
+      assert.ok(own && own.id !== ticket.id, subj);
+    }
+    assert.equal(await hist(), notesBefore, 'am Ticket weiterhin nichts angehängt');
   });
 
   test('Antwort von einer Adresse, an die wir geschrieben haben, gehört zum Ticket', async () => {
@@ -5323,13 +5334,31 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     const r = await act('ticket', ticket.id, 'reply', { to: 'kollege@hausmann.example', message: 'Können Sie bestätigen?', wait: true });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     await waitFor(() => outbox.slice(before).find((m) => m.to.includes('kollege@hausmann.example')));
-    await smtpSend({ from: 'kollege@hausmann.example', raw: mail('kollege@hausmann.example', `AW: [${ticket.number}] Wasser tropft im Keller`, 'Bestätigt, danke für die schnelle Hilfe.') });
+    await smtpSend({ from: 'kollege@hausmann.example', raw: mail('kollege@hausmann.example', `AW: [${ticket.number}-${ticket.token}] Wasser tropft im Keller`, 'Bestätigt, danke für die schnelle Hilfe.') });
     const h = await waitFor(async () => {
       const x = (await admin.get(`/models/ticket/${ticket.id}/history`)).data;
       return x.some((e) => e.action === 'note' && /Bestätigt, danke/.test(e.changes.body)) ? x : null;
     });
     assert.ok(h, 'Antwort am Ticket');
     assert.equal((await admin.get(`/models/ticket?q=${encodeURIComponent('Bestätigt, danke')}`)).data.total, 0, 'kein zweites Ticket');
+  });
+
+  test('Altes Ticket ohne Antwort-Kennung: Zuordnung über die Absenderadresse, bis Kraken mit Kennung antwortet (Issue #9)', async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    const old = (await admin.post('/models/ticket', { name: 'Altfall Heizung', contactEmail: 'alt@kunde.example' })).data;
+    await c.query('UPDATE tickets SET reply_token = NULL WHERE id = $1', [old.id]);
+    await smtpSend({ from: 'alt@kunde.example', raw: mail('alt@kunde.example', `AW: [${old.number}] Altfall Heizung`, 'Altmail kommt an') });
+    const ok = await waitFor(async () => ((await admin.get(`/models/ticket/${old.id}/history`)).data.some((e) => e.action === 'note' && /Altmail kommt an/.test(e.changes.body)) ? true : null));
+    assert.ok(ok, 'ohne Kennung über die Adresse zugeordnet');
+    // erste Antwort vergibt die Kennung – danach genügt die Adresse nicht mehr
+    assert.equal((await act('ticket', old.id, 'reply', { to: 'alt@kunde.example', message: 'Wir kümmern uns.' })).status, 200);
+    const token = (await c.query('SELECT reply_token FROM tickets WHERE id = $1', [old.id])).rows[0].reply_token;
+    assert.match(token, /^[0-9A-F]{6}$/);
+    await smtpSend({ from: 'alt@kunde.example', raw: mail('alt@kunde.example', `AW: [${old.number}] Altfall Heizung`, 'Altmail ohne Kennung danach') });
+    const own = await waitFor(async () => (await admin.get(`/models/ticket?q=${encodeURIComponent('ohne Kennung danach')}`)).data.items[0]);
+    assert.ok(own && own.id !== old.id);
+    await c.end();
   });
 
   test('Einsatz vor Ort: Aufgabe mit Adresse und Ticketnummer, nur einmal; Lösen und wieder öffnen', async () => {

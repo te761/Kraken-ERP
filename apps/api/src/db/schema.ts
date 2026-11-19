@@ -2825,6 +2825,8 @@ export const tickets = pgTable(
   {
     id: serial('id').primaryKey(),
     number: varchar('number', { length: 20 }),
+    /** Antwort-Kennung im Betreff („[TK-00012-K7Q2A1]“): ohne sie wird eine Mail nicht an das Ticket gehängt (Issue #9) */
+    replyToken: varchar('reply_token', { length: 12 }),
     name: varchar('name', { length: 300 }).notNull(),
     description: text('description'),
     partnerId: integer('partner_id').references(() => partners.id),
