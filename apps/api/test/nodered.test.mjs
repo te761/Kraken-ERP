@@ -266,6 +266,9 @@ describe('Node-RED: Beispielabläufe im echten Node-RED', () => {
     assert.equal(lead.customerType, 'business');
     assert.equal(lead.nextAction, 'Verlängerungsangebot schicken');
     assert.equal(lead.nextActionOn, today(7));
+    // Verlauf nennt den Ablauf, der den Lead angelegt hat (Issue #10)
+    const created = ok(await admin.get(`/models/lead/${lead.id}/history`)).find((e) => e.action === 'create');
+    assert.match(created.source ?? '', /^Ablauf .+ · .+ \(.+\)$/, JSON.stringify(created));
     const notes = await waitFor(async () => {
       const h = ok(await admin.get(`/models/service_contract/${c.id}/history`));
       return JSON.stringify(h).includes(`Lead ${lead.number} für ein Verlängerungsangebot angelegt`) ? h : null;

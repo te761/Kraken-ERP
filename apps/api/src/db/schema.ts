@@ -506,6 +506,8 @@ export const auditLog = pgTable(
     action: varchar('action', { length: 20 }).notNull(),
     changes: jsonb('changes'),
     userId: integer('user_id'),
+    /** bei Dienstzugängen: welcher Ablauf/Baustein die Änderung ausgelöst hat (Node-RED) */
+    source: varchar('source', { length: 120 }),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('audit_log_record_idx').on(t.model, t.recordId)],

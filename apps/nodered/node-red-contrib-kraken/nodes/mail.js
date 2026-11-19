@@ -25,7 +25,7 @@ module.exports = function (RED) {
         const subject = fill(node.subject, msg).trim() || (typeof msg.topic === 'string' ? msg.topic : '');
         const message = node.text ? fill(node.text, msg) : typeof msg.payload === 'string' ? msg.payload : '';
         node.status({ fill: 'blue', shape: 'dot', text: 'sendet …' });
-        const r = await call(node.server, 'POST', '/mail', {
+        const r = await call(node, 'POST', '/mail', {
           model,
           recordId: id,
           to: fill(node.to, msg).trim() || undefined,

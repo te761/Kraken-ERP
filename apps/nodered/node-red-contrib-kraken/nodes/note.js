@@ -16,7 +16,7 @@ module.exports = function (RED) {
         if (!id) throw new Error('Keine Datensatz-Nummer: im Baustein angeben oder msg.kraken.id setzen');
         const text = node.text ? fill(node.text, msg) : typeof msg.payload === 'string' ? msg.payload : '';
         if (!text.trim()) throw new Error('Kein Text: im Baustein eintragen oder als msg.payload übergeben');
-        await call(node.server, 'POST', '/models/' + model + '/' + id + '/notes', { text });
+        await call(node, 'POST', '/models/' + model + '/' + id + '/notes', { text });
         node.status({ fill: 'green', shape: 'dot', text: 'Notiz an #' + id });
         send(msg);
         done();

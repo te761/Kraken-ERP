@@ -324,6 +324,22 @@ describe('Rechte und Unternehmen', () => {
     assert.equal((await call(null, 'POST', '/auth/logout', {})).status, 401);
   });
 
+  test('Herkunft im Verlauf (Issue #10): nur bei Dienstzugängen übernommen, lesbar gemacht', async () => {
+    const bot = (await admin.post('/models/user', { name: 'Dienst Herkunft', login: 'dienst.herkunft@example.com', password: 'dienst-1234', companyId: 1 })).data;
+    await admin.patch(`/models/user/${bot.id}`, { roleIds: (await admin.get('/models/role?q=Prozesse')).data.items.map((r) => r.id) });
+    const key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${bot.id}/actions/apiKey`, { name: 'Test' })).data.message)[1];
+    const send = (token, src, body) => fetch(`${BASE}/models/lead`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-kraken-source': src }, body: JSON.stringify(body) }).then((r) => r.json());
+    const viaKey = await send(key, encodeURIComponent('Ablauf Website · Anfrage → Lead (n1)\u0007'), { name: 'Lead über Ablauf', contactName: 'Frau Web' });
+    assert.ok(viaKey.id, JSON.stringify(viaKey));
+    let h = (await admin.get(`/models/lead/${viaKey.id}/history`)).data.find((e) => e.action === 'create');
+    assert.equal(h.source, 'Ablauf Website · Anfrage → Lead (n1)');
+    // angemeldete Personen können keine Herkunft vortäuschen
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const viaUser = await send(tok, 'Ablauf Fake', { name: 'Lead von Hand', contactName: 'Herr Hand' });
+    h = (await admin.get(`/models/lead/${viaUser.id}/history`)).data.find((e) => e.action === 'create');
+    assert.equal(h.source, null);
+  });
+
   test('Leserolle darf lesen, aber nicht schreiben', async () => {
     assert.equal((await reader.get('/models/partner')).status, 200);
     assert.equal((await reader.post('/models/partner', { name: 'X' })).status, 403);

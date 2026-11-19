@@ -11,13 +11,37 @@ class KrakenError extends Error {
   }
 }
 
-async function call(server, method, path, body, signal) {
+let RED_ = null;
+
+/**
+ * Herkunft für den Verlauf in Kraken (Issue #10): Ablauf und Baustein, z. B. „Ablauf Mahnwesen · E-Mail an Kunden“.
+ * Kraken speichert sie zu jeder Änderung, die über den Dienstzugang läuft – so ist erkennbar, welcher Ablauf etwas geändert hat.
+ */
+function sourceOf(node) {
+  let flow = '';
+  try {
+    flow = (RED_ && RED_.util.getSetting && RED_.util.getSetting(node, 'NR_FLOW_NAME')) || '';
+  } catch {
+    flow = '';
+  }
+  const label = node.name || node.type || 'Baustein';
+  return (`${flow ? `Ablauf ${flow}` : `Ablauf ${node.z || '?'}`} · ${label} (${node.id})`).replace(/[^\x20-\x7E\u00A0-\u024F]/g, '?').slice(0, 120);
+}
+
+/** Aufruf der Kraken-API; `from` ist der Baustein (mit .server) oder direkt der Konfigurationsknoten */
+async function call(from, method, path, body, signal) {
+  const server = from && from.server !== undefined ? from.server : from;
   if (!server) throw new KrakenError('Kein Kraken-Server gewählt');
   const key = server.credentials && server.credentials.apiKey;
   if (!key) throw new KrakenError('Im Kraken-Server fehlt der API-Schlüssel');
+  const source = from && from.server !== undefined ? sourceOf(from) : null;
   const res = await fetch(server.url.replace(/\/+$/, '') + '/api' + path, {
     method,
-    headers: { authorization: 'Bearer ' + key, ...(body ? { 'content-type': 'application/json' } : {}) },
+    headers: {
+      authorization: 'Bearer ' + key,
+      ...(source ? { 'x-kraken-source': encodeURIComponent(source) } : {}),
+      ...(body ? { 'content-type': 'application/json' } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
     signal,
   });
@@ -107,6 +131,7 @@ function fail(node, msg, done, err) {
 
 /** Admin-Endpunkt für den Editor: Modelle, Status und Aktionen des gewählten Servers (Auswahllisten) */
 function registerEditorApi(RED) {
+  RED_ = RED;
   if (registerEditorApi.done) return;
   registerEditorApi.done = true;
   RED.httpAdmin.get('/kraken/:id/models', RED.auth.needsPermission('flows.read'), async (req, res) => {
@@ -119,4 +144,4 @@ function registerEditorApi(RED) {
   });
 }
 
-module.exports = { call, fill, target, fail, today, readable, readableRecord, registerEditorApi, KrakenError };
+module.exports = { call, sourceOf, fill, target, fail, today, readable, readableRecord, registerEditorApi, KrakenError };

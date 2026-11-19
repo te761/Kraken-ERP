@@ -22,7 +22,7 @@ module.exports = function (RED) {
         if (node.mode === 'one') {
           const { model, id } = target(node, msg);
           if (!id) throw new Error('Keine Datensatz-Nummer: im Baustein angeben oder msg.kraken.id setzen');
-          msg.payload = await call(node.server, 'GET', '/models/' + model + '/' + id);
+          msg.payload = await call(node, 'GET', '/models/' + model + '/' + id);
           if (node.readable) msg.payload = readableRecord(msg.payload);
           msg.kraken = { model, id };
           node.status({});
@@ -32,7 +32,7 @@ module.exports = function (RED) {
           if (!model) throw new Error('Kein Bereich gewählt');
           const q = new URLSearchParams(fill(node.filter, msg).replace(/^\?/, ''));
           q.set('limit', String(node.limit));
-          const r = await call(node.server, 'GET', '/models/' + model + '?' + q);
+          const r = await call(node, 'GET', '/models/' + model + '?' + q);
           // gruppiert wird nach dem Rohwert, angezeigt lesbar
           const show = (item) => (node.readable ? readableRecord(item) : item);
           node.status({ fill: 'grey', shape: 'dot', text: r.total + ' gefunden' });

@@ -18,10 +18,10 @@ module.exports = function (RED) {
         for (const [k, v] of Object.entries(values)) if (typeof v === 'string' && /^\{\{\s*heute([+-]\d+)?\s*\}\}$/.test(v)) values[k] = fill(v, msg);
         const { model, id } = target(node, msg);
         let rec;
-        if (node.mode === 'create') rec = await call(node.server, 'POST', '/models/' + model, values);
+        if (node.mode === 'create') rec = await call(node, 'POST', '/models/' + model, values);
         else {
           if (!id) throw new Error('Keine Datensatz-Nummer: im Baustein angeben oder msg.kraken.id setzen');
-          rec = await call(node.server, 'PATCH', '/models/' + model + '/' + id, values);
+          rec = await call(node, 'PATCH', '/models/' + model + '/' + id, values);
         }
         msg.payload = rec;
         msg.kraken = { model, id: rec.id };

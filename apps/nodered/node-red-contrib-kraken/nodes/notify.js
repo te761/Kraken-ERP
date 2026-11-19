@@ -36,7 +36,7 @@ module.exports = function (RED) {
         // Link: angegeben, sonst der Datensatz aus dem Ereignis (msg.kraken)
         let url = node.url ? fill(node.url, msg).trim() : '';
         if (!url && msg.kraken && msg.kraken.model && msg.kraken.id) url = '/m/' + msg.kraken.model + '/' + msg.kraken.id;
-        const res = await call(node.server, 'POST', '/notifications', {
+        const res = await call(node, 'POST', '/notifications', {
           title,
           body,
           url: url || undefined,

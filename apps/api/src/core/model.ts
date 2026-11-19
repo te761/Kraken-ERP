@@ -100,6 +100,8 @@ export interface UserContext {
   companyId: number;
   companyIds: number[];
   permissions: Set<string>;
+  /** Herkunft bei Dienstzugängen (Node-RED: Ablauf und Baustein, Kopf „X-Kraken-Source“) – steht im Verlauf (Issue #10) */
+  source?: string | null;
 }
 
 export interface HookContext {

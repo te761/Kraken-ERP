@@ -162,6 +162,7 @@ export class RecordsService {
         at: auditLog.at,
         userId: auditLog.userId,
         userName: users.name,
+        source: auditLog.source,
       })
       .from(auditLog)
       .leftJoin(users, eq(users.id, auditLog.userId))
@@ -586,7 +587,7 @@ export class RecordsService {
   }
 
   async audit(tx: Tx, def: ModelDef, recordId: number, action: string, user: UserContext, changes: unknown) {
-    await tx.insert(auditLog).values({ model: def.name, recordId, action, changes, userId: user.id });
+    await tx.insert(auditLog).values({ model: def.name, recordId, action, changes, userId: user.id, source: user.source ?? null });
   }
 
   private hookContext(tx: Tx, user: UserContext): HookContext {

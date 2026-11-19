@@ -238,6 +238,8 @@ export interface HistoryEntry {
   changes: Record<string, unknown> | null;
   at: string;
   userName: string | null;
+  /** Herkunft bei Dienstzugängen, z. B. Node-RED-Ablauf */
+  source?: string | null;
   names?: Record<string, Record<string, string>>;
 }
 

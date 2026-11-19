@@ -115,7 +115,8 @@ export function History({ def, id }: { def: ModelMeta; id: number }) {
         {data?.map((e) => (
           <li key={e.id}>
             <div className="history-head">
-              <strong>{e.userName ?? 'System'}</strong> hat {e.action === 'create' ? 'den Datensatz ' : ''}
+              <strong>{e.userName ?? 'System'}</strong>
+              {e.source && <span className="muted" title="Ausgelöst über den Dienstzugang"> (über {e.source})</span>} hat {e.action === 'create' ? 'den Datensatz ' : ''}
               {e.action === 'action' ? `„${(e.changes as { action?: string })?.action}“ ` : ''}
               {ACTIONS[e.action]}
               {(e.action === 'attach' || e.action === 'detach') && `: ${(e.changes as { name?: string })?.name}`}

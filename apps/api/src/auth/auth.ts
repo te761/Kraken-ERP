@@ -85,6 +85,19 @@ function narrowCompanies(user: UserContext, active: unknown, visible: unknown) {
   else if (!user.companyIds.includes(user.companyId)) user.companyId = user.companyIds[0];
 }
 
+/** „X-Kraken-Source“ (URL-kodiert): lesbar, ohne Steuerzeichen, höchstens 120 Zeichen; sonst null */
+export function sourceHeader(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  let s: string;
+  try {
+    s = decodeURIComponent(raw);
+  } catch {
+    s = raw;
+  }
+  s = s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return s ? s.slice(0, 120) : null;
+}
+
 /** Dienstzugänge (z. B. Node-RED): „Bearer kr_…“; gespeichert ist nur der SHA-256-Wert. */
 export const API_KEY_PREFIX = 'kr_';
 export const hashApiKey = (key: string) => createHash('sha256').update(key).digest('hex');
@@ -118,6 +131,8 @@ export class AuthGuard implements CanActivate {
     if (token.startsWith(API_KEY_PREFIX)) {
       const userId = await userOfApiKey(token);
       user = userId ? await loadUserContext(userId) : null;
+      // Herkunft (Node-RED-Ablauf) nur bei Dienstzugängen übernehmen – angemeldete Personen sind selbst die Herkunft
+      if (user) user.source = sourceHeader(req.headers['x-kraken-source']);
     } else if (token) {
       const claims = verifyClaims(token);
       user = claims ? await loadUserContext(claims.sub, claims) : null;

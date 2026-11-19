@@ -25,14 +25,14 @@ module.exports = function (RED) {
         try {
           let cursor = node.context().get('cursor', store);
           if (!cursor) {
-            cursor = (await call(node.server, 'GET', '/events')).cursor;
+            cursor = (await call(node, 'GET', '/events')).cursor;
             node.context().set('cursor', cursor, store);
           }
           node.status({ fill: 'green', shape: 'dot', text: 'wartet auf Ereignisse' });
           controller = new AbortController();
           const q = new URLSearchParams({ after: cursor, wait: '25', limit: '100' });
           if (node.model) q.set('models', node.model);
-          const r = await call(node.server, 'GET', '/events?' + q, null, controller.signal);
+          const r = await call(node, 'GET', '/events?' + q, null, controller.signal);
           for (const ev of r.events) {
             if (stopped) return;
             if (!node.ops.includes(ev.op)) continue;
@@ -41,7 +41,7 @@ module.exports = function (RED) {
             const msg = { topic: ev.model + '.' + ev.op, payload: ev, kraken: { model: ev.model, id: ev.recordId } };
             if (node.withRecord && ev.op !== 'deleted') {
               try {
-                msg.record = await call(node.server, 'GET', '/models/' + ev.model + '/' + ev.recordId);
+                msg.record = await call(node, 'GET', '/models/' + ev.model + '/' + ev.recordId);
               } catch (err) {
                 msg.record = null; // inzwischen gelöscht oder keine Rechte
               }
