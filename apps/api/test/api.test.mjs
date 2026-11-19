@@ -6482,7 +6482,16 @@ describe('QM: Prozesslandkarte, Gefährdungsbeurteilung mit Maßnahmen nach STOP
     assert.equal(h.risk, 12);
     assert.equal(h.residualRisk, 4);
     gb.hazard = h.id;
-    const act = await qmUser.post(`/models/qm_assessment/${gb.id}/actions/activate`, {});
+    // Restrisiko höher als vorher geht nicht (Issue #22)
+    const worse = await qmUser.post('/models/qm_hazard', { assessmentId: gb.id, factor: 'mechanical', description: 'Stolpern', probability: '2', severity: '2', residualProbability: '3', residualSeverity: '2' });
+    assert.equal(worse.status, 400, JSON.stringify(worse.data));
+    assert.match(worse.data.message, /Restrisiko \(6\) ist höher als das Risiko vor den Maßnahmen \(4\)/);
+    // hohe Gefährdung (12) ohne Maßnahme: nicht in Kraft setzen (Issue #22)
+    let act = await qmUser.post(`/models/qm_assessment/${gb.id}/actions/activate`, {});
+    assert.equal(act.status, 409, JSON.stringify(act.data));
+    assert.match(act.data.message, /Hohe Gefährdungen ohne Maßnahme: Absturz von der Leiter/);
+    assert.equal((await qmUser.post('/models/qm_measure', { hazardId: h.id, stop: 'O', description: 'Leitern nur zu zweit' })).status, 201);
+    act = await qmUser.post(`/models/qm_assessment/${gb.id}/actions/activate`, {});
     assert.equal(act.status, 200, JSON.stringify(act.data));
     const g = (await qmUser.get(`/models/qm_assessment/${gb.id}`)).data;
     assert.equal(g.state, 'active');
@@ -8716,6 +8725,19 @@ describe('QM (Issue #22): Vier-Augen bei erneutem Einreichen, „gültig ab“, 
     assert.ok(!(await aud()).includes(other.id), 'Dokument von Unternehmen 1');
     await pgc.query('UPDATE qm_documents SET company_id = NULL WHERE id = $1', [doc.id]);
     assert.ok((await aud()).includes(other.id), 'für alle Unternehmen');
+  });
+
+  test('Wiedervorlage überschritten: wöchentlich erneut erinnert', async () => {
+    await pgc.query(`UPDATE qm_documents SET next_review = current_date - 3, review_reminded = true, owner_id = $2 WHERE id = $1`, [doc.id, ids.a.id]);
+    const count = async () => Number((await pgc.query(`SELECT count(*) FROM notifications WHERE topic = 'qm_review' AND record_id = $1 AND title LIKE 'Wiedervorlage überfällig%'`, [doc.id])).rows[0].count);
+    await pgc.query(`DELETE FROM notifications WHERE topic = 'qm_review' AND model = 'qm_document' AND record_id = $1`, [doc.id]);
+    await pgc.query('SELECT qm_reminders()');
+    assert.equal(await count(), 1);
+    await pgc.query('SELECT qm_reminders()');
+    assert.equal(await count(), 1, 'höchstens einmal je Woche');
+    await pgc.query(`UPDATE notifications SET created_at = now() - interval '8 days' WHERE topic = 'qm_review' AND record_id = $1`, [doc.id]);
+    await pgc.query('SELECT qm_reminders()');
+    assert.equal(await count(), 2, 'nach einer Woche wieder');
   });
 
   test('Datei, die sich nicht in ein gestempeltes PDF umwandeln lässt: Freigabe abgelehnt', async () => {

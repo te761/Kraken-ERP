@@ -939,6 +939,13 @@
       "when": 1794704476816,
       "tag": "0133_qm_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 134,
+      "version": "7",
+      "when": 1794704486816,
+      "tag": "0134_qm_risk_rules",
+      "breakpoints": true
     }
   ]
 }
