@@ -2329,7 +2329,12 @@ export const mailOutbox = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
-  (t) => [index('mail_outbox_due_idx').on(t.state, t.nextAttemptAt), index('mail_outbox_record_idx').on(t.model, t.recordId)],
+  (t) => [
+    index('mail_outbox_due_idx').on(t.state, t.nextAttemptAt),
+    index('mail_outbox_record_idx').on(t.model, t.recordId),
+    // Mengengrenze je Absender (MAIL_LIMIT_HOUR / MAIL_LIMIT_DAY)
+    index('mail_outbox_sender_idx').on(t.createdBy, t.createdAt),
+  ],
 );
 
 /** hochgeladenes Aufmaßblatt (eine Seite oder ein Blatt aus einem Sammelscan) */

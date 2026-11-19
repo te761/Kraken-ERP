@@ -3353,6 +3353,41 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     assert.equal((await act('invoice', e, 'post')).status, 200);
   });
 
+  test('Versandgrenze (Issue #5): 200 Empfänger je Stunde und Absender, danach 429 und Hinweis an Admins; Zählung läuft ab', async () => {
+    const role = (await admin.post('/models/role', { name: 'Nur Mailversand', permissions: ['mail.send', 'partner.read'] })).data;
+    await admin.post('/models/user', { name: 'Max Mailer', login: 'mailer@example.com', password: 'mailer1234', companyId: 1, roleIds: [role.id] });
+    const mailer = await login('mailer@example.com', 'mailer1234');
+    const start = outbox.length;
+    const to = (k) => Array.from({ length: 5 }, (_, i) => `q${k}-${i}@empfaenger.example`).join(', ');
+    const send = (k) => mailer.post('/mail', { model: 'partner', recordId: kunde.id, to: to(k), subject: 'Test', message: 'Hallo' });
+    for (let k = 0; k < 40; k++) assert.equal((await send(k)).status, 201, `Mail ${k}`);
+    // 201. Empfänger in dieser Stunde: abgelehnt, nichts im Postausgang
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    const count = async () => Number((await cl.query(`SELECT count(*) FROM mail_outbox o JOIN users u ON u.id = o.created_by WHERE u.login = 'mailer@example.com'`)).rows[0].count);
+    assert.equal(await count(), 40);
+    let r = await mailer.post('/mail', { model: 'partner', recordId: kunde.id, to: 'einer.mehr@empfaenger.example', subject: 'Test', message: 'Hallo' });
+    assert.equal(r.status, 429, JSON.stringify(r.data));
+    assert.match(r.data.message, /Versandgrenze erreicht: höchstens 200 Empfänger je Stunde \(bisher 200\)/);
+    assert.equal(await count(), 40, 'nichts zusätzlich eingestellt');
+    // Administratoren bekommen einen Hinweis – nur einmal je Stunde
+    assert.equal((await mailer.post('/mail', { model: 'partner', recordId: kunde.id, to: 'noch.einer@empfaenger.example', subject: 'T', message: 'H' })).status, 429);
+    const notes = (await cl.query(`SELECT count(*) FROM notifications WHERE topic = 'mail.quota' AND user_id = 1`)).rows[0].count;
+    assert.equal(Number(notes), 1);
+    // andere Absender sind nicht betroffen
+    assert.equal((await admin.post('/mail', { model: 'partner', recordId: kunde.id, to: 'admin.test@empfaenger.example', subject: 'Test', message: 'Hallo' })).status, 201);
+    // nach einer Stunde wieder frei (Tagesgrenze 1000 noch nicht erreicht)
+    await cl.query(`UPDATE mail_outbox SET created_at = now() - interval '2 hours' WHERE created_by = (SELECT id FROM users WHERE login = 'mailer@example.com')`);
+    r = await mailer.post('/mail', { model: 'partner', recordId: kunde.id, to: 'wieder.frei@empfaenger.example', subject: 'Test', message: 'Hallo' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    // warten, bis alle 42 Mails (40 + Admin + nach der Stunde) beim Test-Mailserver angekommen sind – die folgenden Tests zählen eingehende Mails
+    for (let i = 0; i < 300 && outbox.length < start + 42; i++) await new Promise((res) => setTimeout(res, 100));
+    assert.equal(outbox.length, start + 42, 'alle zugelassenen Mails zugestellt, keine abgelehnte');
+    await new Promise((res) => setTimeout(res, 300));
+    assert.equal(outbox.length, start + 42);
+    await cl.end();
+  });
+
   test('Rechnung per E-Mail an die Rechnungsadresse – ZUGFeRD-PDF als Anhang, Antwort an das Unternehmen', async () => {
     const inv = await invoiceFor(kunde.id, 300);
     const d = (await admin.get(`/models/invoice/${inv.id}/actions/send/defaults`)).data;

@@ -237,6 +237,8 @@ export function startMailer() {
         const sent = r.sent + o.sent;
         const failed = r.failed + o.failed;
         if (sent || failed) log.log(`${sent} E-Mail(s) gesendet${failed ? `, ${failed} fehlgeschlagen (wird wiederholt)` : ''}`);
+        // volle Stapel: gleich weitermachen statt bis zur nächsten Minute zu warten (sonst nur 10 Belege je Minute)
+        if (r.sent + r.failed + r.skipped >= 20 || o.sent + o.failed >= 10) again = true;
       } while (again);
     } catch (e) {
       log.error(String(e));

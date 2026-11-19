@@ -67,6 +67,8 @@ services:
       MAIL_SMTP_USER: ${MAIL_SMTP_USER:-}
       MAIL_SMTP_PASSWORD: ${MAIL_SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_LIMIT_HOUR: ${MAIL_LIMIT_HOUR:-}
+      MAIL_LIMIT_DAY: ${MAIL_LIMIT_DAY:-}
       APP_URL: ${APP_URL:-}
       # Word/Excel → PDF für QM-Dokumente (Gotenberg, leer = Office-Dateien ohne PDF ausliefern)
       GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}

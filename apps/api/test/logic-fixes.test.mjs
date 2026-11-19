@@ -273,3 +273,11 @@ test('pain.008: Erst- und Folgelastschriften in getrennten Sammlern, Kontrollsum
   const one = parse(buildPain008({ creditor, executionDate: '2026-11-23', messageId: 'LL-2', transactions: [{ ...tx(1, 10), seqType: undefined }] }));
   assert.deepEqual(one.PmtInf.map((p) => p.PmtTpInf.SeqTp), ['RCUR']);
 });
+
+test('Versandgrenze: Standard 200/Stunde und 1000/Tag, 0 = aus, Unsinn fällt auf den Standard', () => {
+  const { mailLimits } = createRequire(import.meta.url)('../dist/billing/mailing.js');
+  assert.deepEqual(mailLimits({}), { hour: 200, day: 1000 });
+  assert.deepEqual(mailLimits({ MAIL_LIMIT_HOUR: '50', MAIL_LIMIT_DAY: '0' }), { hour: 50, day: 0 });
+  assert.deepEqual(mailLimits({ MAIL_LIMIT_HOUR: 'viel', MAIL_LIMIT_DAY: '-1' }), { hour: 200, day: 1000 });
+  assert.deepEqual(mailLimits({ MAIL_LIMIT_HOUR: ' ', MAIL_LIMIT_DAY: '2.5' }), { hour: 200, day: 1000 });
+});
