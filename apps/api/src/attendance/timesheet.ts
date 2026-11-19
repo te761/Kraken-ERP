@@ -19,6 +19,7 @@ const FLAG_SHORT: Record<string, string> = {
   rest: 'Ruhezeit < 11 Std.',
   sunday_holiday: 'So./Feiertag',
   missing: 'fehlt',
+  leave_work: 'gearbeitet trotz Abwesenheit',
 };
 
 /** Minuten als 8:05, mit Vorzeichen für Differenzen */

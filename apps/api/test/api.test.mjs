@@ -8441,6 +8441,33 @@ describe('Logik-Korrekturen in der Datenbank (Issues #19, #25)', () => {
     assert.equal(await quant(c), 0, 'C: Fehlmenge 6, aber nur der Rest von 1 ist noch da – nie unter 0');
   });
 
+  test('Zeitkonto (#23): Arbeit am Urlaubstag mit Hinweis; Auszahlung für den laufenden Monat zählt sofort (nicht doppelt auszahlbar)', async () => {
+    const [emp] = await sql(`INSERT INTO employees (first_name, last_name, company_id, active, weekly_hours, work_days, entry_date) VALUES ('Konto', 'Doppelt', $1, true, 40, '12345', '2020-01-01') RETURNING id`, [companyId]);
+    const [vac] = await sql(`SELECT id FROM leave_types WHERE kind = 'vacation' ORDER BY id LIMIT 1`);
+    const [lv] = await sql(`INSERT INTO leaves (employee_id, type_id, date_from, date_to, day_part, company_id) VALUES ($1, $2, '2026-03-03', '2026-03-03', 'full', $3) RETURNING id`, [emp.id, vac.id, companyId]);
+    const [{ id: adminId }] = await sql(`SELECT min(id) AS id FROM users`);
+    await sql(`UPDATE leaves SET state = 'approved', decided_by = $2 WHERE id = $1`, [lv.id, adminId]);
+    await sql(`INSERT INTO attendances (employee_id, check_in, check_out, source) VALUES ($1, '2026-03-03T08:00:00+01:00', '2026-03-03T12:00:00+01:00', 'manual')`, [emp.id]);
+    await sql(`INSERT INTO attendances (employee_id, check_in, check_out, source) VALUES ($1, '2026-03-04T06:00:00+01:00', '2026-03-04T18:00:00+01:00', 'manual')`, [emp.id]);
+    const [d] = await sql(`SELECT flags, balance_minutes AS b FROM attendance_days WHERE employee_id = $1 AND day = '2026-03-03'`, [emp.id]);
+    assert.ok(d.flags.includes('leave_work'), JSON.stringify(d));
+    assert.equal(d.b, 240, 'Gutschrift + Arbeitszeit – Soll');
+    const bal = async () => (await sql(`SELECT overtime_minutes AS m FROM employees WHERE id = $1`, [emp.id]))[0].m;
+    const start = await bal();
+    assert.equal(start, 240 + 675 - 480);
+    // Auszahlung für den laufenden Monat: sofort vom Stand abgezogen (auch am Monatsersten)
+    await sql(`INSERT INTO overtime_payouts (employee_id, month, hours, state, company_id) VALUES ($1, date_trunc('month', kraken_local_day(now()))::date, 7, 'approved', $2)`, [emp.id, companyId]);
+    assert.equal(await bal(), start - 420);
+    // dieselben Stunden noch einmal: abgelehnt
+    await assert.rejects(
+      () => sql(`INSERT INTO overtime_payouts (employee_id, month, hours, state, company_id) VALUES ($1, date_trunc('month', kraken_local_day(now()))::date, 1, 'approved', $2)`, [emp.id, companyId]),
+      /Zeitkonto reicht nicht/,
+    );
+    // Monatsliste für einen vergangenen Monat: nur Auszahlungen bis dahin
+    const [past] = await sql(`SELECT attendance_account($1, '2026-04-01') AS m`, [emp.id]);
+    assert.equal(past.m, start);
+  });
+
 });
 
 describe('Mitarbeiter-Privatdaten: Feldrecht employee.private (Issue #26)', () => {

@@ -974,6 +974,13 @@
       "when": 1794704526816,
       "tag": "0138_job_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1794704536816,
+      "tag": "0139_attendance_account_leave_work",
+      "breakpoints": true
     }
   ]
 }

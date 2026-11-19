@@ -28,10 +28,11 @@ export const DAY_FLAGS: Options = [
   ['rest', 'Ruhezeit unter 11 Stunden'],
   ['sunday_holiday', 'Sonntag/Feiertag gearbeitet'],
   ['missing', 'keine Anwesenheit'],
+  ['leave_work', 'an Urlaubs-/Krankheitstag gearbeitet'],
 ];
 
 /** Hinweise, die jemand ansehen sollte (die Pause nach ArbZG ist nur zur Information) */
-export const REVIEW_FLAGS = ['early', 'open', 'auto', 'over10h', 'rest', 'sunday_holiday', 'missing'];
+export const REVIEW_FLAGS = ['early', 'open', 'auto', 'over10h', 'rest', 'sunday_holiday', 'missing', 'leave_work'];
 
 export const attendanceModel = defineModel({
   name: 'attendance',

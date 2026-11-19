@@ -19,7 +19,7 @@ const TODO: Record<string, { filter: () => string; label: string }> = {
   inbox_message: { filter: () => 'f.state=error', label: 'nicht verarbeitet' },
   vehicle_maintenance: { filter: () => `f.state=planned&f.plannedDate__lt=${todayIso()}`, label: 'überfällig' },
   // Tage mit Hinweisen (vor 7 Uhr, automatisch beendet, über 10 Std., Ruhezeit …), die noch niemand geprüft hat
-  attendance_day: { filter: () => 'f.reviewed=false&f.flags=early,auto,over10h,rest,sunday_holiday,missing', label: 'zu prüfen' },
+  attendance_day: { filter: () => 'f.reviewed=false&f.flags=early,auto,over10h,rest,sunday_holiday,missing,leave_work', label: 'zu prüfen' },
   leave: { filter: () => 'f.state=requested', label: 'zur Genehmigung' },
   expense: { filter: () => 'f.state=submitted', label: 'zur Prüfung' },
   finding: { filter: () => `f.closedAt=null&f.deadline__lt=${todayIso()}`, label: 'Frist überschritten' },
