@@ -249,7 +249,7 @@ export async function employeesWithTime(tx: Tx, companyIds: number[], month: str
   const rows = (
     await tx.execute(sql`
       SELECT e.id FROM employees e
-      WHERE e.company_id = ANY(${ids}::int[]) AND (
+      WHERE coalesce(e.company_id, (SELECT min(id) FROM companies)) = ANY(${ids}::int[]) AND (
         EXISTS (SELECT 1 FROM attendance_days d WHERE d.employee_id = e.id AND d.day BETWEEN ${month}::date AND (${month}::date + interval '1 month' - interval '1 day'))
         OR EXISTS (SELECT 1 FROM leaves l WHERE l.employee_id = e.id AND l.active AND l.state = 'approved'
                    AND l.date_from <= (${month}::date + interval '1 month' - interval '1 day')::date AND l.date_to >= ${month}::date))

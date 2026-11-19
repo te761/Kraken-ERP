@@ -213,8 +213,12 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const id = Number(e.id);
     const myDays = days.filter((d) => Number(d.employee_id) === id);
     const myAbs = absences.filter((a) => Number(a.employee_id) === id);
-    const worked = myDays.filter((d) => Number(d.net_minutes) > 0);
     const hourly = e.wage_type === 'hourly';
+    // Automatisch beendete / nicht abgemeldete Tage gehen erst nach der Prüfung in die Stunden (angenommene Zeit nicht bezahlen)
+    const held = (d: Row) => !d.reviewed && (d.flags as string[]).some((f) => f === 'open' || f === 'auto');
+    const worked = myDays.filter((d) => Number(d.net_minutes) > 0 && !(hourly && held(d)));
+    const heldDays = hourly ? myDays.filter((d) => Number(d.net_minutes) > 0 && held(d)).length : 0;
+    if (heldDays) warnings.push(`${e.name}: ${heldDays} ${heldDays === 1 ? 'Tag' : 'Tage'} automatisch beendet oder nicht abgemeldet – Stunden nicht übergeben, bis der Tag geprüft ist.`);
     const myExp = expenseRows.filter((x) => Number(x.employee_id) === id);
     const myAdv = advances.filter((a) => Number(a.employee_id) === id);
     const myPay = payouts.filter((p) => Number(p.employee_id) === id);

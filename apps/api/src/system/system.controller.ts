@@ -52,10 +52,17 @@ export class SystemController {
     const [outbox] = (await db.execute(sql`
       SELECT count(*) FILTER (WHERE state = 'pending')::int AS pending, count(*) FILTER (WHERE state = 'failed' AND created_at > now() - interval '7 days')::int AS failed
       FROM mail_outbox`)).rows as Row[];
+    // Regelmäßige Aufgaben mit Fehler im letzten Lauf (nach dem letzten Erfolg)
+    const jobs = (await db.execute(sql`
+      SELECT job, last_day::text AS "lastDay", ok_at AS "okAt", failed_at AS "failedAt", error FROM job_runs ORDER BY job`)).rows as Row[];
     const lastAge = last?.at ? Date.now() - new Date(String(last.at)).getTime() : null;
     const warnings: string[] = [];
     if (lastAge === null) warnings.push('Es wurde noch keine Datensicherung gemeldet. scripts/backup.sh täglich einplanen (siehe README, Betrieb).');
     else if (lastAge > 48 * 3_600_000) warnings.push('Die letzte erfolgreiche Datensicherung ist älter als 48 Stunden.');
+    for (const j of jobs) {
+      if (j.error && j.failedAt && (!j.okAt || new Date(String(j.failedAt)) > new Date(String(j.okAt))))
+        warnings.push(`Regelmäßige Aufgabe „${j.job}“ ist zuletzt fehlgeschlagen: ${String(j.error).slice(0, 200)}`);
+    }
     if (!process.env.SECRET_KEY) warnings.push('SECRET_KEY ist nicht gesetzt: gespeicherte Zugangsdaten (z. B. LDAP) hängen dann am JWT_SECRET. Beide Werte sichern – ohne sie sind diese Zugangsdaten nach einer Wiederherstellung nicht lesbar.');
     if (!process.env.APP_URL) warnings.push('APP_URL ist nicht gesetzt: Links in E-Mails zeigen ins Leere.');
     if (!process.env.MAIL_SMTP_HOST) warnings.push('Kein Mailserver eingerichtet (MAIL_SMTP_HOST): Benachrichtigungen erscheinen nur in der App.');
@@ -85,6 +92,7 @@ export class SystemController {
         recipients: recipientPolicy(),
         senders,
       },
+      jobs,
       warnings,
     };
   }

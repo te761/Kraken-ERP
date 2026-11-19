@@ -13,7 +13,7 @@ const QUEUE = 'erp.kiosk.queue';
 const REJECTED = 'erp.kiosk.rejected';
 
 type Result =
-  | { status: 'in' | 'out' | 'ignored'; name: string; firstName?: string; at: string; todayMinutes?: number; todayNetMinutes?: number; balanceMinutes?: number }
+  | { status: 'in' | 'out' | 'ignored'; name: string; firstName?: string; at: string; todayMinutes?: number; todayNetMinutes?: number; balanceMinutes?: number; autoClosedAt?: string }
   | { status: 'unknown'; badge: string }
   | { status: 'queued' }
   | { status: 'error'; message: string };
@@ -109,7 +109,7 @@ export function Kiosk() {
   const show = useCallback((r: Result) => {
     setResult(r);
     window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setResult(null), r.status === 'unknown' || r.status === 'error' ? 6000 : 4000);
+    hideTimer.current = window.setTimeout(() => setResult(null), r.status === 'unknown' || r.status === 'error' ? 6000 : 'autoClosedAt' in r && r.autoClosedAt ? 10000 : 4000);
   }, []);
 
   /** gemerkte Buchungen der Reihe nach übertragen; bei Netzfehler aufhören, bei abgelehnten weitermachen */
@@ -312,6 +312,11 @@ function KioskResult({ r }: { r: Result }) {
     <div className="kiosk-msg">
       <p className="kiosk-kind">{r.status === 'in' ? 'Kommen' : 'Gehen'} {time}</p>
       <h1>{r.status === 'in' ? `${h < 11 ? 'Guten Morgen' : 'Hallo'}, ${first}` : `Schönen Feierabend, ${first}`}</h1>
+      {r.status === 'in' && r.autoClosedAt && (
+        <p className="kiosk-autoclosed" role="alert">
+          Sie wurden heute um {clockFmt.format(new Date(r.autoClosedAt))} automatisch abgemeldet – diese Buchung ist deshalb ein neues <b>Kommen</b>. Wollten Sie gehen? Bitte gleich noch einmal stempeln und der Personalabteilung Bescheid geben.
+        </p>
+      )}
       {r.status === 'out' && (
         <dl className="kiosk-facts">
           <div>

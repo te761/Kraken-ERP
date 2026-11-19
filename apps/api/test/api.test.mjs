@@ -2499,6 +2499,36 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     // Monteure ändern keine Zeiten
     assert.equal((await monteur.patch(`/models/attendance/${a.id}`, { checkIn: '2026-10-20T07:00:00+02:00', note: 'x' })).status, 403);
   });
+
+  test('Nach automatischer Abmeldung am selben Tag: Kommen mit deutlichem Hinweis; freier Tag ohne angenommene 8 Stunden', async () => {
+    await pgc.query(`DELETE FROM attendances WHERE employee_id = $1`, [monteurEmp.id]);
+    await pgc.query(
+      `INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source, auto_closed) VALUES ($1, now() - interval '30 minutes', now() - interval '20 minutes', 'app', 'auto', true)`,
+      [monteurEmp.id],
+    );
+    let r = await monteur.post('/attendance/self', {});
+    assert.equal(r.data.status, 'in');
+    assert.ok(r.data.autoClosedAt, JSON.stringify(r.data));
+    assert.ok(Math.abs(new Date(r.data.autoClosedAt).getTime() - (Date.now() - 20 * 60_000)) < 120_000);
+    // normales Kommen ohne Autoabmeldung: kein Hinweis
+    await pgc.query(`DELETE FROM attendances WHERE employee_id = $1`, [monteurEmp.id]);
+    r = await monteur.post('/attendance/self', {});
+    assert.equal(r.data.status, 'in');
+    assert.equal(r.data.autoClosedAt, undefined);
+    // Sonntag (Soll 0) vergessen abzumelden: 1 Minute statt 8,5 Stunden
+    await pgc.query(`DELETE FROM attendances WHERE employee_id = $1`, [monteurEmp.id]);
+    await pgc.query(`INSERT INTO attendances (employee_id, check_in, source) VALUES ($1, '2026-11-01T09:00:00+01:00', 'app')`, [monteurEmp.id]);
+    await pgc.query(`SELECT attendance_auto_close()`);
+    const a = (await pgc.query(`SELECT extract(epoch FROM check_out - check_in)::int AS s, auto_closed FROM attendances WHERE employee_id = $1`, [monteurEmp.id])).rows[0];
+    assert.deepEqual(a, { s: 60, auto_closed: true });
+    // Werktag (Mo 02.11.) bleibt bei Soll + Pause
+    await pgc.query(`DELETE FROM attendances WHERE employee_id = $1`, [monteurEmp.id]);
+    await pgc.query(`INSERT INTO attendances (employee_id, check_in, source) VALUES ($1, '2026-11-02T07:00:00+01:00', 'app')`, [monteurEmp.id]);
+    await pgc.query(`SELECT attendance_auto_close()`);
+    const b = (await pgc.query(`SELECT extract(epoch FROM check_out - check_in)::int / 60 AS m, d.target_minutes AS t FROM attendances a JOIN attendance_days d ON d.employee_id = a.employee_id AND d.day = '2026-11-02' WHERE a.employee_id = $1`, [monteurEmp.id])).rows[0];
+    assert.ok(b.t > 0 && b.m > b.t, JSON.stringify(b));
+    await pgc.query(`DELETE FROM attendances WHERE employee_id = $1`, [monteurEmp.id]);
+  });
 });
 
 describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubskonto, Tagesübersicht', () => {

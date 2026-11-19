@@ -226,7 +226,7 @@ function ClockCard() {
     refetchInterval: (q) => (q.state.data?.openSince ? 60_000 : false),
   });
   const toggle = useMutation({
-    mutationFn: () => api<{ status: string }>('/attendance/self', { method: 'POST' }),
+    mutationFn: () => api<{ status: string; autoClosedAt?: string }>('/attendance/self', { method: 'POST' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['attendance-self'] }),
   });
   if (!status.data) return null;
@@ -241,6 +241,11 @@ function ClockCard() {
           <span>Zeitkonto <b className="num">{formatMinutes(status.data.balanceMinutes, true)} h</b></span>
         </p>
         {toggle.error && <p className="clock-error" role="alert">{(toggle.error as Error).message}</p>}
+        {toggle.data?.status === 'in' && toggle.data.autoClosedAt && (
+          <p className="clock-error" role="alert">
+            Sie wurden heute um {timeFmt.format(new Date(toggle.data.autoClosedAt))} automatisch abgemeldet – das war deshalb ein neues Kommen. Wollten Sie gehen? Dann gleich noch einmal „Gehen“ und den Tag prüfen lassen.
+          </p>
+        )}
         <TimesheetLinks />
       </div>
       <button type="button" className={`btn${open ? '' : ' primary'}`} disabled={toggle.isPending} onClick={() => toggle.mutate()}>

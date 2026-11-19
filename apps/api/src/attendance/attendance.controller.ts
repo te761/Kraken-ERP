@@ -34,6 +34,25 @@ function need(user: UserContext, perm: string) {
   if (!user.permissions.has('*') && !user.permissions.has(perm)) throw new ForbiddenException('Keine Berechtigung');
 }
 
+type Toggled = { status?: string; employeeId?: number; at?: string; autoClosedAt?: string };
+
+/**
+ * Stempeln ist ein Umschalter: Wurde die letzte Anwesenheit heute automatisch beendet, wird aus dem gemeinten „Gehen“
+ * ein neues „Kommen“. Die Antwort nennt dann die Zeit der automatischen Abmeldung, Kiosk und App zeigen sie deutlich an.
+ */
+async function withAutoClosed(out: Toggled): Promise<Toggled> {
+  if (out?.status !== 'in' || !out.employeeId) return out;
+  const [row] = (
+    await db.execute(sql`
+      SELECT check_out AS at FROM attendances
+      WHERE employee_id = ${out.employeeId} AND active AND auto_closed AND check_out_source = 'auto'
+        AND kraken_local_day(check_in) = kraken_local_day(${out.at ?? new Date().toISOString()}::timestamptz)
+        AND check_out > ${out.at ?? new Date().toISOString()}::timestamptz - interval '12 hours'
+      ORDER BY check_out DESC LIMIT 1`)
+  ).rows as { at: Date | string }[];
+  return row ? { ...out, autoClosedAt: new Date(row.at).toISOString() } : out;
+}
+
 @Controller('attendance')
 export class AttendanceController {
   @ModuleOn('attendance')
@@ -66,7 +85,7 @@ export class AttendanceController {
     }
     const source = r.data.at ? 'terminal' : 'kiosk';
     const res = await db.execute(sql`SELECT attendance_badge(${r.data.badge}, ${at.toISOString()}::timestamptz, ${source}, ${r.data.device ?? null}, ${user.id}) AS r`);
-    const out = (res.rows[0] as { r: { status?: string } }).r;
+    const out = await withAutoClosed((res.rows[0] as { r: Toggled }).r);
     if (out?.status === 'unknown' && kiosk.unknownBadge(keys)) {
       kioskLog.warn(`Kiosk gesperrt: zu viele unbekannte Ausweise – Schlüssel von ${user.login} (Benutzer ${user.id}), Adresse ${req.ip ?? 'unbekannt'}, Gerät ${r.data.device ?? '–'}`);
       await db
@@ -130,7 +149,7 @@ export class AttendanceController {
     need(user, 'attendance.self');
     const emp = await this.employeeOf(user);
     const res = await db.execute(sql`SELECT attendance_toggle(${emp.id}, now(), 'app', 'App', ${user.id}) AS r`);
-    return (res.rows[0] as { r: unknown }).r;
+    return withAutoClosed((res.rows[0] as { r: Toggled }).r);
   }
 
   /**
