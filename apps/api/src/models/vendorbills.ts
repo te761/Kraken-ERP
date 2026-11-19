@@ -5,7 +5,7 @@
  * → bezahlt → DATEV-Buchungsstapel. Die Rechnung des Lieferanten (PDF/XRechnung) hängt als Datei am Beleg.
  */
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
-import { datevExportBills } from '../billing/invoicing';
+import { datevExportBills, datevExportedAt, datevExportNotes } from '../billing/invoicing';
 import { billFromDocument, queueMessage } from '../inbox/intake';
 import { isImage, isPdf, isXml } from '../inbox/reader';
 import { UserError } from '../core/errors';
@@ -210,11 +210,15 @@ export const vendorBillModel = defineModel({
       key: 'reset',
       label: 'Freigabe zurücknehmen',
       visibleIf: { state: 'approved' },
-      confirm: 'Die Freigabe zurücknehmen? Die Rechnung geht zurück in die Prüfung. Wurde sie schon an DATEV übergeben, dort ebenfalls korrigieren.',
-      async run(_record, _input, ctx) {
+      confirm: 'Die Freigabe zurücknehmen? Die Rechnung geht zurück in die Prüfung.',
+      async run(record, _input, ctx) {
+        const sent = await datevExportedAt(ctx.tx, 'vendor_bill', record.id as number);
         await ctx.set({ state: 'draft' });
-        await ctx.note(`Freigabe zurückgenommen von ${ctx.user.name}.`);
-        return 'Zurück in Prüfung';
+        const hint = sent
+          ? `Achtung: schon am ${sent.at.toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })} an DATEV übergeben (${sent.file ?? 'Export'}) – dort ebenfalls korrigieren lassen`
+          : null;
+        await ctx.note(`Freigabe zurückgenommen von ${ctx.user.name}.${hint ? ` ${hint}.` : ''}`);
+        return hint ? `Zurück in Prüfung. ${hint}` : 'Zurück in Prüfung (noch nicht an DATEV übergeben)';
       },
     },
     {
@@ -245,6 +249,7 @@ export const vendorBillModel = defineModel({
       input: {
         from: { label: 'Rechnungsdatum von', type: 'date', required: true },
         to: { label: 'bis', type: 'date', required: true },
+        includeExported: { label: 'Auch schon übergebene Belege', type: 'bool', help: 'Nur wenn die Datei verloren ging oder das Steuerbüro sie neu braucht – sonst entstehen doppelte Buchungen' },
       },
       defaults: () => {
         const n = new Date();
@@ -254,9 +259,13 @@ export const vendorBillModel = defineModel({
       },
       async run(input, ctx) {
         if ((input.to as string) < (input.from as string)) throw new UserError('Das Enddatum liegt vor dem Anfang', 400, { to: 'Vor „von“' });
-        const res = await datevExportBills(ctx.tx, ctx.user.companyId, input.from as string, input.to as string);
+        const res = await datevExportBills(ctx.tx, ctx.user.companyId, input.from as string, input.to as string, { includeExported: !!input.includeExported, userId: ctx.user.id });
         return {
-          message: `${res.count} Buchungen aus freigegebenen Eingangsrechnungen exportiert${res.missingConsultant ? ' – Hinweis: Berater- und Mandantennummer unter Einstellungen › Unternehmen eintragen' : ''}`,
+          message: [
+            `${res.count} Buchungen aus ${res.documents} freigegebenen Eingangsrechnungen exportiert`,
+            ...datevExportNotes(res),
+            res.missingConsultant ? 'Hinweis: Berater- und Mandantennummer unter Einstellungen › Unternehmen eintragen' : '',
+          ].filter(Boolean).join(' – '),
           file: { name: res.fileName, mimeType: 'text/csv', data: res.data },
         };
       },

@@ -143,6 +143,20 @@ export const users = pgTable(
   (t) => [uniqueIndex('users_external_uq').on(t.authProviderId, t.externalId)],
 );
 
+/** DATEV-Übergabe je Beleg (Ausgangs- und Eingangsrechnungen) */
+export const datevDocExports = pgTable(
+  'datev_doc_exports',
+  {
+    model: varchar('model', { length: 20 }).notNull(),
+    recordId: integer('record_id').notNull(),
+    companyId: integer('company_id'),
+    exportedAt: timestamp('exported_at', { withTimezone: true }).notNull().defaultNow(),
+    fileName: varchar('file_name', { length: 200 }),
+    createdBy: integer('created_by'),
+  },
+  (t) => [primaryKey({ name: 'datev_doc_exports_pk', columns: [t.model, t.recordId] })],
+);
+
 /** Abgemeldete Sitzungen (Token-Kennung) bis zu ihrem Ablauf */
 export const revokedTokens = pgTable('revoked_tokens', {
   jti: varchar('jti', { length: 40 }).primaryKey(),

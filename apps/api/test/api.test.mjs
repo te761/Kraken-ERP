@@ -8421,3 +8421,104 @@ describe('Mitarbeiter-Privatdaten: Feldrecht employee.private (Issue #26)', () =
     assert.equal(p.find((x) => x.key === 'birthday').restricted.canSee, true);
   });
 });
+
+describe('Einkauf und Vertrieb (Issue #21): Freitextpositionen, DATEV-Übergabe, Auftrag mit Entwurf, abgelaufenes Angebot', () => {
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const addDays = (iso, n) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  let supplier, customer, pgc;
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    supplier = (await admin.post('/models/partner', { name: 'Spedition Freitext GmbH', isSupplier: true })).data;
+    customer = (await admin.post('/models/partner', { name: 'Kunde Einundzwanzig AG', isCustomer: true, street: 'Weg 21', zip: '44137', city: 'Dortmund' })).data;
+  });
+  after(() => pgc.end());
+
+  test('Bestellposition ohne Produkt (Fracht) wird mit dem Wareneingang „geliefert“', async () => {
+    const po = (await admin.post('/models/purchase_order', { partnerId: supplier.id })).data;
+    const line = (await admin.post('/models/purchase_order_line', { orderId: po.id, description: 'Fracht Baustelle', quantity: '1', unitPrice: '9.50' })).data;
+    assert.ok(line.id, JSON.stringify(line));
+    let r = await act('purchase_order', po.id, 'submit');
+    if (r.data.record?.state === 'to_approve') r = await act('purchase_order', po.id, 'approve');
+    assert.equal((await act('purchase_order', po.id, 'send', {})).status, 200);
+    r = await act('purchase_order', po.id, 'receive', { mode: 'all' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /vollständig geliefert/);
+    const o = (await admin.get(`/models/purchase_order/${po.id}`)).data;
+    assert.deepEqual([o.state, o.receiptState], ['received', 'full']);
+    assert.equal(Number((await admin.get(`/models/purchase_order_line/${line.id}`)).data.qtyReceived), 1);
+  });
+
+  const order = async (extra = {}) => {
+    const o = (await admin.post('/models/sale_order', { partnerId: customer.id, billingMethod: 'ordered', ...extra })).data;
+    await admin.post('/models/sale_order_line', { orderId: o.id, description: 'Leistung', quantity: '1', unitPrice: '100' });
+    return o;
+  };
+
+  test('Auftrag mit Rechnungsentwurf lässt sich weder abschließen noch stornieren; Entwurf zu storniertem Auftrag nicht buchbar', async () => {
+    const o = await order();
+    assert.equal((await act('sale_order', o.id, 'confirm')).status, 200);
+    const draft = (await act('sale_order', o.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.open.id;
+    let r = await act('sale_order', o.id, 'cancel');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`nicht stornieren: es gibt noch Rechnungsentwürfe #${draft}`));
+    r = await act('sale_order', o.id, 'done');
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /nicht abschließen/);
+    // am Programm vorbei storniert: Buchen lehnt die Datenbank ab
+    await pgc.query(`UPDATE sale_orders SET state = 'cancel' WHERE id = $1`, [o.id]);
+    r = await act('invoice', draft, 'post');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /ist storniert: die Rechnung lässt sich nicht mehr buchen/);
+    // ohne Entwurf: Abschließen nennt den nicht berechneten Auftragswert
+    const o2 = await order();
+    await act('sale_order', o2.id, 'confirm');
+    r = await act('sale_order', o2.id, 'done');
+    assert.equal(r.status, 200);
+    assert.match(r.data.message, /100,00\s€ des Auftragswerts wurden nicht berechnet/);
+  });
+
+  test('Abgelaufenes Angebot: Beauftragen geht, mit Hinweis', async () => {
+    const o = await order({ validUntil: addDays(today, -3) });
+    const r = await act('sale_order', o.id, 'confirm');
+    assert.equal(r.status, 200);
+    assert.match(r.data.message, /Hinweis: Das Angebot war nur bis \d\d\.\d\d\.\d{4} gültig/);
+  });
+
+  test('DATEV-Export: übergebene Belege werden vermerkt und nicht doppelt exportiert; ältere, nie übergebene werden gemeldet', async () => {
+    // Rechnungen anderer Tests an Kontakte ohne Debitorennummer würden jeden Export ablehnen
+    await pgc.query(`UPDATE partners SET is_customer = true, debitor_number = 90000 + id WHERE debitor_number IS NULL AND id IN (SELECT partner_id FROM invoices)`);
+    const o = await order();
+    await act('sale_order', o.id, 'confirm');
+    const inv = (await act('sale_order', o.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.open.id;
+    assert.equal((await act('invoice', inv, 'post')).status, 200);
+    const exp = (body) => admin.post('/models/invoice/list-actions/datev', { from: today, to: today, ...body });
+    let r = await exp({});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(Buffer.from(r.data.file.base64, 'base64').toString('latin1').includes('Kunde Einundzwanzig'), 'Rechnung im Stapel');
+    const mark = await pgc.query(`SELECT file_name FROM datev_doc_exports WHERE model = 'invoice' AND record_id = $1`, [inv]);
+    assert.match(mark.rows[0]?.file_name ?? '', /^EXTF_Buchungsstapel_/);
+    // derselbe Zeitraum noch einmal: nichts doppelt
+    r = await exp({});
+    assert.match(r.data.message, /^0 Buchungen aus 0 Belegen exportiert – \d+ schon übergebene Belege im Zeitraum weggelassen/);
+    // auf Wunsch doch (Datei verloren)
+    r = await exp({ includeExported: true });
+    assert.ok(Buffer.from(r.data.file.base64, 'base64').toString('latin1').includes('Kunde Einundzwanzig'));
+    // nachträglich gebuchte Rechnung mit Datum vor dem Zeitraum wird gemeldet
+    const o2 = await order();
+    await act('sale_order', o2.id, 'confirm');
+    const late = (await act('sale_order', o2.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.open.id;
+    await admin.patch(`/models/invoice/${late}`, { invoiceDate: addDays(today, -40) });
+    const posted = (await act('invoice', late, 'post')).data.record;
+    r = await exp({});
+    assert.match(r.data.message, /ältere Belege wurden noch nie übergeben/);
+    // Alles bis gestern übergeben → Hinweis weg
+    r = await admin.post('/models/invoice/list-actions/datev', { from: '2000-01-01', to: addDays(today, -1) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await exp({});
+    assert.doesNotMatch(r.data.message, /noch nie übergeben/);
+    assert.ok(posted.number);
+  });
+});

@@ -30,7 +30,7 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
 /** lesbar (ohne die Spalten aus HIDDEN_COLUMNS) – alles andere bleibt gesperrt */
 export const READABLE_TABLES = [
   'assignments', 'attendance_days', 'attendances', 'backup_log', 'bank_statement_lines', 'bank_statements', 'body_parts', 'business_areas',
-  'cable_cuts', 'cable_pieces', 'companies', 'custom_fields', 'dashboards', 'datev_payment_exports', 'datev_payment_items',
+  'cable_cuts', 'cable_pieces', 'companies', 'custom_fields', 'dashboards', 'datev_doc_exports', 'datev_payment_exports', 'datev_payment_items',
   'debit_run_lines', 'debit_runs', 'departments', 'device_kinds', 'devices', 'employee_function_links', 'employee_functions', 'employees',
   'expense_advances', 'expense_countries', 'expense_rates', 'expense_reminders', 'expense_trips', 'expenses', 'finding_stages', 'findings',
   'form_entries', 'form_template_versions', 'form_templates', 'geocode_cache', 'injury_stages', 'inspections', 'installed_packages',

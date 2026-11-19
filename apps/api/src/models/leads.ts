@@ -10,7 +10,7 @@ import { UserError } from '../core/errors';
 import { ActionContext, defineModel, Options } from '../core/model';
 import { today } from '../billing/payments';
 import { applyTemplate } from './areas';
-import { saleOrderModel } from './billing';
+import { expiredQuote, saleOrderModel } from './billing';
 import { partnerModel } from './contacts';
 
 export const CUSTOMER_TYPES: Options = [
@@ -325,9 +325,10 @@ export const leadModel = defineModel({
         }
         // Beauftragen: die Datenbank setzt den Lead auf gewonnen, storniert die anderen Varianten und entfernt offene Wahlpositionen
         await ctx.tx.update(saleOrders).set({ state: 'confirmed', projectId, updatedBy: ctx.user.id, updatedAt: new Date() }).where(eq(saleOrders.id, o.id));
-        await ctx.note(`Auftrag erhalten: ${o.number}${projectId && projectId !== o.projectId ? ` – Projekt angelegt${steps ? ` mit ${steps} Schritten` : ''}` : ''}.`);
+        const late = expiredQuote(o.validUntil);
+        await ctx.note(`Auftrag erhalten: ${o.number}${projectId && projectId !== o.projectId ? ` – Projekt angelegt${steps ? ` mit ${steps} Schritten` : ''}` : ''}.${late ? ` ${late}.` : ''}`);
         return {
-          message: `Gewonnen – ${o.number} ist beauftragt${projectId && projectId !== o.projectId ? `, Projekt${steps ? ` mit ${steps} Schritten` : ''} angelegt` : ''}`,
+          message: `Gewonnen – ${o.number} ist beauftragt${projectId && projectId !== o.projectId ? `, Projekt${steps ? ` mit ${steps} Schritten` : ''} angelegt` : ''}${late ? `. ${late}` : ''}`,
           open: projectId && projectId !== o.projectId ? { model: 'project', id: projectId } : { model: 'sale_order', id: o.id },
         };
       },

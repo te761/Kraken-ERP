@@ -29,6 +29,7 @@ import {
   vendorBills,
   workReportLines,
   workReports,
+  datevDocExports,
 } from '../db/schema';
 import { UserError } from '../core/errors';
 import { splitTax } from './tax-split';
@@ -916,9 +917,9 @@ const ACCOUNTS: Record<string, Record<string, string>> = {
   '04': { '19': '4400', '7': '4300', '0': '4120', rc: '4337' },
 };
 
-export async function datevExport(tx: Tx, companyId: number, from: string, to: string) {
+export async function datevExport(tx: Tx, companyId: number, from: string, to: string, opts: DatevDocOptions = {}) {
   const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
-  const rows = await tx
+  const all = await tx
     .select({
       inv: invoices,
       partner: partners,
@@ -929,6 +930,8 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
     .innerJoin(partners, eq(partners.id, invoices.partnerId))
     .where(and(eq(invoices.companyId, companyId), inArray(invoices.state, ['posted', 'paid', 'cancelled']), gte(invoices.invoiceDate, from), lte(invoices.invoiceDate, to)))
     .orderBy(asc(invoices.invoiceDate), asc(invoices.number));
+  const done = await exportedIds(tx, 'invoice', all.map((r) => r.inv.id));
+  const rows = opts.includeExported ? all : all.filter((r) => !done.has(r.inv.id));
   const missing = [...new Set(rows.filter((r) => !r.partner.debitorNumber).map((r) => r.partner.name))];
   if (missing.length) throw new UserError(`Ohne Debitorennummer: ${missing.join(', ')} – bitte beim Kontakt „Ist Kunde“ setzen`);
   const acc = ACCOUNTS[company.datevChart] ?? ACCOUNTS['03'];
@@ -971,7 +974,9 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
       count++;
     }
   }
-  return extfFile(company, from, to, 'Ausgangsrechnungen', 'EXTF_Buchungsstapel', lines, count);
+  const file = extfFile(company, from, to, 'Ausgangsrechnungen', 'EXTF_Buchungsstapel', lines, count);
+  await markExported(tx, 'invoice', rows.map((r) => r.inv.id), companyId, file.fileName, opts.userId);
+  return { ...file, documents: rows.length, skipped: all.length - rows.length, earlier: await notExportedBefore(tx, 'invoice', companyId, from) };
 }
 
 export const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
@@ -1025,14 +1030,16 @@ const EXPENSE: Record<string, Record<string, string>> = {
  * Eingangsrechnungen als DATEV-Buchungsstapel: Kreditor im Haben gegen das Aufwandskonto der Position
  * (aus der Produktkategorie, sonst Wareneingang nach Steuersatz). Belegfeld 1 = Rechnungsnummer des Lieferanten.
  */
-export async function datevExportBills(tx: Tx, companyId: number, from: string, to: string) {
+export async function datevExportBills(tx: Tx, companyId: number, from: string, to: string, opts: DatevDocOptions = {}) {
   const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
-  const rows = await tx
+  const all = await tx
     .select({ bill: vendorBills, partner: partners })
     .from(vendorBills)
     .innerJoin(partners, eq(partners.id, vendorBills.partnerId))
     .where(and(eq(vendorBills.companyId, companyId), inArray(vendorBills.state, ['approved', 'paid']), eq(vendorBills.active, true), gte(vendorBills.invoiceDate, from), lte(vendorBills.invoiceDate, to)))
     .orderBy(asc(vendorBills.invoiceDate), asc(vendorBills.number));
+  const done = await exportedIds(tx, 'vendor_bill', all.map((r) => r.bill.id));
+  const rows = opts.includeExported ? all : all.filter((r) => !done.has(r.bill.id));
   const missing = [...new Set(rows.filter((r) => !r.partner.creditorNumber).map((r) => r.partner.name))];
   if (missing.length) throw new UserError(`Ohne Kreditorennummer: ${missing.join(', ')} – bitte beim Kontakt „Ist Lieferant“ setzen`);
   const acc = EXPENSE[company.datevChart] ?? EXPENSE['03'];
@@ -1073,5 +1080,58 @@ export async function datevExportBills(tx: Tx, companyId: number, from: string, 
       count++;
     }
   }
-  return extfFile(company, from, to, 'Eingangsrechnungen', 'EXTF_Eingangsrechnungen', lines, count);
+  const file = extfFile(company, from, to, 'Eingangsrechnungen', 'EXTF_Eingangsrechnungen', lines, count);
+  await markExported(tx, 'vendor_bill', rows.map((r) => r.bill.id), companyId, file.fileName, opts.userId);
+  return { ...file, documents: rows.length, skipped: all.length - rows.length, earlier: await notExportedBefore(tx, 'vendor_bill', companyId, from) };
+}
+
+/* ───────────── DATEV-Übergabe je Beleg (Issue #21) ───────────── */
+
+export interface DatevDocOptions {
+  /** auch schon übergebene Belege noch einmal exportieren (z. B. Datei verloren) */
+  includeExported?: boolean;
+  userId?: number;
+}
+
+async function exportedIds(tx: Tx, model: 'invoice' | 'vendor_bill', ids: number[]) {
+  if (!ids.length) return new Set<number>();
+  const rows = await tx.select({ id: datevDocExports.recordId }).from(datevDocExports).where(and(eq(datevDocExports.model, model), inArray(datevDocExports.recordId, ids)));
+  return new Set(rows.map((r) => r.id));
+}
+
+async function markExported(tx: Tx, model: 'invoice' | 'vendor_bill', ids: number[], companyId: number, fileName: string, userId?: number) {
+  if (!ids.length) return;
+  await tx
+    .insert(datevDocExports)
+    .values(ids.map((recordId) => ({ model, recordId, companyId, fileName, createdBy: userId ?? null })))
+    .onConflictDoUpdate({ target: [datevDocExports.model, datevDocExports.recordId], set: { exportedAt: new Date(), fileName, createdBy: userId ?? null } });
+}
+
+/** Belege vor dem Zeitraum, die noch nie übergeben wurden (nachträglich gebucht bzw. freigegeben) */
+async function notExportedBefore(tx: Tx, model: 'invoice' | 'vendor_bill', companyId: number, from: string): Promise<string[]> {
+  const res =
+    model === 'invoice'
+      ? await tx.execute(sql`SELECT i.number FROM invoices i WHERE i.company_id = ${companyId} AND i.state IN ('posted', 'paid', 'cancelled')
+          AND i.invoice_date < ${from}::date AND NOT EXISTS (SELECT 1 FROM datev_doc_exports x WHERE x.model = 'invoice' AND x.record_id = i.id)
+          ORDER BY i.invoice_date, i.number LIMIT 21`)
+      : await tx.execute(sql`SELECT coalesce(b.vendor_ref, b.number) AS number FROM vendor_bills b WHERE b.company_id = ${companyId} AND b.state IN ('approved', 'paid') AND b.active
+          AND b.invoice_date < ${from}::date AND NOT EXISTS (SELECT 1 FROM datev_doc_exports x WHERE x.model = 'vendor_bill' AND x.record_id = b.id)
+          ORDER BY b.invoice_date, b.id LIMIT 21`);
+  return (res.rows as { number: string }[]).map((r) => r.number);
+}
+
+/** Hinweise für die Meldung nach dem Export */
+export function datevExportNotes(r: { skipped: number; earlier: string[] }) {
+  const out: string[] = [];
+  if (r.skipped) out.push(`${r.skipped} schon übergebene Belege im Zeitraum weggelassen („auch schon übergebene“ wählen, um sie erneut zu exportieren)`);
+  if (r.earlier.length) {
+    out.push(`Achtung: ${r.earlier.length > 20 ? 'mehr als 20' : r.earlier.length} ältere Belege wurden noch nie übergeben (z. B. nachträglich gebucht): ${r.earlier.slice(0, 20).join(', ')} – Zeitraum entsprechend wählen`);
+  }
+  return out;
+}
+
+/** Wann ein Beleg an DATEV übergeben wurde (null = noch nicht) */
+export async function datevExportedAt(tx: Tx, model: 'invoice' | 'vendor_bill', id: number) {
+  const [r] = await tx.select({ at: datevDocExports.exportedAt, file: datevDocExports.fileName }).from(datevDocExports).where(and(eq(datevDocExports.model, model), eq(datevDocExports.recordId, id)));
+  return r ?? null;
 }

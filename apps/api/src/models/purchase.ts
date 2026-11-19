@@ -319,8 +319,9 @@ async function receive(ctx: HookContext, order: Record<string, unknown>, onlyMar
   for (const { l, type } of lines) {
     const open = num(l.quantity) - num(l.qtyReceived);
     const qty = onlyMarked ? Math.min(num(l.receiveNow), open) : open;
-    if (!(qty > 0) || !l.productId) continue;
-    if (type === 'storable') {
+    if (!(qty > 0)) continue;
+    // Positionen ohne Produkt (Fracht, Montage, Sondermaterial) wie Leistungen: Menge direkt als erhalten vermerken (Issue #21)
+    if (l.productId && type === 'storable') {
       await ctx.tx.insert(stockMoves).values({
         reference: [order.number, reference].filter(Boolean).join(' / '),
         productId: l.productId,
@@ -618,7 +619,8 @@ async function procure(ctx: HookContext, requestId: number) {
       const [existing] = await ctx.tx
         .select({ id: purchaseOrders.id, number: purchaseOrders.number })
         .from(purchaseOrders)
-        .where(and(eq(purchaseOrders.partnerId, p.supplierId), eq(purchaseOrders.state, 'draft'), eq(purchaseOrders.active, true), sql`${purchaseOrders.projectId} is not distinct from ${req.projectId}`, sql`${purchaseOrders.companyId} is not distinct from ${req.companyId}`))
+        // nur einen eigenen Entwurf ergänzen – den Entwurf einer anderen Person für etwas anderes nicht still erweitern (Issue #21)
+        .where(and(eq(purchaseOrders.partnerId, p.supplierId), eq(purchaseOrders.state, 'draft'), eq(purchaseOrders.active, true), eq(purchaseOrders.createdBy, ctx.user.id), sql`${purchaseOrders.projectId} is not distinct from ${req.projectId}`, sql`${purchaseOrders.companyId} is not distinct from ${req.companyId}`))
         .limit(1);
       if (existing) po = { id: existing.id, number: existing.number! };
       else {

@@ -3,7 +3,7 @@
  * Vorbild sind Odoo Verkauf/Rechnung und das Eigenmodul LHInvoice (Aufmaß-Prüfung, Bestell-/Rahmenbestellnummer,
  * Leistungszeitraum, Handlingsfee). Die Faktura entscheidet bei jeder Rechnung, wie abgerechnet wird.
  */
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { invoiceLines, invoices, measurementLines, measurements, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
@@ -11,7 +11,7 @@ import { addPayment } from '../billing/payments';
 import { dunningTooSoon } from '../billing/dunning';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
-import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
+import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 export const TAX: Options = [
   ['19', '19 %'],
@@ -56,6 +56,28 @@ const lineFields = (parent: Record<string, FieldDef>, extra: Record<string, Fiel
 });
 
 /* ───────────── Auftrag ───────────── */
+
+/** Angebot nach Ablauf der Gültigkeit beauftragt: Hinweis (Preise und Liefertermine prüfen), keine Sperre (Issue #21) */
+export function expiredQuote(validUntil: string | null | undefined, today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' })) {
+  if (!validUntil || validUntil >= today) return null;
+  return `Hinweis: Das Angebot war nur bis ${validUntil.split('-').reverse().join('.')} gültig – Preise und Termine prüfen`;
+}
+
+/**
+ * Vor Abschließen/Stornieren eines Auftrags (Issue #21): Rechnungsentwürfe und freigegebene, noch nicht abgerechnete Aufmaße
+ * blockieren – sonst ließe sich der Entwurf danach trotzdem buchen bzw. das Aufmaß ginge verloren.
+ */
+async function openWorkOf(ctx: HookContext, orderId: number, what: string) {
+  const res = await ctx.tx.execute(sql`
+    SELECT
+      (SELECT string_agg('#' || i.id, ', ' ORDER BY i.id) FROM invoices i
+        WHERE i.state = 'draft' AND i.active AND (i.order_id = ${orderId} OR EXISTS (
+          SELECT 1 FROM invoice_lines il JOIN sale_order_lines ol ON ol.id = il.order_line_id WHERE il.invoice_id = i.id AND il.active AND ol.order_id = ${orderId}))) AS drafts,
+      (SELECT string_agg(m.number, ', ' ORDER BY m.id) FROM measurements m WHERE m.order_id = ${orderId} AND m.state = 'approved') AS sheets`);
+  const { drafts, sheets } = res.rows[0] as { drafts: string | null; sheets: string | null };
+  const parts = [drafts && `Rechnungsentwürfe ${drafts} (buchen oder löschen)`, sheets && `freigegebene, nicht abgerechnete Aufmaße ${sheets} (abrechnen oder Freigabe zurücknehmen)`].filter(Boolean);
+  if (parts.length) throw new UserError(`Auftrag lässt sich nicht ${what}: es gibt noch ${parts.join(' und ')}`, 409);
+}
 
 export const saleOrderModel = defineModel({
   name: 'sale_order',
@@ -137,7 +159,9 @@ export const saleOrderModel = defineModel({
         const lines = await ctx.tx.select({ id: saleOrderLines.id }).from(saleOrderLines).where(and(eq(saleOrderLines.orderId, record.id as number), eq(saleOrderLines.active, true))).limit(1);
         if (!lines.length) throw new UserError('Der Auftrag hat noch keine Positionen');
         await ctx.set({ state: 'confirmed' });
-        return 'Auftrag beauftragt – jetzt können Aufmaße und Rechnungen erstellt werden';
+        const late = expiredQuote(record.validUntil as string | null);
+        if (late) await ctx.note(late);
+        return `Auftrag beauftragt – jetzt können Aufmaße und Rechnungen erstellt werden${late ? `. ${late}` : ''}`;
       },
     },
     {
@@ -248,9 +272,13 @@ export const saleOrderModel = defineModel({
       label: 'Abschließen',
       visibleIf: { state: 'confirmed' },
       confirm: 'Auftrag abschließen? Danach sind keine Aufmaße und Rechnungen mehr möglich.',
-      async run(_record, _input, ctx) {
+      async run(record, _input, ctx) {
+        await openWorkOf(ctx, record.id as number, 'abschließen');
         await ctx.set({ state: 'done' });
-        return 'Auftrag abgeschlossen';
+        const open = Number(record.amountUntaxed ?? 0) - Number(record.amountInvoiced ?? 0);
+        return open > 0.005
+          ? `Auftrag abgeschlossen – ${open.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })} des Auftragswerts wurden nicht berechnet`
+          : 'Auftrag abgeschlossen';
       },
     },
     {
@@ -260,6 +288,7 @@ export const saleOrderModel = defineModel({
       confirm: 'Auftrag stornieren?',
       async run(record, _input, ctx) {
         if (Number(record.amountInvoiced) !== 0) throw new UserError('Der Auftrag ist bereits (teilweise) berechnet und kann nicht storniert werden', 409);
+        await openWorkOf(ctx, record.id as number, 'stornieren');
         await ctx.set({ state: 'cancel' });
         return 'Auftrag storniert';
       },
@@ -737,6 +766,7 @@ export const invoiceModel = defineModel({
       input: {
         from: { label: 'Rechnungsdatum von', type: 'date', required: true },
         to: { label: 'bis', type: 'date', required: true },
+        includeExported: { label: 'Auch schon übergebene Belege', type: 'bool', help: 'Nur wenn die Datei verloren ging oder das Steuerbüro sie neu braucht – sonst entstehen doppelte Buchungen' },
       },
       defaults: () => {
         const n = new Date();
@@ -746,9 +776,13 @@ export const invoiceModel = defineModel({
       },
       async run(input, ctx) {
         if ((input.to as string) < (input.from as string)) throw new UserError('Das Enddatum liegt vor dem Anfang', 400, { to: 'Vor „von“' });
-        const res = await datevExport(ctx.tx, ctx.user.companyId, input.from as string, input.to as string);
+        const res = await datevExport(ctx.tx, ctx.user.companyId, input.from as string, input.to as string, { includeExported: !!input.includeExported, userId: ctx.user.id });
         return {
-          message: `${res.count} Buchungen exportiert${res.missingConsultant ? ' – Hinweis: Berater- und Mandantennummer unter Einstellungen › Unternehmen eintragen' : ''}`,
+          message: [
+            `${res.count} Buchungen aus ${res.documents} Belegen exportiert`,
+            ...datevExportNotes(res),
+            res.missingConsultant ? 'Hinweis: Berater- und Mandantennummer unter Einstellungen › Unternehmen eintragen' : '',
+          ].filter(Boolean).join(' – '),
           file: { name: res.fileName, mimeType: 'text/csv', data: res.data },
         };
       },
