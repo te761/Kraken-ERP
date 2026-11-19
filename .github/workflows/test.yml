@@ -1,0 +1,77 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  api:
+    name: API (alle Tests mit PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp
+          POSTGRES_DB: erp_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U erp"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://erp:erp@localhost:5432/erp_test
+      EINVOICE_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/api/package-lock.json
+            apps/nodered/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: scripts/test.sh
+      - name: Sicherheitsmeldungen der Abhängigkeiten (nur Hinweis)
+        if: always()
+        continue-on-error: true
+        run: |
+          (cd apps/api && npm audit --omit=dev) || true
+          (cd apps/nodered && npm audit --omit=dev) || true
+
+  web:
+    name: Web (Typprüfung und Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/web
+      - run: npx tsc --noEmit -p .
+        working-directory: apps/web
+      - run: npm run build
+        working-directory: apps/web
+      - name: Sicherheitsmeldungen der Abhängigkeiten (nur Hinweis)
+        continue-on-error: true
+        run: npm audit --omit=dev || true
+        working-directory: apps/web
+
+  smoke:
+    name: Container-Stapel (docker compose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/smoke.sh
