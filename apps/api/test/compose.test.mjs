@@ -16,8 +16,24 @@ test('Netze: Datenbank nur im internen Netz, Prozess-Editor erreicht sie nicht',
   assert.deepEqual(Object.keys(services).sort(), ['api', 'db', 'gotenberg', 'nodered', 'web']);
   assert.match(text, /\n  back:\n    internal: true/, 'das Netz zur Datenbank hat keinen Zugang nach außen');
   assert.deepEqual(nets('db'), ['back']);
-  assert.deepEqual(nets('api').sort(), ['back', 'front']);
-  for (const s of ['nodered', 'web', 'gotenberg']) assert.deepEqual(nets(s), ['front'], `${s} nur im Netz „front“`);
+  assert.deepEqual(nets('api').sort(), ['back', 'docconv', 'front']);
+  for (const s of ['nodered', 'web']) assert.deepEqual(nets(s), ['front'], `${s} nur im Netz „front“`);
+});
+
+test('Dokumentenwandlung (Gotenberg): eigenes internes Netz nur mit der API, ohne Linux-Rechte (Issue #11)', () => {
+  assert.match(text, /\n  docconv:\n    internal: true/, 'kein Zugang nach außen');
+  assert.deepEqual(nets('gotenberg'), ['docconv']);
+  for (const s of ['db', 'nodered', 'web']) assert.ok(!nets(s).includes('docconv'), `${s} erreicht die Dokumentenwandlung nicht`);
+  assert.match(services.gotenberg, /cap_drop: \[ALL\]/);
+  assert.match(services.gotenberg, /no-new-privileges:true/);
+});
+
+test('Abbilder auf einen festen Stand gepinnt (Digest), auch in den Dockerfiles (Issue #11)', () => {
+  for (const s of ['db', 'gotenberg']) assert.match(services[s], /image: [^\s]+@sha256:[0-9a-f]{64}/, s);
+  for (const app of ['api', 'web', 'nodered']) {
+    const df = readFileSync(path.join(import.meta.dirname, '..', '..', app, 'Dockerfile'), 'utf8');
+    for (const line of df.split('\n').filter((l) => /^FROM /.test(l))) assert.match(line, /^FROM [^\s]+@sha256:[0-9a-f]{64}( AS \w+)?$/, `${app}: ${line}`);
+  }
 });
 
 test('Prozess-Editor: keine Linux-Rechte, kein Rechtegewinn, begrenzte Prozesse, kein veröffentlichter Port', () => {

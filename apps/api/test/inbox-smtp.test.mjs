@@ -94,7 +94,9 @@ test('Zu große Mail: nur bis zur Grenze im Speicher, nichts gespeichert, 552 �
   const flood = async (sock) => {
     const chunk = Buffer.alloc(MB, 'A');
     chunk.write('\r\n', chunk.length - 2);
-    for (let i = 0; i < 100; i++) { // 100 MB gegen eine Grenze von 2 MB
+    // 250 MB gegen eine Grenze von 2 MB. Gemessen wird der ganze Testprozess – auch die sendende Seite puffert hier –, daher
+    // eine großzügige Schranke: Wer die ganze Mail sammelt, wächst um mindestens die gesendeten 250 MB.
+    for (let i = 0; i < 250; i++) {
       if (!sock.write(chunk)) await new Promise((r) => sock.once('drain', r));
       peak = Math.max(peak, process.memoryUsage.rss());
     }
@@ -105,7 +107,7 @@ test('Zu große Mail: nur bis zur Grenze im Speicher, nichts gespeichert, 552 �
   assert.equal(deps.stored.length, 0, 'nichts gespeichert');
   assert.deepEqual(deps.queued, []);
   const growth = (peak - rss0) / MB;
-  assert.ok(growth < 60, `Speicher wuchs um ${growth.toFixed(0)} MB (vorher: so viel wie gesendet, hier 100 MB)`);
+  assert.ok(growth < 120, `Speicher wuchs um ${growth.toFixed(0)} MB (vorher: so viel wie gesendet, hier 250 MB)`);
 });
 
 test('Mails je Minute und Rechner begrenzt: danach 451 „später erneut“', async () => {
