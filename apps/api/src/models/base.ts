@@ -145,6 +145,16 @@ export const companyModel = defineModel({
     attendanceAutoCloseHours: { label: 'Nicht abgemeldet: beenden nach … Std.', type: 'int', group: 'legal' },
     vacationDays: { label: 'Urlaubstage im Jahr (5-Tage-Woche)', type: 'decimal', group: 'legal', help: 'Teilzeit mit weniger Arbeitstagen anteilig; am Mitarbeiter änderbar' },
     vacationCarryUntil: { label: 'Resturlaub verfällt nach (MM-TT)', type: 'char', maxLength: 5, group: 'legal', help: 'Standard 03-31 (BUrlG § 7). Verfall setzt einen rechtzeitigen Hinweis an die Mitarbeiter voraus.' },
+    vacationExitRule: {
+      label: 'Urlaub im Austrittsjahr',
+      type: 'selection',
+      options: [
+        ['statutory', 'Austritt nach 30.6.: mindestens voller gesetzlicher Urlaub (BUrlG § 5)'],
+        ['prorata', 'Immer 1/12 je vollem Monat'],
+      ],
+      group: 'legal',
+      help: 'Gesetzlich: Wer nach dem 30.6. ausscheidet und länger als 6 Monate beschäftigt war, hat mindestens den vollen gesetzlichen Jahresurlaub (4 Wochen); vertraglicher Mehrurlaub wird gezwölftelt. Abweichungen nur für den Mehrurlaub – mit Personal/Steuerbüro abstimmen.',
+    },
     rebillMarkup: {
       label: 'Zuschlag beim Weiterberechnen (%)',
       type: 'decimal',

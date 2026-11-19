@@ -2536,8 +2536,8 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     const d = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-06-01', dateTo: '2026-08-31' });
     assert.equal(d.status, 400);
     assert.match(d.data.message, /Nicht genug Resturlaub 2026/);
-    // Überschneidung, nur Wochenende, halber Tag über mehrere Tage
-    const e = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.sick, dateFrom: '2026-12-22', dateTo: '2026-12-23' });
+    // Überschneidung (Sonderurlaub im beantragten Urlaub), nur Wochenende, halber Tag über mehrere Tage
+    const e = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.special, dateFrom: '2026-12-22', dateTo: '2026-12-23' });
     assert.equal(e.status, 409);
     assert.match(e.data.message, /schon eine Abwesenheit/);
     assert.equal((await admin.post('/models/leave', { employeeId: tina.id, typeId: types.sick, dateFrom: '2026-11-07', dateTo: '2026-11-08' })).status, 400);
@@ -2545,6 +2545,64 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     // entschieden = fest
     const fixed = await admin.patch(`/models/leave/${a.data.id}`, { dateTo: '2025-08-14' });
     assert.ok([400, 409].includes(fixed.status), JSON.stringify(fixed.data));
+  });
+
+  test('Urlaub (Issue #15): Resturlaub beim Ändern und Genehmigen geprüft, Krankheit im Urlaub gibt Tage zurück, Austritt nach 30.6.', async () => {
+    const emp = (await admin.post('/models/employee', { firstName: 'Ute', lastName: 'Urlaub', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    const bal = async (y) => (await pgc.query('SELECT * FROM leave_vacation_balance($1, $2)', [emp.id, y])).rows[0];
+    // 1. ein offener Antrag über 1 Tag lässt sich nicht still auf 38 Arbeitstage verlängern (Ostern 2027 frei)
+    const a = (await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation, dateFrom: '2027-03-01', dateTo: '2027-03-01' })).data;
+    assert.equal(a.state, 'requested');
+    let r = await admin.patch(`/models/leave/${a.id}`, { dateTo: '2027-04-23' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Nicht genug Resturlaub 2027 \(frei: 30,0 Tage, beantragt: 38,0 Tage\)/);
+    // im Rahmen geht es (die eigenen Tage zählen nicht doppelt): 1 → 30 Tage
+    r = await admin.patch(`/models/leave/${a.id}`, { dateTo: '2027-04-09' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(Number(r.data.days), 28, 'Karfreitag und Ostermontag 2027 frei');
+    // Art „Krankheit“ → „Urlaub“ umstellen wird ebenso geprüft
+    const s = (await admin.post('/models/leave', { employeeId: emp.id, typeId: types.unpaid, dateFrom: '2027-06-01', dateTo: '2027-06-04' })).data;
+    r = await admin.patch(`/models/leave/${s.id}`, { typeId: types.vacation });
+    assert.equal(r.status, 400, 'nur noch 2 Tage frei');
+    // Genehmigen prüft erneut: nach einer Kürzung des Anspruchs reicht es nicht mehr
+    await admin.post('/models/leave_adjustment', { employeeId: emp.id, year: 2027, days: '-5', reason: 'Test' });
+    r = await act(admin, 'leave', a.id, 'approve');
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Nicht genug Resturlaub 2027/);
+    await pgc.query('DELETE FROM leave_adjustments WHERE employee_id = $1', [emp.id]);
+    assert.equal((await act(admin, 'leave', a.id, 'approve')).status, 200);
+    assert.equal(Number((await bal(2027)).remaining), 2);
+
+    // 2. krank im genehmigten Urlaub (Mi–Fr der zweiten Woche): Urlaub geteilt, 3 Tage zurück aufs Konto
+    r = await admin.post('/models/leave', { employeeId: emp.id, typeId: types.sick, dateFrom: '2027-03-10', dateTo: '2027-03-12' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const parts = (await pgc.query(`SELECT date_from::text, date_to::text, state, days::float FROM leaves WHERE employee_id = $1 AND type_id = $2 AND state <> 'cancelled' ORDER BY date_from`, [emp.id, types.vacation])).rows;
+    assert.deepEqual(parts.map((p) => [p.date_from, p.date_to, p.state]), [['2027-03-01', '2027-03-09', 'approved'], ['2027-03-13', '2027-04-09', 'approved']]);
+    assert.equal(Number((await bal(2027)).remaining), 5, '3 Krankheitstage zurück');
+    const note = (await pgc.query(`SELECT body FROM messages WHERE model = 'leave' AND record_id = $1 ORDER BY id DESC LIMIT 1`, [a.id])).rows[0].body;
+    assert.match(note, /Wegen Krankmeldung 10\.03\.2027–12\.03\.2027 gekürzt.*BUrlG § 9.*eigener Eintrag/);
+    // krank am ersten Urlaubstag eines kurzen Urlaubs: storniert
+    const short = (await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation, dateFrom: '2027-05-03', dateTo: '2027-05-03' })).data;
+    assert.equal((await admin.post('/models/leave', { employeeId: emp.id, typeId: types.sick, dateFrom: '2027-05-03', dateTo: '2027-05-04' })).status, 201);
+    assert.equal((await admin.get(`/models/leave/${short.id}`)).data.state, 'cancelled');
+    // Krankheit über anderer Abwesenheit (unbezahlt) bleibt eine Überschneidung
+    r = await admin.post('/models/leave', { employeeId: emp.id, typeId: types.sick, dateFrom: '2027-06-02', dateTo: '2027-06-02' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /schon eine Abwesenheit/);
+
+    // 3. Austritt 31.10.: mindestens 20 Tage (gesetzlich, 5-Tage-Woche) statt 10/12 von 30 = 25 → hier 25; bei 20 Tagen Vertrag: 20 statt 17
+    const leaver = (await admin.post('/models/employee', { firstName: 'Ole', lastName: 'Austritt', weeklyHours: '40', entryDate: '2019-01-01', exitDate: '2027-10-31', vacationDays: '20' })).data;
+    const ent = async () => Number((await pgc.query('SELECT leave_entitlement($1, 2027) AS e', [leaver.id])).rows[0].e);
+    assert.equal(await ent(), 20, 'voller gesetzlicher Urlaub');
+    await admin.patch(`/models/employee/${leaver.id}`, { vacationDays: '30' });
+    assert.equal(await ent(), 25, 'Mehrurlaub gezwölftelt: 30 × 10/12 = 25 ≥ 20');
+    await admin.patch(`/models/employee/${leaver.id}`, { vacationDays: '20', exitDate: '2027-05-31' });
+    assert.equal(await ent(), 8.3, 'Austritt vor dem 1.7.: 5/12 von 20 = 8,3 (aufgerundet erst ab einem halben Tag)');
+    await admin.patch(`/models/employee/${leaver.id}`, { exitDate: '2027-10-31' });
+    assert.equal((await admin.patch('/models/company/1', { vacationExitRule: 'prorata' })).status, 200);
+    assert.equal(await ent(), 17, 'Einstellung „immer 1/12“: 20 × 10/12 = 16,7 → 17');
+    await admin.patch('/models/company/1', { vacationExitRule: 'statutory' });
+    assert.equal(await ent(), 20);
   });
 
   test('App: Antrag geht an die Vorgesetzte; nur sie (oder Personal) entscheidet, nie man selbst', async () => {

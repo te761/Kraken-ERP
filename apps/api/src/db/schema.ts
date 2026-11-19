@@ -97,6 +97,8 @@ export const companies = pgTable('companies', {
     vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }).notNull().default('30'),
     /** Resturlaub aus dem Vorjahr verfällt nach diesem Tag (MM-TT) */
     vacationCarryUntil: varchar('vacation_carry_until', { length: 5 }).notNull().default('03-31'),
+    /** Austritt nach dem 30.6.: statutory = mindestens voller gesetzlicher Jahresurlaub (BUrlG § 5 Abs. 1 c), prorata = immer 1/12 je Monat */
+    vacationExitRule: varchar('vacation_exit_rule', { length: 10 }).notNull().default('statutory'),
     /** DATEV LODAS: eigene Lohnart für Arbeitsstunden (Stundenlöhner) */
     lodasHoursWageType: varchar('lodas_hours_wage_type', { length: 10 }),
     /** DATEV LODAS: Stunden als Monatssumme (sum) oder je Tag im Kalendarium (daily) */

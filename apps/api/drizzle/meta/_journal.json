@@ -904,6 +904,13 @@
       "when": 1794704426816,
       "tag": "0128_mail_quota",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1794704436816,
+      "tag": "0129_leave_rules",
+      "breakpoints": true
     }
   ]
 }
