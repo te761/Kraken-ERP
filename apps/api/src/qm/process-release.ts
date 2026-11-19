@@ -257,7 +257,8 @@ export async function requestRelease(tx: Tx, user: UserContext, id: number, inpu
         ownerId: c.ownerId ?? user.id,
         departmentId: c.departmentId,
         purpose: c.data.purpose,
-        companyId: c.companyId ?? user.companyId ?? 1,
+        // Prozess für alle Unternehmen → Dokument für alle Unternehmen (Issue #22)
+        companyId: c.companyId ?? null,
         createdBy: user.id,
         updatedBy: user.id,
       })

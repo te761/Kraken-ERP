@@ -8034,8 +8034,12 @@ describe('QM: Ablaufdiagramm (BPMN 2.0) je Prozess und PDF', () => {
     const rec = (await admin.get(`/models/qm_process/${proc.id}`)).data;
     assert.ok(!JSON.stringify(rec).includes('definitions'), 'BPMN steht nicht im Datensatz');
     assert.ok(!('bpmn' in rec));
-    assert.equal((await fitter.get(`/qm/processes/${proc.id}`)).data.hasDiagram, true);
-    assert.equal((await fitter.get(`/qm/processes/${plain.id}`)).data.hasDiagram, false);
+    assert.equal((await admin.get(`/qm/processes/${proc.id}`)).data.hasDiagram, true);
+    assert.equal((await admin.get(`/qm/processes/${plain.id}`)).data.hasDiagram, false);
+    // Lesende sehen von einem noch nie freigegebenen Prozess nur Titel und Kurzbeschreibung (Issue #22)
+    const fr = (await fitter.get(`/qm/processes/${proc.id}`)).data;
+    assert.deepEqual([fr.stand, fr.hasDiagram, fr.description], ['nicht_freigegeben', false, null]);
+    assert.equal(f.data.xml, null, 'kein Diagramm-Arbeitsstand');
   });
 
   test('PDF: Beschreibung hochkant, danach das Diagramm quer; ohne Diagramm eine Seite', async () => {
@@ -8051,9 +8055,9 @@ describe('QM: Ablaufdiagramm (BPMN 2.0) je Prozess und PDF', () => {
     const none = await getPdf(adminToken, plain.id);
     assert.equal(none.status, 200);
     assert.equal((await pages(none.buf)).length, 1);
-    // auch mit nur Leserecht
+    // mit nur Leserecht: noch nicht freigegeben → kein PDF des Arbeitsstands (Issue #22)
     const f = await fetch(`${BASE}/qm/processes/${proc.id}/pdf`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'fritz.prozess@example.com', password: 'geheim-1234' })).data.token}` } });
-    assert.equal(f.status, 200);
+    assert.equal(f.status, 404);
   });
 
   test('Diagramm entfernen', async () => {
@@ -8132,8 +8136,8 @@ describe('QM: Prüfung und Freigabe der Prozesse', () => {
     const again = await admin.post(`/qm/processes/${proc.id}/release`, { approverId: approverUser.id, reviewerId: reviewerUser.id });
     assert.equal(again.status, 409);
     assert.match(again.data.message, /Prüfung/);
-    // ohne Freigabe sehen alle weiter den Arbeitsstand
-    assert.equal((await fitter.get(`/qm/processes/${proc.id}`)).data.stand, 'arbeitsstand');
+    // ohne Freigabe sehen Lesende nur „nicht freigegeben“ (Issue #22)
+    assert.equal((await fitter.get(`/qm/processes/${proc.id}`)).data.stand, 'nicht_freigegeben');
   });
 
   test('Prüfen, Freigeben: nur die eingetragenen Personen, Reihenfolge einhalten; danach gilt die Fassung', async () => {
@@ -8632,5 +8636,98 @@ describe('Fuhrpark und Aufträge (Issue #18): Unternehmensgrenzen, Nicht-Kraftst
     assert.equal(q.workdaysLeft, work.length);
     assert.equal(q.forecast, planned);
     assert.equal(q.neededPerDay, Math.ceil(1000 / work.length));
+  });
+});
+
+describe('QM (Issue #22): Vier-Augen bei erneutem Einreichen, „gültig ab“, Lesebestätigungen nachlegen, ohne Unternehmen, Datei ohne PDF', () => {
+  const act = (c, id, key, body = {}) => c.post(`/models/qm_doc_version/${id}/actions/${key}`, body);
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const yesterday = new Date(Date.now() - 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  let pgc, roles, a, b, ids, va, doc;
+  const versionOf = async (docId) => (await admin.get(`/models/qm_doc_version?f.documentId=${docId}&sort=-revision`)).data.items[0];
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    roles = Object.fromEntries((await admin.get('/models/role?limit=100')).data.items.map((r) => [r.name, r.id]));
+    const mk = async (name, login, role, companyId = 1) => (await admin.post('/models/user', { name, login, password: 'qm-test-123', companyId, roleIds: [roles[role]] })).data;
+    ids = {
+      a: await mk('Anna QM22', 'anna@qm22.example', 'Qualitätsmanagement'),
+      b: await mk('Bernd QM22', 'bernd@qm22.example', 'Qualitätsmanagement'),
+      c: await mk('Carla Freigabe22', 'carla@qm22.example', 'Nur Lesen'),
+    };
+    a = await login('anna@qm22.example', 'qm-test-123');
+    b = await login('bernd@qm22.example', 'qm-test-123');
+    ids.cLogin = await login('carla@qm22.example', 'qm-test-123');
+    va = (await a.get('/models/qm_doc_type?q=Verfahrensanweisung')).data.items[0];
+    assert.ok(va.fourEyes, 'Verfahrensanweisung mit Vier-Augen-Prinzip');
+  });
+  after(() => pgc.end());
+
+  test('Vier-Augen: wer eine fremde, zurückgewiesene Fassung überarbeitet und einreicht, gibt sie nicht selbst frei', async () => {
+    doc = (await a.post('/models/qm_document', { title: 'Lenkung QM22', typeId: va.id, readAll: true })).data;
+    const v = await versionOf(doc.id);
+    await a.patch(`/models/qm_doc_version/${v.id}`, { content: '<p>Erster Stand</p>', approverId: ids.c.id });
+    assert.equal((await act(a, v.id, 'submit')).status, 200);
+    assert.equal((await act(ids.cLogin, v.id, 'reject', { comment: 'Bitte ergänzen' })).status, 200);
+    // Bernd überarbeitet Annas Fassung und trägt sich selbst als Freigeber ein
+    await b.patch(`/models/qm_doc_version/${v.id}`, { content: '<p>Von Bernd überarbeitet</p>', approverId: ids.b.id });
+    let r = await act(b, v.id, 'submit');
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Vier-Augen-Prinzip: Wer die Version erstellt oder eingereicht hat/);
+    await b.patch(`/models/qm_doc_version/${v.id}`, { approverId: ids.c.id });
+    assert.equal((await act(b, v.id, 'submit')).status, 200);
+    assert.equal((await pgc.query('SELECT submitted_by FROM qm_doc_versions WHERE id = $1', [v.id])).rows[0].submitted_by, ids.b.id);
+    r = await act(ids.cLogin, v.id, 'approve');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  });
+
+  test('„Gültig ab“ vor dem Freigabetag wird abgelehnt', async () => {
+    const d = (await a.post('/models/qm_document', { title: 'Rückdatiert QM22', typeId: va.id, readAll: true })).data;
+    const v = await versionOf(d.id);
+    await a.patch(`/models/qm_doc_version/${v.id}`, { content: '<p>Inhalt</p>', approverId: ids.c.id, validFrom: yesterday });
+    assert.equal((await act(a, v.id, 'submit')).status, 200);
+    let r = await act(ids.cLogin, v.id, 'approve');
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /„Gültig ab“ .* liegt vor dem Freigabetag/);
+    assert.equal((await act(ids.cLogin, v.id, 'reject', { comment: 'Datum' })).status, 200);
+    await a.patch(`/models/qm_doc_version/${v.id}`, { validFrom: today });
+    assert.equal((await act(a, v.id, 'submit')).status, 200);
+    r = await act(ids.cLogin, v.id, 'approve');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  });
+
+  test('Lesebestätigung für später Hinzugekommene; Dokument ohne Unternehmen erreicht alle Unternehmen', async () => {
+    // neue Mitarbeiterin nach der Freigabe
+    const late = (await admin.post('/models/user', { name: 'Neu Später22', login: 'neu@qm22.example', password: 'qm-test-123', companyId: 1, roleIds: [roles['Nur Lesen']] })).data;
+    const cur = (await pgc.query('SELECT current_version_id FROM qm_documents WHERE id = $1', [doc.id])).rows[0].current_version_id;
+    const has = async (u) => Number((await pgc.query('SELECT count(*) FROM qm_read_receipts WHERE version_id = $1 AND user_id = $2', [cur, u])).rows[0].count);
+    assert.equal(await has(late.id), 0, 'bei der Freigabe noch nicht da');
+    await pgc.query('SELECT qm_reminders()');
+    assert.equal(await has(late.id), 1, 'nachgelegt');
+    const n = (await pgc.query(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'qm_read' ORDER BY id DESC LIMIT 1`, [late.id])).rows[0];
+    assert.match(n.body, /neu für Sie im Verteiler/);
+    await pgc.query('SELECT qm_reminders()');
+    assert.equal(await has(late.id), 1, 'nicht doppelt');
+    // ohne Unternehmen: auch Leser anderer Unternehmen (früher nur Unternehmen 1)
+    const other = (await admin.post('/models/user', { name: 'Zweite Firma22', login: 'zwei@qm22.example', password: 'qm-test-123', companyId: 3, roleIds: [roles['Nur Lesen']] })).data;
+    assert.ok(other.id, JSON.stringify(other));
+    const aud = async () => (await pgc.query('SELECT qm_audience($1) AS a', [doc.id])).rows[0].a;
+    assert.ok(!(await aud()).includes(other.id), 'Dokument von Unternehmen 1');
+    await pgc.query('UPDATE qm_documents SET company_id = NULL WHERE id = $1', [doc.id]);
+    assert.ok((await aud()).includes(other.id), 'für alle Unternehmen');
+  });
+
+  test('Datei, die sich nicht in ein gestempeltes PDF umwandeln lässt: Freigabe abgelehnt', async () => {
+    const d = (await a.post('/models/qm_document', { title: 'Bild QM22', typeId: va.id, readAll: true })).data;
+    const v = await versionOf(d.id);
+    await a.patch(`/models/qm_doc_version/${v.id}`, { contentKind: 'file', approverId: ids.c.id });
+    const PNG1 = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+    assert.equal((await a.post(`/models/qm_doc_version/${v.id}/attachments`, { name: 'Ablauf.png', mimeType: 'image/png', data: PNG1.toString('base64') })).status, 201);
+    assert.equal((await act(a, v.id, 'submit')).status, 200);
+    const r = await act(ids.cLogin, v.id, 'approve');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /nicht in ein gestempeltes PDF umwandeln/);
+    assert.equal((await pgc.query('SELECT state FROM qm_doc_versions WHERE id = $1', [v.id])).rows[0].state, 'approval', 'bleibt in der Freigabe');
   });
 });

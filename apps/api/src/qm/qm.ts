@@ -97,7 +97,8 @@ export async function stamp(pdf: Buffer, top: string, bottom: string, draft: boo
 /** PDF der Fassung erzeugen und als Anhang (purpose qm_pdf) ablegen; vorheriges ersetzen. Gibt Anhang-ID oder null. */
 async function buildPdf(tx: Tx, versionId: number, release: { by: string; on: string } | null): Promise<{ pdfId: number | null; hash: string }> {
   const { v, d, t } = await load(tx, versionId);
-  const [c] = await tx.select({ name: companies.name }).from(companies).where(eq(companies.id, d.companyId ?? 1));
+  // Dokument für alle Unternehmen (ohne Unternehmen): Kopf ohne Firmennamen (Issue #22)
+  const [c] = d.companyId ? await tx.select({ name: companies.name }).from(companies).where(eq(companies.id, d.companyId)) : [];
   let base: Buffer | null = null;
   const hash = createHash('sha256');
   if (v.contentKind === 'text') {
@@ -112,8 +113,15 @@ async function buildPdf(tx: Tx, versionId: number, release: { by: string; on: st
     if (v.fileId !== src.id) await tx.update(qmDocVersions).set({ fileId: src.id }).where(eq(qmDocVersions.id, v.id));
   }
   await tx.delete(attachments).where(and(eq(attachments.model, 'qm_doc_version'), eq(attachments.recordId, v.id), eq(attachments.purpose, 'qm_pdf')));
+  // Ohne gestempeltes PDF ginge bei Word/Excel die bearbeitbare Originaldatei als „gültige Fassung“ hinaus (Issue #22)
+  if (!base && release) {
+    throw new UserError(
+      'Die Datei lässt sich nicht in ein gestempeltes PDF umwandeln (PDF-Dienst GOTENBERG_URL nicht eingerichtet oder Dateiart nicht unterstützt) – bitte als PDF hochladen oder den PDF-Dienst einrichten',
+      409,
+    );
+  }
   if (!base) return { pdfId: null, hash: hash.digest('hex') };
-  const top = `${c?.name ?? ''}  |  ${d.number}  ${d.title}  |  Fassung ${v.revision}`;
+  const top = `${c?.name ? `${c.name}  |  ` : ''}${d.number}  ${d.title}  |  Fassung ${v.revision}`;
   const bottom = release
     ? `Gültig ab ${de(release.on)} - freigegeben von ${release.by} - Ausdruck unterliegt nicht dem Änderungsdienst`
     : 'Entwurf - nicht gültig';

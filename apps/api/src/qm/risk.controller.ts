@@ -131,6 +131,8 @@ export class QmRiskController {
       ...(view.effective === 'freigegeben' && snap
         ? { name: snap.name, purpose: snap.purpose, description: snap.description, inputs: snap.inputs, outputs: snap.outputs, kpis: snap.kpis, hasDiagram: !!view.snap?.bpmn }
         : {}),
+      // noch nie freigegeben: Lesende sehen keinen Arbeitsstand (nur Titel und Kurzbeschreibung)
+      ...(view.effective === 'nicht_freigegeben' ? { description: null, inputs: null, outputs: null, kpis: null, hasDiagram: false } : {}),
       parent: parent ?? null,
       children,
       documents,
@@ -154,12 +156,17 @@ export class QmRiskController {
     return p;
   }
 
-  /** Welcher Stand wird gezeigt: Wer nichts ändern darf, sieht die freigegebene Fassung (falls es eine gibt); Bearbeitende den Arbeitsstand */
+  /**
+   * Welcher Stand wird gezeigt: Wer nichts ändern darf, sieht die freigegebene Fassung – gibt es keine, nur Titel und
+   * Kurzbeschreibung („nicht freigegeben“, Issue #22). Bearbeitende sehen den Arbeitsstand.
+   */
   private async standOf(user: UserContext, id: number, want?: string) {
     const cap = await capture(db, user, id);
     const status = await releaseStatus(db, cap);
     const snap = await releasedSnapshot(db, status);
-    const effective: 'freigegeben' | 'arbeitsstand' = snap && (!may(user, 'qm_process.write') || want === 'freigegeben') ? 'freigegeben' : 'arbeitsstand';
+    const editor = may(user, 'qm_process.write');
+    const effective: 'freigegeben' | 'arbeitsstand' | 'nicht_freigegeben' =
+      snap && (!editor || want === 'freigegeben') ? 'freigegeben' : editor ? 'arbeitsstand' : 'nicht_freigegeben';
     return { cap, status, snap, effective };
   }
 
@@ -169,6 +176,7 @@ export class QmRiskController {
     const { p } = await this.visibleProcess(user, id);
     const view = await this.standOf(user, id, stand);
     if (view.effective === 'freigegeben') return { xml: view.snap!.bpmn, updatedAt: view.status.released?.approvedAt ?? null, updatedBy: view.status.released?.approvedBy ?? null, canEdit: may(user, 'qm_process.write'), stand: view.effective };
+    if (view.effective === 'nicht_freigegeben') return { xml: null, updatedAt: null, updatedBy: null, canEdit: false, stand: view.effective };
     const [by] = p.bpmnUpdatedBy ? await db.select({ name: users.name }).from(users).where(eq(users.id, p.bpmnUpdatedBy)) : [];
     return { xml: p.bpmn, updatedAt: p.bpmnUpdatedAt, updatedBy: by?.name ?? null, canEdit: may(user, 'qm_process.write'), stand: view.effective };
   }
@@ -203,6 +211,7 @@ export class QmRiskController {
   async processPdf(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response, @Query('stand') stand?: string) {
     need(user, 'qm.read');
     const view = await this.standOf(user, id, stand);
+    if (view.effective === 'nicht_freigegeben') throw new NotFoundException({ message: 'Der Prozess ist noch nicht freigegeben' });
     const wantDraft = stand === 'arbeitsstand' && may(user, 'qm_process.write');
     let buf: Buffer;
     let name = view.cap.data.name;
@@ -328,7 +337,7 @@ export class QmRiskController {
       .leftJoin(qmProcesses, eq(qmProcesses.id, qmAssessments.processId))
       .where(and(eq(qmAssessments.id, id), or(isNull(qmAssessments.companyId), inArray(qmAssessments.companyId, user.companyIds))));
     if (!a) throw new NotFoundException({ message: 'Beurteilung nicht gefunden' });
-    const [co] = await db.select({ name: companies.name }).from(companies).where(eq(companies.id, a.a.companyId ?? 1));
+    const [co] = a.a.companyId ? await db.select({ name: companies.name }).from(companies).where(eq(companies.id, a.a.companyId)) : [];
     const hz = await db.select().from(qmHazards).where(eq(qmHazards.assessmentId, id)).orderBy(asc(qmHazards.sequence), asc(qmHazards.id));
     const ms = hz.length
       ? await db

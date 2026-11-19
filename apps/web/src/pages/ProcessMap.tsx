@@ -122,7 +122,7 @@ interface Detail {
   courses: { id: number; title: string; kind: string }[];
   assessments: { id: number; number: string; title: string; kind: string; maxRisk: number | null }[];
   canEdit: boolean;
-  stand: 'freigegeben' | 'arbeitsstand';
+  stand: 'freigegeben' | 'arbeitsstand' | 'nicht_freigegeben';
   release: Release;
 }
 interface Release {
@@ -302,6 +302,7 @@ export function ProcessView() {
       {pdfErr && <p className="banner error">{pdfErr}</p>}
       {p?.canEdit && p.stand === 'freigegeben' && <p className="banner">Du siehst die gültige, freigegebene Fassung. Änderungen machst du im Arbeitsstand.</p>}
       {p && !p.canEdit && p.release.state !== 'never' && p.stand === 'arbeitsstand' && <p className="banner">Diese Beschreibung ist noch nicht freigegeben (Arbeitsstand).</p>}
+      {p && p.stand === 'nicht_freigegeben' && <p className="banner">Dieser Prozess ist noch nicht freigegeben – die Beschreibung erscheint hier nach der Freigabe.</p>}
       {p && (
         <div className="pm-grid">
           <article className="pm-main">

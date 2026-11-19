@@ -932,6 +932,13 @@
       "when": 1794704466816,
       "tag": "0132_fleet_orders_company",
       "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1794704476816,
+      "tag": "0133_qm_rules",
+      "breakpoints": true
     }
   ]
 }

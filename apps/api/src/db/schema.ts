@@ -3003,6 +3003,8 @@ export const qmDocVersions = pgTable(
     fileId: integer('file_id'),
     pdfId: integer('pdf_id'),
     submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    /** wer zuletzt eingereicht hat (Vier-Augen-Prinzip auch bei überarbeiteten fremden Fassungen) */
+    submittedBy: integer('submitted_by'),
     reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
     reviewedBy: integer('reviewed_by').references(() => users.id),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
