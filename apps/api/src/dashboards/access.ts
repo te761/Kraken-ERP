@@ -10,14 +10,14 @@
 
 /** gar nicht lesbar: Zugangsdaten, Dateien, Notizen und Verläufe, Postfächer, Gesundheitsdaten, Bankdaten, Lohn */
 export const HIDDEN_TABLES = [
-  'api_keys', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
+  'api_keys', 'revoked_tokens', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
   'inbox_messages', 'health_checks', 'injuries', 'injury_body_parts', 'partner_banks', 'payroll_exports', '__drizzle_migrations',
   'lms_scorm_files', 'payroll_master_exports'
 ];
 
 /** Spalten, die fehlen (Rest der Tabelle lesbar): Kennwörter, private Anschrift, Bankverbindungen, Kartennummern, Freitexte zu Abwesenheiten */
 export const HIDDEN_COLUMNS: Record<string, string[]> = {
-  users: ['password_hash', 'notify_email', 'last_login_at', 'external_id'],
+  users: ['password_hash', 'notify_email', 'last_login_at', 'external_id', 'sessions_valid_from'],
   employees: ['private_street', 'private_house_number', 'private_zip', 'private_city', 'birthday', 'notes', 'badge'],
   bank_statements: ['iban', 'opening_balance', 'closing_balance'],
   bank_statement_lines: ['counterparty_name', 'counterparty_iban', 'remittance', 'end_to_end_id', 'bank_ref', 'dedupe_key', 'suggestions', 'note'],

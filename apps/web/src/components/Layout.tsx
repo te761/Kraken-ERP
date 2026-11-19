@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { api, CompanySelection, getCompanySelection, setCompanySelection } from '../api';
+import { api, apiDirect, CompanySelection, getCompanySelection, setCompanySelection } from '../api';
 import { AppDef, appOfPath, useApps } from '../apps';
 import { useMeta, useSession } from '../session';
 import { AppIcon } from './AppIcon';
@@ -98,11 +98,24 @@ export function Layout() {
               onClick={async () => {
                 // bei eingestelltem „auch beim Anbieter abmelden“ (z. B. Microsoft) dorthin weiter
                 const r = await api<{ url: string | null }>('/auth/logout-url').catch(() => ({ url: null }));
+                // die Sitzung auch auf dem Server beenden (ein kopiertes Token gilt dann nicht mehr)
+                await apiDirect('/auth/logout', { method: 'POST', body: {} }).catch(() => undefined);
                 logout();
                 if (r.url) window.location.href = r.url;
               }}
             >
               Abmelden
+            </button>
+            <button
+              type="button"
+              title="Beendet die Anmeldung auf allen Geräten, z. B. nach Verlust eines Handys"
+              onClick={async () => {
+                if (!window.confirm('Auf allen Geräten abmelden (auch hier)?')) return;
+                await apiDirect('/auth/logout', { method: 'POST', body: { everywhere: true } }).catch(() => undefined);
+                logout();
+              }}
+            >
+              Überall abmelden
             </button>
           </Dropdown>
         </div>

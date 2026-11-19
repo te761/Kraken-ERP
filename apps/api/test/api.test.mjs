@@ -271,6 +271,57 @@ describe('Rechte und Unternehmen', () => {
     for (const leak of ['lea@example.com', 'users', 'Key (', 'detail', '_uq', '_unique']) assert.ok(!text.includes(leak), `${leak} in ${text}`);
   });
 
+  test('Sitzungen beenden (Issue #3): Abmelden, überall abmelden, Passwort ändern, Admin-Aktion, Archivieren', async () => {
+    const { data: roles } = await admin.get('/models/role?q=Nur Lesen');
+    const u = (await admin.post('/models/user', { name: 'Sina Sitzung', login: 'sitzung@example.com', password: 'sitzung1234', companyId: 1, roleIds: [roles.items[0].id] })).data;
+    const tokenOf = async (pw = 'sitzung1234') => {
+      const r = await call(null, 'POST', '/auth/login', { login: 'sitzung@example.com', password: pw });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      return r.data.token;
+    };
+    const me = async (t) => (await call(t, 'GET', '/auth/me')).status;
+
+    // 1. Abmelden beendet genau diese Sitzung – auch für eine Kopie des Tokens; andere Geräte bleiben angemeldet
+    const a = await tokenOf();
+    const b = await tokenOf();
+    assert.notEqual(a, b);
+    assert.equal((await call(a, 'POST', '/auth/logout', {})).status, 200);
+    assert.equal(await me(a), 401, 'abgemeldet');
+    assert.equal(await me(b), 200, 'anderes Gerät noch angemeldet');
+
+    // 2. überall abmelden
+    const c = await tokenOf();
+    assert.equal((await call(b, 'POST', '/auth/logout', { everywhere: true })).data.everywhere, true);
+    assert.equal(await me(b), 401);
+    assert.equal(await me(c), 401, 'alle Geräte');
+    const d = await tokenOf();
+    assert.equal(await me(d), 200, 'neue Anmeldung geht');
+
+    // 3. Passwort geändert: alte Sitzung ungültig, neue Anmeldung mit neuem Passwort geht
+    assert.equal((await admin.patch(`/models/user/${u.id}`, { password: 'neues-pw-5678' })).status, 200);
+    assert.equal(await me(d), 401, 'Token von vor der Passwortänderung');
+    const e = await tokenOf('neues-pw-5678');
+    assert.equal(await me(e), 200);
+    // andere Änderungen am Benutzer (Name) beenden keine Sitzung
+    assert.equal((await admin.patch(`/models/user/${u.id}`, { name: 'Sina S.' })).status, 200);
+    assert.equal(await me(e), 200);
+
+    // 4. Admin: „Überall abmelden“
+    assert.equal((await admin.post(`/models/user/${u.id}/actions/endSessions`, {})).status, 200);
+    assert.equal(await me(e), 401);
+
+    // 5. archivieren und wieder aktivieren: alte Sitzungen bleiben ungültig
+    const f = await tokenOf('neues-pw-5678');
+    assert.equal((await admin.patch(`/models/user/${u.id}`, { active: false })).status, 200);
+    assert.equal(await me(f), 401);
+    assert.equal((await admin.patch(`/models/user/${u.id}`, { active: true })).status, 200);
+    assert.equal(await me(f), 401, 'nach dem Reaktivieren nicht wieder gültig');
+    assert.equal(await me(await tokenOf('neues-pw-5678')), 200);
+
+    // ohne Anmeldung kein Abmelden; abgelaufene Einträge werden aufgeräumt
+    assert.equal((await call(null, 'POST', '/auth/logout', {})).status, 401);
+  });
+
   test('Leserolle darf lesen, aber nicht schreiben', async () => {
     assert.equal((await reader.get('/models/partner')).status, 200);
     assert.equal((await reader.post('/models/partner', { name: 'X' })).status, 403);

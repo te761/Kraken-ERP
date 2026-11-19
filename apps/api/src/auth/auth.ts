@@ -16,15 +16,15 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { apiKeys, companies, employees, roles, userCompanies, userRoles, users } from '../db/schema';
+import { apiKeys, companies, employees, revokedTokens, roles, userCompanies, userRoles, users } from '../db/schema';
 import { createHash } from 'node:crypto';
 import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
 import { hashPassword, needsRehash, verifyDecoy, verifyPassword } from './password';
-import { issueToken, verifyToken } from './token';
+import { issueToken, verifyClaims, type TokenClaims } from './token';
 import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
 import { authProviders } from '../db/schema';
@@ -38,10 +38,20 @@ export const CurrentUser = createParamDecorator((_: unknown, ctx: ExecutionConte
   return ctx.switchToHttp().getRequest().user;
 });
 
-/** Lädt Benutzer, Unternehmen und Rechte frisch aus der Datenbank – Rechteänderungen wirken sofort. */
-export async function loadUserContext(userId: number): Promise<UserContext | null> {
+/**
+ * Lädt Benutzer, Unternehmen und Rechte frisch aus der Datenbank – Rechteänderungen wirken sofort.
+ * Mit `session` (Anmeldetoken): abgelehnt, wenn die Sitzung vor „Sitzungen gültig ab“ begann oder abgemeldet wurde.
+ */
+export async function loadUserContext(userId: number, session?: TokenClaims): Promise<UserContext | null> {
   const [u] = await db.select().from(users).where(and(eq(users.id, userId), eq(users.active, true)));
   if (!u) return null;
+  if (session) {
+    if (u.sessionsValidFrom && session.ims < u.sessionsValidFrom.getTime()) return null;
+    if (session.jti) {
+      const [r] = await db.select({ jti: revokedTokens.jti }).from(revokedTokens).where(eq(revokedTokens.jti, session.jti));
+      if (r) return null;
+    }
+  }
   const comp = await db.select({ id: userCompanies.companyId }).from(userCompanies).where(eq(userCompanies.userId, u.id));
   const roleRows = await db
     .select({ permissions: roles.permissions })
@@ -104,13 +114,25 @@ export class AuthGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest();
     const header: string = req.headers.authorization ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-    const userId = token.startsWith(API_KEY_PREFIX) ? await userOfApiKey(token) : token ? verifyToken(token) : null;
-    const user = userId ? await loadUserContext(userId) : null;
+    let user: UserContext | null = null;
+    if (token.startsWith(API_KEY_PREFIX)) {
+      const userId = await userOfApiKey(token);
+      user = userId ? await loadUserContext(userId) : null;
+    } else if (token) {
+      const claims = verifyClaims(token);
+      user = claims ? await loadUserContext(claims.sub, claims) : null;
+      if (user) req.session = claims;
+    }
     if (!user) throw new UnauthorizedException({ message: 'Bitte anmelden' });
     narrowCompanies(user, req.headers['x-kraken-company'], req.headers['x-kraken-companies']);
     req.user = user;
     return true;
   }
+}
+
+/** Alle Sitzungen eines Benutzers beenden (Token, die vorher ausgestellt wurden, gelten nicht mehr) */
+export async function endSessions(userId: number, q: Pick<typeof db, 'update'> = db) {
+  await q.update(users).set({ sessionsValidFrom: new Date() }).where(eq(users.id, userId));
 }
 
 /** Einfacher Schutz gegen Passwort-Raten: max. 10 Fehlversuche pro Login in 15 Minuten. */
@@ -178,6 +200,28 @@ export class AuthController {
     failures.delete(login);
     await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
     return { token: issueToken(userId), user: await this.describe(userId) };
+  }
+
+  /**
+   * Abmelden: diese Sitzung gilt ab sofort nicht mehr (auch wenn jemand das Token kopiert hat).
+   * `{ everywhere: true }` beendet alle Sitzungen des Benutzers (alle Geräte).
+   */
+  @Post('logout')
+  @HttpCode(200)
+  async logout(@CurrentUser() user: UserContext, @Req() req: Request & { session?: TokenClaims }, @Body() body: unknown) {
+    const everywhere = !!(body && typeof body === 'object' && (body as { everywhere?: unknown }).everywhere === true);
+    const s = req.session;
+    if (everywhere) {
+      await endSessions(user.id);
+    } else if (s?.jti) {
+      await db.insert(revokedTokens).values({ jti: s.jti, userId: user.id, expiresAt: new Date(s.exp * 1000) }).onConflictDoNothing();
+    } else if (s) {
+      // altes Token ohne Kennung: lässt sich nur mit allen Sitzungen beenden
+      await endSessions(user.id);
+    }
+    // abgelaufene Einträge aufräumen (sie gelten ohnehin nicht mehr)
+    await db.delete(revokedTokens).where(lt(revokedTokens.expiresAt, new Date()));
+    return { ok: true, everywhere };
   }
 
   /** Abmelden: Adresse, um sich auch beim Anbieter abzumelden (null = nur Kraken) */

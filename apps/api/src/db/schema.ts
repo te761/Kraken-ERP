@@ -134,10 +134,19 @@ export const users = pgTable(
   notifyChannel: varchar('notify_channel', { length: 5 }).notNull().default('app'),
   /** abweichende Adresse für Benachrichtigungen (leer = Login) */
   notifyEmail: varchar('notify_email', { length: 200 }),
+  /** Sitzungen, die vorher begonnen haben, gelten nicht mehr (Passwort geändert, „überall abmelden“, archiviert) */
+  sessionsValidFrom: timestamp('sessions_valid_from', { withTimezone: true }),
   ...tracking,
   },
   (t) => [uniqueIndex('users_external_uq').on(t.authProviderId, t.externalId)],
 );
+
+/** Abgemeldete Sitzungen (Token-Kennung) bis zu ihrem Ablauf */
+export const revokedTokens = pgTable('revoked_tokens', {
+  jti: varchar('jti', { length: 40 }).primaryKey(),
+  userId: integer('user_id').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
 
 /**
  * Anmeldung über Verzeichnisdienste: OIDC (Microsoft Entra ID, Keycloak, Authentik, Google …) oder

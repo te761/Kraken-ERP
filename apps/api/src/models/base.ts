@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
-import { API_KEY_PREFIX, hashApiKey } from '../auth/auth';
+import { API_KEY_PREFIX, endSessions, hashApiKey } from '../auth/auth';
 import { apiKeys, companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
@@ -249,6 +249,16 @@ export const userModel = defineModel({
       },
     },
     {
+      key: 'endSessions',
+      label: 'Überall abmelden',
+      confirm: 'Alle Anmeldungen dieses Benutzers beenden? Er muss sich auf allen Geräten neu anmelden.',
+      async run(record, _input, ctx) {
+        await endSessions(record.id as number, ctx.tx);
+        await ctx.note('Alle Sitzungen beendet.');
+        return record.id === ctx.user.id ? 'Alle Sitzungen beendet – bitte neu anmelden' : 'Alle Sitzungen beendet';
+      },
+    },
+    {
       key: 'revokeKeys',
       label: 'API-Schlüssel sperren',
       confirm: 'Alle API-Schlüssel dieses Benutzers sperren? Verbundene Dienste verlieren sofort den Zugang.',
@@ -275,6 +285,9 @@ export const userModel = defineModel({
         data.externalId = null;
       }
       if (data.password && (data.authProviderId ?? old.authProviderId)) throw new UserError('Benutzer mit Verzeichnisdienst haben kein Kraken-Passwort', 400, { password: 'Nicht möglich' });
+      // neues Passwort: alle bestehenden Sitzungen enden (wer das alte Passwort oder ein Token hatte, ist draußen).
+      // Ändert man das eigene Passwort, meldet die Oberfläche danach neu an.
+      if (data.password) data.sessionsValidFrom = new Date();
     },
     beforeCreate(data) {
       if (data.authProviderId && data.password) throw new UserError('Benutzer mit Verzeichnisdienst haben kein Kraken-Passwort', 400, { password: 'Nicht möglich' });

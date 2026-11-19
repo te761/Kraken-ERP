@@ -890,6 +890,13 @@
       "when": 1794704406816,
       "tag": "0126_sepa_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1794704416816,
+      "tag": "0127_sessions",
+      "breakpoints": true
     }
   ]
 }
