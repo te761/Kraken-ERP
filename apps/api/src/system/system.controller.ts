@@ -10,6 +10,7 @@ import path from 'node:path';
 import { CurrentUser } from '../auth/auth';
 import type { UserContext } from '../core/model';
 import { db } from '../db/client';
+import { mailLimits, recipientPolicy } from '../billing/mailing';
 
 type Row = Record<string, string | number | boolean | null>;
 
@@ -36,6 +37,21 @@ export class SystemController {
     const [mail] = (await db.execute(sql`
       SELECT count(*) FILTER (WHERE email_state = 'pending')::int AS pending, count(*) FILTER (WHERE email_state = 'failed' AND created_at > now() - interval '7 days')::int AS failed
       FROM notifications`)).rows as Row[];
+    // Postausgang je Absender (letzte 24 Stunden) gegen die Versandgrenze – fällt ein Schlüssel oder Ablauf durch Massenversand auf?
+    const limits = mailLimits();
+    const senders = (await db.execute(sql`
+      SELECT o.created_by AS "userId", coalesce(u.name, 'System') AS name, u.login,
+             coalesce(sum(cardinality(string_to_array(o.recipients, ', '))) FILTER (WHERE o.created_at > now() - interval '1 hour'), 0)::int AS "recipientsHour",
+             coalesce(sum(cardinality(string_to_array(o.recipients, ', '))), 0)::int AS "recipientsDay",
+             count(*) FILTER (WHERE o.state = 'pending')::int AS pending,
+             count(*) FILTER (WHERE o.state = 'sent')::int AS sent,
+             count(*) FILTER (WHERE o.state = 'failed')::int AS failed
+      FROM mail_outbox o LEFT JOIN users u ON u.id = o.created_by
+      WHERE o.created_at > now() - interval '1 day'
+      GROUP BY o.created_by, u.name, u.login ORDER BY "recipientsDay" DESC LIMIT 20`)).rows as Row[];
+    const [outbox] = (await db.execute(sql`
+      SELECT count(*) FILTER (WHERE state = 'pending')::int AS pending, count(*) FILTER (WHERE state = 'failed' AND created_at > now() - interval '7 days')::int AS failed
+      FROM mail_outbox`)).rows as Row[];
     const lastAge = last?.at ? Date.now() - new Date(String(last.at)).getTime() : null;
     const warnings: string[] = [];
     if (lastAge === null) warnings.push('Es wurde noch keine Datensicherung gemeldet. scripts/backup.sh täglich einplanen (siehe README, Betrieb).');
@@ -45,6 +61,13 @@ export class SystemController {
     if (!process.env.MAIL_SMTP_HOST) warnings.push('Kein Mailserver eingerichtet (MAIL_SMTP_HOST): Benachrichtigungen erscheinen nur in der App.');
     if (Number(mail.failed) > 0) warnings.push(`${mail.failed} E-Mail-Benachrichtigungen der letzten 7 Tage konnten nicht gesendet werden.`);
     if (Number(mail.pending) > 50) warnings.push(`${mail.pending} E-Mail-Benachrichtigungen warten auf den Versand.`);
+    if (Number(outbox.failed) > 0) warnings.push(`${outbox.failed} Belegmails der letzten 7 Tage (Rechnungen, Mahnungen …) konnten nicht gesendet werden.`);
+    for (const x of senders) {
+      const near = (used: number, limit: number) => limit > 0 && used >= limit * 0.8;
+      if (near(Number(x.recipientsHour), limits.hour) || near(Number(x.recipientsDay), limits.day)) {
+        warnings.push(`${x.name} hat die Versandgrenze fast oder ganz erreicht (${x.recipientsHour}/${limits.hour || '∞'} Empfänger je Stunde, ${x.recipientsDay}/${limits.day || '∞'} je 24 Stunden).`);
+      }
+    }
     return {
       version,
       node: process.version,
@@ -53,7 +76,15 @@ export class SystemController {
       database: { size: Number(dbInfo.size), version: String(dbInfo.version).split(' ').slice(0, 2).join(' '), tables },
       backups,
       lastBackupAt: last?.at ?? null,
-      mail: { configured: !!process.env.MAIL_SMTP_HOST, pending: mail.pending, failed: mail.failed },
+      mail: {
+        configured: !!process.env.MAIL_SMTP_HOST,
+        pending: mail.pending,
+        failed: mail.failed,
+        outbox: { pending: outbox.pending, failed: outbox.failed },
+        limits,
+        recipients: recipientPolicy(),
+        senders,
+      },
       warnings,
     };
   }

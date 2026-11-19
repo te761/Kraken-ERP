@@ -2,12 +2,14 @@
  * E-Mail zu einem Datensatz verschicken (für Node-RED und andere Anbindungen), z. B. die Bestellung an den Lieferanten.
  * Läuft über den Postausgang (Wiederholung, Vermerk am Datensatz); auf Wunsch mit dem PDF des Datensatzes im Anhang.
  * Empfänger: angegebene Adressen und/oder der Kontakt des Datensatzes (Feld „partnerId“, bei Kontakten der Kontakt selbst).
+ * Mit MAIL_RECIPIENTS=known nur Adressen von Kontakten, Mitarbeitenden, Benutzern oder aus MAIL_ALLOWED_DOMAINS;
+ * Versandgrenze je Absender siehe billing/mailing.ts (MAIL_LIMIT_HOUR / MAIL_LIMIT_DAY).
  */
 import { Body, Controller, ForbiddenException, NotFoundException, Post } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth';
-import { queueMail } from '../billing/mailing';
+import { checkKnownRecipients, checkRecipients, queueMail } from '../billing/mailing';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { isModelOn } from '../core/modules';
@@ -56,6 +58,8 @@ export class MailController {
     const companyId = typeof row.companyId === 'number' ? row.companyId : user.companyId;
     const [company] = await db.select({ email: companies.email }).from(companies).where(eq(companies.id, companyId));
     return db.transaction(async (tx) => {
+      // freie Adressen nur an Bekannte, wenn so eingestellt (MAIL_RECIPIENTS=known); „an den Kontakt“ ist immer bekannt
+      await checkKnownRecipients(tx, user, checkRecipients([...new Set(to)].join(', ')));
       const ids: number[] = [];
       if (p.attachPdf) {
         const { buf, fileName } = await renderRecordPdf(this.records, def, user, p.recordId);

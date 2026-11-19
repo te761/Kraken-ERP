@@ -134,6 +134,46 @@ async function notifyQuota(user: UserContext, over: { limit: number; used: numbe
   }
 }
 
+/**
+ * Freie Empfänger (Node-RED, `POST /api/mail`) einschränken: `MAIL_RECIPIENTS=known` erlaubt nur Adressen, die in Kraken
+ * bekannt sind – Kontakte (E-Mail, Rechnungsadresse) und Mitarbeitende (dienstlich) der eigenen Unternehmen, Benutzer –
+ * sowie alle Adressen der Domains in `MAIL_ALLOWED_DOMAINS` (z. B. „firma.de, partner.de“). Standard `any`: wie bisher.
+ */
+export function recipientPolicy(env: Record<string, string | undefined> = process.env) {
+  const mode = (env.MAIL_RECIPIENTS ?? 'any').trim().toLowerCase() === 'known' ? 'known' : 'any';
+  const domains = (env.MAIL_ALLOWED_DOMAINS ?? '')
+    .split(/[,;\s]+/)
+    .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+    .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d));
+  return { mode, domains } as const;
+}
+
+export async function checkKnownRecipients(tx: Tx, user: UserContext, recipients: string[]) {
+  const { mode, domains } = recipientPolicy();
+  if (mode !== 'known') return;
+  const list = [...new Set(recipients.map((a) => a.trim().toLowerCase()))];
+  const rest = list.filter((a) => !domains.includes(a.split('@')[1] ?? ''));
+  if (!rest.length) return;
+  // als Postgres-Array-Literal übergeben (drizzle würde ein JS-Array in eine Werteliste auflösen); Adressen sind geprüft
+  const comp = `{${user.companyIds.map((n) => Number(n)).join(',')}}`;
+  const addrs = `{${rest.map((a) => `"${a.replace(/["\\]/g, '')}"`).join(',')}}`;
+  const res = await tx.execute(sql`
+    SELECT a FROM unnest(${addrs}::text[]) AS a
+    WHERE NOT EXISTS (SELECT 1 FROM partners p WHERE p.active AND (p.company_id IS NULL OR p.company_id = ANY(${comp}::int[]))
+                        AND (lower(p.email) = a OR a = ANY (regexp_split_to_array(lower(coalesce(p.invoice_email, '')), '[,;[:space:]]+'))))
+      AND NOT EXISTS (SELECT 1 FROM employees e WHERE e.active AND (e.company_id IS NULL OR e.company_id = ANY(${comp}::int[])) AND lower(e.work_email) = a)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.active AND lower(u.login) = a)`);
+  const unknown = (res.rows as { a: string }[]).map((r) => r.a);
+  if (unknown.length) {
+    quotaLog.warn(`Unbekannte Empfänger abgelehnt (MAIL_RECIPIENTS=known): Benutzer ${user.id} (${user.login}) → ${unknown.join(', ')}`);
+    throw new UserError(
+      `Nur bekannte Empfänger erlaubt: ${unknown.join(', ')} ist weder Kontakt noch Mitarbeiter oder Benutzer${domains.length ? ` und gehört nicht zu ${domains.join(', ')}` : ''}. Adresse beim Kontakt eintragen oder MAIL_ALLOWED_DOMAINS ergänzen lassen.`,
+      400,
+      { to: 'Unbekannter Empfänger' },
+    );
+  }
+}
+
 /** E-Mail mit Anhängen in den Postausgang legen (mit Versandgrenze je Absender). */
 export async function queueMail(
   tx: Tx,

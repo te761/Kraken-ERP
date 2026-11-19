@@ -69,6 +69,8 @@ before(async () => {
   server = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'dist', 'main.js')], {
     env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB, ADMIN_PASSWORD: 'test-admin-1', COMPANY_NAME: 'Testfirma GmbH', INBOX_SMTP_PORT: String(SMTP_PORT), DISABLE_JOBS: '1',
       MAIL_SMTP_HOST: '127.0.0.1', MAIL_SMTP_PORT: String(OUT_SMTP_PORT), MAIL_FROM: 'Kraken Test <kraken@test.example>', APP_URL: 'https://kraken.test',
+      // freie Empfänger (POST /mail) nur an Bekannte und an die Test-Domain (Issue #5)
+      MAIL_RECIPIENTS: 'known', MAIL_ALLOWED_DOMAINS: 'empfaenger.example',
       // Microsoft Graph im Test: der kleine OIDC-Anbieter aus dem Test „Verzeichnisdienste“
       GRAPH_URL: 'http://127.0.0.1:3898',
       // Karte: kleiner Ersatz für den Adressdienst (Test „Karte“)
@@ -3386,6 +3388,40 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     await new Promise((res) => setTimeout(res, 300));
     assert.equal(outbox.length, start + 42);
     await cl.end();
+  });
+
+  test('Freie Empfänger nur an Bekannte (MAIL_RECIPIENTS=known); Systemstatus zeigt den Versand je Absender', async () => {
+    const send = (to) => admin.post('/mail', { model: 'partner', recordId: kunde.id, to, subject: 'Test', message: 'Hallo' });
+    let r = await send('fremd@phishing.example');
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Nur bekannte Empfänger erlaubt: fremd@phishing\.example/);
+    assert.ok(r.data.fields?.to);
+    // gemischt: eine unbekannte Adresse genügt zum Ablehnen
+    assert.equal((await send('info@gw.example, fremd@phishing.example')).status, 400);
+    // bekannt: E-Mail eines Kontakts (Groß-/Kleinschreibung egal), Rechnungsadresse aus der Liste, Benutzer-Login, erlaubte Domain
+    const start = outbox.length;
+    for (const to of ['INFO@gw.example', 'buchhaltung@gw.example', 'admin@example.com', 'irgendwer@empfaenger.example']) {
+      r = await send(to);
+      assert.equal(r.status, 201, `${to}: ${JSON.stringify(r.data)}`);
+    }
+    // Mitarbeiter (dienstliche Adresse)
+    const emp = (await admin.post('/models/employee', { firstName: 'Mia', lastName: 'Mail', workEmail: 'mia.mail@intern.example' })).data;
+    assert.ok(emp.id, JSON.stringify(emp));
+    assert.equal((await send('mia.mail@intern.example')).status, 201);
+    // Systemstatus: Absender mit Zählern und Grenzen
+    const st = (await admin.get('/system/status')).data;
+    assert.deepEqual(st.mail.limits, { hour: 200, day: 1000 });
+    assert.deepEqual(st.mail.recipients, { mode: 'known', domains: ['empfaenger.example'] });
+    const me = st.mail.senders.find((x) => x.login === 'admin@example.com');
+    assert.ok(me && me.recipientsHour >= 5, JSON.stringify(st.mail.senders));
+    const mailer = st.mail.senders.find((x) => x.login === 'mailer@example.com');
+    // aus dem Grenztest: 200 Empfänger vor zwei Stunden, 1 in der letzten Stunde – unter 80 % beider Grenzen, also kein Hinweis
+    assert.ok(mailer && mailer.recipientsDay === 201 && mailer.recipientsHour === 1, JSON.stringify(mailer));
+    assert.ok(!st.warnings.some((w) => /Max Mailer hat die Versandgrenze/.test(w)), JSON.stringify(st.warnings));
+    // zugestellt abwarten (die folgenden Tests zählen eingehende Mails)
+    for (let i = 0; i < 200 && outbox.length < start + 5; i++) await new Promise((res) => setTimeout(res, 100));
+    assert.equal(outbox.length, start + 5);
+    await new Promise((res) => setTimeout(res, 300));
   });
 
   test('Rechnung per E-Mail an die Rechnungsadresse – ZUGFeRD-PDF als Anhang, Antwort an das Unternehmen', async () => {

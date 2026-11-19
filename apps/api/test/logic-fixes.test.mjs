@@ -281,3 +281,10 @@ test('Versandgrenze: Standard 200/Stunde und 1000/Tag, 0 = aus, Unsinn fällt au
   assert.deepEqual(mailLimits({ MAIL_LIMIT_HOUR: 'viel', MAIL_LIMIT_DAY: '-1' }), { hour: 200, day: 1000 });
   assert.deepEqual(mailLimits({ MAIL_LIMIT_HOUR: ' ', MAIL_LIMIT_DAY: '2.5' }), { hour: 200, day: 1000 });
 });
+
+test('Empfänger-Regel: Standard alle; „known“ mit erlaubten Domains (ungültige verworfen)', () => {
+  const { recipientPolicy } = createRequire(import.meta.url)('../dist/billing/mailing.js');
+  assert.deepEqual(recipientPolicy({}), { mode: 'any', domains: [] });
+  assert.deepEqual(recipientPolicy({ MAIL_RECIPIENTS: 'Known', MAIL_ALLOWED_DOMAINS: '@Firma.de, partner.de;kaputt, x' }), { mode: 'known', domains: ['firma.de', 'partner.de'] });
+  assert.equal(recipientPolicy({ MAIL_RECIPIENTS: 'irgendwas' }).mode, 'any');
+});

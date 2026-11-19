@@ -11,7 +11,15 @@ interface Status {
   database: { size: number; version: string; tables: { name: string; size: number; rows: number }[] };
   backups: { id: number; at: string; kind: 'backup' | 'restore'; ok: boolean; sizeBytes: number | null; location: string | null; note: string | null }[];
   lastBackupAt: string | null;
-  mail: { configured: boolean; pending: number; failed: number };
+  mail: {
+    configured: boolean;
+    pending: number;
+    failed: number;
+    outbox: { pending: number; failed: number };
+    limits: { hour: number; day: number };
+    recipients: { mode: 'any' | 'known'; domains: string[] };
+    senders: { userId: number | null; name: string; login: string | null; recipientsHour: number; recipientsDay: number; pending: number; sent: number; failed: number }[];
+  };
   warnings: string[];
 }
 const mb = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toLocaleString('de-DE', { maximumFractionDigits: 1 })} GB` : `${(n / 1024 ** 2).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB`);
@@ -41,8 +49,37 @@ export function SystemStatus() {
             <div><dt>Datenbankgröße</dt><dd>{mb(d.database.size)}</dd></div>
             <div><dt>Läuft seit</dt><dd>{up(d.uptimeSeconds)}</dd></div>
             <div><dt>Letzte Sicherung</dt><dd>{d.lastBackupAt ? when(d.lastBackupAt) : 'noch keine'}</dd></div>
-            <div><dt>E-Mails wartend / fehlgeschlagen</dt><dd>{d.mail.pending} / {d.mail.failed}</dd></div>
+            <div><dt>Benachrichtigungen wartend / fehlgeschlagen</dt><dd>{d.mail.pending} / {d.mail.failed}</dd></div>
+            <div><dt>Belegmails wartend / fehlgeschlagen</dt><dd>{d.mail.outbox.pending} / {d.mail.outbox.failed}</dd></div>
           </dl>
+          <h2 className="perf-h">E-Mail-Versand je Absender (24 Stunden)</h2>
+          <p className="muted">
+            Grenze: {d.mail.limits.hour || 'keine'} Empfänger je Stunde, {d.mail.limits.day || 'keine'} je 24 Stunden (MAIL_LIMIT_HOUR / MAIL_LIMIT_DAY). Freie Empfänger:{' '}
+            {d.mail.recipients.mode === 'known'
+              ? `nur bekannte Kontakte, Mitarbeitende und Benutzer${d.mail.recipients.domains.length ? ` sowie ${d.mail.recipients.domains.join(', ')}` : ''}`
+              : 'alle (MAIL_RECIPIENTS=known schränkt ein)'}
+            .
+          </p>
+          <div className="fleet-table-wrap">
+            <table className="fleet-table">
+              <thead>
+                <tr><th>Absender</th><th className="num">Empfänger 1 Std.</th><th className="num">Empfänger 24 Std.</th><th className="num">wartend</th><th className="num">gesendet</th><th className="num">fehlgeschlagen</th></tr>
+              </thead>
+              <tbody>
+                {d.mail.senders.map((x) => (
+                  <tr key={String(x.userId)}>
+                    <td>{x.name}{x.login ? <span className="muted"> · {x.login}</span> : null}</td>
+                    <td className="num">{x.recipientsHour}</td>
+                    <td className="num">{x.recipientsDay}</td>
+                    <td className="num">{x.pending}</td>
+                    <td className="num">{x.sent}</td>
+                    <td className="num">{x.failed}</td>
+                  </tr>
+                ))}
+                {d.mail.senders.length === 0 && <tr><td colSpan={6} className="muted">In den letzten 24 Stunden keine Belegmails.</td></tr>}
+              </tbody>
+            </table>
+          </div>
           <h2 className="perf-h">Sicherungen und Wiederherstellungen</h2>
           <div className="fleet-table-wrap">
             <table className="fleet-table">
