@@ -121,6 +121,8 @@ export function Kiosk() {
         await call(key, 'POST', '/attendance/badge', { badge: q[0].badge, at: q[0].at, device });
       } catch (e) {
         if (!(e instanceof HttpError)) break;
+        // Kiosk vorübergehend gebremst bzw. gesperrt (429): Buchung behalten und später erneut senden
+        if (e.status === 429) break;
         // abgelehnt (z. B. Reihenfolge, falsche Uhr) – nicht ewig wiederholen, aber nicht verschweigen:
         // die Buchung bleibt mit Grund auf dem Gerät stehen, das Personal trägt sie von Hand nach
         const list = [...readRejected(), { ...q[0], error: e.message }];
@@ -153,7 +155,13 @@ export function Kiosk() {
         if (readQueue().length) throw new TypeError('offline');
         show(await call<Result>(key, 'POST', '/attendance/badge', { badge, device }));
       } catch (e) {
-        if (e instanceof HttpError) show({ status: 'error', message: e.message });
+        if (e instanceof HttpError && e.status === 429) {
+          // gebremst/gesperrt: die Stempelung geht nicht verloren, sie wird gemerkt und später mit ihrer Uhrzeit gesendet
+          const q = [...readQueue(), { badge, at }];
+          store.set(QUEUE, JSON.stringify(q));
+          setPending(q.length);
+          show({ status: 'error', message: `${e.message}. Ihre Stempelung ist gemerkt und wird nachgesendet.` });
+        } else if (e instanceof HttpError) show({ status: 'error', message: e.message });
         else {
           const q = [...readQueue(), { badge, at }];
           store.set(QUEUE, JSON.stringify(q));

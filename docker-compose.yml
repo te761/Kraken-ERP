@@ -58,6 +58,9 @@ services:
       # 0 = die anfragende Person eines Tickets nicht aus der (ungeprüften) Absenderadresse ableiten
       INBOX_REQUESTER_FROM_SENDER: ${INBOX_REQUESTER_FROM_SENDER:-}
       DUNNING_GAP_DAYS: ${DUNNING_GAP_DAYS:-}
+      KIOSK_UNKNOWN_PER_MIN: ${KIOSK_UNKNOWN_PER_MIN:-}
+      KIOSK_SCANS_PER_MIN: ${KIOSK_SCANS_PER_MIN:-}
+      ATTENDANCE_BACKDATE_HOURS: ${ATTENDANCE_BACKDATE_HOURS:-}
       SKONTO_DATE: ${SKONTO_DATE:-}
       ALLOW_WEAK_SECRETS: ${ALLOW_WEAK_SECRETS:-}
       # Benachrichtigungen per E-Mail (Ausgang über den Mailserver der Firma)

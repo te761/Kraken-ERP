@@ -1,13 +1,15 @@
 /**
  * Stempeln:
  *  - Kiosk/Terminal: POST /api/attendance/badge { badge, at?, device? } – Recht „attendance.kiosk“ (API-Schlüssel des Geräts).
+ *    Mit Grenzen gegen Durchprobieren und Massenbuchen (kioskLimit.ts); `at` höchstens ATTENDANCE_BACKDATE_HOURS zurück.
  *    Jeder RFID-Leser, der die Ausweisnummer wie eine Tastatur eintippt, funktioniert mit der Kiosk-Seite /kiosk.
  *    Terminals mit eigenem Speicher schicken die Uhrzeit mit („at“, höchstens 7 Tage zurück, in zeitlicher Reihenfolge).
  *  - App: GET/POST /api/attendance/self – Recht „attendance.self“, bucht für den eigenen Mitarbeiter.
  * Die Regeln (Kommen/Gehen, doppelt gehalten, Reihenfolge) stecken in der Datenbankfunktion attendance_toggle().
  */
-import { Body, Controller, ForbiddenException, Get, HttpCode, Post, Query, Res } from '@nestjs/common';
-import type { Response } from 'express';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Post, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { backdateHours, KioskLimiter, LOCK_MS } from './kioskLimit';
 import { buildTimesheetPdf, employeesWithTime } from './timesheet';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -25,6 +27,9 @@ const BADGE = z.object({
   device: z.string().trim().max(100).optional(),
 });
 
+const kiosk = new KioskLimiter();
+const kioskLog = new Logger('Kiosk');
+
 function need(user: UserContext, perm: string) {
   if (!user.permissions.has('*') && !user.permissions.has(perm)) throw new ForbiddenException('Keine Berechtigung');
 }
@@ -34,19 +39,43 @@ export class AttendanceController {
   @ModuleOn('attendance')
   @Post('badge')
   @HttpCode(200)
-  async badge(@CurrentUser() user: UserContext, @Body() body: unknown) {
+  async badge(@CurrentUser() user: UserContext, @Body() body: unknown, @Req() req: Request) {
     need(user, 'attendance.kiosk');
+    // Grenzen je Kiosk-Schlüssel (Benutzer) und je Adresse: kein Durchprobieren von Ausweisnummern, kein Massenbuchen
+    const keys = [`u:${user.id}`, `ip:${req.ip ?? 'unbekannt'}`];
+    const blocked = kiosk.check(keys);
+    if (blocked) {
+      throw new UserError(
+        blocked.reason === 'locked'
+          ? `Zu viele unbekannte Ausweise – dieser Kiosk ist bis ${new Date(blocked.until!).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' })} Uhr gesperrt`
+          : 'Zu viele Buchungen in kurzer Zeit – bitte gleich noch einmal versuchen',
+        429,
+      );
+    }
     const r = BADGE.safeParse(body);
     if (!r.success) throw new UserError('Ausweisnummer fehlt', 400);
     let at = new Date();
     if (r.data.at) {
       at = new Date(r.data.at);
+      const hours = backdateHours();
+      if (Number.isNaN(at.getTime())) throw new UserError('Ungültige Uhrzeit', 400);
       if (at.getTime() > Date.now() + 5 * 60_000) throw new UserError('Die Uhrzeit liegt in der Zukunft – Uhr des Terminals prüfen', 400);
-      if (at.getTime() < Date.now() - 7 * 86_400_000) throw new UserError('Buchungen älter als 7 Tage bitte von Hand nachtragen', 400);
+      if (at.getTime() < Date.now() - hours * 3_600_000) {
+        throw new UserError(`Buchungen älter als ${hours} Stunden bitte von Hand nachtragen (ATTENDANCE_BACKDATE_HOURS)`, 400);
+      }
     }
     const source = r.data.at ? 'terminal' : 'kiosk';
     const res = await db.execute(sql`SELECT attendance_badge(${r.data.badge}, ${at.toISOString()}::timestamptz, ${source}, ${r.data.device ?? null}, ${user.id}) AS r`);
-    return (res.rows[0] as { r: unknown }).r;
+    const out = (res.rows[0] as { r: { status?: string } }).r;
+    if (out?.status === 'unknown' && kiosk.unknownBadge(keys)) {
+      kioskLog.warn(`Kiosk gesperrt: zu viele unbekannte Ausweise – Schlüssel von ${user.login} (Benutzer ${user.id}), Adresse ${req.ip ?? 'unbekannt'}, Gerät ${r.data.device ?? '–'}`);
+      await db
+        .execute(sql`SELECT kraken_notify(kraken_users_with('*', NULL), 'Stempel-Kiosk gesperrt',
+          ${`Am Kiosk „${r.data.device ?? user.name}“ wurden in einer Minute viele unbekannte Ausweisnummern probiert. Er ist für ${LOCK_MS / 60_000} Minuten gesperrt. Wurde der Kiosk-Schlüssel ausgelesen? Dann am Benutzer „${user.name}“ einen neuen API-Schlüssel erzeugen und den alten sperren.`},
+          ${`/m/user/${user.id}`}, 'attendance.kiosk_locked', 'user', ${user.id})`)
+        .catch((e: Error) => kioskLog.error(`Hinweis an Administratoren fehlgeschlagen: ${e.message}`));
+    }
+    return out;
   }
 
   /** Gesetzliche Feiertage im Zeitraum (Bundesland des aktiven Unternehmens) – für Kalender und Plantafel */

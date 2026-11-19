@@ -2400,6 +2400,31 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     assert.equal((await terminal.post('/attendance/badge', { badge: '4718345', at: new Date(Date.now() + 3600_000).toISOString() })).status, 400);
   });
 
+  test('Kiosk-Schutz (Issue #4): Nachsenden höchstens 72 Stunden zurück; Durchprobieren von Ausweisen sperrt den Kiosk', async () => {
+    // Nachsenden: 4 Tage zurück wird abgelehnt (früher bis 7 Tage)
+    let r = await terminal.post('/attendance/badge', { badge: '4718345', at: new Date(Date.now() - 4 * 86_400_000).toISOString(), device: 'Terminal Tor 2' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /älter als 72 Stunden/);
+    // bis zu zehn unbekannte Nummern je Minute sind normal (Fehllesungen), die elfte sperrt; der vorige Test hat in
+    // dieser Minute schon eine unbekannte Nummer gelesen – also gibt es hier 9 oder 10 Antworten „unbekannt“, dann 429
+    let answered = 0;
+    for (let i = 0; i < 20; i++) {
+      r = await terminal.post('/attendance/badge', { badge: `7770${String(i).padStart(2, '0')}`, device: 'Eingang' });
+      if (r.status === 429) break;
+      assert.equal(r.data.status, 'unknown', `Versuch ${i}`);
+      answered++;
+    }
+    assert.ok(answered >= 9 && answered <= 11, `${answered} unbekannte Nummern bis zur Sperre`);
+    // jetzt gesperrt – auch für bekannte Ausweise (der Kiosk merkt sie sich und sendet später)
+    r = await terminal.post('/attendance/badge', { badge: '4718345', device: 'Eingang' });
+    assert.equal(r.status, 429, JSON.stringify(r.data));
+    assert.match(r.data.message, /Zu viele unbekannte Ausweise – dieser Kiosk ist bis \d\d:\d\d Uhr gesperrt/);
+    const n = await pgc.query(`SELECT title, body FROM notifications WHERE topic = 'attendance.kiosk_locked' ORDER BY id DESC LIMIT 1`);
+    assert.ok(n.rows[0], 'Administratoren benachrichtigt');
+    assert.match(n.rows[0].body, /Eingang.*neuen API-Schlüssel erzeugen/);
+    // Hinweis: die Sperre gilt 5 Minuten auch für 127.0.0.1 – danach bucht in dieser Testdatei kein Kiosk mehr
+  });
+
   test('Abmelden vergessen: wird automatisch beendet und zur Prüfung markiert', async () => {
     await pgc.query(`DELETE FROM attendances WHERE employee_id = $1 AND check_out IS NOT NULL`, [kioskEmp.id]);
     await pgc.query(`UPDATE attendances SET check_in = now() - interval '13 hours' WHERE employee_id = $1 AND check_out IS NULL`, [kioskEmp.id]);
