@@ -3,6 +3,8 @@
 #   - /api/health über nginx (Web → API, Datenbank)
 #   - GET / liefert 200 und eine Content-Security-Policy
 #   - Prozess-Editor /prozesse/ aus einem privaten Netz erreichbar, mit X-Forwarded-For einer öffentlichen Adresse 403
+#   - Dokumentenwandlung (Gotenberg): von der API aus nutzbar (Text → PDF), aber vom Web-Container nicht erreichbar, und sie
+#     selbst erreicht weder Web noch das Internet (Netz „docconv“, intern)
 # Danach wird alles wieder entfernt (auch die Volumes). Aufruf: scripts/smoke.sh
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -41,5 +43,24 @@ check "Startseite" 200 "$BASE/"
 if curl -sI "$BASE/" | grep -qi '^content-security-policy:'; then echo "ok   Content-Security-Policy gesetzt"; else echo "FEHL Content-Security-Policy fehlt"; fail=1; fi
 check "Prozess-Editor aus privatem Netz" 200 "$BASE/prozesse/"
 check "Prozess-Editor von öffentlicher Adresse" 403 -H 'X-Forwarded-For: 203.0.113.9' "$BASE/prozesse/"
+DC=(docker compose --env-file "$ENV_FILE")
+expect_ok() { if "$@" >/dev/null 2>&1; then echo "ok   $WHAT"; else echo "FEHL $WHAT"; fail=1; fi; }
+expect_fail() { if "$@" >/dev/null 2>&1; then echo "FEHL $WHAT (erreichbar)"; fail=1; else echo "ok   $WHAT"; fi; }
+WHAT="API wandelt über Gotenberg Text in PDF"
+expect_ok "${DC[@]}" exec -T api node -e "
+  const f = new FormData(); f.append('files', new Blob(['Kraken Smoke-Test']), 'probe.txt');
+  fetch('http://gotenberg:3000/forms/libreoffice/convert', { method: 'POST', body: f })
+    .then(async (r) => { const b = Buffer.from(await r.arrayBuffer()); process.exit(r.ok && b.subarray(0, 5).toString() === '%PDF-' ? 0 : 1); })
+    .catch(() => process.exit(1));"
+WHAT="Web-Container erreicht Gotenberg nicht"
+expect_fail "${DC[@]}" exec -T web wget -q -T 5 -O /dev/null http://gotenberg:3000/health
+if "${DC[@]}" exec -T gotenberg sh -c 'command -v curl' >/dev/null 2>&1; then
+  WHAT="Gotenberg erreicht den Web-Container nicht"
+  expect_fail "${DC[@]}" exec -T gotenberg curl -s -m 5 -o /dev/null http://web/
+  WHAT="Gotenberg erreicht das Internet nicht"
+  expect_fail "${DC[@]}" exec -T gotenberg curl -s -m 5 -o /dev/null https://example.com/
+else
+  echo "Hinweis: im Gotenberg-Abbild fehlt curl – Prüfung von innen übersprungen"
+fi
 if [ "$fail" != 0 ]; then docker compose --env-file "$ENV_FILE" logs --tail 80; fi
 exit "$fail"

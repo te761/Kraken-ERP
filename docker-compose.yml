@@ -1,15 +1,20 @@
 # Kraken (ERP) – Start: `cp .env.example .env`, Werte anpassen, dann `docker compose up -d --build`
-# Zwei Netze: „back“ (intern, ohne Zugang nach außen) verbindet nur Datenbank und API. Prozess-Editor (Node-RED), Web und
-# Dokumentenwandlung hängen nur an „front“ und erreichen die Datenbank nicht – wer im Editor Abläufe bearbeiten darf, kann im
-# Container Befehle ausführen (Function-Bausteine sind keine Sicherheitsgrenze).
+# Abbilder sind auf einen festen Stand (Digest) gepinnt; Aktualisieren siehe docs/betrieb.md („Abbilder aktualisieren“).
+# Drei Netze: „back“ (intern, ohne Zugang nach außen) verbindet nur Datenbank und API, „docconv“ (intern) nur API und
+# Dokumentenwandlung. Prozess-Editor (Node-RED) und Web hängen nur an „front“ und erreichen die Datenbank nicht – wer im Editor
+# Abläufe bearbeiten darf, kann im Container Befehle ausführen (Function-Bausteine sind keine Sicherheitsgrenze).
 networks:
   front:
   back:
     internal: true
+  # Dokumentenwandlung: nur API ↔ Gotenberg, ohne Zugang nach außen – LibreOffice kann so keine in Dokumenten verlinkten
+  # (internen) Adressen abrufen und erreicht weder Web noch Prozess-Editor
+  docconv:
+    internal: true
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857
     restart: unless-stopped
     environment:
       POSTGRES_DB: erp
@@ -28,7 +33,7 @@ services:
   api:
     build: ./apps/api
     restart: unless-stopped
-    networks: [front, back]
+    networks: [front, back, docconv]
     depends_on:
       db:
         condition: service_healthy
@@ -75,7 +80,7 @@ services:
       MAIL_RECIPIENTS: ${MAIL_RECIPIENTS:-}
       MAIL_ALLOWED_DOMAINS: ${MAIL_ALLOWED_DOMAINS:-}
       APP_URL: ${APP_URL:-}
-      # Word/Excel → PDF für QM-Dokumente (Gotenberg, leer = Office-Dateien ohne PDF ausliefern)
+      # Word/Excel → PDF für QM-Dokumente (Gotenberg; leer = Office-Dateien lassen sich nicht freigeben, nur PDF)
       GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
       # Karte: Adressdienst und Kartenkacheln (leer = freie OpenStreetMap-Dienste)
       MAP_GEOCODER_URL: ${MAP_GEOCODER_URL:-}
@@ -89,10 +94,12 @@ services:
 
   # Umwandlung Word/Excel/PowerPoint → PDF für QM-Dokumente (Gotenberg, MIT; LibreOffice im Container, nur intern erreichbar)
   gotenberg:
-    image: gotenberg/gotenberg:8
+    image: gotenberg/gotenberg:8@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996
     restart: unless-stopped
     command: ["gotenberg", "--chromium-disable-routes=true", "--api-timeout=120s"]
-    networks: [front]
+    networks: [docconv]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   # Prozess-Editor ohne Programmierung (Node-RED), erreichbar unter http://server:8080/prozesse/
   nodered:
