@@ -3543,6 +3543,8 @@ export const vehicleOdometer = pgTable(
     employeeId: integer('employee_id').references(() => employees.id),
     fuelingId: integer('fueling_id'),
     warning: varchar('warning', { length: 200 }),
+    /** Auffälligen Stand („Ungewöhnlich viele Kilometer“) als richtig bestätigt – erst dann zählt er als Fahrzeugstand */
+    confirmed: boolean('confirmed').notNull().default(false),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,

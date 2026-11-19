@@ -463,8 +463,23 @@ export const vehicleOdometerModel = defineModel({
     },
     employeeId: { label: 'Gemeldet von', type: 'many2one', relation: 'employee', list: true },
     warning: { label: 'Auffälligkeit', type: 'char', readonly: true, list: true },
+    confirmed: { label: 'Bestätigt', type: 'bool', readonly: true, help: 'Ein Stand mit „Ungewöhnlich viele Kilometer“ zählt erst nach Bestätigung als Fahrzeugstand' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
   },
+  actions: [
+    {
+      key: 'confirm',
+      label: 'Stand bestätigen',
+      visibleIf: { confirmed: false },
+      confirm: 'Ist der Kilometerstand wirklich richtig? Er wird dann der aktuelle Stand des Fahrzeugs.',
+      async run(record, _input, ctx) {
+        if (!String(record.warning ?? '').startsWith('Ungewöhnlich')) throw new UserError('Nur ein ungewöhnlich hoher Stand muss bestätigt werden', 400);
+        await ctx.set({ confirmed: true });
+        await ctx.note(`Kilometerstand ${record.km} km bestätigt.`);
+        return 'Bestätigt – jetzt der Stand des Fahrzeugs';
+      },
+    },
+  ],
   hooks: {
     beforeCreate(data) {
       if (data.day === undefined) data.day = todayBerlin();

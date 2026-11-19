@@ -97,9 +97,17 @@ export function fuelOf(v: string | null | undefined): string | null {
   return null;
 }
 
-export function parseCardStatement(csv: string): { rows: StatementRow[]; columns: Record<string, string>; skipped: number; problem?: string } {
+export function parseCardStatement(csv: string): {
+  rows: StatementRow[];
+  columns: Record<string, string>;
+  skipped: number;
+  /** Zeilen ohne Kraftstoff (AdBlue, Maut, Wäsche, Öl …) – nicht als Tankung übernommen */
+  nonFuel: { count: number; products: string[] };
+  problem?: string;
+} {
+  const nonFuel = { count: 0, products: [] as string[] };
   const all = splitCsv(csv);
-  if (all.length < 2) return { rows: [], columns: {}, skipped: 0, problem: 'Die Datei enthält keine Zeilen' };
+  if (all.length < 2) return { rows: [], columns: {}, skipped: 0, nonFuel, problem: 'Die Datei enthält keine Zeilen' };
   // Kopfzeile: die erste Zeile, in der mindestens Datum und Menge oder Betrag erkannt werden
   let headerAt = -1;
   let map: Record<string, number> = {};
@@ -125,9 +133,9 @@ export function parseCardStatement(csv: string): { rows: StatementRow[]; columns
       break;
     }
   }
-  if (headerAt < 0) return { rows: [], columns: {}, skipped: 0, problem: 'Die Spalten Datum, Menge und Betrag wurden nicht erkannt – bitte die Überschriftenzeile prüfen' };
-  if (map.liters === undefined || map.amount === undefined) return { rows: [], columns: names, skipped: 0, problem: 'Es fehlt die Spalte Menge oder Betrag' };
-  if (map.card === undefined && map.plate === undefined) return { rows: [], columns: names, skipped: 0, problem: 'Es fehlt die Spalte Karte oder Kennzeichen, um Tankungen einem Fahrzeug zuzuordnen' };
+  if (headerAt < 0) return { rows: [], columns: {}, skipped: 0, nonFuel, problem: 'Die Spalten Datum, Menge und Betrag wurden nicht erkannt – bitte die Überschriftenzeile prüfen' };
+  if (map.liters === undefined || map.amount === undefined) return { rows: [], columns: names, skipped: 0, nonFuel, problem: 'Es fehlt die Spalte Menge oder Betrag' };
+  if (map.card === undefined && map.plate === undefined) return { rows: [], columns: names, skipped: 0, nonFuel, problem: 'Es fehlt die Spalte Karte oder Kennzeichen, um Tankungen einem Fahrzeug zuzuordnen' };
   const get = (r: string[], f: string) => (map[f] === undefined ? undefined : r[map[f]]);
   const rows: StatementRow[] = [];
   let skipped = 0;
@@ -138,7 +146,14 @@ export function parseCardStatement(csv: string): { rows: StatementRow[]; columns
       skipped++;
       continue;
     }
-    const productFuel = fuelOf(get(r, 'fuel'));
+    const product = get(r, 'fuel')?.trim() ?? '';
+    const productFuel = fuelOf(product);
+    // Produktspalte vorhanden, aber kein Kraftstoff (Issue #18): AdBlue, Maut, Wäsche, Öl, Shop – nicht als Tankung zählen
+    if (map.fuel !== undefined && product && !productFuel) {
+      nonFuel.count++;
+      if (nonFuel.products.length < 10 && !nonFuel.products.includes(product)) nonFuel.products.push(product);
+      continue;
+    }
     rows.push({
       line: i + 1,
       day: parseDay(get(r, 'day')),
@@ -152,5 +167,5 @@ export function parseCardStatement(csv: string): { rows: StatementRow[]; columns
       ref: get(r, 'ref')?.trim() || null,
     });
   }
-  return { rows, columns: names, skipped };
+  return { rows, columns: names, skipped, nonFuel };
 }

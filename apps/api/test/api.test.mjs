@@ -7214,7 +7214,9 @@ describe('Fuhrpark: Tankungen mit Verbrauch und Kosten je km, Kilometerstand, Wa
     const dry = await boss.post('/fleet/import', { csv, dryRun: true });
     assert.equal(dry.status, 201, JSON.stringify(dry.data));
     assert.equal(dry.data.dryRun, true);
-    assert.deepEqual([dry.data.imported, dry.data.merged, dry.data.duplicates, dry.data.unmatched, dry.data.invalid], [1, 1, 1, 1, 2]);
+    assert.deepEqual([dry.data.imported, dry.data.merged, dry.data.duplicates, dry.data.unmatched, dry.data.invalid], [1, 1, 1, 1, 1]);
+    // Autowäsche ist kein Kraftstoff: nicht als Tankung übernommen, eigens gezählt (Issue #18)
+    assert.deepEqual(dry.data.nonFuel, { count: 1, products: ['Autowäsche'] });
     assert.equal(dry.data.columns.card, 'Kartennummer');
     assert.equal(Number((await pgc.query(`SELECT count(*) FROM vehicle_fuelings`)).rows[0].count), countBefore, 'Vorschau schreibt nichts');
     const real = await boss.post('/fleet/import', { csv });
@@ -8520,5 +8522,115 @@ describe('Einkauf und Vertrieb (Issue #21): Freitextpositionen, DATEV-Übergabe,
     r = await exp({});
     assert.doesNotMatch(r.data.message, /noch nie übergeben/);
     assert.ok(posted.number);
+  });
+});
+
+describe('Fuhrpark und Aufträge (Issue #18): Unternehmensgrenzen, Nicht-Kraftstoff, Kilometer-Ausreißer, Prognose mit Feiertagen', () => {
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const ago = (n) => berlin(new Date(Date.now() - n * 86_400_000));
+  const dmy = (iso) => iso.split('-').reverse().join('.');
+  let pgc;
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+  });
+  after(() => pgc.end());
+
+  test('Kartenimport nur für eigene Unternehmen; gleiche Kennzeichen = nicht eindeutig', async () => {
+    const v1 = (await admin.post('/models/vehicle', { name: 'Eigener Wagen 18', type: 'car', licensePlate: 'EE-IS 18' })).data;
+    const foreign = (await admin.post('/models/vehicle', { name: 'Fremder Wagen 18', type: 'car', licensePlate: 'FF-RE 18' })).data;
+    await pgc.query('UPDATE vehicles SET company_id = 3 WHERE id = $1', [foreign.id]);
+    // zwei eigene Fahrzeuge, deren Kennzeichen sich nur in Leer- und Bindestrichen unterscheiden – der Import vergleicht ohne diese
+    assert.equal((await admin.post('/models/vehicle', { name: 'Doppelt A', type: 'car', licensePlate: 'DD-PP 18' })).status, 201);
+    assert.equal((await admin.post('/models/vehicle', { name: 'Doppelt B', type: 'car', licensePlate: 'DDPP 18' })).status, 201);
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const fleetRole = roles.find((r) => r.name === 'Fuhrparkverwaltung') ?? roles.find((r) => r.permissions.includes('vehicle.write'));
+    assert.ok(fleetRole, 'Rolle mit vehicle.write');
+    await admin.post('/models/user', { name: 'Fuhrpark Eins', login: 'fuhrpark.eins@example.com', password: 'geheim-1234', companyId: 1, roleIds: [fleetRole.id] });
+    const fp = await login('fuhrpark.eins@example.com', 'geheim-1234');
+    const d = dmy(ago(3));
+    const csv = [
+      'Datum;Kennzeichen;Produkt;Menge;Betrag;Kilometerstand',
+      `${d};EE-IS 18;Diesel;40,00;68,00;12000`,
+      `${d};FF-RE 18;Diesel;41,00;69,70;`,
+      `${d};DD-PP 18;Diesel;42,00;71,40;`,
+      `${d};EE-IS 18;AdBlue;10,00;9,90;`,
+      `${d};EE-IS 18;Maut DE;1;12,30;`,
+    ].join('\n');
+    const r = await fp.post('/fleet/import', { csv });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.imported, 1);
+    assert.equal(r.data.unmatched, 2);
+    const msgs = r.data.rows.map((x) => x.message ?? '');
+    assert.ok(msgs.some((m) => /nicht eindeutig/.test(m)), JSON.stringify(r.data.rows));
+    assert.deepEqual(r.data.nonFuel, { count: 2, products: ['AdBlue', 'Maut DE'] });
+    assert.equal(Number((await pgc.query('SELECT count(*) FROM vehicle_fuelings WHERE vehicle_id = $1', [foreign.id])).rows[0].count), 0, 'nichts beim fremden Unternehmen');
+    // Volltankung nur mit Kilometerstand angenommen
+    assert.equal((await pgc.query('SELECT full_tank FROM vehicle_fuelings WHERE vehicle_id = $1', [v1.id])).rows[0].full_tank, true);
+  });
+
+  test('Kilometer-Ausreißer: wird nicht zum Fahrzeugstand und verdirbt spätere Stände nicht; bestätigen macht ihn gültig', async () => {
+    const v = (await admin.post('/models/vehicle', { name: 'Tachowagen 18', type: 'car' })).data;
+    const odo = (day, km) => admin.post('/models/vehicle_odometer', { vehicleId: v.id, day, km });
+    assert.equal((await odo(ago(6), 100000)).status, 201);
+    const typo = (await odo(ago(5), 1000000)).data;
+    assert.match(typo.warning, /Ungewöhnlich viele Kilometer/);
+    assert.equal((await admin.get(`/models/vehicle/${v.id}`)).data.odometer, 100000, 'Ausreißer zählt nicht');
+    const right = (await odo(ago(4), 100400)).data;
+    assert.equal(right.warning, null, 'kein „Niedriger als …“ wegen des Ausreißers');
+    assert.equal((await admin.get(`/models/vehicle/${v.id}`)).data.odometer, 100400);
+    // bestätigen geht nur bei einem auffällig hohen Stand
+    assert.equal((await admin.post(`/models/vehicle_odometer/${right.id}/actions/confirm`, {})).status, 400);
+    const big = (await odo(ago(1), 108000)).data;
+    assert.match(big.warning, /Ungewöhnlich/);
+    assert.equal((await admin.get(`/models/vehicle/${v.id}`)).data.odometer, 100400);
+    const c = await admin.post(`/models/vehicle_odometer/${big.id}/actions/confirm`, {});
+    assert.equal(c.status, 200, JSON.stringify(c.data));
+    assert.equal((await admin.get(`/models/vehicle/${v.id}`)).data.odometer, 108000, 'bestätigt = Fahrzeugstand');
+  });
+
+  test('Aufträge: Monteur aus anderem Unternehmen abgelehnt; Projekt eines fremden Unternehmens nicht nutzbar', async () => {
+    const project = (await admin.post('/models/project', { name: 'Grenzprojekt 18' })).data;
+    const unit = (await admin.post('/models/work_unit_type', { name: 'Zähler 18', unitLabel: 'Stück' })).data;
+    const o = (await admin.post('/models/work_order', { projectId: project.id, unitTypeId: unit.id, reference: 'G-18-1' })).data;
+    assert.ok(o.id, JSON.stringify(o));
+    const stranger = (await admin.post('/models/employee', { firstName: 'Fremd', lastName: 'Monteur', weeklyHours: '40' })).data;
+    await pgc.query('UPDATE employees SET company_id = 3 WHERE id = $1', [stranger.id]);
+    const r = await admin.post('/performance/orders/assign', { ids: [o.id], employeeId: stranger.id });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /anderen Unternehmen/);
+    // Projekt in Unternehmen 3, Benutzer nur in Unternehmen 1
+    const p3 = (await admin.post('/models/project', { name: 'Fremdprojekt 18' })).data;
+    await pgc.query('UPDATE projects SET company_id = 3 WHERE id = $1', [p3.id]);
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    await admin.post('/models/user', { name: 'Dispo Eins', login: 'dispo.eins18@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((x) => x.name === 'Disposition').id] });
+    const dispo = await login('dispo.eins18@example.com', 'geheim-1234');
+    const paste = await dispo.post('/performance/orders/paste', { projectId: p3.id, unitTypeId: unit.id, text: 'G-18-2\tHauptstr. 1\t44137\tDortmund' });
+    assert.ok([400, 403].includes(paste.status), JSON.stringify(paste.data));
+    const direct = await dispo.post('/models/work_order', { projectId: p3.id, unitTypeId: unit.id, reference: 'G-18-3' });
+    assert.ok([400, 403].includes(direct.status), JSON.stringify(direct.data));
+    assert.equal(Number((await pgc.query(`SELECT count(*) FROM work_orders WHERE project_id = $1`, [p3.id])).rows[0].count), 0);
+  });
+
+  test('Kontingent-Prognose: Feiertage und Arbeitstage der Mitarbeiter, Vorgaben je Tag', async () => {
+    const y = Number(berlin(new Date()).slice(0, 4)) + 1;
+    const project = (await admin.post('/models/project', { name: 'Prognose 18' })).data;
+    const unit = (await admin.post('/models/work_unit_type', { name: 'Prognose-Einheit 18', unitLabel: 'Stück' })).data;
+    // 22.–31.12.: Mo 22 … Do 31; Feiertage 25./26.12. → Arbeitstage 22, 23, 24, 28, 29, 30, 31 (je nach Wochentag), ohne Feiertage
+    await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: unit.id, quantity: 1000, dateFrom: `${y}-12-22`, dateTo: `${y}-12-31` });
+    const emp = (await admin.post('/models/employee', { firstName: 'Vier', lastName: 'Tage', weeklyHours: '32', workDays: '1234' })).data;
+    await admin.post('/models/work_target', { employeeId: emp.id, projectId: project.id, unitTypeId: unit.id, perDay: '10', validFrom: `${y}-12-01`, validTo: `${y}-12-29` });
+    const ov = await admin.get('/performance/overview');
+    assert.equal(ov.status, 200, JSON.stringify(ov.data));
+    const q = ov.data.quotas.find((x) => x.projectId === project.id);
+    assert.ok(q, JSON.stringify(ov.data.quotas.map((x) => x.project)));
+    // erwartet: Werktage Mo–Fr ohne 25./26.12.; Vorgabe nur Mo–Do bis zum 29.12.
+    const days = [];
+    for (let d = 22; d <= 31; d++) days.push(new Date(Date.UTC(y, 11, d)));
+    const work = days.filter((d) => d.getUTCDay() >= 1 && d.getUTCDay() <= 5 && ![25, 26].includes(d.getUTCDate()));
+    const planned = work.filter((d) => d.getUTCDate() <= 29 && d.getUTCDay() >= 1 && d.getUTCDay() <= 4).length * 10;
+    assert.equal(q.workdaysLeft, work.length);
+    assert.equal(q.forecast, planned);
+    assert.equal(q.neededPerDay, Math.ceil(1000 / work.length));
   });
 });

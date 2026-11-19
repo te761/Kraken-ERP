@@ -5,7 +5,7 @@
  */
 import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
-import { defineModel } from '../core/model';
+import { defineModel, type HookContext } from '../core/model';
 import { workOrders, workOutputs, workQuotas, workTargets, workUnitTypes } from '../db/schema';
 
 const mayApprove = (user: { permissions: Set<string> }) => user.permissions.has('*') || user.permissions.has('performance.approve');
@@ -213,8 +213,22 @@ export const workOrderModel = defineModel({
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
   },
   hooks: {
-    beforeCreate(data) {
+    async beforeCreate(data, ctx) {
       data.units ??= 1;
+      await projectInMyCompanies(ctx, data.projectId);
+    },
+    async beforeWrite(data, _old, ctx) {
+      if ('projectId' in data) await projectInMyCompanies(ctx, data.projectId);
     },
   },
 });
+
+/** Das Unternehmen des Auftrags kommt vom Projekt – also nur Projekte der eigenen Unternehmen (Issue #18) */
+export async function projectInMyCompanies(ctx: HookContext, projectId: unknown) {
+  if (projectId == null) return;
+  const res = await ctx.tx.execute(sql`SELECT company_id FROM projects WHERE id = ${Number(projectId)}`);
+  const row = res.rows[0] as { company_id: number | null } | undefined;
+  if (!row || (row.company_id != null && !ctx.user.companyIds.includes(row.company_id))) {
+    throw new UserError('Projekt nicht gefunden', 400, { projectId: 'Unbekanntes Projekt' });
+  }
+}

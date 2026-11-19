@@ -198,10 +198,12 @@ export class FleetController {
     const r = IMPORT.safeParse(body);
     if (!r.success) throw new UserError('Bitte eine CSV-Datei der Kartenabrechnung angeben', 400);
     const parsed = parseCardStatement(r.data.csv);
-    if (!parsed.rows.length) throw new UserError(parsed.problem ?? 'In der Datei wurden keine Tankungen gefunden', 400);
-    const res = await db.execute(sql`SELECT vehicle_fuel_import(${JSON.stringify(parsed.rows)}::jsonb, ${user.id}, ${r.data.dryRun}) AS result`);
+    if (!parsed.rows.length) throw new UserError(parsed.problem ?? (parsed.nonFuel.count ? 'In der Datei stehen keine Tankungen, nur andere Posten (z. B. Maut, AdBlue)' : 'In der Datei wurden keine Tankungen gefunden'), 400);
+    // nur Fahrzeuge der eigenen Unternehmen (Issue #18)
+    const companies = sql.raw(`ARRAY[${user.companyIds.map(Number).join(',')}]::int[]`);
+    const res = await db.execute(sql`SELECT vehicle_fuel_import(${JSON.stringify(parsed.rows)}::jsonb, ${user.id}, ${r.data.dryRun}, ${companies}) AS result`);
     const result = (res.rows[0] as { result: Record<string, unknown> }).result;
-    return { ...result, columns: parsed.columns, dryRun: r.data.dryRun, unreadable: parsed.skipped };
+    return { ...result, columns: parsed.columns, dryRun: r.data.dryRun, unreadable: parsed.skipped, nonFuel: parsed.nonFuel };
   }
 
   @Get('files/:id')

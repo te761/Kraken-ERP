@@ -28,15 +28,6 @@ const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/B
 const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 type Row = Record<string, string | number | boolean | null>;
 
-/** Mo–Fr zwischen zwei Tagen, beide eingeschlossen */
-function weekdays(from: string, to: string) {
-  let n = 0;
-  for (let d = from; d <= to; d = addDays(d, 1)) {
-    const wd = new Date(`${d}T12:00:00Z`).getUTCDay();
-    if (wd !== 0 && wd !== 6) n++;
-  }
-  return n;
-}
 
 const PASTE = z.object({ projectId: z.number().int(), unitTypeId: z.number().int(), text: z.string().max(400_000) });
 const ASSIGN = z.object({ ids: z.array(z.number().int()).min(1).max(2000), employeeId: z.number().int().nullable(), day: z.iso.date().nullish() });
@@ -190,6 +181,8 @@ export class PerformanceController {
     this.requireOrders(user, 'create');
     const r = PASTE.safeParse(body);
     if (!r.success) throw new UserError('Bitte Projekt, Leistungsart und die eingefügten Zeilen angeben', 400);
+    const [proj] = (await db.execute(sql`SELECT company_id FROM projects WHERE id = ${r.data.projectId}`)).rows as Row[];
+    if (!proj || (proj.company_id != null && !user.companyIds.includes(Number(proj.company_id)))) throw new UserError('Projekt nicht gefunden', 400, { projectId: 'Unbekanntes Projekt' });
     const parsed = parseOrderText(r.data.text);
     if (parsed.error) throw new UserError(parsed.error, 400);
     const def = getModel('work_order')!;
@@ -287,8 +280,18 @@ export class PerformanceController {
       SELECT q.id, q.project_id AS "projectId", p.name AS project, q.unit_type_id AS "unitTypeId", u.name AS "unitType", u.unit_label AS "unitLabel",
              q.quantity, q.done, q.date_from::text AS "dateFrom", q.date_to::text AS "dateTo",
              coalesce((SELECT sum(t.per_day) FROM work_targets t WHERE t.project_id = q.project_id AND t.unit_type_id = q.unit_type_id AND t.active
-               AND t.valid_from <= greatest(${day}::date, q.date_from) AND (t.valid_to IS NULL OR t.valid_to >= greatest(${day}::date, q.date_from))), 0)::int AS "plannedPerDay"
+               AND t.valid_from <= greatest(${day}::date, q.date_from) AND (t.valid_to IS NULL OR t.valid_to >= greatest(${day}::date, q.date_from))), 0)::int AS "plannedPerDay",
+             -- Restliche Arbeitstage (Mo–Fr ohne Feiertage des Bundeslands) und die Summe der an jedem dieser Tage gültigen
+             -- Tagesvorgaben (nur an Arbeitstagen des jeweiligen Mitarbeiters) – Issue #18
+             (SELECT count(*) FROM generate_series(greatest(${day}::date, q.date_from), q.date_to, interval '1 day') g
+               WHERE extract(isodow FROM g) < 6 AND kraken_holiday(g::date, c.holiday_state) IS NULL)::int AS "workdaysLeft",
+             coalesce((SELECT sum(t.per_day) FROM generate_series(greatest(${day}::date, q.date_from), q.date_to, interval '1 day') g
+               JOIN work_targets t ON t.project_id = q.project_id AND t.unit_type_id = q.unit_type_id AND t.active
+                 AND t.valid_from <= g::date AND (t.valid_to IS NULL OR t.valid_to >= g::date)
+               JOIN employees e ON e.id = t.employee_id AND position(extract(isodow FROM g)::text IN e.work_days) > 0
+               WHERE kraken_holiday(g::date, c.holiday_state) IS NULL), 0)::int AS "plannedRest"
       FROM work_quotas q JOIN projects p ON p.id = q.project_id JOIN work_unit_types u ON u.id = q.unit_type_id
+        JOIN companies c ON c.id = coalesce(q.company_id, ${user.companyId})
       WHERE q.active AND coalesce(q.company_id, ${user.companyId}) = ANY (${companies}) AND q.date_to >= (${day}::date - 30)
       ORDER BY q.date_to, p.name`)).rows as Row[];
     const orderRows = (await db.execute(sql`
@@ -298,12 +301,12 @@ export class PerformanceController {
     const orderCounts = new Map(orderRows.map((r) => [`${r.projectId}-${r.unitTypeId}`, { open: Number(r.open), assigned: Number(r.assigned), done: Number(r.done) }]));
     const out = quotas.map((q) => {
       const remaining = Math.max(0, Number(q.quantity) - Number(q.done));
-      const start = day > String(q.dateFrom) ? day : String(q.dateFrom);
-      const left = String(q.dateTo) >= start ? weekdays(start, String(q.dateTo)) : 0;
+      const left = Number(q.workdaysLeft);
       const needed = left > 0 ? Math.ceil(remaining / left) : remaining;
-      const forecast = Number(q.done) + Number(q.plannedPerDay) * left;
+      const forecast = Number(q.done) + Number(q.plannedRest);
       const status = remaining === 0 ? 'done' : left === 0 ? 'late' : forecast >= Number(q.quantity) ? 'ok' : 'behind';
-      return { ...q, remaining, workdaysLeft: left, neededPerDay: needed, forecast, status, orders: orderCounts.get(`${q.projectId}-${q.unitTypeId}`) ?? null };
+      const { plannedRest: _rest, ...rest } = q;
+      return { ...rest, remaining, workdaysLeft: left, neededPerDay: needed, forecast, status, orders: orderCounts.get(`${q.projectId}-${q.unitTypeId}`) ?? null };
     });
     const people = (await db.execute(sql`
       SELECT e.id, e.full_name AS name, sum(o.quantity)::int AS quantity, sum(o.bonus_amount)::float AS bonus,

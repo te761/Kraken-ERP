@@ -925,6 +925,13 @@
       "when": 1794704456816,
       "tag": "0131_datev_doc_exports",
       "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1794704466816,
+      "tag": "0132_fleet_orders_company",
+      "breakpoints": true
     }
   ]
 }
