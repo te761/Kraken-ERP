@@ -262,6 +262,15 @@ describe('Rechte und Unternehmen', () => {
     reader = await login('lea@example.com', 'lesen1234');
   });
 
+  test('Doppelter Wert (Issue #7): 409 mit markiertem Feld, aber ohne den vorhandenen Wert, Tabelle oder Bedingung', async () => {
+    const r = await admin.post('/models/user', { name: 'Doppelt', login: 'lea@example.com', password: 'doppelt1234', companyId: 1 });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.equal(r.data.message, 'Dieser Wert ist bereits vergeben');
+    assert.ok(r.data.fields?.login, JSON.stringify(r.data));
+    const text = JSON.stringify(r.data);
+    for (const leak of ['lea@example.com', 'users', 'Key (', 'detail', '_uq', '_unique']) assert.ok(!text.includes(leak), `${leak} in ${text}`);
+  });
+
   test('Leserolle darf lesen, aber nicht schreiben', async () => {
     assert.equal((await reader.get('/models/partner')).status, 200);
     assert.equal((await reader.post('/models/partner', { name: 'X' })).status, 403);

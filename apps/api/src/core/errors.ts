@@ -31,6 +31,23 @@ const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
   employees_deputy_not_self_ck: ['Niemand kann sich selbst vertreten', 'deputyId'],
 };
 
+/**
+ * Feld (camelCase) aus „Key (company_id, debitor_number)=(…) already exists.“ – ohne den Wert. Bei mehreren Spalten das
+ * fachliche Feld (nicht Unternehmen/Mandant). Nur einfache Spaltennamen; alles andere (Ausdrücke wie lower(login)) → kein Feld.
+ */
+export function uniqueField(detail: string | undefined): string | undefined {
+  const m = /^Key \(([^)]*)\)=/.exec(detail ?? '');
+  if (!m) {
+    const expr = /^Key \((?:lower|upper)\(\(?([a-z0-9_]+)\)?(?:::text)?\)\)=/.exec(detail ?? '');
+    return expr ? camel(expr[1]) : undefined;
+  }
+  const cols = m[1].split(',').map((c) => c.trim());
+  if (!cols.every((c) => /^[a-z][a-z0-9_]*$/.test(c))) return undefined;
+  const pick = cols.filter((c) => c !== 'company_id').at(-1);
+  return pick ? camel(pick) : undefined;
+}
+const camel = (c: string) => c.replace(/_([a-z0-9])/g, (_, x: string) => x.toUpperCase());
+
 /** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */
 @Catch()
 export class ErrorFilter implements ExceptionFilter {
@@ -66,8 +83,11 @@ export class ErrorFilter implements ExceptionFilter {
     }
     const known = code ? PG_MESSAGES[code] : undefined;
     if (known) {
-      const detail = (pg as { detail?: string }).detail;
-      res.status(known[0]).json({ message: known[1], detail });
+      // Die Datenbank-Details („Key (login)=(max@firma.de) already exists“, „Failing row contains (…)“) gehen nie an den
+      // Aufrufer: Sie enthalten Werte fremder Datensätze, auch aus anderen Unternehmen (Issue #7). Nur das betroffene Feld
+      // wird genannt, damit das Formular es markiert – ohne Wert, Tabelle oder Name der Bedingung.
+      const field = code === '23505' ? uniqueField((pg as { detail?: string }).detail) : undefined;
+      res.status(known[0]).json({ message: known[1], ...(field ? { fields: { [field]: known[1] } } : {}) });
       return;
     }
     if (code && PG_BAD_INPUT.has(code)) {
