@@ -22,6 +22,7 @@ import { DEFAULT_DASHBOARDS } from './defaults';
 import { areaPathOf, panelSchema, RANGES, runModelQuery, runSql, type Panel, type Range } from './query';
 import { HIDDEN_COLUMNS, HIDDEN_TABLES, isReadableTable } from './access';
 import { ReaderService } from './reader';
+import { errText } from '../core/logsafe';
 
 type Dashboard = typeof dashboards.$inferSelect;
 
@@ -42,7 +43,7 @@ export class DashboardsService implements OnModuleInit {
   private readonly log = new Logger('Dashboards');
 
   async onModuleInit() {
-    await this.seed().catch((e) => this.log.warn(`Standard-Dashboards: ${String(e)}`));
+    await this.seed().catch((e) => this.log.warn(`Standard-Dashboards: ${errText(e)}`));
   }
 
   /** Standard-Übersichten anlegen, die es noch nie gab (gelöschte bleiben weg) */

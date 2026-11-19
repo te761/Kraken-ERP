@@ -1,6 +1,8 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
 import type { Response } from 'express';
 import { ZodError } from 'zod';
+import { randomBytes } from 'node:crypto';
+import { errText } from './logsafe';
 import { fieldErrors } from './validation';
 
 /** Fachlicher Fehler mit Meldung für den Benutzer. */
@@ -94,7 +96,9 @@ export class ErrorFilter implements ExceptionFilter {
       res.status(400).json({ message: 'Ein Wert hat ein ungültiges Format oder liegt außerhalb des erlaubten Bereichs' });
       return;
     }
-    this.log.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
-    res.status(500).json({ message: 'Interner Fehler' });
+    // ohne SQL-Parameter und Datenwerte (Issue #12); die Kennung steht in Antwort und Protokoll, damit sich beides zuordnen lässt
+    const ref = randomBytes(4).toString('hex');
+    this.log.error(`[${ref}] ${errText(err)}`);
+    res.status(500).json({ message: 'Interner Fehler', ref });
   }
 }

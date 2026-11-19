@@ -2,12 +2,12 @@
  * Einstellungen › Anmeldedienste: Microsoft Entra ID / Keycloak / Authentik (OIDC) oder Active Directory / OpenLDAP.
  * Gruppen im Verzeichnis → Rollen und Unternehmen in Kraken.
  */
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { authGroupRoles, authProviders } from '../db/schema';
 import { defineModel } from '../core/model';
 import { UserError } from '../core/errors';
 import type { Tx } from '../db/client';
-import { groupMatches, ldapAuthenticate, ldapTest, oidcTest, syncEntraUsers, type Provider } from '../auth/sso';
+import { groupMatches, ldapAuthenticate, ldapTest, ldapTransportWarnings, oidcTest, syncEntraUsers, type Provider } from '../auth/sso';
 
 const isOidc = { kind: 'oidc' };
 const isLdap = { kind: 'ldap' };
@@ -17,6 +17,32 @@ const isGenericOidc = { kind: 'oidc', vendor: 'generic' };
 async function load(tx: Tx, id: number): Promise<Provider> {
   const [p] = await tx.select().from(authProviders).where(eq(authProviders.id, id));
   return p;
+}
+
+/**
+ * Mehrere aktive LDAP-Dienste: jeder braucht „Nur diese E-Mail-Domains“, sonst ginge das Passwort einer Person auch an
+ * Verzeichnisse, zu denen sie nicht gehört (Issue #12).
+ */
+async function needDomainsIfSeveral(row: Record<string, unknown>, tx: Tx) {
+  if (row.kind !== 'ldap' || row.active === false) return;
+  const others = await tx
+    .select({ id: authProviders.id, name: authProviders.name, emailDomains: authProviders.emailDomains })
+    .from(authProviders)
+    .where(and(eq(authProviders.kind, 'ldap'), eq(authProviders.active, true)));
+  const rest = others.filter((o) => o.id !== row.id);
+  if (!rest.length) return;
+  const empty = (v: unknown) => !String(v ?? '').trim();
+  if (empty(row.emailDomains)) {
+    throw new UserError('Bei mehreren LDAP-Diensten bitte je Dienst die E-Mail-Domains angeben – sonst bekäme jeder Dienst die Passwörter aller', 400, {
+      emailDomains: 'Pflicht bei mehreren LDAP-Diensten',
+    });
+  }
+  const missing = rest.filter((o) => empty(o.emailDomains));
+  if (missing.length) {
+    throw new UserError(`Zuerst bei ${missing.map((o) => `„${o.name}“`).join(', ')} die E-Mail-Domains eintragen – bei mehreren LDAP-Diensten braucht jeder seine Domains`, 400, {
+      emailDomains: 'Andere Dienste ohne Domains',
+    });
+  }
 }
 
 export const authProviderModel = defineModel({
@@ -120,8 +146,12 @@ export const authProviderModel = defineModel({
     lastSyncResult: { label: 'Ergebnis des Abgleichs', type: 'text', readonly: true, group: 'test', showIf: isEntra },
   },
   hooks: {
-    beforeCreate(data) {
+    async beforeCreate(data, ctx) {
       if (data.kind === 'ldap' && data.userFilter === '') data.userFilter = null;
+      await needDomainsIfSeveral({ ...data, id: null }, ctx.tx);
+    },
+    async beforeWrite(data, old, ctx) {
+      await needDomainsIfSeveral({ ...old, ...data }, ctx.tx);
     },
   },
   actions: [
@@ -136,6 +166,10 @@ export const authProviderModel = defineModel({
           result = p.kind === 'oidc' ? await oidcTest(p) : await ldapTest(p);
         } catch (e) {
           result = `Fehler: ${(e as Error).message}`;
+        }
+        if (p.kind === 'ldap' && !result.startsWith('Fehler')) {
+          const warn = ldapTransportWarnings(p);
+          if (warn.length) result = `${result}. Achtung: ${warn.join('; ')}`;
         }
         await ctx.set({ lastTestAt: new Date(), lastTestResult: result });
         if (result.startsWith('Fehler')) throw new UserError(result, 400);

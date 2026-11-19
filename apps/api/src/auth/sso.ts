@@ -71,6 +71,11 @@ function ldapClient(p: Provider) {
 }
 
 async function open(p: Provider) {
+  const warn = ldapTransportWarnings(p);
+  if (warn.length && !warnedPlain.has(p.id)) {
+    warnedPlain.add(p.id);
+    log.warn(`LDAP-Dienst „${p.name}“: ${warn[0]}`);
+  }
   const c = ldapClient(p);
   if (p.startTls) await c.startTLS({ rejectUnauthorized: p.tlsVerify });
   if (p.bindDn) await c.bind(p.bindDn, decryptSecret(p.bindPasswordEnc) ?? '');
@@ -138,6 +143,16 @@ export async function ldapAuthenticate(p: Provider, login: string, password: str
 }
 
 /** Verbindung und Dienstkonto prüfen; optional eine Person nachschlagen (ohne Passwort) */
+/** Hinweise zur Transportsicherheit (Issue #12): Passwörter der Benutzer gehen beim Anmelden an den Verzeichnisdienst */
+export function ldapTransportWarnings(p: Pick<Provider, 'url' | 'startTls' | 'tlsVerify'>): string[] {
+  const out: string[] = [];
+  const plain = !!p.url && p.url.trim().toLowerCase().startsWith('ldap://') && !p.startTls;
+  if (plain) out.push('Unverschlüsselte Verbindung: ldap:// ohne STARTTLS überträgt die Passwörter der Benutzer im Klartext – ldaps:// oder STARTTLS verwenden');
+  else if (!p.tlsVerify) out.push('Das Zertifikat des Servers wird nicht geprüft – Passwörter könnten an einen falschen Server gehen (nur zum Testen ausschalten)');
+  return out;
+}
+const warnedPlain = new Set<number>();
+
 export async function ldapTest(p: Provider, login?: string) {
   const c = await open(p);
   try {
@@ -429,7 +444,16 @@ export async function provisionUser(p: Provider, id: Identity): Promise<number> 
 export async function ldapLogin(login: string, password: string, known?: typeof users.$inferSelect): Promise<number | null> {
   const list = await db.select().from(authProviders).where(and(eq(authProviders.kind, 'ldap'), eq(authProviders.active, true))).orderBy(asc(authProviders.sequence), asc(authProviders.id));
   const domain = login.includes('@') ? login.split('@')[1] : null;
-  const tryList = known?.authProviderId ? list.filter((p) => p.id === known.authProviderId) : list.filter((p) => !domain || !p.emailDomains || p.emailDomains.split(',').includes(domain));
+  const domains = (p: Provider) => (p.emailDomains ?? '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean);
+  // Passwörter nur an den Verzeichnisdienst, zu dem die Person gehört (Issue #12): bei mehreren Diensten nur der mit
+  // passender E-Mail-Domain; ein Windows-Anmeldename ohne Domain geht nur an den ersten Dienst (Reihenfolge)
+  const tryList = known?.authProviderId
+    ? list.filter((p) => p.id === known.authProviderId)
+    : list.length <= 1
+      ? list.filter((p) => !domain || !domains(p).length || domains(p).includes(domain.toLowerCase()))
+      : domain
+        ? list.filter((p) => domains(p).includes(domain.toLowerCase()))
+        : list.slice(0, 1);
   // eingegebener Login ist die E-Mail eines verknüpften Benutzers: im Verzeichnis mit der Kennung suchen
   for (const p of tryList) {
     let id: Identity | null;

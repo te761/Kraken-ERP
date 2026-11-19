@@ -5687,12 +5687,29 @@ describe('Anmeldung über Verzeichnisdienste: LDAP/Active Directory und OpenID C
     const t = await admin.post(`/models/auth_provider/${ldapProv.id}/actions/test`, {});
     assert.equal(t.status, 200, JSON.stringify(t.data));
     assert.match(t.data.message, /Verbindung und Dienstkonto in Ordnung/);
+    // Test-Verzeichnis läuft über ldap:// ohne STARTTLS – der Verbindungstest warnt (Issue #12)
+    assert.match(t.data.message, /Achtung: Unverschlüsselte Verbindung/);
     const tl = await admin.post(`/models/auth_provider/${ldapProv.id}/actions/try_login`, { login: 'mia', password: 'mia-ad-1' });
     assert.match(tl.data.message, /Mia Muster.*passende Zuordnungen: kraken-dispo, \*/);
     // Pflichtangaben
     assert.equal((await admin.post('/models/auth_provider', { name: 'Kaputt', kind: 'ldap', url: 'dc1.firma.local' })).status, 400);
     const prov = (await call(null, 'GET', '/auth/providers')).data;
     assert.ok(prov.some((p) => p.kind === 'ldap'));
+  });
+
+  test('Zweiter LDAP-Dienst (Issue #12): nur mit E-Mail-Domains, damit Passwörter nicht an fremde Verzeichnisse gehen', async () => {
+    const base = { kind: 'ldap', directory: 'openldap', url: 'ldaps://dc2.tochter.example', bindDn: 'cn=svc,dc=t', bindPassword: 'svc-geheim-2', baseDn: 'dc=t' };
+    let r = await admin.post('/models/auth_provider', { ...base, name: 'Tochter-Verzeichnis' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.ok(r.data.fields?.emailDomains);
+    // mit Domain, aber der erste Dienst hat noch keine
+    r = await admin.post('/models/auth_provider', { ...base, name: 'Tochter-Verzeichnis', emailDomains: 'tochter.example' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Zuerst bei „Firmen-Verzeichnis“ die E-Mail-Domains eintragen/);
+    // inaktiv anlegen geht immer
+    r = await admin.post('/models/auth_provider', { ...base, name: 'Tochter-Verzeichnis', emailDomains: 'tochter.example', active: false });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    await admin.del(`/models/auth_provider/${r.data.id}`);
   });
 
   test('LDAP-Anmeldung: Benutzer wird angelegt, Rollen aus Gruppen, Anmeldename oder E-Mail; falsche Eingaben scheitern', async () => {

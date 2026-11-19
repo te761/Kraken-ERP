@@ -13,6 +13,7 @@ import { Logger } from '@nestjs/common';
 import nodemailer, { Transporter } from 'nodemailer';
 import type { PoolClient } from 'pg';
 import { pool } from '../db/client';
+import { errText } from '../core/logsafe';
 
 const log = new Logger('Mail');
 const BACKOFF_MIN = [1, 5, 15, 60, 240];
@@ -241,7 +242,7 @@ export function startMailer() {
         if (r.sent + r.failed + r.skipped >= 20 || o.sent + o.failed >= 10) again = true;
       } while (again);
     } catch (e) {
-      log.error(String(e));
+      log.error(errText(e));
     } finally {
       running = false;
     }

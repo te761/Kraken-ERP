@@ -19,6 +19,7 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { nextSequence } from '../core/sequences';
 import { isImage, isPdf, readDocument } from '../inbox/reader';
+import { errText } from '../core/logsafe';
 
 const log = new Logger('Aufmaßblätter');
 const MAX_PAGES = 200;
@@ -112,7 +113,7 @@ export function queueSheet(id: number) {
   queued.add(id);
   chain = chain
     .then(() => processSheet(id))
-    .catch((e) => log.error(`Blatt ${id}: ${String(e)}`))
+    .catch((e) => log.error(`Blatt ${id}: ${errText(e)}`))
     .finally(() => {
       queued.delete(id);
       if (!queued.size) {

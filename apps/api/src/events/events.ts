@@ -20,6 +20,7 @@ import type { UserContext } from '../core/model';
 import { resolveOptions } from '../core/model';
 import { allModels, canSeeField, getModel, hasPermission } from '../core/registry';
 import { db } from '../db/client';
+import { errText } from '../core/logsafe';
 
 const camel = (s: string) => s.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 const RETENTION_DAYS = Number(process.env.EVENT_RETENTION_DAYS ?? 30);
@@ -35,7 +36,7 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit() {
     await this.listen();
     const cleanup = () =>
-      db.execute(sql`delete from events where created_at < now() - make_interval(days => ${RETENTION_DAYS})`).catch((e) => this.log.warn(String(e)));
+      db.execute(sql`delete from events where created_at < now() - make_interval(days => ${RETENTION_DAYS})`).catch((e) => this.log.warn(errText(e)));
     void cleanup();
     this.timers.push(setInterval(cleanup, 6 * 3600 * 1000));
   }
@@ -61,7 +62,7 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
       await c.query('LISTEN kraken_events');
       this.client = c;
     } catch (err) {
-      this.log.warn(`LISTEN fehlgeschlagen, neuer Versuch in 5 s: ${String(err)}`);
+      this.log.warn(`LISTEN fehlgeschlagen, neuer Versuch in 5 s: ${errText(err)}`);
       setTimeout(() => void this.listen(), 5000);
     }
   }

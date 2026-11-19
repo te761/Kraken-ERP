@@ -8,6 +8,7 @@ import type { PoolClient } from 'pg';
 import { db, pool, Tx } from '../db/client';
 import { modules } from '../db/schema';
 import { UserError } from './errors';
+import { errText } from './logsafe';
 
 export interface ModuleDef {
   code: string;
@@ -92,7 +93,7 @@ export async function setModule(code: string, active: boolean, userId: number) {
 let listener: PoolClient | null = null;
 export function listenModules() {
   const log = new Logger('Module');
-  const reload = () => void loadModules().catch((e) => log.error(String(e)));
+  const reload = () => void loadModules().catch((e) => log.error(errText(e)));
   const listen = async () => {
     try {
       listener = await pool.connect();

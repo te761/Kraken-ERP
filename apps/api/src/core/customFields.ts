@@ -9,6 +9,7 @@ import { db, pool, Tx } from '../db/client';
 import { customFields } from '../db/schema';
 import { applyCustomFields, CustomFieldRow } from './registry';
 import { loadTerms } from './terms';
+import { errText } from './logsafe';
 
 export async function loadCustomFields(tx: Tx = db) {
   const rows = await tx.select().from(customFields).orderBy(asc(customFields.sequence), asc(customFields.id));
@@ -20,7 +21,7 @@ let listener: PoolClient | null = null;
 export function listenCustomFields() {
   const log = new Logger('EigeneFelder');
   // eigene Felder und eigene Bezeichnungen melden sich über denselben Kanal
-  const reload = () => void Promise.all([loadCustomFields(), loadTerms()]).catch((e) => log.error(String(e)));
+  const reload = () => void Promise.all([loadCustomFields(), loadTerms()]).catch((e) => log.error(errText(e)));
   const listen = async () => {
     try {
       listener = await pool.connect();

@@ -18,6 +18,7 @@ import { stopOcr } from './inbox/reader';
 import { startAttendanceJobs } from './attendance/jobs';
 import { startMailer } from './notify/mailer';
 import { resumeSheets } from './billing/sheets';
+import { errText } from './core/logsafe';
 
 async function bootstrap() {
   const log = new Logger('Kraken');
@@ -61,7 +62,7 @@ async function bootstrap() {
   // Benachrichtigungen per E-Mail (Ausgang)
   if (process.env.DISABLE_MAILER !== '1') startMailer();
   // Aufmaßblätter, die beim letzten Stopp noch gelesen wurden
-  void resumeSheets().catch((e) => log.error(String(e)));
+  void resumeSheets().catch((e) => log.error(errText(e)));
   // Rechnungseingang per E-Mail (SMTP-Relay vom Mailserver der Firma)
   const smtpPort = Number(process.env.INBOX_SMTP_PORT ?? 0);
   if (smtpPort) {

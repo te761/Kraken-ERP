@@ -19,6 +19,7 @@ import { isModelOn } from '../core/modules';
 import { RecordsService } from '../core/records.service';
 import { allModels, columns, getModel, hasPermission, tableOf } from '../core/registry';
 import { db } from '../db/client';
+import { errText } from '../core/logsafe';
 
 const TEXT_TYPES = ['char', 'text', 'email', 'phone', 'url'];
 /** ab dieser Ähnlichkeit (0…1) gilt ein Wort als Treffer trotz Tippfehler */
@@ -74,7 +75,7 @@ export class SearchService implements OnModuleInit {
   private readonly log = new Logger('Suche');
 
   async onModuleInit() {
-    await this.ensureIndexes().catch((e) => this.log.warn(`Suchindizes: ${String(e)}`));
+    await this.ensureIndexes().catch((e) => this.log.warn(`Suchindizes: ${errText(e)}`));
   }
 
   /** GIN-Trigramm-Index je Tabelle auf den Suchtext; veraltete (andere Suchfelder) ersetzen */

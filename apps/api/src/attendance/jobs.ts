@@ -10,6 +10,7 @@ import { syncAllDirectories } from '../auth/sso';
 import { Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/client';
+import { errText } from '../core/logsafe';
 
 const log = new Logger('Zeiterfassung');
 const LOCK = 7_310_001;
@@ -49,7 +50,7 @@ export async function runAttendanceJobs() {
       // Verzeichnis-Abgleich (Entra ID) einmal am Tag – außerhalb der Transaktion, Graph kann dauern
       if (day !== lastDirectorySync) {
         lastDirectorySync = day;
-        setTimeout(() => void syncAllDirectories().catch((e) => log.error(String(e))), 0);
+        setTimeout(() => void syncAllDirectories().catch((e) => log.error(errText(e))), 0);
       }
     }
     return { closed: closed.n, checked: missing.n };
@@ -60,7 +61,7 @@ export function startAttendanceJobs() {
   const run = () =>
     runAttendanceJobs()
       .then((r) => r?.closed && log.log(`${r.closed} offene Anwesenheit(en) automatisch beendet`))
-      .catch((e) => log.error(String(e)));
+      .catch((e) => log.error(errText(e)));
   setTimeout(run, 10_000).unref();
   setInterval(run, 15 * 60_000).unref();
 }

@@ -17,6 +17,7 @@ import { config } from '../config';
 import { allModels, tableOf } from '../core/registry';
 import { db } from '../db/client';
 import { HIDDEN_COLUMNS, isClassified, READABLE_TABLES } from './access';
+import { errText } from '../core/logsafe';
 
 export { HIDDEN_COLUMNS, HIDDEN_TABLES, READABLE_TABLES } from './access';
 
@@ -32,7 +33,7 @@ export class ReaderService implements OnModuleInit, OnModuleDestroy {
   role = '';
 
   async onModuleInit() {
-    await this.comment().catch((e) => this.log.warn(`Kommentare im Datenmodell: ${String(e)}`));
+    await this.comment().catch((e) => this.log.warn(`Kommentare im Datenmodell: ${errText(e)}`));
     try {
       await this.setup();
       this.unavailable = null;

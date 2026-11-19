@@ -15,6 +15,7 @@ import { BlockList, isIPv4, isIPv6 } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import { SMTPServer } from 'smtp-server';
 import { acceptsRecipient, inboxBacklog, inboxBytesLastDay, queueMessage, resumePending, storeMail } from './intake';
+import { errText } from '../core/logsafe';
 
 const log = new Logger('Posteingang');
 const MAX_SIZE = 30 * 1024 * 1024;
@@ -186,17 +187,17 @@ export function createSmtpServer(deps: SmtpDeps = realDeps, limits: SmtpLimits =
             cb(null, duplicate ? 'Schon erhalten' : `Gespeichert (#${id})`);
             if (!duplicate) {
               log.log(`E-Mail #${id} von ${from ?? '?'} erhalten`);
-              void deps.queueMessage(id).catch((e) => log.error(`E-Mail #${id}: ${String(e)}`));
+              void deps.queueMessage(id).catch((e) => log.error(`E-Mail #${id}: ${errText(e)}`));
             }
           })
           .catch((e) => {
-            log.error(`E-Mail nicht gespeichert: ${String(e)}`);
+            log.error(`E-Mail nicht gespeichert: ${errText(e)}`);
             cb(reply('Vorübergehend nicht möglich', 451));
           });
       });
     },
   });
-  server.on('error', (e) => log.error(String(e)));
+  server.on('error', (e) => log.error(errText(e)));
   return server;
 }
 
@@ -215,6 +216,6 @@ export function startSmtp(port: number) {
   }
   if (user && !tls) log.warn('SMTP-Anmeldung ohne TLS (INBOX_SMTP_TLS_KEY/_CERT): Benutzername und Passwort laufen unverschlüsselt durchs Netz');
   server.listen(port, () => log.log(`SMTP-Empfang (Eingangsrechnungen, Kundendienst) auf Port ${port}${user ? ' (mit Anmeldung)' : ''}${tls ? ' mit STARTTLS' : ''}`));
-  void resumePending().then((n) => n && log.log(`${n} liegengebliebene E-Mail(s) werden verarbeitet`)).catch((e) => log.error(`Liegengebliebene E-Mails: ${String(e)}`));
+  void resumePending().then((n) => n && log.log(`${n} liegengebliebene E-Mail(s) werden verarbeitet`)).catch((e) => log.error(`Liegengebliebene E-Mails: ${errText(e)}`));
   return server;
 }
