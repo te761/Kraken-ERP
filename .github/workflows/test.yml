@@ -42,8 +42,15 @@ jobs:
       # enthalten Befehle, die PostgreSQL 16 nicht kennt – siehe Betriebs-Test Sicherung/Wiederherstellung)
       - name: PostgreSQL-16-Werkzeuge
         run: |
-          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-16; fi
-          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          # aus dem offiziellen Abbild – unabhängig davon, welche Version die Ubuntu-Pakete des Runners anbieten
+          docker pull -q postgres:16 >/dev/null
+          mkdir -p "$RUNNER_TEMP/pg16"
+          for t in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm -i --network host -v /tmp:/tmp -v "$PWD:$PWD" -w "$PWD" postgres:16 %s "$@"\n' "$t" > "$RUNNER_TEMP/pg16/$t"
+            chmod +x "$RUNNER_TEMP/pg16/$t"
+          done
+          "$RUNNER_TEMP/pg16/pg_dump" --version
+          echo "$RUNNER_TEMP/pg16" >> "$GITHUB_PATH"
       - run: scripts/test.sh
       - name: Sicherheitsmeldungen der Abhängigkeiten (nur Hinweis)
         if: always()
