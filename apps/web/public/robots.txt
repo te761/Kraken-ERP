@@ -1,0 +1,4 @@
+# Kraken ist eine Anwendung mit Anmeldung: nur die Startseite ist öffentlich, Daten und Prozess-Editor nicht.
+User-agent: *
+Disallow: /api/
+Disallow: /prozesse/
