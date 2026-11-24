@@ -2809,6 +2809,55 @@ describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es 
     assert.equal((await boss.get('/notifications')).data.items[0].readAt !== null, true);
   });
 
+  test('Löschen: nur die eigene Benachrichtigung, gelesene auf einmal, fremde nicht', async () => {
+    // nur in der App benachrichtigen: keine E-Mails, die später in andere Tests laufen
+    await boss.put('/notifications/settings', { channel: 'app', email: '' });
+    const day = nextWeekday(35);
+    const r = await staff.post('/leave/self', { typeId: types.vacation, dateFrom: day, dateTo: day });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await boss.post(`/leave/approvals/${r.data.id}`, { decision: 'approve' })).status, 200);
+    let mine = (await staff.get('/notifications')).data;
+    const fresh = mine.items.find((x) => x.title === 'Urlaub genehmigt' && x.readAt === null);
+    assert.ok(fresh, 'ungelesene Entscheidung');
+    const unread = mine.unread;
+
+    // fremde Benachrichtigung: für den Benutzer gibt es sie nicht – und sie bleibt beim Besitzer
+    const bossItem = (await boss.get('/notifications')).data.items[0];
+    assert.equal((await staff.del(`/notifications/${bossItem.id}`)).status, 404);
+    assert.ok((await boss.get('/notifications')).data.items.some((x) => x.id === bossItem.id));
+
+    // eine eigene löschen: weg, der Zähler zieht die ungelesene ab
+    const one = await staff.del(`/notifications/${fresh.id}`);
+    assert.equal(one.status, 200);
+    assert.equal(one.data.unread, unread - 1);
+    assert.ok(!(await staff.get('/notifications')).data.items.some((x) => x.id === fresh.id));
+    assert.equal((await staff.del(`/notifications/${fresh.id}`)).status, 404, 'zweites Mal gibt es sie nicht mehr');
+
+    // gelesene auf einmal: eine entscheiden und lesen, eine entscheiden und ungelesen lassen
+    const decide = async (offset) => {
+      const d = nextWeekday(offset);
+      const q = await staff.post('/leave/self', { typeId: types.vacation, dateFrom: d, dateTo: d });
+      assert.equal((await boss.post(`/leave/approvals/${q.data.id}`, { decision: 'approve' })).status, 200);
+    };
+    await decide(36);
+    const toRead = (await staff.get('/notifications')).data.items.find((x) => x.title === 'Urlaub genehmigt' && x.readAt === null);
+    await staff.post(`/notifications/${toRead.id}/read`, {});
+    await decide(37);
+    mine = (await staff.get('/notifications')).data;
+    const readIds = mine.items.filter((x) => x.readAt !== null).map((x) => x.id);
+    const unreadIds = mine.items.filter((x) => x.readAt === null).map((x) => x.id);
+    assert.ok(readIds.length > 0, 'es gibt gelesene');
+    const bulk = await staff.del('/notifications/read');
+    assert.equal(bulk.status, 200);
+    assert.equal(bulk.data.removed, readIds.length);
+    const after = (await staff.get('/notifications')).data;
+    assert.ok(after.items.every((x) => x.readAt === null));
+    assert.deepEqual(after.items.map((x) => x.id).sort(), unreadIds.sort());
+    assert.equal((await staff.del('/notifications/read')).data.removed, 0);
+    // die Benachrichtigungen des anderen blieben unberührt
+    assert.ok((await boss.get('/notifications')).data.items.some((x) => x.id === bossItem.id));
+  });
+
   test('Beides: Krankmeldung landet beim Vorgesetzten in der App und per E-Mail; Zurückziehen meldet sich auch', async () => {
     await boss.put('/notifications/settings', { channel: 'both', email: '' });
     const before = outbox.length;

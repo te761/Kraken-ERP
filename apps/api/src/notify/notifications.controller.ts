@@ -4,13 +4,16 @@
  *  - GET  /api/notifications/count           { unread } – für die Glocke
  *  - POST /api/notifications/:id/read        als gelesen markieren
  *  - POST /api/notifications/read-all
+ *  - DELETE /api/notifications/:id           eigene Benachrichtigung löschen (nur die eigene Zeile; Empfänger haben je eine)
+ *  - DELETE /api/notifications/read          alle eigenen gelesenen löschen → { removed, unread }
+ *    Wartet noch eine E-Mail zur Benachrichtigung (email_state = pending), bleibt die Zeile, bis sie verschickt ist (409 bzw. übersprungen).
  *  - GET  /api/notifications/settings        { channel, email, login, mailConfigured }
  *  - PUT  /api/notifications/settings        { channel: app | email | both, email?: abweichende Adresse }
  *  - POST /api/notifications                 senden (Recht notification.send, z. B. Node-RED):
  *        { title, body?, url?, users?: [id], logins?: [login], roles?: [Rollenname], topic? }
  */
-import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth';
 import { UserError } from '../core/errors';
@@ -95,6 +98,26 @@ export class NotificationsController {
       .update(notifications)
       .set({ readAt: new Date() })
       .where(and(eq(notifications.id, id), eq(notifications.userId, user.id), isNull(notifications.readAt)));
+    return { unread: await this.unread(user.id) };
+  }
+
+  /** Gelesene Benachrichtigungen löschen; solche mit wartender E-Mail bleiben, bis die E-Mail raus ist. */
+  @Delete('read')
+  async removeRead(@CurrentUser() user: UserContext) {
+    const gone = await db
+      .delete(notifications)
+      .where(and(eq(notifications.userId, user.id), isNotNull(notifications.readAt), ne(notifications.emailState, 'pending')))
+      .returning({ id: notifications.id });
+    return { removed: gone.length, unread: await this.unread(user.id) };
+  }
+
+  /** Eine eigene Benachrichtigung löschen. Fremde gibt es für den Benutzer nicht (404). */
+  @Delete(':id')
+  async remove(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
+    const [n] = await db.select({ emailState: notifications.emailState }).from(notifications).where(and(eq(notifications.id, id), eq(notifications.userId, user.id)));
+    if (!n) throw new NotFoundException({ message: 'Benachrichtigung nicht gefunden' });
+    if (n.emailState === 'pending') throw new UserError('Die E-Mail dazu wird noch verschickt – bitte gleich noch einmal versuchen', 409);
+    await db.delete(notifications).where(and(eq(notifications.id, id), eq(notifications.userId, user.id)));
     return { unread: await this.unread(user.id) };
   }
 
