@@ -62,7 +62,7 @@ describe('Import aus CSV (Demodaten)', () => {
 
   test('erster Lauf legt alles an, meldet nur die fehlerhafte IBAN', async () => {
     // Vorlagenpaket mit eigenen Feldern (Importfeld = Odoo-Studio-Feld) vorher installieren
-    const r = await runImport(['--demo', '--package', 'energie-netzbau']);
+    const r = await runImport(['--demo', '--no-showcase', '--package', 'energie-netzbau']);
     assert.match(r.out, /Vorlagenpaket energie-netzbau installiert \(aussendienst-basis, energie-netzbau\)/);
     assert.equal(r.code, 0, r.out);
     assert.deepEqual(counts(r.out, 'Kontakte'), [44, 0, 0, 0]);
@@ -221,7 +221,7 @@ describe('Import aus CSV (Demodaten)', () => {
   });
 
   test('Hinweise nennen Anpassungen und nicht übernommene Dateien', async () => {
-    const r = await runImport(['--demo']);
+    const r = await runImport(['--demo', '--no-showcase']);
     assert.match(r.out, /Hinweise/);
     assert.match(r.out, /Feuerlöscher im Baucontainer abgelaufen.*Kontrolle/);
     assert.match(r.out, /Nachweisdatei/);
@@ -240,7 +240,7 @@ describe('Import aus CSV (Demodaten)', () => {
 
   test('zweiter Lauf ändert nichts und schreibt keinen Verlauf', async () => {
     const before = (await q('select count(*)::int n from audit_log'))[0].n;
-    const r = await runImport(['--demo']);
+    const r = await runImport(['--demo', '--no-showcase']);
     assert.deepEqual(counts(r.out, 'Kontakte'), [0, 0, 44, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [0, 0, 21, 0]);
     assert.deepEqual(counts(r.out, 'Aufgaben'), [0, 0, 30, 0]);
@@ -303,23 +303,62 @@ describe('Demodaten nur auf einer Datenbank ohne eigene Daten (oder mit --force)
 
   test('leere Datenbank: --demo läuft, ein zweiter Lauf auf den Demodaten ebenso; Berichtsdatei mit Rechten 600', async () => {
     writeFileSync(report, '{}', { mode: 0o644 }); // schon vorhanden und für alle lesbar
-    const first = await runImport(['--demo', '--report', report]);
+    const first = await runImport(['--demo', '--no-showcase', '--report', report]);
     assert.equal(first.code, 0, first.out);
     assert.equal(statSync(report).mode & 0o777, 0o600, 'Bericht enthält Namen: nur für den Benutzer');
     assert.ok(JSON.parse(readFileSync(report, 'utf8')).models);
-    assert.equal((await runImport(['--demo'])).code, 0, 'Demodaten haben eine Odoo-Herkunft – erneutes Laden ist erlaubt');
+    assert.equal((await runImport(['--demo', '--no-showcase'])).code, 0, 'Demodaten haben eine Odoo-Herkunft – erneutes Laden ist erlaubt');
   });
 
   test('eigene Daten ohne Odoo-Herkunft: --demo bricht ab, ohne etwas anzulegen; mit --force geht es', async () => {
     await q(`update partners set odoo_ref = null where id = (select min(id) from partners)`);
     const before = (await q(`select count(*)::int n from partners`))[0].n;
-    const r = await runImport(['--demo']);
+    const r = await runImport(['--demo', '--no-showcase']);
     assert.equal(r.code, 2, r.out);
     assert.match(r.out, /enthält schon eigene Daten \(1 Kontakte\)/);
     assert.match(r.out, /--force/);
     assert.equal((await q(`select count(*)::int n from partners`))[0].n, before, 'nichts angelegt');
-    const forced = await runImport(['--demo', '--force']);
+    const forced = await runImport(['--demo', '--no-showcase', '--force']);
     assert.equal(forced.code, 0, forced.out);
+  });
+});
+
+describe('Demodaten für alle Bereiche (Rundgang)', () => {
+  before(resetDb);
+
+  test('--demo lädt alle Bereiche ohne Fehler, Demo-Benutzer können sich anmelden; zweiter Lauf überspringt den Rundgang', async () => {
+    const r = await runImport(['--demo']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Demodaten für alle Bereiche/);
+    assert.doesNotMatch(r.out, /✗/, r.out);
+    assert.ok((r.out.match(/✓/g) ?? []).length >= 17, r.out);
+    assert.match(r.out, /Passwort für alle: Demo-Kraken-2026/);
+    // je Bereich etwas da
+    const n = async (t, w = 'true') => (await q(`select count(*)::int n from ${t} where ${w}`))[0].n;
+    assert.ok((await n('invoices', `state = 'paid'`)) >= 2);
+    assert.ok((await n('invoices', `dunning_level > 0`)) >= 1);
+    assert.ok((await n('leads', `state = 'won'`)) >= 1);
+    assert.ok((await n('service_contracts', `state = 'active'`)) >= 2);
+    assert.ok((await n('debit_runs', `state = 'done'`)) >= 1);
+    assert.ok((await n('purchase_orders')) >= 2);
+    assert.ok((await n('vendor_bills', `state = 'paid'`)) >= 1);
+    assert.ok((await n('attendances')) > 300);
+    assert.ok((await n('attendance_days', `'auto' = any(flags)`)) >= 1);
+    assert.ok((await n('leaves', `state = 'approved'`)) >= 4);
+    assert.ok((await n('expenses', `state = 'approved'`)) >= 2);
+    assert.ok((await n('vehicle_fuelings')) >= 20);
+    assert.ok((await n('tickets')) >= 4);
+    assert.ok((await n('qm_documents', `state = 'valid'`)) >= 2);
+    assert.ok((await n('lms_completions')) >= 5);
+    assert.ok((await n('work_outputs', `state = 'approved'`)) >= 10);
+    assert.ok((await n('work_reports', `state = 'signed'`)) >= 1);
+    assert.ok((await n('payroll_exports')) >= 1);
+    assert.ok((await n('bank_statement_lines', `state = 'matched'`)) >= 1);
+    assert.equal(await n('users', `login like '%@demo.kraken'`), 10);
+    // zweiter Lauf: Odoo-Teil unverändert, Rundgang übersprungen (kein Abbruch wegen „eigener Daten“)
+    const again = await runImport(['--demo']);
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /Rundgang-Demodaten sind schon geladen – übersprungen/);
   });
 });
 

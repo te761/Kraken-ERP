@@ -4,7 +4,7 @@
  *   Aus CSV-Exporten:   node dist/importer/cli.js --csv ./odoo-export
  *   Live aus Odoo:      ODOO_URL=https://firma.odoo.com ODOO_DB=firma ODOO_USER=import@firma.de ODOO_API_KEY=… \
  *                       node dist/importer/cli.js --odoo
- *   Demodaten laden:    node dist/importer/cli.js --demo
+ *   Demodaten laden:    node dist/importer/cli.js --demo   (mit allen Bereichen; nur Odoo-Teil: --demo --no-showcase)
  *
  * In Docker:            docker compose exec api node dist/importer/cli.js --demo
  * Der Bericht wird ausgegeben und zusätzlich als JSON gespeichert (--report datei.json).
@@ -21,6 +21,7 @@ import { installPackage } from '../packages/packages';
 import { demoBlockedBy } from './limits';
 import { ImportReport, OdooImport } from './run';
 import { CsvSource, OdooApiSource, Source } from './source';
+import { DEMO_PASSWORD, SHOWCASE_MARKER, Showcase } from '../demo/showcase';
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -100,7 +101,7 @@ async function main() {
       timeoutMs: Number(process.env.ODOO_TIMEOUT_MS) || undefined,
     });
   } else {
-    console.log('Aufruf: --demo | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict] [--package <vorlagenpaket>] [--force]');
+    console.log('Aufruf: --demo [--no-showcase] | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict] [--package <vorlagenpaket>] [--force]');
     process.exit(2);
   }
 
@@ -108,7 +109,9 @@ async function main() {
   await runMigrations();
   await seed();
   // Demodaten legen erfundene Kunden, Mitarbeiter und Bankkonten an: nie neben echten Daten (ohne Odoo-Herkunft) – außer mit --force
-  if (arg('demo') !== undefined && arg('force') === undefined) {
+  // (eine Datenbank, in der die Rundgang-Demodaten schon stehen, ist eine Demo-Datenbank: erneutes Laden ist erlaubt)
+  const isDemoDb = (await pool.query('SELECT 1 FROM users WHERE login = $1', [SHOWCASE_MARKER])).rowCount! > 0;
+  if (arg('demo') !== undefined && arg('force') === undefined && !isDemoDb) {
     const { rows } = await pool.query(
       `SELECT (SELECT count(*) FROM partners WHERE odoo_ref IS NULL)::int AS partners, (SELECT count(*) FROM employees WHERE odoo_ref IS NULL)::int AS employees,
               (SELECT count(*) FROM projects WHERE odoo_ref IS NULL)::int AS projects, (SELECT count(*) FROM products WHERE odoo_ref IS NULL)::int AS products`,
@@ -130,6 +133,18 @@ async function main() {
   if (arg('demo') !== undefined) job.setDemoAnchor('2026-11-02');
   const report = await job.run();
   printReport(report);
+  // Demodaten für alle übrigen Bereiche (Vertrieb, Faktura, Zeiterfassung, QM, Schulungen …)
+  if (arg('demo') !== undefined && arg('no-showcase') === undefined) {
+    const show = await new Showcase().run();
+    if (!show) console.log('\nRundgang-Demodaten sind schon geladen – übersprungen.');
+    else {
+      console.log('\nDemodaten für alle Bereiche\n');
+      for (const s of show.sections) console.log(`  ${s.ok ? '✓' : '✗'} ${s.name.padEnd(42)} ${s.info}`);
+      console.log(`\nDemo-Benutzer (Passwort für alle: ${DEMO_PASSWORD}):`);
+      for (const u of show.users) console.log(`  ${u.login.padEnd(32)} ${u.name.padEnd(28)} ${u.role}`);
+      if (show.sections.some((s) => !s.ok)) report.errors.push({ model: 'demo', name: 'Rundgang', message: 'Nicht alle Bereiche geladen' } as any);
+    }
+  }
   const file = arg('report');
   if (file) {
     // enthält Namen von Datensätzen: nur für den Benutzer lesbar (auch wenn die Datei schon mit anderen Rechten existierte)
