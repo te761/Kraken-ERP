@@ -2839,10 +2839,11 @@ describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es 
       const q = await staff.post('/leave/self', { typeId: types.vacation, dateFrom: d, dateTo: d });
       assert.equal((await boss.post(`/leave/approvals/${q.data.id}`, { decision: 'approve' })).status, 200);
     };
-    await decide(36);
+    // je eine Woche Abstand (auch zu nextWeekday(35) oben): Wochenenden rutschen auf Montag, nahe Tage fielen sonst zusammen
+    await decide(42);
     const toRead = (await staff.get('/notifications')).data.items.find((x) => x.title === 'Urlaub genehmigt' && x.readAt === null);
     await staff.post(`/notifications/${toRead.id}/read`, {});
-    await decide(37);
+    await decide(49);
     mine = (await staff.get('/notifications')).data;
     const readIds = mine.items.filter((x) => x.readAt !== null).map((x) => x.id);
     const unreadIds = mine.items.filter((x) => x.readAt === null).map((x) => x.id);
@@ -4390,7 +4391,8 @@ describe('Branchenneutral: eigene Felder, Vorlagenpakete, Nachschlagetabellen', 
     const walk = (dir) => {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const p = path.join(dir, e.name);
-        if (e.isDirectory()) walk(p);
+        // Demo-Rundgang (--demo): Beispieldaten zum Vorlagenpaket Energie/Netzbau, keine Programmlogik
+        if (e.isDirectory()) p !== path.join(root, 'api', 'src', 'demo') && walk(p);
         else if (/\.(ts|tsx)$/.test(e.name)) {
           fs.readFileSync(p, 'utf8').split('\n').forEach((line, i) => words.test(line) && hits.push(`${path.relative(root, p)}:${i + 1}: ${line.trim().slice(0, 100)}`));
         }

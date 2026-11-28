@@ -15,7 +15,7 @@ import type { PgColumn } from 'drizzle-orm/pg-core';
 import { Pool } from 'pg';
 import { config } from '../config';
 import { allModels, tableOf } from '../core/registry';
-import { db } from '../db/client';
+import { db, DB_SESSION_OPTIONS } from '../db/client';
 import { HIDDEN_COLUMNS, isClassified, READABLE_TABLES } from './access';
 import { errText } from '../core/logsafe';
 
@@ -95,7 +95,7 @@ export class ReaderService implements OnModuleInit, OnModuleDestroy {
       await db.execute(sql`SELECT pg_advisory_unlock(hashtext('kraken_reader'))`);
     }
     await this.pool?.end().catch(() => undefined);
-    this.pool = new Pool({ connectionString: url, max: 4, application_name: 'kraken-dashboards' });
+    this.pool = new Pool({ connectionString: url, max: 4, application_name: 'kraken-dashboards', options: DB_SESSION_OPTIONS });
     this.pool.on('error', (e) => this.log.warn(`Lese-Verbindung: ${e.message}`));
     await this.pool.query('SELECT 1');
     this.log.log(`SQL-Abfragen über die Anmeldung ${this.role} (nur lesend)`);
