@@ -5,7 +5,15 @@ import { Pool } from 'pg';
 import { config } from '../config';
 import * as schema from './schema';
 
-export const pool = new Pool({ connectionString: config.databaseUrl, max: 10 });
+/**
+ * Zeitzone jeder Datenbank-Sitzung. Trigger und Abfragen nutzen current_date/now()::date (Rechnungsdatum beim Buchen,
+ * Fälligkeiten, Nummernkreis je Jahr); die Anwendung rechnet überall mit dem Berliner Kalendertag. Ohne diese
+ * Einstellung gilt die Zeitzone des Servers – bei einer Datenbank ohne TZ (CI, externer Server) UTC, und zwischen
+ * Mitternacht und 1 bzw. 2 Uhr bekäme eine Rechnung das Datum von gestern.
+ */
+export const DB_SESSION_OPTIONS = '-c TimeZone=Europe/Berlin';
+
+export const pool = new Pool({ connectionString: config.databaseUrl, max: 10, options: DB_SESSION_OPTIONS });
 
 export const db = drizzle(pool, { schema });
 
