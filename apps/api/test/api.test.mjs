@@ -2750,13 +2750,24 @@ describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es 
     }
     return fn();
   };
+  // Feiertage zählt der Server nicht als Arbeitstag (Urlaub nur an Feiertagen = 400) – z. B. 21 Tage nach dem 4.12.
+  let holidays = new Set();
   const nextWeekday = (days) => {
     const d = new Date(Date.now() + days * 86_400_000);
-    while ([0, 6].includes(d.getDay())) d.setDate(d.getDate() + 1);
+    while ([0, 6].includes(d.getDay()) || holidays.has(d.toLocaleDateString('sv-SE'))) d.setDate(d.getDate() + 1);
     return d.toLocaleDateString('sv-SE');
   };
 
   before(async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      const { rows } = await c.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day FROM companies co, generate_series(current_date - 2, current_date + 120, interval '1 day') d
+        WHERE co.id = 1 AND kraken_holiday(d::date, co.holiday_state) IS NOT NULL`);
+      holidays = new Set(rows.map((r) => r.day));
+    } finally {
+      await c.end();
+    }
     roles = (await admin.get('/models/role?limit=50')).data.items;
     const role = (n) => roles.find((r) => r.name === n).id;
     bossUser = (await admin.post('/models/user', { name: 'Bodo Boss', login: 'bodo@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Disposition')] })).data;
