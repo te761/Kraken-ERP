@@ -4,6 +4,7 @@
  *   Kundenzahlung      Bank (S) an Debitor            Belegfeld 1 = Rechnungsnummer
  *   Erstattung         Bank (H) an Debitor            (Zahlung auf eine Gutschrift)
  *   Skonto (Kunde)     Debitor (H) an „Gewährte Skonti“ – Automatikkonto je Steuersatz, bei gemischten Sätzen anteilig
+ *   Mahngebühren       Bank (S) an „Sonstige betriebliche Erträge“ (nicht umsatzsteuerbar, Schadensersatz), mit der Zahlung
  *   Lieferantenzahlung Kreditor (S) an Bank           (bezahlte Eingangsrechnung, Datum = „bezahlt am“)
  *   Rückbuchung        dieselben Zeilen mit vertauschtem Soll/Haben (Rücklastschrift oder storniertes Einzug nach der
  *                      Übergabe; die ursprüngliche Zahlung bleibt in DATEV stehen)
@@ -28,6 +29,8 @@ const SKONTO: Record<string, Record<string, string>> = {
   '04': { '19': '4736', '7': '4731', '0': '4730' },
 };
 const DEFAULT_BANK: Record<string, string> = { '03': '1200', '04': '1800' };
+/** Erhaltene Mahngebühren: sonstige betriebliche Erträge ohne Umsatzsteuer */
+const FEES: Record<string, string> = { '03': '2700', '04': '4830' };
 
 export interface PaymentsResult {
   fileName: string;
@@ -54,9 +57,10 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
   const chart = company.datevChart ?? '03';
   const bank = company.datevBankAccount || DEFAULT_BANK[chart] || '1200';
   const skontoAcc = SKONTO[chart] ?? SKONTO['03'];
+  const feeAcc = FEES[chart] ?? FEES['03'];
 
   const pays = (await tx.execute(sql`
-    SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.writeoff::float8 AS writeoff, p.writeoff_reason AS reason,
+    SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.fee::float8 AS fee, p.writeoff::float8 AS writeoff, p.writeoff_reason AS reason,
            p.reversal_of_id IS NOT NULL AS reversal,
            i.id AS invoice_id, i.number, i.kind, i.reverse_charge, pa.name AS partner, pa.debitor_number AS debitor
     FROM invoice_payments p
@@ -82,6 +86,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
   let amountIn = 0;
   let amountOut = 0;
   let skontoTotal = 0;
+  let feeTotal = 0;
   const row = (amount: number, sh: 'S' | 'H', konto: string | number, gegen: string | number, date: string, beleg: string, text: string) =>
     [dec(amount), q(sh), q('EUR'), '', '', '', String(konto), String(gegen), '', ddmm(date), q(beleg.slice(0, 36)), '', '', q(text.slice(0, 60))].join(';');
 
@@ -99,6 +104,13 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
       // Geld kommt herein: Zahlung einer Rechnung oder Rückbuchung einer Erstattung
       if (isCredit !== rev) amountOut = r2(amountOut + amount);
       else amountIn = r2(amountIn + amount);
+    }
+    const fee = Math.abs(Number(p.fee ?? 0));
+    if (fee > 0) {
+      lines.push(row(fee, flip('S', rev), bank, feeAcc, String(p.date), String(p.number), `${rev ? 'Rückbuchung Mahngebühren' : 'Mahngebühren'} ${p.partner}`));
+      if (rev) amountOut = r2(amountOut + fee);
+      else amountIn = r2(amountIn + fee);
+      feeTotal = r2(feeTotal + (rev ? -fee : fee));
     }
     const wo = Math.abs(Number(p.writeoff));
     if (wo > 0) {
@@ -133,6 +145,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
     else amountIn = r2(amountIn + Math.abs(total));
   }
   if (!lines.length && !warnings.length) throw new UserError(`Im Zeitraum ${de(from)}–${de(to)} gibt es keine neuen Zahlungen zu übergeben`, 400);
+  if (feeTotal) warnings.push(`Mahngebühren ${dec(feeTotal)} EUR auf Konto ${feeAcc} (sonstige betriebliche Erträge, ohne Umsatzsteuer) – das Steuerbüro kann sie umbuchen.`);
   if (reversals) warnings.push(`${reversals} Rückbuchung(en) (z. B. Rücklastschrift) als Gegenbuchung enthalten – die ursprünglichen Zahlungen wurden schon früher übergeben.`);
   warnings.unshift(`Alle Bankbuchungen laufen auf Konto ${bank}${company.datevBankAccount ? '' : ' (Standard – eigenes Konto unter Einstellungen › Unternehmen › DATEV-Bankkonto)'}.`);
 
@@ -142,7 +155,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
     data: file.data,
     count: lines.length,
     lines: lines.length,
-    customerPayments: pays.filter((p) => Number(p.amount) > 0).length,
+    customerPayments: pays.filter((p) => Number(p.amount) + Number(p.fee ?? 0) > 0).length,
     reversals,
     vendorPayments: bills.length,
     amountIn,

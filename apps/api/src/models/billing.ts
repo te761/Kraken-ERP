@@ -11,7 +11,7 @@ import { addPayment } from '../billing/payments';
 import { dunningTooSoon } from '../billing/dunning';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
-import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, orderDocument, reverseInvoice } from '../billing/invoicing';
+import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 export const TAX: Options = [
   ['19', '19 %'],
@@ -629,6 +629,8 @@ export const invoiceModel = defineModel({
     paymentIds: { label: 'Zahlungen', type: 'one2many', relation: 'invoice_payment', inverse: 'invoiceId', group: 'payments' },
     dunningLevel: { label: 'Mahnstufe', type: 'int', readonly: true, list: true, group: 'refs', help: '1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung' },
     dunnedAt: { label: 'Zuletzt gemahnt am', type: 'date', readonly: true, group: 'refs' },
+    dunningFees: { label: 'Mahngebühren verlangt', type: 'money', readonly: true, group: 'refs', help: 'Summe der Gebühren aus den Mahnschreiben – nicht Teil des Rechnungsbetrags' },
+    dunningFeesPaid: { label: 'Mahngebühren bezahlt', type: 'money', readonly: true, group: 'refs' },
     postedAt: { label: 'Gebucht am', type: 'datetime', readonly: true, group: 'refs' },
     reversalOfId: { label: 'Storno zu', type: 'many2one', relation: 'invoice', readonly: true, group: 'refs' },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'invoice_line', inverse: 'invoiceId', group: 'lines' },
@@ -661,7 +663,7 @@ export const invoiceModel = defineModel({
       requires: 'invoice_payment.create',
       input: {
         date: { label: 'Zahlungseingang am', type: 'date', required: true },
-        amount: { label: 'Betrag', type: 'money', required: true, help: 'Teilzahlungen sind möglich' },
+        amount: { label: 'Betrag', type: 'money', required: true, help: 'Teilzahlungen sind möglich. Was über den offenen Betrag hinausgeht, gleicht offene Mahngebühren aus.' },
         rest: {
           label: 'Rest',
           type: 'selection',
@@ -679,19 +681,26 @@ export const invoiceModel = defineModel({
         const d = today();
         const residual = Number(record.amountResidual ?? 0);
         const sk = record.skontoUntil && d <= (record.skontoUntil as string) ? Math.min(Number(record.skontoAmount ?? 0), residual) : 0;
-        return { date: d, amount: (residual - sk).toFixed(2), rest: sk > 0 ? 'skonto' : 'open' };
+        // nach Mahnungen: offener Betrag samt Mahngebühren (wie im Mahnschreiben)
+        const fees = sk > 0 ? 0 : openDunningFees(record as { dunningFees: string | null; dunningFeesPaid: string | null });
+        return { date: d, amount: (residual - sk + fees).toFixed(2), rest: sk > 0 ? 'skonto' : 'open' };
       },
       async run(record, input, ctx) {
         const residual = Number(record.amountResidual ?? 0);
         const amount = Math.round(Number(input.amount) * 100) / 100;
         if (!(amount >= 0)) throw new UserError('Betrag angeben', 400, { amount: 'Pflicht' });
-        const rest = Math.round((residual - amount) * 100) / 100;
+        // über den offenen Betrag hinaus: offene Mahngebühren (mehr lehnt die Datenbank ab)
+        const fees = openDunningFees(record as { dunningFees: string | null; dunningFeesPaid: string | null });
+        const fee = amount > residual && fees > 0 ? Math.min(fees, Math.round((amount - residual) * 100) / 100) : 0;
+        const toInvoice = Math.round((amount - fee) * 100) / 100;
+        const rest = Math.round((residual - toInvoice) * 100) / 100;
         const reason = input.rest as string | null;
         const writeoff = rest > 0 && reason && reason !== 'open' ? rest : 0;
         if (amount === 0 && !writeoff) throw new UserError('Betrag angeben', 400, { amount: 'Pflicht' });
         const { invoice } = await addPayment(ctx.tx, ctx.user, record.id as number, {
           date: input.date as string,
-          amount,
+          amount: toInvoice,
+          fee,
           writeoff,
           writeoffReason: writeoff ? (reason as 'skonto' | 'difference' | 'bad_debt') : null,
           note: (input.note as string) || null,
@@ -737,8 +746,8 @@ export const invoiceModel = defineModel({
         if (tooSoon) throw new UserError(tooSoon, 409);
         const letter = await dunningLetter(ctx.tx, record.id as number, next);
         const id = await ctx.attach({ name: letter.fileName, mimeType: 'application/pdf', data: letter.pdf, purpose: 'dunning' });
-        await ctx.set({ dunningLevel: next, dunnedAt: today() });
-        await ctx.note(`${letter.title} erstellt.`);
+        await ctx.set({ dunningLevel: next, dunnedAt: today(), dunningFees: (Number(record.dunningFees ?? 0) + letter.fee).toFixed(2) });
+        await ctx.note(`${letter.title} erstellt${letter.fee ? ` (Mahngebühr ${letter.fee.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })})` : ''}.`);
         if (input.sendMail) {
           const m = await dunningMailDefaults(ctx.tx, record.id as number, letter.title, letter.open);
           const sent = await sendDunningMail(ctx.tx, ctx.user, record.id as number, id, { ...m, to: (input.to as string) || m.to });

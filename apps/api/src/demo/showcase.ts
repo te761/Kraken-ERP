@@ -15,6 +15,8 @@ import { RecordsService } from '../core/records.service';
 import type { UserContext } from '../core/model';
 import { installPackage, isInstalled } from '../packages/packages';
 import { importStatement, autoMatch } from '../billing/payments';
+import { prenoticeDays } from '../billing/debit';
+import { targetDayAfter } from '../billing/target';
 import { startAttempt, lessonDone, finishAttempt, closeSession, addDueParticipants } from '../lms/lms';
 
 type Row = Record<string, any>;
@@ -368,8 +370,8 @@ export class Showcase {
     // Kündigung eines Vertrags
     const last = await one(sql`SELECT id FROM service_contracts ORDER BY id DESC LIMIT 1`);
     await this.a('service_contract', Number(last.id), 'notice', { noticeReceivedOn: day(-3) }, petra);
-    // Lastschrift-Lauf: offene Lastschrift-Rechnungen einsammeln und verbuchen
-    const run = await this.c('debit_run', {}, petra);
+    // Lastschrift-Lauf: offene Lastschrift-Rechnungen einsammeln und verbuchen – Einzug nach Ablauf der Vorabankündigung
+    const run = await this.c('debit_run', { executionDate: targetDayAfter(day(prenoticeDays()), 0) }, petra);
     await this.a('debit_run', Number(run.id), 'collect', {}, petra);
     const lines = await one(sql`SELECT count(*)::int AS n FROM debit_run_lines WHERE run_id = ${run.id}`);
     if (lines.n > 0) await this.a('debit_run', Number(run.id), 'execute', {}, petra);
