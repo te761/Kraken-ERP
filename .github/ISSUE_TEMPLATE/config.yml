@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability / Sicherheitslücke melden
+    url: https://github.com/te761/Kraken-ERP/security/advisories/new
+    about: Please report security problems privately, not as a public issue. / Bitte vertraulich melden, nicht öffentlich.
