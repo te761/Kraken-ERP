@@ -1654,6 +1654,8 @@ export const stockInventoryLines = pgTable(
     difference: numeric('difference', { precision: 14, scale: 3 }).generatedAlwaysAs(sql`counted_qty - expected_qty`),
     countedAt: timestamp('counted_at', { withTimezone: true }),
     countedBy: integer('counted_by').references(() => users.id),
+    /** erst nach dem Start der Zählung in den Bereich gekommen (wird ungezählt nicht auf 0 gebucht) */
+    addedAfterStart: boolean('added_after_start').notNull().default(false),
     ...tracking,
   },
   (t) => [uniqueIndex('stock_inventory_lines_uq').on(t.inventoryId, t.locationId, t.productId)],
