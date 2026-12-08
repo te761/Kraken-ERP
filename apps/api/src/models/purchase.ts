@@ -355,6 +355,7 @@ export const purchaseOrderLineModel = defineModel({
   labelPlural: 'Bestellpositionen',
   app: 'Einkauf',
   table: purchaseOrderLines,
+  companyVia: 'orderId',
   displayField: 'description',
   hideInMenu: true,
   fields: {
@@ -667,6 +668,7 @@ export const materialRequestLineModel = defineModel({
   labelPlural: 'Anforderungspositionen',
   app: 'Einkauf',
   table: materialRequestLines,
+  companyVia: 'requestId',
   displayField: 'note',
   hideInMenu: true,
   fields: {

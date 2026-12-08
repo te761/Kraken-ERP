@@ -99,6 +99,11 @@ export interface UserContext {
   login: string;
   companyId: number;
   companyIds: number[];
+  /**
+   * Alle freigeschalteten Unternehmen, auch wenn die Oberfläche die Anzeige eingeschränkt hat („X-Kraken-Companies“).
+   * Für Verweise und Anzeigenamen: wer zwei Unternehmen hat, darf auf beide verweisen, auch wenn gerade nur eines angezeigt wird.
+   */
+  allCompanyIds?: number[];
   permissions: Set<string>;
   /** Herkunft bei Dienstzugängen (Node-RED: Ablauf und Baustein, Kopf „X-Kraken-Source“) – steht im Verlauf (Issue #10) */
   source?: string | null;
@@ -176,6 +181,11 @@ export interface ModelDef {
   order?: string;
   /** Feld für die Mandantentrennung (company_id). */
   companyField?: string;
+  /**
+   * Mandantentrennung über den übergeordneten Datensatz (Positionen ohne eigenes company_id), z. B. 'invoiceId':
+   * sichtbar ist eine Zeile nur, wenn ihr übergeordneter Datensatz sichtbar ist (dessen Unternehmen und Zeilenrechte).
+   */
+  companyVia?: string;
   /** Weitere Zeilenrechte (z. B. Tickets nur der eigenen Teams); gilt für Listen, Datensätze, Suche und Dashboards */
   rowAccess?: (user: UserContext) => SQL | undefined;
   /** Formularabschnitte in Reihenfolge. */

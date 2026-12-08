@@ -193,6 +193,7 @@ export const workReportLineModel = defineModel({
   labelPlural: 'Leistungen und Material',
   app: 'Außendienst',
   table: workReportLines,
+  companyVia: 'reportId',
   displayField: 'description',
   hideInMenu: true,
   readonlyIf: { locked: true },

@@ -220,6 +220,7 @@ export const qmHazardModel = defineModel({
   app: APP,
   icon: 'alert',
   table: qmHazards,
+  companyVia: 'assessmentId',
   displayField: 'description',
   order: 'sequence',
   hideInMenu: true,
@@ -253,6 +254,7 @@ export const qmMeasureModel = defineModel({
   app: APP,
   icon: 'check',
   table: qmMeasures,
+  companyVia: 'hazardId',
   displayField: 'description',
   order: 'dueOn',
   // wer keine Beurteilungen sieht, sieht nur die eigenen Maßnahmen
