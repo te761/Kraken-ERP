@@ -1023,6 +1023,13 @@
       "when": 1796742893795,
       "tag": "0145_ticket_sla",
       "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1796742894795,
+      "tag": "0146_lms_attempt_rules",
+      "breakpoints": true
     }
   ]
 }

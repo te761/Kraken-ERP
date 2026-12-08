@@ -3115,6 +3115,8 @@ export const lmsCourses = pgTable('lms_courses', {
   passPercent: integer('pass_percent').notNull().default(80),
   /** SCORM: Abschluss zählt erst nach so vielen Minuten (vom Server gemessen, ab Start des Durchgangs); leer = keine Mindestdauer */
   minMinutes: integer('min_minutes'),
+  /** nicht bestandene Durchgänge je Tag (online); leer = unbegrenzt */
+  maxAttemptsPerDay: integer('max_attempts_per_day').default(3),
   /** Gültigkeit eines Nachweises; leer = unbefristet (Schulungspflichten können kürzer sein) */
   validityMonths: integer('validity_months'),
   /** z. B. die Betriebsanweisung aus dem QM */
@@ -3309,6 +3311,8 @@ export const lmsAttempts = pgTable('lms_attempts', {
   state: varchar('state', { length: 10 }).notNull().default('running'),
   lessonsDone: jsonb('lessons_done').$type<number[]>().notNull().default([]),
   answers: jsonb('answers').$type<Record<string, number[]>>(),
+  /** gemischte Reihenfolge: Frage-Id → ursprüngliche Antwortnummern in der angezeigten Reihenfolge; „order“ = Frage-Ids */
+  layout: jsonb('layout').$type<{ order: number[]; answers: Record<string, number[]> }>(),
   score: integer('score'),
   /** SCORM-Daten je Lerneinheit (SCO) */
   cmi: jsonb('cmi').$type<Record<string, unknown>>(),

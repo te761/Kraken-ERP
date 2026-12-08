@@ -31,6 +31,10 @@ interface Result {
   passed: boolean;
   score: number | null;
   passPercent: number;
+  /** richtig beantwortete Fragen von allen */
+  right: number;
+  total: number;
+  /** Lösungen und Erklärungen – nur nach dem Bestehen */
   details: { questionId: number; correct: boolean; correctAnswers: number[]; explanation: string | null }[];
   completionId: number | null;
 }
@@ -213,9 +217,10 @@ export function CoursePlayer() {
                 ) : (
                   <>
                     <strong>
-                      {result.score} % – nötig sind {result.passPercent} %.
+                      {result.right} von {result.total} Fragen richtig ({result.score} %) – nötig sind {result.passPercent} %.
                     </strong>{' '}
-                    Sehen Sie sich die Erklärungen an und versuchen Sie es noch einmal.
+                    Welche Antworten falsch waren, zeigt Kraken erst nach dem Bestehen. Arbeiten Sie die Lektionen noch einmal durch – beim nächsten Versuch
+                    sind Fragen und Antworten neu gemischt.
                     <button type="button" className="btn" onClick={() => window.location.reload()}>
                       Noch einmal
                     </button>

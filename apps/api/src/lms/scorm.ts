@@ -19,7 +19,7 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import type { Tx } from '../db/client';
 import { employees, lmsAttempts, lmsCompletions, lmsCourses, lmsScormFiles, lmsScormPackages } from '../db/schema';
-import { today } from './lms';
+import { minMinutesOf, today } from './lms';
 
 export type ScormVersion = '1.2' | '2004';
 export interface Sco {
@@ -442,7 +442,7 @@ export async function scormSession(tx: Tx, attemptId: number, employeeId: number
   if (!a || a.employeeId !== employeeId) throw new UserError('Durchgang nicht gefunden', 404);
   if (!a.scormPackageId) throw new UserError('Dieser Durchgang hat kein SCORM-Paket', 400);
   const [pkg] = await tx.select().from(lmsScormPackages).where(eq(lmsScormPackages.id, a.scormPackageId));
-  const [course] = await tx.select({ passPercent: lmsCourses.passPercent, minMinutes: lmsCourses.minMinutes }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
+  const [course] = await tx.select({ passPercent: lmsCourses.passPercent, minMinutes: lmsCourses.minMinutes, durationMinutes: lmsCourses.durationMinutes }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
   const learner = await learnerOf(tx, a.employeeId);
   const cmi = (a.cmi ?? {}) as Record<string, Flat>;
   const version = pkg.version as ScormVersion;
@@ -454,7 +454,7 @@ export async function scormSession(tx: Tx, attemptId: number, employeeId: number
     score: a.score,
     completionId: done?.id ?? null,
     /** alles erledigt, aber der Abschluss zählt noch nicht (Mindestdauer, Inhalt nicht geöffnet) */
-    hold: a.state === 'running' && allDone ? completionHold(a, course.minMinutes) : null,
+    hold: a.state === 'running' && allDone ? completionHold(a, minMinutesOf(course)) : null,
     version,
     title: pkg.title,
     scos: pkg.scos.map((s, i) => {
@@ -507,7 +507,7 @@ export async function scormCommit(tx: Tx, user: UserContext, attemptId: number, 
   if (a.state !== 'running' || !a.scormPackageId) return { result: true, errorCode: 0, state: a.state };
   const [pkg] = await tx.select().from(lmsScormPackages).where(eq(lmsScormPackages.id, a.scormPackageId));
   if (!pkg.scos.some((s) => s.id === scoId)) throw new UserError('Lerneinheit gehört nicht zu diesem Paket', 400);
-  const [course] = await tx.select({ passPercent: lmsCourses.passPercent, minMinutes: lmsCourses.minMinutes }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
+  const [course] = await tx.select({ passPercent: lmsCourses.passPercent, minMinutes: lmsCourses.minMinutes, durationMinutes: lmsCourses.durationMinutes }).from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
   const version = pkg.version as ScormVersion;
   const cmi = { ...((a.cmi ?? {}) as Record<string, Flat>), [scoId]: flat };
   const results = pkg.scos.map((s) => evaluateSco(version, cmi[s.id], course.passPercent));
@@ -516,7 +516,7 @@ export async function scormCommit(tx: Tx, user: UserContext, attemptId: number, 
   const score = scores.length ? Math.round(scores.reduce((x, y) => x + y, 0) / scores.length) : null;
   const thisFailed = results[pkg.scos.findIndex((s) => s.id === scoId)].failed;
   // „bestanden“ vom Browser zählt erst, wenn der Server es für plausibel hält; bis dahin läuft der Durchgang weiter (Stand gespeichert)
-  const hold = all ? completionHold(a, course.minMinutes) : null;
+  const hold = all ? completionHold(a, minMinutesOf(course)) : null;
   const state = all && !hold ? 'passed' : final && thisFailed ? 'failed' : 'running';
   await tx
     .update(lmsAttempts)
