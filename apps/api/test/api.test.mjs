@@ -9334,3 +9334,102 @@ describe('Serviceverträge (Issue #1): Kündigung zurücknehmen, Erinnerung vor 
     assert.equal(line.unit_price, '100.00', 'angepasst wird erst am Stichtag');
   });
 });
+
+describe('Tickets (Issue #4): Dringlichkeit je Team, Fristen in Geschäftszeiten, wieder geöffnete Tickets', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  let companyId, office, round, cat24, catOffice;
+  const ticket = async (cat, team, createdAt, extra = {}) =>
+    (await sql(
+      `INSERT INTO tickets (number, name, team_id, category_id, contact_name, company_id, created_at, priority) VALUES ('I4-' || nextval('tickets_id_seq'), 'I4', $1, $2, 'Kunde', $3, $4, $5)
+       RETURNING id, response_due, resolve_due`,
+      [team, cat, companyId, createdAt, extra.priority ?? '1'],
+    ))[0];
+
+  before(async () => {
+    [{ id: companyId }] = await sql(`SELECT min(id) AS id FROM companies`);
+    await sql(`UPDATE companies SET holiday_state = 'NW' WHERE id = $1`, [companyId]);
+    [office] = await sql(`INSERT INTO ticket_teams (name, hours_from, hours_to, work_days) VALUES ('I4 Büro', '08:00', '17:00', '12345') RETURNING id`);
+    [round] = await sql(`INSERT INTO ticket_teams (name, internal) VALUES ('I4 Rund um die Uhr', true) RETURNING id`);
+    [catOffice] = await sql(`INSERT INTO ticket_categories (name, team_id, response_hours, resolve_hours) VALUES ('I4 Büro', $1, 4, 16) RETURNING id`, [office.id]);
+    [cat24] = await sql(`INSERT INTO ticket_categories (name, team_id, response_hours, resolve_hours) VALUES ('I4 24h', $1, 4, 16) RETURNING id`, [round.id]);
+  });
+
+  test('Geschäftszeiten: Fristen zählen nur Mo–Fr 8–17 Uhr, Feiertage zählen nicht', async () => {
+    // Freitag 15:00 → 2 h am Freitag, Rest ab Montag 8:00
+    const t = await ticket(catOffice.id, office.id, '2026-11-06T15:00:00+01:00');
+    assert.equal(t.response_due.toISOString(), new Date('2026-11-09T10:00:00+01:00').toISOString());
+    assert.equal(t.resolve_due.toISOString(), new Date('2026-11-10T13:00:00+01:00').toISOString(), '2 + 9 + 5 Stunden');
+    // Heiligabend 16:00 (Do) → 1 h, Weihnachten (Fr) Feiertag, Wochenende, Montag 28.12. ab 8:00
+    const x = await ticket(catOffice.id, office.id, '2026-12-24T16:00:00+01:00');
+    assert.equal(x.response_due.toISOString(), new Date('2026-12-28T11:00:00+01:00').toISOString());
+    // vor Geschäftsbeginn eingegangen: Frist beginnt um 8:00; dringend = halbe Zeit
+    const u = await ticket(catOffice.id, office.id, '2026-11-10T06:30:00+01:00', { priority: '3' });
+    assert.equal(u.response_due.toISOString(), new Date('2026-11-10T10:00:00+01:00').toISOString());
+    // ohne Geschäftszeiten wie bisher rund um die Uhr
+    const r = await ticket(cat24.id, round.id, '2026-11-06T15:00:00+01:00');
+    assert.equal(r.response_due.toISOString(), new Date('2026-11-06T19:00:00+01:00').toISOString());
+    // Feiertage abgeschaltet: Weihnachten zählt mit
+    await sql(`UPDATE ticket_teams SET skip_holidays = false WHERE id = $1`, [office.id]);
+    const y = await ticket(catOffice.id, office.id, '2026-12-24T16:00:00+01:00');
+    assert.equal(y.response_due.toISOString(), new Date('2026-12-25T11:00:00+01:00').toISOString());
+    await sql(`UPDATE ticket_teams SET skip_holidays = true WHERE id = $1`, [office.id]);
+  });
+
+  test('Geschäftszeiten am Team: nur beide oder keine, HH:MM, Ende nach Beginn', async () => {
+    let r = await admin.patch(`/models/ticket_team/${round.id}`, { hoursFrom: '08:00' });
+    assert.equal(r.status, 400);
+    r = await admin.patch(`/models/ticket_team/${round.id}`, { hoursFrom: '8 Uhr', hoursTo: '17:00' });
+    assert.equal(r.status, 400);
+    r = await admin.patch(`/models/ticket_team/${round.id}`, { hoursFrom: '17:00', hoursTo: '08:00' });
+    assert.equal(r.status, 400);
+    r = await admin.patch(`/models/ticket_team/${round.id}`, { workDays: '6x' });
+    assert.equal(r.status, 400);
+    r = await admin.patch(`/models/ticket_team/${round.id}`, { workDays: '54321' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.workDays, '12345');
+  });
+
+  test('Wieder geöffnet: neue Lösungsfrist ab dem Wiederöffnen, keine sofortige Überschreitung', async () => {
+    const t = await ticket(cat24.id, round.id, new Date(Date.now() - 30 * 86_400_000).toISOString());
+    await sql(`UPDATE tickets SET stage_id = ticket_stage_of('solved') WHERE id = $1`, [t.id]);
+    await sql(`UPDATE tickets SET stage_id = ticket_stage_of('progress') WHERE id = $1`, [t.id]);
+    const [x] = await sql(`SELECT resolve_due, reopened_at, escalated FROM tickets WHERE id = $1`, [t.id]);
+    assert.ok(x.reopened_at);
+    assert.ok(x.resolve_due > new Date(Date.now() + 15 * 3_600_000), 'etwa 16 Stunden ab jetzt');
+    assert.ok(x.resolve_due < new Date(Date.now() + 17 * 3_600_000));
+    await sql(`SELECT ticket_sla_reminders()`);
+    const n = await sql(`SELECT 1 FROM notifications WHERE model = 'ticket' AND record_id = $1 AND title LIKE 'Lösungsfrist%'`, [t.id]);
+    assert.equal(n.length, 0);
+  });
+
+  test('„Dringend“ unter „Meine Tickets“ nur, wenn das Team es erlaubt', async () => {
+    let mine = (await admin.get('/my-tickets')).data;
+    assert.equal(mine.teams.find((x) => x.id === round.id).urgent, false);
+    let r = await admin.post('/my-tickets', { teamId: round.id, name: 'Drucker brennt', priority: '3' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /nicht vorgesehen/);
+    // auch an der Datenbank vorbei nicht
+    await assert.rejects(
+      sql(`INSERT INTO tickets (name, team_id, contact_name, channel, priority, company_id) VALUES ('x', $1, 'y', 'portal', '3', $2)`, [round.id, companyId]),
+      /nicht vorgesehen/,
+    );
+    r = await admin.post('/my-tickets', { teamId: round.id, name: 'Drucker langsam', priority: '2' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    // das Team kann hochstufen
+    assert.equal((await admin.patch(`/models/ticket/${r.data.id}`, { priority: '3' })).status, 200);
+    // erlaubt: geht durch
+    await admin.patch(`/models/ticket_team/${round.id}`, { requesterUrgent: true });
+    mine = (await admin.get('/my-tickets')).data;
+    assert.equal(mine.teams.find((x) => x.id === round.id).urgent, true);
+    r = await admin.post('/my-tickets', { teamId: round.id, name: 'Server aus', priority: '3' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+  });
+});

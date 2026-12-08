@@ -56,7 +56,7 @@ export class MyTicketsController {
   async list(@CurrentUser() user: UserContext) {
     need(user);
     const teams = await db
-      .select({ id: ticketTeams.id, name: ticketTeams.name, description: ticketTeams.description })
+      .select({ id: ticketTeams.id, name: ticketTeams.name, description: ticketTeams.description, urgent: ticketTeams.requesterUrgent })
       .from(ticketTeams)
       .where(and(eq(ticketTeams.active, true), eq(ticketTeams.internal, true), or(isNull(ticketTeams.companyId), inArray(ticketTeams.companyId, user.companyIds))))
       .orderBy(asc(ticketTeams.sequence), asc(ticketTeams.name));
@@ -100,6 +100,9 @@ export class MyTicketsController {
     return db.transaction(async (tx) => {
       const [team] = await tx.select().from(ticketTeams).where(and(eq(ticketTeams.id, p.data.teamId), eq(ticketTeams.active, true), eq(ticketTeams.internal, true)));
       if (!team || (team.companyId && !user.companyIds.includes(team.companyId))) throw new UserError('Bitte ein Team wählen', 400, { teamId: 'Unbekanntes Team' });
+      if (p.data.priority === '3' && !team.requesterUrgent) {
+        throw new UserError(`„Ich kann nicht arbeiten“ ist bei ${team.name} nicht vorgesehen – bitte „Behindert meine Arbeit“ wählen oder anrufen`, 400, { priority: 'Nicht erlaubt' });
+      }
       const [t] = await tx
         .insert(tickets)
         .values({

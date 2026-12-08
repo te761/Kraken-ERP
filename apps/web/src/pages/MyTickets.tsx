@@ -14,6 +14,8 @@ interface Team {
   id: number;
   name: string;
   description: string | null;
+  /** „Ich kann nicht arbeiten“ (dringend) erlaubt */
+  urgent: boolean;
   categories: { id: number; name: string }[];
 }
 interface Row {
@@ -158,7 +160,7 @@ export function MyTickets() {
               <option value="0">Kann warten</option>
               <option value="1">Normal</option>
               <option value="2">Behindert meine Arbeit</option>
-              <option value="3">Ich kann nicht arbeiten</option>
+              {team.urgent && <option value="3">Ich kann nicht arbeiten</option>}
             </select>
           </label>
           <Files files={form.files} onChange={(files) => setForm({ ...form, files })} />

@@ -18,6 +18,24 @@ export const TICKET_STAGE_KINDS: Options = [
   ['solved', 'Gelöst'],
   ['cancelled', 'Storniert'],
 ];
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Geschäftszeiten: beide oder keine, HH:MM, Ende nach Beginn; Arbeitstage als Ziffern „12345“ */
+function teamHours(data: Record<string, unknown>, old: Record<string, unknown>) {
+  for (const k of ['hoursFrom', 'hoursTo']) if (typeof data[k] === 'string') data[k] = (data[k] as string).trim() || null;
+  if (typeof data.workDays === 'string') {
+    const d = [...new Set(data.workDays.replace(/\s/g, ''))].sort().join('');
+    if (!/^[1-7]{1,7}$/.test(d)) throw new UserError('Arbeitstage als Ziffern 1 = Montag … 7 = Sonntag, z. B. 12345', 400, { workDays: 'z. B. 12345' });
+    data.workDays = d;
+  }
+  const from = (data.hoursFrom !== undefined ? data.hoursFrom : old.hoursFrom) as string | null;
+  const to = (data.hoursTo !== undefined ? data.hoursTo : old.hoursTo) as string | null;
+  if (from && !HHMM.test(from)) throw new UserError('Uhrzeit im Format HH:MM', 400, { hoursFrom: 'z. B. 08:00' });
+  if (to && !HHMM.test(to) && to !== '24:00') throw new UserError('Uhrzeit im Format HH:MM', 400, { hoursTo: 'z. B. 17:00' });
+  if (!!from !== !!to) throw new UserError('Bitte Beginn und Ende der Geschäftszeit eintragen – oder beide leer lassen', 400, { [from ? 'hoursTo' : 'hoursFrom']: 'Fehlt' });
+  if (from && to && to <= from) throw new UserError('Das Ende der Geschäftszeit liegt vor dem Beginn', 400, { hoursTo: 'Vor Beginn' });
+}
+
 const PRIORITY: Options = [
   ['0', 'Niedrig'],
   ['1', 'Normal'],
@@ -52,6 +70,7 @@ export const ticketTeamModel = defineModel({
   groups: [
     { key: 'main', label: 'Team' },
     { key: 'members', label: 'Wer bearbeitet die Tickets' },
+    { key: 'hours', label: 'Geschäftszeiten und Dringlichkeit' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, maxLength: 100, list: true, search: true, group: 'main', help: 'z. B. IT, Kundendienst, Hausverwaltung, Personal' },
@@ -70,13 +89,25 @@ export const ticketTeamModel = defineModel({
     },
     categoryIds: { label: 'Kategorien', type: 'one2many', relation: 'ticket_category', inverse: 'teamId', group: 'main' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
+    hoursFrom: { label: 'Geschäftszeit von', type: 'char', maxLength: 5, group: 'hours', help: 'HH:MM, z. B. 08:00 – Fristen zählen nur in der Geschäftszeit. Leer = rund um die Uhr' },
+    hoursTo: { label: 'bis', type: 'char', maxLength: 5, group: 'hours', help: 'HH:MM, z. B. 17:00' },
+    workDays: { label: 'Arbeitstage', type: 'char', maxLength: 7, group: 'hours', help: 'Ziffern 1 = Montag … 7 = Sonntag, z. B. 12345 für Montag bis Freitag' },
+    skipHolidays: { label: 'Feiertage zählen nicht', type: 'bool', group: 'hours', help: 'Feiertage des Bundeslands des Unternehmens' },
+    requesterUrgent: {
+      label: '„Dringend“ unter „Meine Tickets“ erlaubt',
+      type: 'bool',
+      group: 'hours',
+      help: 'Dringend halbiert die Fristen und alarmiert das ganze Team. Sonst wählen Mitarbeitende höchstens „Behindert meine Arbeit“; das Team kann die Priorität jederzeit ändern.',
+    },
   },
   hooks: {
     beforeCreate(data) {
       if (typeof data.email === 'string') data.email = data.email.trim().toLowerCase() || null;
+      teamHours(data, {});
     },
-    beforeWrite(data) {
+    beforeWrite(data, old) {
       if (typeof data.email === 'string') data.email = data.email.trim().toLowerCase() || null;
+      teamHours(data, old);
     },
   },
 });
