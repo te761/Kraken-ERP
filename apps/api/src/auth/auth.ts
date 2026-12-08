@@ -78,6 +78,7 @@ function narrowCompanies(user: UserContext, active: unknown, visible: unknown) {
       .split(',')
       .map((x) => Number(x.trim()))
       .filter((n) => Number.isInteger(n) && user.companyIds.includes(n));
+  user.allCompanyIds = [...user.companyIds];
   const shown = ids(visible);
   if (shown.length) user.companyIds = shown;
   const [act] = ids(active);

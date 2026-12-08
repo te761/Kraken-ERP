@@ -1718,6 +1718,66 @@ describe('Mehrere Unternehmen', () => {
     const ok = (await in2('POST', '/models/material_request', { name: 'Zwei', locationId: loc2.id })).data;
     assert.equal(ok.sourceLocationId, loc2.id);
   });
+
+  test('Positionen und Verweise bleiben im Unternehmen (Audit S1/S2)', async () => {
+    // Daten des zweiten Unternehmens
+    const secret = (await in2('POST', '/models/partner', { name: 'Geheimkunde Zwei', isCustomer: true })).data;
+    const inv = (await in2('POST', '/models/invoice', { partnerId: secret.id })).data;
+    assert.equal(inv.companyId, c2);
+    const line = (await in2('POST', '/models/invoice_line', { invoiceId: inv.id, description: 'Geheime Position', quantity: '1', unitPrice: '999' })).data;
+    const emp = (await in2('POST', '/models/employee', { firstName: 'Geheim', lastName: 'Zweiter' })).data;
+    assert.equal(emp.companyId, c2);
+
+    // jemand, der nur zum ersten Unternehmen gehört
+    const role = (await admin.post('/models/role', {
+      name: 'Faktura Unternehmen 1 (Test)',
+      permissions: ['invoice.read', 'invoice.write', 'invoice_line.read', 'invoice_line.create', 'invoice_line.write', 'invoice_line.delete', 'task.read', 'task.create', 'task.write', 'partner.read', 'employee.read'],
+    })).data;
+    const u = await admin.post('/models/user', { name: 'Nur Eins', login: 'nur.eins@example.com', password: 'nur-eins-1234', companyId: 1, roleIds: [role.id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    const one = await login('nur.eins@example.com', 'nur-eins-1234');
+
+    // S1: Positionen fremder Belege weder lesen noch ändern noch anlegen
+    assert.equal((await one.get(`/models/invoice/${inv.id}`)).status, 404);
+    assert.ok(!(await one.get('/models/invoice_line?limit=2000')).data.items.some((x) => x.id === line.id), 'fremde Position in der Liste');
+    assert.equal((await one.get(`/models/invoice_line/${line.id}`)).status, 404);
+    assert.equal((await one.get(`/models/invoice_line?f.invoiceId=${inv.id}`)).data.total, 0);
+    assert.equal((await one.patch(`/models/invoice_line/${line.id}`, { description: 'geändert' })).status, 404);
+    assert.equal((await one.del(`/models/invoice_line/${line.id}`)).status, 404);
+    const injected = await one.post('/models/invoice_line', { invoiceId: inv.id, description: 'eingeschleust', quantity: '1', unitPrice: '1' });
+    assert.equal(injected.status, 400, JSON.stringify(injected.data));
+    assert.ok(injected.data.fields?.invoiceId);
+    assert.equal((await admin.get(`/models/invoice_line?f.invoiceId=${inv.id}`)).data.total, 1, 'nichts an die fremde Rechnung gehängt');
+
+    // S2: Verweise auf fremde Datensätze werden abgelehnt – gleiche Meldung wie für nicht vorhandene, ohne Namen
+    const byRef = await one.post('/models/task', { name: 'Test', priority: '0', partnerId: secret.id });
+    const missing = await one.post('/models/task', { name: 'Test', priority: '0', partnerId: 999999 });
+    assert.equal(byRef.status, 400, JSON.stringify(byRef.data));
+    assert.deepEqual(byRef.data, missing.data, 'fremd und nicht vorhanden sind nicht zu unterscheiden');
+    assert.ok(!JSON.stringify(byRef.data).includes('Geheimkunde'));
+    assert.equal((await one.post('/models/task', { name: 'Test', priority: '0', assigneeIds: [emp.id] })).status, 400, 'many2many');
+    const mine = (await one.post('/models/task', { name: 'Eigene Aufgabe', priority: '0' })).data;
+    assert.equal((await one.patch(`/models/task/${mine.id}`, { partnerId: secret.id })).status, 400);
+
+    // Bestehende Verweise (z. B. von jemandem mit beiden Unternehmen gesetzt) zeigen keinen fremden Namen,
+    // bleiben aber erhalten, wenn andere Felder geändert werden
+    assert.equal((await admin.patch(`/models/task/${mine.id}`, { partnerId: secret.id, assigneeIds: [emp.id] })).status, 200);
+    const seen = (await one.get(`/models/task/${mine.id}`)).data;
+    assert.equal(seen.partnerId, secret.id);
+    assert.equal(seen._display.partnerId, `#${secret.id}`);
+    assert.deepEqual(seen._display.assigneeIds, [{ id: emp.id, name: `#${emp.id}` }]);
+    const listed = (await one.get(`/models/task?f.id=${mine.id}&include=assigneeIds`)).data.items[0];
+    assert.equal(listed._display.partnerId, `#${secret.id}`);
+    assert.deepEqual(listed._display.assigneeIds, [{ id: emp.id, name: `#${emp.id}` }]);
+    assert.ok(!JSON.stringify((await one.get(`/models/task/${mine.id}/history`)).data).includes('Geheim'), 'Namen im Verlauf');
+    const kept = await one.patch(`/models/task/${mine.id}`, { name: 'Umbenannt', partnerId: secret.id, assigneeIds: [emp.id] });
+    assert.equal(kept.status, 200, JSON.stringify(kept.data));
+
+    // Wer beide Unternehmen hat, darf weiter verweisen – auch wenn die Oberfläche gerade nur eines zeigt
+    const cross = await in1('POST', '/models/task', { name: 'Quer', priority: '0', partnerId: secret.id });
+    assert.equal(cross.status, 201, JSON.stringify(cross.data));
+    assert.equal(cross.data._display.partnerId, 'Geheimkunde Zwei');
+  });
 });
 
 describe('Lagerplätze, Scannen und Inventur', () => {

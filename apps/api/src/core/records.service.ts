@@ -7,7 +7,7 @@ import { attachments, auditLog, messages, users } from '../db/schema';
 import { encryptSecret } from './secrets';
 import { hashPassword } from '../auth/password';
 import { UserError } from './errors';
-import { ActionContext, ActionResult, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
+import { ActionContext, ActionResult, FieldDef, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
 import { canSeeField, columns, getModel } from './registry';
 import { nextSequence } from './sequences';
 import { isModuleOn } from './modules';
@@ -118,7 +118,7 @@ export class RecordsService {
       .limit(p.limit)
       .offset(p.offset);
 
-    await this.attachDisplay(def, rows);
+    await this.attachDisplay(def, rows, user);
     for (const key of p.include ?? []) {
       const f = def.fields[key];
       if (f?.type !== 'many2many' || !rows.length) continue;
@@ -128,7 +128,7 @@ export class RecordsService {
         .from(f.through!.table as any)
         .where(inArray(t[f.through!.from], rows.map((r) => r.id)));
       const names = new Map(
-        (await this.displayNames(db, getModel(f.relation!)!, [...new Set(links.map((l) => l.target as number))])).map((d) => [d.id, d.name]),
+        (await this.displayNames(db, getModel(f.relation!)!, [...new Set(links.map((l) => l.target as number))], user)).map((d) => [d.id, d.name]),
       );
       for (const r of rows as Row[]) {
         const mine = links.filter((l) => l.owner === r.id).map((l) => l.target as number);
@@ -142,14 +142,15 @@ export class RecordsService {
 
   async read(def: ModelDef, user: UserContext, id: number, tx: Tx = db) {
     const row = await this.fetchRow(tx, def, user, id);
-    await this.attachDisplay(def, [row], tx);
+    await this.attachDisplay(def, [row], user, tx);
     for (const [key, f] of Object.entries(def.fields)) {
       if (f.type !== 'many2many') continue;
       const ids = await this.m2mIds(tx, f, id);
       row[key] = ids;
       const target = getModel(f.relation!)!;
       row._display ??= {};
-      row._display[key] = await this.displayNames(tx, target, ids);
+      const names = new Map((await this.displayNames(tx, target, ids, user)).map((d) => [d.id, d.name]));
+      row._display[key] = ids.map((x) => ({ id: x, name: names.get(x) ?? `#${x}` }));
     }
     return row;
   }
@@ -186,7 +187,7 @@ export class RecordsService {
       [...relatedIds(def, entries)].map(async ([model, ids]) => {
         const target = getModel(model);
         if (!target) return;
-        lookup.set(model, new Map((await this.displayNames(db, target, [...ids])).map((d) => [d.id, d.name])));
+        lookup.set(model, new Map((await this.displayNames(db, target, [...ids], user)).map((d) => [d.id, d.name])));
       }),
     );
     // Felder mit Feldrecht bleiben auch im Verlauf verborgen (außer bei der eigenen Zeile)
@@ -264,7 +265,7 @@ export class RecordsService {
     // Anzeigenamen für vorbelegte Verknüpfungen, damit der Dialog den Namen statt „#1“ zeigt
     for (const [key, f] of Object.entries(action.input ?? {})) {
       if (f.type !== 'many2one' || typeof values[key] !== 'number') continue;
-      const [d] = await this.displayNames(db, getModel(f.relation!)!, [values[key] as number]);
+      const [d] = await this.displayNames(db, getModel(f.relation!)!, [values[key] as number], user);
       if (d) values._display = { ...(values._display as object), [key]: d.name };
     }
     return values;
@@ -277,6 +278,7 @@ export class RecordsService {
     let result: ActionResult | string | void = undefined;
     await db.transaction(async (tx) => {
       const row = await this.fetchRow(tx, def, user, id, true);
+      await this.checkReferences(tx, action.input ?? {}, data, user);
       if (!matchesCondition(action.visibleIf, row)) {
         throw new UserError(`„${action.label}“ ist in diesem Zustand nicht möglich`, 409);
       }
@@ -315,7 +317,10 @@ export class RecordsService {
     const action = def.listActions?.find((a) => a.key === key);
     if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
     const data: Row = actionSchema(action.input).parse(input ?? {});
-    const res = await db.transaction((tx) => action.run(data, this.hookContext(tx, user)));
+    const res = await db.transaction(async (tx) => {
+      await this.checkReferences(tx, action.input ?? {}, data, user);
+      return action.run(data, this.hookContext(tx, user));
+    });
     return { message: res.message, file: res.file ? { name: res.file.name, mimeType: res.file.mimeType, base64: res.file.data.toString('base64') } : undefined };
   }
 
@@ -333,6 +338,7 @@ export class RecordsService {
         data[def.companyField] = user.companyId;
       }
       this.checkCompany(def, user, data);
+      await this.checkReferences(tx, def.fields, data, user);
       await def.hooks?.beforeCreate?.(data, ctx);
 
       const { values, m2m } = await this.split(def, data, 'create');
@@ -369,6 +375,7 @@ export class RecordsService {
         if (f.type === 'many2many') old[key] = await this.m2mIds(tx, f, id);
       }
       this.checkCompany(def, user, data);
+      await this.checkReferences(tx, def.fields, data, user, old);
       await def.hooks?.beforeWrite?.(data, old, this.hookContext(tx, user));
 
       const changes: Record<string, [unknown, unknown]> = {};
@@ -433,9 +440,19 @@ export class RecordsService {
   /* ───────────── Hilfsfunktionen ───────────── */
 
   /** Zeilen-Sichtbarkeit: Mandantentrennung (entspricht Odoo record rules für company_id). */
-  accessFilter(def: ModelDef, user: UserContext): SQL[] {
+  accessFilter(def: ModelDef, user: UserContext, depth = 0): SQL[] {
     const extra = def.rowAccess?.(user);
     const rows = extra ? [extra] : [];
+    if (def.companyVia) {
+      // Positionen: sichtbar, wenn der übergeordnete Datensatz sichtbar ist (rekursiv, z. B. Frage → Lektion → Kurs)
+      const parent = getModel(def.fields[def.companyVia].relation!);
+      if (!parent || depth > 5) throw new Error(`${def.name}: companyVia ohne erreichbares Unternehmen`);
+      const parentFilter = this.accessFilter(parent, user, depth + 1);
+      if (!parentFilter.length) return rows;
+      const col = columns(def)[def.companyVia];
+      const visible = sql`${col} IN (SELECT ${columns(parent).id} FROM ${parent.table} WHERE ${and(...parentFilter)})`;
+      return [or(isNull(col), visible)!, ...rows];
+    }
     if (!def.companyField) return rows;
     const col = columns(def)[def.companyField];
     if (def.companyField === 'id') return [inArray(col, user.companyIds), ...rows];
@@ -478,6 +495,51 @@ export class RecordsService {
     return sel;
   }
 
+  /**
+   * Verweise (many2one/many2many) aus der Eingabe: nur auf Datensätze, die der Benutzer sehen darf (Unternehmen, Zeilenrechte).
+   * Sonst ließe sich z. B. eine Position an die Rechnung eines fremden Unternehmens hängen oder über den Anzeigenamen
+   * herausfinden, wie ein Kunde eines anderen Unternehmens heißt. Nicht vorhanden und nicht sichtbar melden dasselbe.
+   * Bei Änderungen zählen nur neu gesetzte Verweise – bestehende (z. B. aus dem Import) bleiben unangetastet.
+   */
+  async checkReferences(tx: Tx, fields: Record<string, FieldDef>, data: Row, user: UserContext, old?: Row) {
+    const scope = fullScope(user);
+    const wanted = new Map<string, { ids: Set<number>; keys: string[] }>();
+    for (const [key, value] of Object.entries(data)) {
+      const f = fields[key];
+      if (!f?.relation || (f.type !== 'many2one' && f.type !== 'many2many') || value == null) continue;
+      let ids = (f.type === 'many2one' ? [value] : (value as unknown[])).map(Number);
+      if (old) {
+        const before = new Set<unknown>(f.type === 'many2one' ? [old[key]] : ((old[key] as unknown[] | null) ?? []));
+        ids = ids.filter((id) => !before.has(id));
+      }
+      if (!ids.length) continue;
+      const w = wanted.get(f.relation) ?? { ids: new Set<number>(), keys: [] };
+      for (const id of ids) w.ids.add(id);
+      w.keys.push(key);
+      wanted.set(f.relation, w);
+    }
+    for (const [model, w] of wanted) {
+      const target = getModel(model);
+      if (!target) continue;
+      const filter = this.accessFilter(target, scope);
+      if (!filter.length) continue; // ohne Unternehmen/Zeilenrechte (z. B. Einheiten): Fremdschlüssel prüft die Datenbank
+      const ids = [...w.ids];
+      const cols = columns(target);
+      const found = await tx.select({ id: cols.id }).from(target.table as any).where(and(inArray(cols.id, ids), ...filter));
+      if (found.length === ids.length) continue;
+      const seen = new Set(found.map((r) => r.id as number));
+      const bad = w.keys.filter((k) => {
+        const v = data[k];
+        return (fields[k].type === 'many2one' ? [v] : (v as unknown[])).some((id) => !seen.has(Number(id)) && w.ids.has(Number(id)));
+      });
+      throw new UserError(
+        `${bad.map((k) => `„${fields[k].label}“`).join(', ')}: Datensatz nicht gefunden`,
+        400,
+        Object.fromEntries(bad.map((k) => [k, 'Nicht gefunden oder gehört zu einem anderen Unternehmen'])),
+      );
+    }
+  }
+
   /** Schreibt jemand ohne Feldrecht in ein Feld mit Feldrecht? → 403 */
   private checkRestrictedWrite(def: ModelDef, user: UserContext, data: Row) {
     for (const key of Object.keys(data)) {
@@ -499,13 +561,13 @@ export class RecordsService {
   }
 
   /** Anzeigenamen für many2one-Felder nachladen: row._display.feld = "Name". */
-  private async attachDisplay(def: ModelDef, rows: Row[], tx: Tx = db) {
+  private async attachDisplay(def: ModelDef, rows: Row[], user: UserContext, tx: Tx = db) {
     for (const [key, f] of Object.entries(def.fields)) {
       if (f.type !== 'many2one') continue;
       const ids = [...new Set(rows.map((r) => r[key]).filter((v) => v != null))] as number[];
       if (!ids.length) continue;
       const target = getModel(f.relation!)!;
-      const names = new Map((await this.displayNames(tx, target, ids)).map((d) => [d.id, d.name]));
+      const names = new Map((await this.displayNames(tx, target, ids, user)).map((d) => [d.id, d.name]));
       for (const r of rows) {
         if (r[key] == null) continue;
         r._display ??= {};
@@ -514,13 +576,14 @@ export class RecordsService {
     }
   }
 
-  private async displayNames(tx: Tx, def: ModelDef, ids: number[]) {
+  /** Anzeigenamen nur für Datensätze, die der Benutzer sehen darf (sonst zeigt der Aufrufer „#id“) */
+  private async displayNames(tx: Tx, def: ModelDef, ids: number[], user: UserContext) {
     if (!ids.length) return [];
     const cols = columns(def);
     const rows = await tx
       .select({ id: cols.id, name: cols[def.displayField] })
       .from(def.table as any)
-      .where(inArray(cols.id, ids));
+      .where(and(inArray(cols.id, ids), ...this.accessFilter(def, fullScope(user))));
     return rows as { id: number; name: string }[];
   }
 
@@ -600,6 +663,11 @@ export class RecordsService {
   private hookContext(tx: Tx, user: UserContext): HookContext {
     return { tx, user, nextSequence: (code) => nextSequence(tx, code) };
   }
+}
+
+/** Benutzer mit allen freigeschalteten Unternehmen (die Anzeige-Einschränkung der Oberfläche gilt nur für Listen) */
+function fullScope(user: UserContext): UserContext {
+  return user.allCompanyIds ? { ...user, companyIds: user.allCompanyIds } : user;
 }
 
 function norm(v: unknown): unknown {

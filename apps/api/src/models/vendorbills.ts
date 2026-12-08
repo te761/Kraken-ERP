@@ -297,6 +297,7 @@ export const vendorBillLineModel = defineModel({
   app: APP,
   icon: 'receipt',
   table: vendorBillLines,
+  companyVia: 'billId',
   displayField: 'description',
   order: 'sequence',
   hideInMenu: true,

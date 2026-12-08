@@ -233,6 +233,7 @@ export const serviceContractLineModel = defineModel({
   labelPlural: 'Vertragspositionen',
   app: 'Verträge',
   table: serviceContractLines,
+  companyVia: 'contractId',
   displayField: 'description',
   order: 'sequence',
   hideInMenu: true,

@@ -20,6 +20,11 @@ export function registerModels(defs: ModelDef[]) {
       if ((f.type === 'password' || f.type === 'secret') && !cols[f.hashColumn ?? '']) throw new Error(`${def.name}.${key}: hashColumn fehlt`);
     }
     if (!cols[def.displayField]) throw new Error(`${def.name}: displayField ${def.displayField} fehlt`);
+    if (def.companyVia) {
+      const via = def.fields[def.companyVia];
+      if (def.companyField) throw new Error(`${def.name}: companyField und companyVia schließen sich aus`);
+      if (via?.type !== 'many2one' || !cols[def.companyVia]) throw new Error(`${def.name}: companyVia ${def.companyVia} ist kein many2one-Feld`);
+    }
   }
 }
 
