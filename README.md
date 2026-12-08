@@ -27,6 +27,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 - [Daten aus Odoo übernehmen](docs/odoo-import.md)
 
 **Entwicklung**
+- [Mitmachen](CONTRIBUTING.md) · [Verhaltenskodex](CODE_OF_CONDUCT.md)
 - [Entwickeln, Aufbau, Modelle beschreiben](docs/entwicklung.md) · [Bibliotheken und Lizenzen](BIBLIOTHEKEN.md)
 - [Branchenneutral: eigene Felder, Vorlagenpakete, Module](docs/module/branchenneutral.md)
 
@@ -65,7 +66,7 @@ then `docker compose up -d --build` and open `http://<server>:8080`. The first s
 administrator from `.env`; database migrations run on every start. Demo data: `docker compose exec api node
 dist/importer/cli.js --demo`. Tests: `scripts/test.sh` (needs PostgreSQL 16 with an empty database `erp_test`).
 
-**Contributing:** issues and pull requests are welcome, in English or German. Code, comments and the user interface are
+**Contributing:** issues and pull requests are welcome, in English or German ([CONTRIBUTING.md](CONTRIBUTING.md)). Code, comments and the user interface are
 German; please keep new user-facing text in German. Report security issues privately as described in
 [SECURITY.md](SECURITY.md).
 
