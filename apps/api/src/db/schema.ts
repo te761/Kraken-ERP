@@ -164,6 +164,14 @@ export const revokedTokens = pgTable('revoked_tokens', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 });
 
+/** Stand des Odoo-Imports (eine Zeile): nach „Umstellung abgeschlossen“ läuft der Import nur noch mit --force */
+export const odooImportState = pgTable('odoo_import_state', {
+  id: integer('id').primaryKey().default(1),
+  cutoverAt: timestamp('cutover_at', { withTimezone: true }),
+  cutoverNote: varchar('cutover_note', { length: 300 }),
+  lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+});
+
 /**
  * Anmeldung über Verzeichnisdienste: OIDC (Microsoft Entra ID, Keycloak, Authentik, Google …) oder
  * LDAP (Active Directory, OpenLDAP). Geheimnisse liegen verschlüsselt (AES-256-GCM, Schlüssel aus SECRET_KEY/JWT_SECRET).

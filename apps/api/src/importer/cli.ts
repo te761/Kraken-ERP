@@ -11,6 +11,10 @@
  * Vorlagenpaket vorher installieren (z. B. eigene Felder mit Importfeld): --package <paket>
  * Zuordnung der eigenen Odoo-Felder und Studio-Modelle: --mapping datei.json (oder ODOO_MAPPING, oder mapping.json im
  * CSV-Ordner) – siehe docs/odoo-mapping.example.json. Ohne Zuordnung werden nur Odoo-Standardfelder übernommen.
+ *
+ * Umstellung abgeschlossen:   node dist/importer/cli.js --cutover-done ["Vermerk"]   (danach nur noch mit --force)
+ * wieder aufheben:            node dist/importer/cli.js --cutover-reopen
+ * Stand anzeigen:             node dist/importer/cli.js --status
  */
 import 'reflect-metadata';
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
@@ -22,7 +26,7 @@ import { loadCustomFields } from '../core/customFields';
 import { installPackage } from '../packages/packages';
 import { demoBlockedBy } from './limits';
 import { EMPTY_MAPPING, loadMapping } from './mapping';
-import { ImportReport, OdooImport } from './run';
+import { CutoverError, ImportReport, OdooImport, changedSinceImport, importState, setCutover } from './run';
 import { CsvSource, OdooApiSource, Source } from './source';
 import { DEMO_PASSWORD, SHOWCASE_MARKER, Showcase } from '../demo/showcase';
 
@@ -90,7 +94,29 @@ export function printReport(r: ImportReport) {
   }
 }
 
+/** --cutover-done / --cutover-reopen / --status: Stand des Imports, ohne etwas zu importieren */
+async function cutoverCommand(): Promise<boolean> {
+  const done = arg('cutover-done');
+  const reopen = arg('cutover-reopen') !== undefined;
+  const status = arg('status') !== undefined;
+  if (done === undefined && !reopen && !status) return false;
+  registerAllModels();
+  await runMigrations();
+  if (done !== undefined) await setCutover(true, done || null);
+  if (reopen) await setCutover(false);
+  const st = await importState();
+  const changed = await changedSinceImport();
+  const day = (d: Date | null) => (d ? d.toLocaleString('de-DE', { timeZone: 'Europe/Berlin' }) : '—');
+  console.log(`Letzter Import:          ${day(st.lastRunAt)}`);
+  console.log(`Umstellung abgeschlossen: ${st.cutoverAt ? `${day(st.cutoverAt)}${st.cutoverNote ? ` (${st.cutoverNote})` : ''} – Import nur noch mit --force` : 'nein'}`);
+  const total = changed.reduce((a, c) => a + c.count, 0);
+  console.log(`Seit dem Import in Kraken geändert: ${total}${total ? ` (${changed.map((c) => `${c.label} ${c.count}`).join(', ')}) – ein erneuter Import setzt sie auf den Odoo-Stand` : ''}`);
+  await pool.end();
+  return true;
+}
+
 async function main() {
+  if (await cutoverCommand()) return;
   let source: Source;
   let csvDir: string | null = null;
   if (arg('demo') !== undefined) source = new CsvSource((csvDir = path.join(__dirname, '..', '..', 'demo', 'odoo-export')));
@@ -105,7 +131,7 @@ async function main() {
       timeoutMs: Number(process.env.ODOO_TIMEOUT_MS) || undefined,
     });
   } else {
-    console.log('Aufruf: --demo [--no-showcase] | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--mapping zuordnung.json] [--report bericht.json] [--strict] [--package <vorlagenpaket>] [--force]');
+    console.log('Aufruf: --demo [--no-showcase] | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--mapping zuordnung.json] [--report bericht.json] [--strict] [--package <vorlagenpaket>] [--force]\n        --cutover-done ["Vermerk"] | --cutover-reopen | --status');
     process.exit(2);
   }
 
@@ -137,7 +163,7 @@ async function main() {
     console.log(`Vorlagenpaket ${code} installiert (${r.installed.join(', ')})`);
   }
   await loadCustomFields();
-  const job = new OdooImport(source, mapping);
+  const job = new OdooImport(source, mapping, { force: arg('force') !== undefined });
   // Demodaten: Termine in die aktuelle Woche legen, damit Plantafel und Board sofort etwas zeigen
   if (arg('demo') !== undefined) job.setDemoAnchor('2026-11-02');
   const report = await job.run();
@@ -168,5 +194,6 @@ async function main() {
 main().catch(async (err) => {
   console.error(`\nImport abgebrochen: ${err instanceof Error ? err.message : err}`);
   await pool.end().catch(() => undefined);
-  process.exit(2);
+  // 3 = nach der Umstellung gesperrt (für Skripte und alte Cronjobs unterscheidbar)
+  process.exit(err instanceof CutoverError ? 3 : 2);
 });

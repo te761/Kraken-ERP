@@ -296,6 +296,67 @@ describe('Import aus CSV (Demodaten)', () => {
   });
 });
 
+describe('Issue #6: Zahlungsbedingung mit Skonto, Steuer ohne Satz, deutsches Zahlenformat, Umstellung abgeschlossen', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'odoo-6-'));
+  before(async () => {
+    await resetDb();
+    cpSync(DEMO, dir, { recursive: true });
+    // Zahlungsbedingung mit Namen (Spalte wie im Odoo-Export), Preis im Excel-Format, Produkt ohne Steuer
+    const pf = path.join(dir, 'res.partner.csv');
+    const pl = readFileSync(pf, 'utf8').replace(/\n$/, '').split('\n');
+    writeFileSync(pf, pl.map((l, i) => (i === 0 ? `${l},property_payment_term_id` : l.includes(',Rheinruhr Netz GmbH,') ? `${l},"10 Tage 2 % Skonto, 30 Tage netto"` : `${l},`)).join('\n') + '\n');
+    const tf = path.join(dir, 'product.template.csv');
+    writeFileSync(
+      tf,
+      readFileSync(tf, 'utf8')
+        .split('\n')
+        .map((l) => (l.startsWith('__export__.product_template_1_') ? l.replace(',4.80,2.15,', ',"1.234,56","1.000",') : l.startsWith('__export__.product_template_2_') ? l.replace(',account.1_tax_ust_19_skr03,', ',,') : l))
+        .join('\n'),
+    );
+  });
+
+  test('Ziel aus „netto“, Skonto übernommen; Hinweis bei Steuer ohne Satz; „1.234,56“ wird 1234,56', async () => {
+    const r = await runImport(['--csv', dir]);
+    assert.equal(r.code, 0, r.out);
+    const [p] = await q(`select payment_term_days, skonto_days, skonto_percent from partners where name = 'Rheinruhr Netz GmbH'`);
+    assert.deepEqual([p.payment_term_days, p.skonto_days, p.skonto_percent], [30, 10, '2.00']);
+    assert.match(r.out, /Zahlungsbedingung „10 Tage 2 % Skonto, 30 Tage netto“: Ziel 30 Tage, Skonto 2 % binnen 10 Tagen/);
+    // die übrigen Bedingungen (nur externe Kennung, eine Frist) ohne Hinweis
+    assert.equal((await q(`select payment_term_days from partners where odoo_ref = '__export__.res_partner_101_cf915980'`))[0].payment_term_days, 30);
+    assert.doesNotMatch(r.out, /Zahlungsbedingung „account\./);
+    const prods = await q(`select default_code, sale_price, cost_price, tax_rate from products where default_code in ('PE32G', 'PE40G') order by 1`);
+    assert.deepEqual(prods.map((x) => [x.default_code, x.sale_price, x.cost_price, x.tax_rate]), [['PE32G', '1234.56', '1.00', '19'], ['PE40G', '6.20', '2.95', '19']]);
+    assert.match(r.out, /Produkt „PE 100-RC Rohr da40 SDR11 gelb \(Gas\)“: in Odoo ohne Steuer – mit 19 % übernommen, bitte prüfen/);
+  });
+
+  test('Umstellung abgeschlossen: Import nur mit --force, geänderte Datensätze werden genannt; wieder aufheben', async () => {
+    let st = await runImport(['--status']);
+    assert.equal(st.code, 0, st.out);
+    assert.match(st.out, /Umstellung abgeschlossen: nein/);
+    assert.match(st.out, /Seit dem Import in Kraken geändert: 0/);
+    // in Kraken weitergearbeitet
+    const [admin] = await q(`select id from users where login <> 'odoo-import@system.local' order by id limit 1`);
+    await q(`update partners set phone = '0201 999', updated_by = $1 where name = 'Rheinruhr Netz GmbH'`, [admin.id]);
+    st = await runImport(['--cutover-done', 'Start in Kraken']);
+    assert.equal(st.code, 0, st.out);
+    assert.match(st.out, /Umstellung abgeschlossen: .*\(Start in Kraken\) – Import nur noch mit --force/);
+    assert.match(st.out, /Seit dem Import in Kraken geändert: 1 \(Kontakte 1\)/);
+    const blocked = await runImport(['--csv', dir]);
+    assert.equal(blocked.code, 3, blocked.out);
+    assert.match(blocked.out, /Umstellung auf Kraken ist abgeschlossen .*Start in Kraken.*betroffen wären 1 seit dem Import in Kraken geänderte Datensätze \(Kontakte 1\).*Nur mit --force/);
+    assert.equal((await q(`select phone from partners where name = 'Rheinruhr Netz GmbH'`))[0].phone, '0201 999', 'nichts überschrieben');
+    const forced = await runImport(['--csv', dir, '--force']);
+    assert.equal(forced.code, 0, forced.out);
+    assert.match(forced.out, /Import trotz abgeschlossener Umstellung \(--force\)/);
+    assert.match(forced.out, /1 Datensätze waren seit dem letzten Import in Kraken geändert und wurden mit dem Odoo-Stand überschrieben.*\(Kontakte 1\)/);
+    assert.equal((await q(`select phone from partners where name = 'Rheinruhr Netz GmbH'`))[0].phone, '+49 201 4410-0');
+    st = await runImport(['--cutover-reopen']);
+    assert.match(st.out, /Umstellung abgeschlossen: nein/);
+    assert.match(st.out, /Letzter Import: +\d/);
+    assert.equal((await runImport(['--csv', dir])).code, 0);
+  });
+});
+
 describe('Demodaten nur auf einer Datenbank ohne eigene Daten (oder mit --force); Bericht nur für den Benutzer lesbar', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'bericht-'));
   const report = path.join(dir, 'bericht.json');

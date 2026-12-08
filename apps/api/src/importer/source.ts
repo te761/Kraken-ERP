@@ -62,7 +62,8 @@ export class CsvSource implements Source {
         for (const f of fields) {
           if (`${f}/id` in row) {
             const ids = row[`${f}/id`] ? row[`${f}/id`].split(',').map((s) => s.trim()) : [];
-            const names = row[f] ? row[f].split(',').map((s) => s.trim()) : [];
+            // Namen nur bei mehreren Kennungen trennen – ein einzelner Name darf Kommas enthalten („10 Tage 2 % Skonto, 30 Tage netto“)
+            const names = !row[f] ? [] : ids.length > 1 ? row[f].split(',').map((s) => s.trim()) : [row[f].trim()];
             const refs: Ref[] = ids.map((ref, i) => ({ ref, name: names[i], code: countryCode(ref) }));
             // mehrere Kennungen = Mehrfachverknüpfung, auch wenn das Studio-Feld nicht auf _ids endet
             rec[f] = isMany(f) || refs.length > 1 ? refs : (refs[0] ?? null);
