@@ -147,14 +147,42 @@ export class SearchController {
     if (!p.success) throw new UserError(p.error.issues[0]?.message ?? 'Suchbegriff fehlt', 400);
     const terms = searchTerms(p.data.q);
     const defs = allModels().filter((m) => !m.hideInMenu && !NOT_GLOBAL.has(m.name) && hasPermission(user.permissions, m.name, 'read') && isModelOn(m.name) && docExpression(m));
-    const groups = await Promise.all(defs.map((def) => this.searchModel(def, user, terms, p.data.limit)));
-    return groups
+    if (!defs.length) return [];
+    const limit = p.data.limit;
+    // Eine Verbindung, eine Abfrage für alle Bereiche: früher je Bereich eine eigene Transaktion parallel (gut ein Dutzend je
+    // Tastendruck) – mehr als der Verbindungs-Pool (10) hat; ein paar Leute im Suchfeld ließen dann alle anderen Anfragen warten.
+    const rows = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('pg_trgm.word_similarity_threshold', ${String(FUZZY)}, true)`);
+      const parts = defs.map((def) => this.modelQuery(def, user, terms, limit));
+      const r = await tx.execute(sql.join(parts, sql` UNION ALL `));
+      return r.rows as { model: string; id: number; title: string | null; subtitle: string | null; score: number }[];
+    });
+    const byModel = new Map<string, typeof rows>();
+    for (const r of rows) {
+      if (!byModel.has(r.model)) byModel.set(r.model, []);
+      byModel.get(r.model)!.push(r);
+    }
+    return defs
+      .map((def) => {
+        // je Bereich in der Reihenfolge der Teilabfrage (UNION ALL hält sie nicht zugesichert ein)
+        const hits = (byModel.get(def.name) ?? []).sort((a, b) => Number(b.score) - Number(a.score) || b.id - a.id);
+        return {
+          model: def.name,
+          label: def.labelPlural,
+          app: def.app,
+          icon: def.icon,
+          more: hits.length > limit,
+          best: hits.length ? Number(hits[0].score) : 0,
+          items: hits.slice(0, limit).map((r) => ({ id: r.id, title: r.title || `#${r.id}`, subtitle: r.subtitle || null })),
+        };
+      })
       .filter((g) => g.items.length)
       .sort((a, b) => b.best - a.best)
       .map(({ best: _best, ...g }) => g);
   }
 
-  private async searchModel(def: ModelDef, user: UserContext, terms: ReturnType<typeof searchTerms>, limit: number) {
+  /** Teilabfrage für einen Bereich: die besten limit+1 Treffer (eins mehr = „weitere Treffer“) */
+  private modelQuery(def: ModelDef, user: UserContext, terms: ReturnType<typeof searchTerms>, limit: number): SQL {
     const cols = columns(def);
     const doc = docExpression(def)!;
     const d = sql.raw(doc);
@@ -169,25 +197,12 @@ export class SearchController {
       terms.map((t) => sql`word_similarity(kraken_norm(${t.raw}), ${d})`),
       sql` + `,
     )}) + CASE WHEN kraken_norm(${title}::text) LIKE kraken_norm(${terms[0].like}) || '%' THEN 1 ELSE 0 END`;
-    const rows = await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('pg_trgm.word_similarity_threshold', ${String(FUZZY)}, true)`);
-      const r = await tx.execute(sql`
-        SELECT ${cols.id} AS id, ${title}::text AS title,
-               ${others.length ? sql`concat_ws(', ', ${sql.join(others.map((c) => sql`nullif(${c}::text, '')`), sql`, `)})` : sql`NULL`} AS subtitle,
-               ${score} AS score
+    return sql`(
+        SELECT ${def.name}::text AS model, ${cols.id}::int AS id, ${title}::text AS title,
+               ${others.length ? sql`concat_ws(', ', ${sql.join(others.map((c) => sql`nullif(${c}::text, '')`), sql`, `)})` : sql`NULL::text`} AS subtitle,
+               (${score})::float8 AS score
         FROM ${def.table} WHERE ${sql.join(where, sql` AND `)}
-        ORDER BY score DESC, ${cols.id} DESC LIMIT ${limit + 1}`);
-      return r.rows as { id: number; title: string | null; subtitle: string | null; score: number }[];
-    });
-    return {
-      model: def.name,
-      label: def.labelPlural,
-      app: def.app,
-      icon: def.icon,
-      more: rows.length > limit,
-      best: rows.length ? Number(rows[0].score) : 0,
-      items: rows.slice(0, limit).map((r) => ({ id: r.id, title: r.title || `#${r.id}`, subtitle: r.subtitle || null })),
-    };
+        ORDER BY 5 DESC, 2 DESC LIMIT ${limit + 1})`;
   }
 
   /** Mögliche Dubletten zu Eingaben im Formular (gleiche E-Mail, gleiche Telefonnummer, ähnlicher Name) */

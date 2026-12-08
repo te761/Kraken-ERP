@@ -4848,6 +4848,31 @@ describe('Suche über alles und Dubletten-Hinweis', () => {
     assert.ok(!r.data.some((g) => g.model === 'partner'));
   });
 
+  test('Suche über alles belegt eine Datenbankverbindung, nicht eine je Bereich (Audit P2)', async () => {
+    // Die Tabellen der Bereiche sperren: jede Verbindung, die die Suche gleichzeitig benutzt, wartet dann sichtbar auf die Sperre.
+    // Früher lief je Bereich eine eigene Transaktion parallel – mehr als der Pool (10) hat, alle anderen Anfragen warteten.
+    const tables = ['partners', 'tasks', 'projects', 'employees', 'products', 'invoices', 'sale_orders', 'leads'];
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query('BEGIN');
+    await c.query(`LOCK TABLE ${tables.join(', ')} IN ACCESS EXCLUSIVE MODE`);
+    const pending = admin.get('/search?q=Bäckerei');
+    let waiting = 0;
+    for (let i = 0; i < 20 && waiting === 0; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const { rows } = await c.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`);
+      waiting = rows[0].n;
+    }
+    await new Promise((r) => setTimeout(r, 300)); // weitere Verbindungen hätten jetzt ebenfalls zu warten begonnen
+    const { rows } = await c.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`);
+    await c.query('ROLLBACK');
+    await c.end();
+    const r = await pending;
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.some((g) => g.model === 'partner'), 'Suche liefert nach dem Warten Treffer');
+    assert.equal(rows[0].n, 1, `gleichzeitig belegte Verbindungen: ${rows[0].n}`);
+  });
+
   test('Suchfeld der Listen ist ebenso tolerant', async () => {
     const r = (await admin.get('/models/partner?q=Mueller%20Dortmund')).data;
     assert.ok(r.items.some((i) => i.id === baecker.id));
