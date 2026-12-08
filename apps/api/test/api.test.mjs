@@ -9080,3 +9080,143 @@ describe('QM (Issue #22): Vier-Augen bei erneutem Einreichen, „gültig ab“, 
     assert.equal((await pgc.query('SELECT state FROM qm_doc_versions WHERE id = $1', [v.id])).rows[0].state, 'approval', 'bleibt in der Freigabe');
   });
 });
+
+describe('Lager und Eingangsrechnungen (Issue #3): Nachzügler der Inventur, Zuschnitt je Unternehmen, Mehrlieferung, Fälligkeit', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  let uomId, userId, invLoc;
+  const product = async (name, extra = '') =>
+    (await sql(`INSERT INTO products (name, type, uom_id${extra ? ', track_pieces' : ''}) VALUES ($1, 'storable', $2${extra ? ', true' : ''}) RETURNING id`, [name, uomId]))[0].id;
+  const move = (p, qty, from, to) =>
+    sql(`INSERT INTO stock_moves (reference, product_id, quantity, from_location_id, to_location_id, state) VALUES ('I3', $1, $2, $3, $4, 'done')`, [p, qty, from, to]);
+  const quant = async (p, loc) => Number((await sql(`SELECT coalesce(sum(quantity), 0) AS q FROM stock_quants WHERE product_id = $1 AND location_id = $2`, [p, loc]))[0].q);
+
+  before(async () => {
+    [{ id: uomId }] = await sql(`SELECT id FROM uoms ORDER BY id LIMIT 1`);
+    [{ id: userId }] = await sql(`SELECT min(id) AS id FROM users`);
+    [{ id: invLoc }] = await sql(`SELECT id FROM stock_locations WHERE kind = 'inventory' AND active ORDER BY id LIMIT 1`);
+  });
+
+  test('Inventur: was nach dem Start dazukommt, landet auf der Zählliste und wird ungezählt nicht auf 0 gebucht', async () => {
+    const [lager] = await sql(`INSERT INTO stock_locations (name, kind, company_id) VALUES ('I3-Lager', 'internal', 1) RETURNING id`);
+    const a = await product('I3-A'); // beim Start da, gezählt
+    const b = await product('I3-B'); // beim Start da, nicht gezählt
+    const c = await product('I3-C'); // nach dem Start gekommen, per „ergänzen“ auf der Liste
+    const d = await product('I3-D'); // erst nach dem Ergänzen gekommen: der Abschluss nimmt ihn auf
+    await move(a, 10, invLoc, lager.id);
+    await move(b, 4, invLoc, lager.id);
+    const inv = (await admin.post('/models/stock_inventory', { name: 'I3', locationId: lager.id })).data;
+    assert.equal((await act('stock_inventory', inv.id, 'start')).status, 200);
+    await move(c, 5, invLoc, lager.id);
+    let r = await act('stock_inventory', inv.id, 'refresh');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^1 Positionen ergänzt/);
+    assert.match((await act('stock_inventory', inv.id, 'refresh')).data.message, /vollständig/);
+    let lines = (await admin.get(`/models/stock_inventory_line?f.inventoryId=${inv.id}`)).data.items;
+    assert.equal(lines.find((l) => l.productId === c).addedAfterStart, true);
+    assert.equal(lines.find((l) => l.productId === a).addedAfterStart, false);
+    await sql(`UPDATE stock_inventory_lines SET counted_qty = 9, updated_by = $3 WHERE inventory_id = $1 AND product_id = $2`, [inv.id, a, userId]);
+    await move(d, 3, invLoc, lager.id);
+
+    r = await act('stock_inventory', inv.id, 'apply', { zeroUncounted: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(await quant(a, lager.id), 9, 'A: gezählt');
+    assert.equal(await quant(b, lager.id), 0, 'B: beim Start da, nicht gezählt → 0');
+    assert.equal(await quant(c, lager.id), 5, 'C: Nachzügler bleibt');
+    assert.equal(await quant(d, lager.id), 3, 'D: Nachzügler bleibt');
+    lines = (await admin.get(`/models/stock_inventory_line?f.inventoryId=${inv.id}`)).data.items;
+    assert.ok(lines.find((l) => l.productId === d && l.addedAfterStart), 'D steht jetzt auf der Liste');
+    const [note] = await sql(`SELECT body FROM messages WHERE model = 'stock_inventory' AND record_id = $1 AND body LIKE 'Inventur abgeschlossen%'`, [inv.id]);
+    assert.match(note.body, /2 erst während der Zählung hinzugekommene Positionen/);
+    // nach dem Abschluss lässt sich nichts mehr ergänzen
+    assert.equal((await sql(`SELECT state FROM stock_inventories WHERE id = $1`, [inv.id]))[0].state, 'done');
+    await assert.rejects(sql(`SELECT stock_inventory_refresh($1, $2)`, [inv.id, userId]), /laufende Zählung/);
+  });
+
+  test('Zuschnitt: gebucht auf den Einsatzort des eigenen Unternehmens; ohne Einsatzort Abbruch; ohne Lagerplatz Hinweis', async () => {
+    const [comp] = await sql(`INSERT INTO companies (name) VALUES ('I3 Netz GmbH') RETURNING id`);
+    const [lager] = await sql(`INSERT INTO stock_locations (name, kind, company_id) VALUES ('I3-Kabellager', 'internal', $1) RETURNING id`, [comp.id]);
+    const [site] = await sql(`INSERT INTO stock_locations (name, kind, company_id) VALUES ('I3-Einsatzorte', 'site', $1) RETURNING id`, [comp.id]);
+    const kabel = await product('I3-Kabel', 'pieces');
+    await move(kabel, 100, invLoc, lager.id);
+    const [piece] = await sql(
+      `INSERT INTO cable_pieces (number, product_id, location_id, original_length, remaining_length, company_id) VALUES ('KP-I3-1', $1, $2, 100, 100, $3) RETURNING id`,
+      [kabel, lager.id, comp.id],
+    );
+    const [cut] = await sql(`INSERT INTO cable_cuts (piece_id, length, created_by) VALUES ($1, 20, $2) RETURNING move_id`, [piece.id, userId]);
+    const [mv] = await sql(`SELECT to_location_id AS t FROM stock_moves WHERE id = $1`, [cut.move_id]);
+    assert.equal(mv.t, site.id, 'Einsatzort desselben Unternehmens, nicht der erste nach Nummer');
+    assert.equal(await quant(kabel, lager.id), 80);
+
+    // ohne aktiven Einsatzort: Abbruch statt stiller Nicht-Buchung
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`UPDATE stock_locations SET active = false WHERE kind = 'site'`);
+      await assert.rejects(c.query(`INSERT INTO cable_cuts (piece_id, length, created_by) VALUES ($1, 5, $2)`, [piece.id, userId]), /Einsatzort/);
+      await c.query('ROLLBACK');
+    } finally {
+      await c.end();
+    }
+    assert.equal((await sql(`SELECT remaining_length AS r FROM cable_pieces WHERE id = $1`, [piece.id]))[0].r, '80.00');
+
+    // Stück ohne Lagerplatz: geschnitten wird, aber der Hinweis sagt, dass nichts abgebucht ist
+    const loose = (await admin.post('/models/cable_piece', { productId: kabel, originalLength: '50' })).data;
+    const r = await act('cable_piece', loose.id, 'cut', { length: '10' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Rest 40 m Nicht vom Bestand abgebucht/);
+  });
+
+  test('Eingangsrechnung: mehr berechnet als bestellt (bei Mehrlieferung) ist eine Abweichung', async () => {
+    const sup = (await admin.post('/models/partner', { name: 'I3 Lieferant', isCompany: true, isSupplier: true, paymentTermDays: 14 })).data;
+    const p = await product('I3-Muffe');
+    const po = (await admin.post('/models/purchase_order', { partnerId: sup.id })).data;
+    const line = (await admin.post('/models/purchase_order_line', { orderId: po.id, productId: p, quantity: '10', unitPrice: '2' })).data;
+    assert.equal((await act('purchase_order', po.id, 'submit')).status, 200);
+    assert.equal((await act('purchase_order', po.id, 'send')).status, 200);
+    // Mehrlieferung (z. B. per Scan gebucht): 12 statt 10
+    const [sup1] = await sql(`SELECT id FROM stock_locations WHERE kind = 'supplier' ORDER BY id LIMIT 1`);
+    const [main1] = await sql(`SELECT id FROM stock_locations WHERE kind = 'internal' AND (company_id = 1 OR company_id IS NULL) ORDER BY id LIMIT 1`);
+    await sql(`INSERT INTO stock_moves (reference, product_id, quantity, from_location_id, to_location_id, state, purchase_line_id) VALUES ('WE', $1, 12, $2, $3, 'done', $4)`, [p, sup1.id, main1.id, line.id]);
+    assert.equal((await admin.get(`/models/purchase_order_line/${line.id}`)).data.qtyReceived, '12.000');
+    const r = await act('purchase_order', po.id, 'bill', { vendorRef: 'I3-RE-1', invoiceDate: '2026-11-02' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const bl = (await admin.get(`/models/vendor_bill_line?f.billId=${r.data.open.id}`)).data.items;
+    await admin.patch(`/models/vendor_bill_line/${bl[0].id}`, { quantity: '11' }); // unter der Liefermenge, über der Bestellung
+    const b = (await admin.get(`/models/vendor_bill/${r.data.open.id}`)).data;
+    assert.equal(b.matchState, 'deviation');
+    assert.match(b.matchNotes, /insgesamt 11 .*berechnet, aber nur 10 .*bestellt/);
+  });
+
+  test('Eingangsrechnung: von Hand eingetragene Fälligkeit bleibt beim Wechsel von Datum oder Lieferant', async () => {
+    const s14 = (await admin.post('/models/partner', { name: 'I3 Lieferant 14', isCompany: true, isSupplier: true, paymentTermDays: 14 })).data;
+    const s30 = (await admin.post('/models/partner', { name: 'I3 Lieferant 30', isCompany: true, isSupplier: true, paymentTermDays: 30 })).data;
+    const get = async (id) => (await admin.get(`/models/vendor_bill/${id}`)).data;
+    // berechnete Fälligkeit folgt Datum und Lieferant
+    const auto = (await admin.post('/models/vendor_bill', { partnerId: s14.id, vendorRef: 'I3-F-1', invoiceDate: '2026-11-02' })).data;
+    assert.equal(auto.dueDate, '2026-11-16');
+    await admin.patch(`/models/vendor_bill/${auto.id}`, { invoiceDate: '2026-11-04' });
+    assert.equal((await get(auto.id)).dueDate, '2026-11-18');
+    await admin.patch(`/models/vendor_bill/${auto.id}`, { partnerId: s30.id });
+    assert.equal((await get(auto.id)).dueDate, '2026-12-04');
+    // von Hand: bleibt
+    const man = (await admin.post('/models/vendor_bill', { partnerId: s14.id, vendorRef: 'I3-F-2', invoiceDate: '2026-11-02' })).data;
+    assert.equal((await admin.patch(`/models/vendor_bill/${man.id}`, { dueDate: '2026-11-30' })).status, 200);
+    await admin.patch(`/models/vendor_bill/${man.id}`, { invoiceDate: '2026-11-05' });
+    assert.equal((await get(man.id)).dueDate, '2026-11-30');
+    await admin.patch(`/models/vendor_bill/${man.id}`, { partnerId: s30.id, dueDate: '2026-11-30' }); // Formular schickt die Fälligkeit mit
+    assert.equal((await get(man.id)).dueDate, '2026-11-30');
+    // geleert: wieder berechnet
+    await admin.patch(`/models/vendor_bill/${man.id}`, { dueDate: null });
+    assert.equal((await get(man.id)).dueDate, '2026-12-05');
+  });
+});

@@ -244,17 +244,23 @@ export const cablePieceModel = defineModel({
       async run(record, input, ctx) {
         const length = Number(String(input.length ?? '').replace(',', '.'));
         if (!(length > 0)) throw new UserError('Bitte eine Länge angeben', 400, { length: 'Größer als 0' });
-        await ctx.tx.insert(cableCuts).values({
-          pieceId: record.id as number,
-          length: length.toFixed(2),
-          taskId: (input.taskId as number) ?? null,
-          reference: (input.reference as string) ?? null,
-          createdBy: ctx.user.id,
-        });
+        const [cut] = await ctx.tx
+          .insert(cableCuts)
+          .values({
+            pieceId: record.id as number,
+            length: length.toFixed(2),
+            taskId: (input.taskId as number) ?? null,
+            reference: (input.reference as string) ?? null,
+            createdBy: ctx.user.id,
+          })
+          .returning({ moveId: cableCuts.moveId });
         const [p] = await ctx.tx.select({ rest: cablePieces.remainingLength, state: cablePieces.state }).from(cablePieces).where(eq(cablePieces.id, record.id as number));
         const rest = Number(p.rest).toLocaleString('de-DE');
-        await ctx.note(`Zuschnitt ${length.toLocaleString('de-DE')} m${input.reference ? ` (${input.reference})` : ''} – Rest ${rest} m.`);
-        return p.state === 'used' ? 'Zugeschnitten – das Stück ist aufgebraucht' : `Zugeschnitten – Rest ${rest} m`;
+        // Lagerartikel ohne Abbuchung: das Stück liegt an keinem geführten Lagerplatz – sagen statt verschweigen
+        const unbooked = !cut.moveId && (await scalar(ctx.tx, sql`SELECT count(*)::int AS n FROM products WHERE id = ${record.productId as number} AND type = 'storable'`)) > 0;
+        const hint = unbooked ? ' Nicht vom Bestand abgebucht: das Stück hat keinen Lagerplatz mit Bestandsführung.' : '';
+        await ctx.note(`Zuschnitt ${length.toLocaleString('de-DE')} m${input.reference ? ` (${input.reference})` : ''} – Rest ${rest} m.${hint}`);
+        return (p.state === 'used' ? 'Zugeschnitten – das Stück ist aufgebraucht' : `Zugeschnitten – Rest ${rest} m`) + hint;
       },
     },
     {
@@ -372,6 +378,17 @@ export const stockInventoryModel = defineModel({
       },
     },
     {
+      key: 'refresh',
+      label: 'Zählliste ergänzen',
+      visibleIf: { state: 'counting' },
+      async run(record, _input, ctx) {
+        const n = await scalar(ctx.tx, sql`SELECT stock_inventory_refresh(${record.id as number}, ${ctx.user.id}) AS n`);
+        if (!n) return 'Die Zählliste ist vollständig';
+        await ctx.note(`Zählliste um ${n} Positionen ergänzt, die seit dem Start in den Bereich gekommen sind.`);
+        return `${n} Positionen ergänzt – bitte noch zählen`;
+      },
+    },
+    {
       key: 'apply',
       label: 'Abschließen und Differenzen buchen',
       primary: true,
@@ -380,17 +397,22 @@ export const stockInventoryModel = defineModel({
         zeroUncounted: {
           label: 'Nicht gezählte Positionen mit 0 buchen',
           type: 'bool',
-          help: 'Sonst bleibt deren Bestand unverändert',
+          help: 'Sonst bleibt deren Bestand unverändert. Erst während der Zählung Hinzugekommenes wird nie auf 0 gebucht.',
         },
       },
       async run(record, input, ctx) {
         const id = record.id as number;
+        const n = await scalar(ctx.tx, sql`SELECT stock_inventory_apply(${id}, ${ctx.user.id}, ${!!input.zeroUncounted}) AS n`);
+        // nach dem Abschluss zählen: apply hat die Liste um Nachzügler ergänzt
         const [open] = await ctx.tx
-          .select({ n: sql<number>`count(*)::int` })
+          .select({
+            n: sql<number>`count(*) FILTER (WHERE NOT ${stockInventoryLines.addedAfterStart})::int`,
+            late: sql<number>`count(*) FILTER (WHERE ${stockInventoryLines.addedAfterStart})::int`,
+          })
           .from(stockInventoryLines)
           .where(and(eq(stockInventoryLines.inventoryId, id), sql`${stockInventoryLines.countedQty} IS NULL`));
-        const n = await scalar(ctx.tx, sql`SELECT stock_inventory_apply(${id}, ${ctx.user.id}, ${!!input.zeroUncounted}) AS n`);
-        const rest = open.n && !input.zeroUncounted ? ` ${open.n} nicht gezählte Positionen blieben unverändert.` : '';
+        let rest = open.n && !input.zeroUncounted ? ` ${open.n} nicht gezählte Positionen blieben unverändert.` : '';
+        if (open.late) rest += ` ${open.late} erst während der Zählung hinzugekommene Positionen waren nicht gezählt und blieben unverändert.`;
         await ctx.note(`Inventur abgeschlossen – ${n} Differenzbuchungen gegen „Inventurdifferenz“.${rest}`);
         return `Abgeschlossen – ${n} Differenzen gebucht`;
       },
@@ -436,6 +458,7 @@ export const stockInventoryLineModel = defineModel({
     difference: { label: 'Differenz', type: 'decimal', readonly: true, list: true },
     countedBy: { label: 'Gezählt von', type: 'many2one', relation: 'user', readonly: true },
     countedAt: { label: 'Gezählt am', type: 'datetime', readonly: true },
+    addedAfterStart: { label: 'Nach Start hinzugekommen', type: 'bool', readonly: true, list: true },
   },
   hooks: {
     async beforeCreate(data, ctx) {
