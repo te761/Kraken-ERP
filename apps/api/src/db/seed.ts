@@ -144,7 +144,7 @@ export async function seed() {
       },
       {
         name: 'Prozessverantwortliche',
-        description: 'Darf im Prozess-Editor (Node-RED, /prozesse/) Abläufe bearbeiten und übernehmen. Im Standard (ohne Programmierbausteine) lösen die Abläufe nur Kraken-Aktionen aus – mit dem Dienstzugang von Kraken, also mit dessen Rechten. Mit NODERED_ALLOW_CODE=1 ist das Recht einem Serverzugang gleichzusetzen. Nur an vertrauenswürdige Personen vergeben.',
+        description: 'Darf im Prozess-Editor (Node-RED, /prozesse/) Abläufe bearbeiten und übernehmen. Im Standard (ohne Programmierbausteine) lösen die Abläufe nur Kraken-Aktionen aus – mit dem Dienstzugang von Kraken, also mit dessen Rechten. Neue öffentliche Webhooks gibt ein Administrator frei. Mit NODERED_ALLOW_CODE=1 nur ansehen – Bearbeiten ist dann einem Serverzugang gleichzusetzen und Administratoren vorbehalten.',
         permissions: ['prozesse.edit', 'prozesse.view'],
       },
       {

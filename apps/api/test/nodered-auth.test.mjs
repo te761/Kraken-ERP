@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
-const { createAuth, permissionsOf } = createRequire(import.meta.url)(path.join(import.meta.dirname, '..', '..', 'nodered', 'auth.js'));
+const { createAuth, permissionsOf, EDIT } = createRequire(import.meta.url)(path.join(import.meta.dirname, '..', '..', 'nodered', 'auth.js'));
 
 function world() {
   const w = { t: 1_000_000, calls: { login: 0, me: 0 }, accounts: { 'anna@x': { pw: 'pw', permissions: ['prozesse.edit'], active: true } }, down: false };
@@ -34,7 +34,9 @@ function world() {
 
 test('Rechte aus Kraken: bearbeiten, ansehen, sonst kein Zugang', () => {
   assert.equal(permissionsOf(['*']), '*');
-  assert.equal(permissionsOf(['prozesse.edit']), '*');
+  assert.deepEqual(permissionsOf(['prozesse.edit']), ['read', 'write'], 'bearbeiten, aber keine Webhooks freigeben');
+  assert.equal(permissionsOf(['prozesse.edit'], true), 'read', 'mit Code-Bausteinen nur ansehen – Bearbeiten wäre ein Serverzugang');
+  assert.equal(permissionsOf(['*'], true), '*');
   assert.equal(permissionsOf(['prozesse.view']), 'read');
   assert.equal(permissionsOf(['partner.read']), null);
   assert.equal(permissionsOf(undefined), null);
@@ -45,9 +47,9 @@ test('Anmeldung: Name wird normalisiert, falsches Passwort und Konto ohne Prozes
   w.accounts['bob@x'] = { pw: 'pw', permissions: ['partner.read'], active: true };
   const a = w.auth();
   const u = await a.authenticate('  Anna@X ', 'pw');
-  assert.deepEqual(u, { username: 'anna@x', permissions: '*' }, 'Node-RED sieht nur Name und Rechte (ein „token“-Feld würde es als eigenes Zugriffstoken verwenden)');
+  assert.deepEqual(u, { username: 'anna@x', permissions: EDIT }, 'Node-RED sieht nur Name und Rechte (ein „token“-Feld würde es als eigenes Zugriffstoken verwenden)');
   w.t += 61_000;
-  assert.deepEqual(await a.users('anna@x'), { username: 'anna@x', permissions: '*' });
+  assert.deepEqual(await a.users('anna@x'), { username: 'anna@x', permissions: EDIT });
   assert.equal(await a.authenticate('anna@x', 'falsch'), null);
   assert.equal(await a.authenticate('bob@x', 'pw'), null);
 });
@@ -122,4 +124,21 @@ test('Notfall-Konto bleibt unabhängig von Kraken', async () => {
   assert.equal((await a.users('notfall')).permissions, '*');
   assert.equal(w.calls.me, 0);
   assert.equal(await a.users('unbekannt'), null);
+});
+
+test('Mit NODERED_ALLOW_CODE=1 bearbeiten nur Administratoren; Node-RED prüft „Webhooks freigeben“ nur für sie (Issue #8)', async () => {
+  const { hasPermission } = createRequire(import.meta.url)(path.join(import.meta.dirname, '..', '..', 'nodered', 'node_modules', '@node-red', 'editor-api', 'lib', 'auth', 'permissions.js'));
+  const w = world();
+  w.accounts['chef@x'] = { pw: 'pw', permissions: ['*'], active: true };
+  const a = w.auth({ allowCode: true });
+  assert.deepEqual(await a.authenticate('anna@x', 'pw'), { username: 'anna@x', permissions: 'read' });
+  assert.deepEqual(await a.authenticate('chef@x', 'pw'), { username: 'chef@x', permissions: '*' });
+  // Nachprüfung nutzt dieselbe Regel
+  w.t += 61_000;
+  assert.equal((await a.users('anna@x')).permissions, 'read');
+  // Rechte so, wie Node-RED sie prüft
+  for (const p of ['flows.write', 'nodes.write', 'flows.read', 'context.write', 'inject.write']) assert.ok(hasPermission(EDIT, p), p);
+  assert.ok(!hasPermission(EDIT, 'kraken.webhooks.approve'));
+  assert.ok(hasPermission('*', 'kraken.webhooks.approve'));
+  assert.ok(!hasPermission('read', 'flows.write'));
 });

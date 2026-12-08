@@ -2,20 +2,29 @@
  * Anmeldung am Prozess-Editor (Node-RED) mit dem Kraken-Konto.
  * Eigene Datei, damit sie ohne Node-RED geprüft werden kann (apps/api/test/nodered-auth.test.mjs).
  *
- * Hinweis: Im Standard (ohne Programmierbausteine, siehe hardening.js) kann „prozesse.edit“ nur Kraken-Aktionen auslösen; mit
- * NODERED_ALLOW_CODE=1 kann wer bearbeitet im Container Befehle ausführen – dann einem Serverzugang gleichzusetzen.
+ * Rechte im Editor (Issue #8):
+ *   Administrator („*“ in Kraken)  → alles, auch Webhooks freigeben (Recht „kraken.webhooks.approve“, siehe node-red-contrib-kraken/plugins)
+ *   „prozesse.edit“                → Abläufe bearbeiten und übernehmen, aber keine Webhooks freigeben (['read', 'write']).
+ *                                    Mit NODERED_ALLOW_CODE=1 nur noch ansehen: mit Code-Bausteinen entspricht Bearbeiten einem
+ *                                    Serverzugang (Befehle im Container) – das bleibt Administratoren vorbehalten.
+ *   „prozesse.view“                → nur ansehen
  *
  * Sitzungen werden regelmäßig bei Kraken nachgeprüft (`/api/auth/me` mit dem Token der Anmeldung): wird das Konto deaktiviert oder
  * verliert es das Recht, endet der Zugang nach spätestens `recheckMs` – nicht erst nach Ablauf der Sitzung (8 Stunden).
  */
 'use strict';
 
-const permissionsOf = (list) => {
+/** bearbeiten ohne Freigaben: alle Rechte der Form „….read“/„….write“ von Node-RED, nicht aber „kraken.webhooks.approve“ */
+const EDIT = Object.freeze(['read', 'write']);
+
+const permissionsOf = (list, allowCode = false) => {
   const perms = new Set(list || []);
-  return perms.has('*') || perms.has('prozesse.edit') ? '*' : perms.has('prozesse.view') ? 'read' : null;
+  if (perms.has('*')) return '*';
+  if (perms.has('prozesse.edit') && !allowCode) return EDIT;
+  return perms.has('prozesse.edit') || perms.has('prozesse.view') ? 'read' : null;
 };
 
-function createAuth({ krakenUrl, emergencyUser, emergencyPassword, bcrypt, fetchImpl = fetch, now = Date.now, recheckMs = 60_000, log = console }) {
+function createAuth({ krakenUrl, emergencyUser, emergencyPassword, bcrypt, allowCode = false, fetchImpl = fetch, now = Date.now, recheckMs = 60_000, log = console }) {
   const base = String(krakenUrl || 'http://api:3000').replace(/\/+$/, '');
   /** Benutzername → { username, permissions, token, checkedAt } */
   const known = new Map();
@@ -31,7 +40,7 @@ function createAuth({ krakenUrl, emergencyUser, emergencyPassword, bcrypt, fetch
     });
     if (!res.ok) return null;
     const { token, user } = await res.json();
-    const permissions = permissionsOf(user && user.permissions);
+    const permissions = permissionsOf(user && user.permissions, allowCode);
     if (!permissions || !token) return null;
     return { username: user.login, permissions, token, checkedAt: now() };
   }
@@ -43,7 +52,7 @@ function createAuth({ krakenUrl, emergencyUser, emergencyPassword, bcrypt, fetch
       if (res.status === 401 || res.status === 403) return { state: 'gone' };
       if (!res.ok) return { state: 'unknown' };
       const me = await res.json();
-      const permissions = permissionsOf(me.permissions);
+      const permissions = permissionsOf(me.permissions, allowCode);
       return permissions ? { state: 'ok', permissions } : { state: 'gone' };
     } catch (err) {
       log.warn('Kraken nicht erreichbar (Sitzung nachprüfen):', err.message);
@@ -99,4 +108,4 @@ function createAuth({ krakenUrl, emergencyUser, emergencyPassword, bcrypt, fetch
   };
 }
 
-module.exports = { createAuth, permissionsOf };
+module.exports = { createAuth, permissionsOf, EDIT };
