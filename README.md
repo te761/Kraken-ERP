@@ -55,7 +55,7 @@ interface and the documentation are **in German**, and several features are buil
 - Sign-in via Active Directory/LDAP or OpenID Connect (e.g. Microsoft Entra), optional modules per company
 - Import from Odoo (API or CSV), with a mapping file for your own Studio fields ([docs/odoo-import.md](docs/odoo-import.md))
 - Process automation without code in an embedded Node-RED editor
-- Native Android and iOS apps: [te761/Kraken-ERP-mobile](https://github.com/te761/Kraken-ERP-mobile)
+- Native Android and iOS apps (to be published separately)
 
 **Stack:** NestJS (Node.js) and PostgreSQL 16 with Drizzle ORM, React web app with offline support, Node-RED, all in
 Docker Compose.
