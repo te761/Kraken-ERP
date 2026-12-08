@@ -24,6 +24,7 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
   debit_run_lines: ['iban', 'bic', 'account_holder', 'mandate_ref'],
   vehicle_cards: ['number'],
   leaves: ['note', 'reject_reason'],
+  vacation_notices: ['note'],
   vendor_bills: ['document_text'],
   tickets: ['reply_token'],
 };
@@ -36,7 +37,7 @@ export const READABLE_TABLES = [
   'expense_advances', 'expense_countries', 'expense_rates', 'expense_reminders', 'expense_trips', 'expenses', 'finding_stages', 'findings',
   'form_entries', 'form_template_versions', 'form_templates', 'geocode_cache', 'injury_stages', 'inspections', 'installed_packages',
   'invoice_lines', 'invoice_payments', 'invoices', 'lead_lost_reasons', 'lead_sources', 'lead_stages', 'leads', 'leave_adjustments',
-  'leave_types', 'leaves', 'lms_assignments', 'lms_attempts', 'lms_completions', 'lms_courses', 'lms_lessons', 'lms_questions',
+  'leave_sick_cuts', 'leave_types', 'leaves', 'lms_assignments', 'lms_attempts', 'lms_completions', 'lms_courses', 'lms_lessons', 'lms_questions',
   'lms_requirement_departments', 'lms_requirement_employees', 'lms_requirement_functions', 'lms_requirements', 'lms_scorm_packages',
   'lms_session_participants', 'lms_sessions', 'maintenance_tags', 'material_request_lines', 'material_requests', 'measurement_lines',
   'measurement_sheets', 'measurements', 'modules', 'overtime_payouts', 'partners', 'payroll_surcharges', 'product_categories', 'products',
@@ -46,7 +47,7 @@ export const READABLE_TABLES = [
   'sale_order_lines', 'sale_orders', 'sequences', 'service_contract_devices', 'service_contract_lines', 'service_contracts',
   'stock_inventories', 'stock_inventory_lines', 'stock_locations', 'stock_moves', 'stock_quants', 'task_assignees', 'task_stages', 'tasks',
   'tax_notes', 'terms', 'ticket_categories', 'ticket_stages', 'ticket_team_members', 'ticket_teams', 'tickets', 'uoms', 'user_companies',
-  'user_roles', 'users', 'vehicle_accidents', 'vehicle_cards', 'vehicle_contract_types', 'vehicle_contracts', 'vehicle_fuelings',
+  'user_roles', 'users', 'vacation_notices', 'vehicle_accidents', 'vehicle_cards', 'vehicle_contract_types', 'vehicle_contracts', 'vehicle_fuelings',
   'vehicle_maintenance_tags', 'vehicle_maintenances', 'vehicle_odometer', 'vehicle_reminders', 'vehicle_service_plans', 'vehicles',
   'vendor_bill_lines', 'vendor_bills', 'work_orders', 'work_outputs', 'work_quotas', 'work_report_crew', 'work_report_lines',
   'work_reports', 'work_targets', 'work_unit_types'

@@ -131,6 +131,7 @@ export const employeeModel = defineModel({
     deputyId: { label: 'Vertretung', type: 'many2one', relation: 'employee', group: 'leave', help: 'Entscheidet während einer Abwesenheit über Anträge und bekommt Fristen und Wiedervorlagen – private Nachrichten nicht' },
     leaveIds: { label: 'Abwesenheiten', type: 'one2many', relation: 'leave', inverse: 'employeeId', group: 'leave' },
     leaveAdjustmentIds: { label: 'Urlaubskorrekturen', type: 'one2many', relation: 'leave_adjustment', inverse: 'employeeId', group: 'leave' },
+    vacationNoticeIds: { label: 'Hinweise auf Resturlaub', type: 'one2many', relation: 'vacation_notice', inverse: 'employeeId', group: 'leave' },
     // Straße und Hausnummer getrennt – so verlangt es der Lohn-Export (DATEV LODAS).
     privateStreet: { restricted: PRIV, label: 'Straße', type: 'char', group: 'private' },
     privateHouseNumber: { restricted: PRIV, label: 'Hausnummer', type: 'char', maxLength: 20, group: 'private' },

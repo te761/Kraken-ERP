@@ -11,7 +11,7 @@ import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel,
 import { inboxMessageModel, vendorBillLineModel, vendorBillModel } from './vendorbills';
 import { attendanceDayModel, attendanceModel } from './attendance';
 import { expenseAdvanceModel, expenseCountryModel, expenseModel, expenseRateModel, expenseTripModel } from './expense';
-import { leaveAdjustmentModel, leaveModel, leaveTypeModel } from './leave';
+import { leaveAdjustmentModel, leaveModel, leaveTypeModel, vacationNoticeModel } from './leave';
 import { datevPaymentExportModel } from './datev';
 import { workOrderModel, workOutputModel, workQuotaModel, workTargetModel, workUnitTypeModel } from './performance';
 import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payrollSurchargeModel } from './payroll';
@@ -115,6 +115,7 @@ export function registerAllModels() {
     leaveModel,
     leaveTypeModel,
     leaveAdjustmentModel,
+    vacationNoticeModel,
     vehicleCardModel,
     vehicleFuelingModel,
     vehicleOdometerModel,

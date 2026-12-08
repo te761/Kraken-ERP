@@ -29,7 +29,7 @@ export const FUZZY = 0.55;
 const NOT_GLOBAL = new Set([
   'body_part', 'custom_field', 'device_kind', 'finding_stage', 'injury_stage', 'maintenance_tag', 'role', 'sequence', 'tax_note',
   'mail_outbox', 'invoice_payment', 'stock_move', 'stock_quant', 'task_stage', 'uom', 'lead_lost_reason', 'lead_source', 'lead_stage',
-  'leave_type', 'leave_adjustment', 'attendance', 'attendance_day',
+  'leave_type', 'leave_adjustment', 'vacation_notice', 'attendance', 'attendance_day',
 ]);
 
 const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
