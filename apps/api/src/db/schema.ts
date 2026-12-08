@@ -2683,6 +2683,10 @@ export const serviceContracts = pgTable(
     endDate: date('end_date'),
     noticeReceivedOn: date('notice_received_on'),
     endReminded: boolean('end_reminded').notNull().default(false),
+    /** Ende vor der Kündigung (für „Kündigung zurücknehmen“) */
+    endBeforeNotice: date('end_before_notice'),
+    /** Laufzeitende, zu dem schon an die Kündigungsfrist erinnert wurde */
+    renewRemindedFor: date('renew_reminded_for'),
     /** Abrechnung alle … Monate (0 = keine wiederkehrende Rechnung) */
     billingMonths: integer('billing_months').notNull().default(12),
     /** advance = im Voraus, arrears = nachträglich */
@@ -2694,6 +2698,8 @@ export const serviceContracts = pgTable(
     /** jährliche Preisanpassung: Prozent und nächster Stichtag (leer = keine) */
     priceAdjustPercent: numeric('price_adjust_percent', { precision: 5, scale: 2 }),
     priceAdjustOn: date('price_adjust_on'),
+    /** Stichtag, zu dem schon vorab an die Preisanpassung erinnert wurde */
+    priceAdjustRemindedFor: date('price_adjust_reminded_for'),
     /** Termin vor Ort alle … Monate (0 = keine Termine) */
     serviceMonths: integer('service_months').notNull().default(12),
     nextServiceOn: date('next_service_on'),
@@ -2732,6 +2738,8 @@ export const serviceContractLines = pgTable('service_contract_lines', {
   quantity: qty('quantity'),
   uomId: integer('uom_id').references(() => uoms.id),
   unitPrice: amount('unit_price'),
+  /** ungerundeter Preis nach Preisanpassungen (Datenbank: leer, sobald der Preis von Hand geändert wird) */
+  priceExact: numeric('price_exact', { precision: 18, scale: 6 }),
   taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
   subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
   active: boolean('active').notNull().default(true),

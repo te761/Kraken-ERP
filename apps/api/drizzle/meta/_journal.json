@@ -1009,6 +1009,13 @@
       "when": 1796742891795,
       "tag": "0143_inventory_cable_bills",
       "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1796742892795,
+      "tag": "0144_service_contract_fixes",
+      "breakpoints": true
     }
   ]
 }
