@@ -73,6 +73,31 @@ const esc = (v: unknown) =>
     .replace(/"/g, '&quot;');
 const d102 = (iso: string) => iso.slice(0, 10).replace(/-/g, '');
 const amt = (n: number) => n.toFixed(2);
+
+/* Rechnen in ganzen Cent (BigInt) wie die Datenbank (numeric, kaufmännisch gerundet) – keine Fließkomma-Abweichungen. */
+const cents = (n: number) => BigInt(Math.round(n * 100));
+/** a / b kaufmännisch gerundet (halbe Einheiten von null weg), wie round() in PostgreSQL */
+const divRound = (a: bigint, b: bigint) => {
+  const neg = a < 0n !== b < 0n;
+  const x = a < 0n ? -a : a;
+  const y = b < 0n ? -b : b;
+  const q = (x * 2n + y) / (2n * y);
+  return neg ? -q : q;
+};
+/** Betrag in Einheiten von 10^-scale als Dezimaltext, mindestens zwei Nachkommastellen */
+const fixed = (v: bigint, scale: number) => {
+  const neg = v < 0n;
+  const digits = (neg ? -v : v).toString().padStart(scale + 1, '0');
+  const frac = digits.slice(-scale).replace(/0+$/, '').padEnd(2, '0');
+  return `${neg ? '-' : ''}${digits.slice(0, -scale)}.${frac}`;
+};
+/** Steuer je Satz: round(Basis × Satz / 100, 2) – Satz mit bis zu zwei Nachkommastellen (z. B. 5,5 oder 10,7) */
+export const taxCents = (baseCents: bigint, rate: number) => divRound(baseCents * BigInt(Math.round(rate * 100)), 10000n);
+/**
+ * Nettopreis nach Rabatt genau (Preis × (100 − Rabatt) / 100, höchstens sechs Nachkommastellen), damit
+ * Menge × Nettopreis wie in der Datenbank die Zeilensumme ergibt (BT-146 darf mehr als zwei Stellen haben).
+ */
+export const netPrice = (unitPrice: number, discount: number) => fixed(cents(unitPrice) * BigInt(10000 - Math.round(discount * 100)), 6);
 const el = (tag: string, value: unknown, attrs = '') => (value === null || value === undefined || value === '' ? '' : `<${tag}${attrs}>${esc(value)}</${tag}>`);
 
 /** Rechnungsart → UNTDID 1001 */
@@ -109,15 +134,17 @@ export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[]
   const lines = inv.lines
     .map((l, i) => {
       const gross = l.unitPrice;
-      const net = Math.round(gross * (1 - l.discount / 100) * 100) / 100;
+      const net = netPrice(gross, l.discount);
+      // Rabatt je Einheit = Brutto − Netto, ebenfalls genau (BR-LIN: Nettopreis = Bruttopreis − Nachlass)
+      const off = fixed(cents(gross) * BigInt(Math.round(l.discount * 100)), 6);
       const allowance = l.discount
-        ? `<ram:GrossPriceProductTradePrice><ram:ChargeAmount>${amt(gross)}</ram:ChargeAmount><ram:AppliedTradeAllowanceCharge><ram:ChargeIndicator><udt:Indicator>false</udt:Indicator></ram:ChargeIndicator><ram:ActualAmount>${amt(gross - net)}</ram:ActualAmount></ram:AppliedTradeAllowanceCharge></ram:GrossPriceProductTradePrice>`
+        ? `<ram:GrossPriceProductTradePrice><ram:ChargeAmount>${amt(gross)}</ram:ChargeAmount><ram:AppliedTradeAllowanceCharge><ram:ChargeIndicator><udt:Indicator>false</udt:Indicator></ram:ChargeIndicator><ram:ActualAmount>${off}</ram:ActualAmount></ram:AppliedTradeAllowanceCharge></ram:GrossPriceProductTradePrice>`
         : '';
       return `
     <ram:IncludedSupplyChainTradeLineItem>
       <ram:AssociatedDocumentLineDocument><ram:LineID>${i + 1}</ram:LineID></ram:AssociatedDocumentLineDocument>
       <ram:SpecifiedTradeProduct><ram:Name>${esc(l.description)}</ram:Name></ram:SpecifiedTradeProduct>
-      <ram:SpecifiedLineTradeAgreement>${allowance}<ram:NetPriceProductTradePrice><ram:ChargeAmount>${amt(net)}</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeAgreement>${allowance}<ram:NetPriceProductTradePrice><ram:ChargeAmount>${net}</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>
       <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="${UNIT_CODES[l.unitSymbol ?? ''] ?? 'C62'}">${l.quantity}</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>
       <ram:SpecifiedLineTradeSettlement>
         <ram:ApplicableTradeTax><ram:TypeCode>VAT</ram:TypeCode><ram:CategoryCode>${category(inv, l.taxRate)}</ram:CategoryCode><ram:RateApplicablePercent>${inv.reverseCharge ? 0 : l.taxRate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>
@@ -128,17 +155,31 @@ export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[]
     .join('');
 
   // Steueraufschlüsselung je Satz (BG-23)
-  const groups = new Map<number, number>();
-  for (const l of inv.lines) groups.set(inv.reverseCharge ? 0 : l.taxRate, (groups.get(inv.reverseCharge ? 0 : l.taxRate) ?? 0) + l.subtotal);
+  const groups = new Map<number, bigint>();
+  for (const l of inv.lines) {
+    const rate = inv.reverseCharge ? 0 : l.taxRate;
+    groups.set(rate, (groups.get(rate) ?? 0n) + cents(l.subtotal));
+  }
+  let taxSum = 0n;
   const taxes = [...groups.entries()]
-    .map(([rate, base]) => {
+    .map(([rate, baseCents]) => {
       const cat = category(inv, rate);
       const reason = cat === 'AE' ? '<ram:ExemptionReason>Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG)</ram:ExemptionReason>' : '';
       const reasonCode = cat === 'AE' ? '<ram:ExemptionReasonCode>VATEX-EU-AE</ram:ExemptionReasonCode>' : '';
+      const tax = cat === 'S' ? taxCents(baseCents, rate) : 0n;
+      taxSum += tax;
       return `
-      <ram:ApplicableTradeTax><ram:CalculatedAmount>${amt(cat === 'S' ? Math.round(base * rate) / 100 : 0)}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode>${reason}<ram:BasisAmount>${amt(base)}</ram:BasisAmount><ram:CategoryCode>${cat}</ram:CategoryCode>${reasonCode}<ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`;
+      <ram:ApplicableTradeTax><ram:CalculatedAmount>${fixed(tax, 2)}</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode>${reason}<ram:BasisAmount>${fixed(baseCents, 2)}</ram:BasisAmount><ram:CategoryCode>${cat}</ram:CategoryCode>${reasonCode}<ram:RateApplicablePercent>${rate}</ram:RateApplicablePercent></ram:ApplicableTradeTax>`;
     })
     .join('');
+
+  // Summe der Steuer je Satz muss die Steuer der Rechnung sein (BR-CO-14); sonst stimmt die Rechnung selbst nicht
+  if (taxSum !== cents(inv.amountTax)) warnings.push(`Steuer je Satz (${fixed(taxSum, 2)}) weicht von der Rechnung (${amt(inv.amountTax)}) ab`);
+  for (const l of inv.lines) {
+    const q = BigInt(Math.round(l.quantity * 100));
+    const line = divRound(q * cents(l.unitPrice) * BigInt(10000 - Math.round(l.discount * 100)), 1000000n);
+    if (line !== cents(l.subtotal)) warnings.push(`Position „${l.description}“: Menge × Preis ergibt ${fixed(line, 2)}, gespeichert ist ${amt(l.subtotal)}`);
+  }
 
   const s = inv.seller;
   // BT-30: Handelsregisternummer als rechtliche Registrierung (BR-CO-26 braucht sie ohne USt-IdNr.)

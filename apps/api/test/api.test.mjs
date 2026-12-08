@@ -7566,14 +7566,14 @@ describe('Zahlungen an DATEV: Bankbuchungen, Skonto, Lieferanten, nur einmal', (
     assert.ok([400, 409].includes((await admin.patch(`/models/datev_payment_export/${rec.id}`, { warnings: 'x' })).status));
   });
 
-  test('jede Zahlung nur einmal: zweiter Lauf leer, übergebene Zahlungen lassen sich nicht zurücknehmen, neue kommen mit', async () => {
+  test('jede Zahlung nur einmal: zweiter Lauf leer, übergebene Zahlungen werden nicht gelöscht, neue kommen mit', async () => {
     const again = await out('2024-05-01', '2024-05-31');
     assert.equal(again.status, 400);
     assert.match(again.data.message, /keine neuen Zahlungen/);
     const pays = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv1.id}`)).data.items;
-    const rm = await act('invoice_payment', pays[0].id, 'remove');
-    assert.equal(rm.status, 409);
-    assert.match(JSON.stringify(rm.data), /schon an DATEV übergeben/);
+    const del = await admin.del(`/models/invoice_payment/${pays[0].id}`);
+    assert.equal(del.status, 409);
+    assert.match(JSON.stringify(del.data), /schon an DATEV übergeben/);
     const unpay = await act('vendor_bill', bill.id, 'unpay');
     assert.equal(unpay.status, 409);
     // neue Zahlung im selben Zeitraum, Bankkonto anpassen
@@ -7592,6 +7592,96 @@ describe('Zahlungen an DATEV: Bankbuchungen, Skonto, Lieferanten, nur einmal', (
     const p4 = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv4.id}`)).data.items[0];
     assert.equal((await act('invoice_payment', p4.id, 'remove')).status, 200);
     await admin.patch('/models/company/1', { datevBankAccount: null });
+  });
+
+  test('Issue #2: übergebene Zahlung zurücknehmen = Rückbuchung mit Skonto; Gegenbuchung im nächsten Export', async () => {
+    const [orig] = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv1.id}`)).data.items;
+    assert.equal(orig.writeoffReason, 'skonto');
+    let r = await act('invoice_payment', orig.id, 'remove');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /rückgebucht/);
+    let inv = (await admin.get(`/models/invoice/${inv1.id}`)).data;
+    assert.equal(inv.state, 'posted', 'wieder offen');
+    assert.equal(Number(inv.amountResidual), 1190, 'Skonto ist mit zurückgebucht');
+    let pays = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv1.id}`)).data.items;
+    const rev = pays.find((p) => p.reversalOfId === orig.id);
+    assert.ok(rev, JSON.stringify(pays));
+    assert.equal(Number(rev.amount), -1166.2);
+    assert.equal(Number(rev.writeoff), -23.8);
+    // noch nicht übergeben: die Rückbuchung lässt sich selbst zurücknehmen → wieder bezahlt
+    assert.equal((await act('invoice_payment', rev.id, 'remove')).status, 200);
+    assert.equal((await admin.get(`/models/invoice/${inv1.id}`)).data.state, 'paid');
+    // Tag der Rückbuchung wählbar (z. B. Buchungstag der Bank), nicht vor der Zahlung
+    r = await act('invoice_payment', orig.id, 'remove', { date: '2024-09-16' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await act('invoice_payment', orig.id, 'remove')).status, 409, 'nur einmal');
+    pays = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv1.id}`)).data.items;
+    const rev2 = pays.find((p) => p.reversalOfId === orig.id);
+    assert.equal(rev2.date, '2024-09-16');
+    assert.equal((await admin.del(`/models/invoice_payment/${orig.id}`)).status, 409, 'Original bleibt');
+    // direkt anlegen: nur als vollständige Gegenbuchung, Zahlungen bleiben positiv
+    const db = new pg.Client(DB);
+    await db.connect();
+    const bad = await db.query(`INSERT INTO invoice_payments (invoice_id, date, amount, writeoff) VALUES ($1, '2024-06-01', -10, 0)`, [inv1.id]).catch((e) => e);
+    const half = await db.query(`INSERT INTO invoice_payments (invoice_id, date, amount, writeoff, reversal_of_id) VALUES ($1, $2, -10, 0, $3)`, [inv1.id, rev2.date, orig.id]).catch((e) => e);
+    await db.end();
+    assert.match(String(bad.message), /invoice_payments_ck/);
+    assert.match(String(half.message), /ganze Zahlung|invoice_payments_reversal_uq|duplicate/);
+    // Gegenbuchung im nächsten Export (Datum der Rückbuchung)
+    const day = rev2.date;
+    const e = await out(day, day);
+    assert.equal(e.status, 200, JSON.stringify(e.data));
+    assert.match(e.data.message, /1 Rückbuchung/);
+    const l = rows(textOf(e));
+    const D = kunde.debitorNumber;
+    const dm = day.slice(8, 10) + day.slice(5, 7);
+    assert.ok(l.some((x) => x.startsWith(`1166,20;"H";"EUR";;;;1200;${D};;${dm};"${inv1.number}";`) && x.includes('Rücklastschrift')), l.join('\n'));
+    assert.ok(l.some((x) => x.startsWith(`23,80;"S";"EUR";;;;${D};8736;;${dm};"${inv1.number}";`) && x.includes('Storno Skonto')), l.join('\n'));
+    const rec = (await admin.get('/models/datev_payment_export?limit=1')).data.items[0];
+    assert.equal(rec.amountOut, '1166.20');
+    assert.equal(rec.skontoAmount, '-23.80');
+    // übergebene Rückbuchung bleibt
+    assert.equal((await act('invoice_payment', rev2.id, 'remove')).status, 409);
+    // neu bezahlen geht wieder
+    assert.equal((await act('invoice', inv1.id, 'pay', { date: day, amount: '1190', rest: 'open' })).status, 200);
+    assert.equal((await admin.get(`/models/invoice/${inv1.id}`)).data.state, 'paid');
+  });
+
+  test('Issue #2: Rücklastschrift aus dem Kontoauszug nach der DATEV-Übergabe wird als Rückbuchung zugeordnet', async () => {
+    const inv7 = await invoice(kunde.id, [[100, 19]], '2024-08-01');
+    assert.equal((await act('invoice', inv7.id, 'pay', { date: '2024-08-05', amount: '119', rest: 'open' })).status, 200);
+    assert.equal((await out('2024-08-01', '2024-08-10')).status, 200);
+    const [pay] = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv7.id}`)).data.items;
+    const own = String((await admin.get('/models/company/1')).data.iban).replace(/\s/g, '');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>DR1</MsgId><CreDtTm>2024-08-20T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>DATEV-RUECK-1</Id><ElctrncSeqNb>1</ElctrncSeqNb><Acct><Id><IBAN>${own}</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2024-08-20</Dt></Dt></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">881.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2024-08-20</Dt></Dt></Bal>
+<Ntry><Amt Ccy="EUR">119.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><RvslInd>true</RvslInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2024-08-20</Dt></BookgDt><ValDt><Dt>2024-08-20</Dt></ValDt><AcctSvcrRef>DATEV-RL-1</AcctSvcrRef>
+<NtryDtls><TxDtls><RltdPties><Dbtr><Pty><Nm>Zahlung DATEV Kunde</Nm></Pty></Dbtr></RltdPties>
+<RmtInf><Ustrd>RUECKLASTSCHRIFT ${inv7.number}</Ustrd></RmtInf><RtrInf><Rsn><Cd>MD06</Cd></Rsn></RtrInf></TxDtls></NtryDtls></Ntry>
+</Stmt></BkToCstmrStmt></Document>`;
+    const up = await admin.post('/bank/statements', { name: 'datev-rueck.xml', data: Buffer.from(xml).toString('base64') });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const line = (await admin.get('/bank/lines?state=open')).data.items.find((x) => x.bankRef === 'DATEV-RL-1');
+    assert.ok(line);
+    const r = await admin.post(`/bank/lines/${line.id}/return`, { paymentId: pay.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.mode, 'reversed');
+    const inv = (await admin.get(`/models/invoice/${inv7.id}`)).data;
+    assert.equal(inv.state, 'posted');
+    assert.equal(Number(inv.amountResidual), 119);
+    const done = (await admin.get('/bank/lines?state=done')).data.items.find((x) => x.id === line.id);
+    assert.equal(done.state, 'matched', 'Rücklastschrift ist der Rückbuchung zugeordnet');
+    assert.match(done.note, /zurückgebucht/);
+    assert.match(JSON.stringify((await admin.get(`/models/invoice/${inv7.id}/history`)).data), /Rücklastschrift am 20\.08\.2024.*MD06/);
+    assert.equal((await admin.post(`/bank/lines/${line.id}/return`, { paymentId: pay.id })).status, 409, 'nur einmal');
+    const e = await out('2024-08-11', '2024-08-31');
+    assert.equal(e.status, 200, JSON.stringify(e.data));
+    const l = rows(textOf(e));
+    assert.equal(l.length, 1, l.join('\n'));
+    assert.ok(l[0].startsWith(`119,00;"H";"EUR";;;;1200;${kunde.debitorNumber};;2008;"${inv7.number}";`), l[0]);
   });
 
   test('Kleindifferenz wird nicht übergeben (Hinweis); ohne Debitorennummer klare Meldung; Monteur darf nicht', async () => {

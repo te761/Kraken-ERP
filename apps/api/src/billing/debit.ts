@@ -2,7 +2,8 @@
  * Lastschrift-Läufe: fällige Rechnungen mit Zahlart Lastschrift einsammeln, pain.008-Datei erzeugen
  * und die Zahlungen zum Einzugstag verbuchen. Platzt eine einzelne Lastschrift, bucht der Bankabgleich die
  * Rücklastschrift (die Zahlung wird zurückgenommen). Lehnt die Bank die ganze Datei ab oder wird sie nie
- * eingereicht, storniert „Lauf stornieren“ alle Zahlungen des Laufs.
+ * eingereicht, storniert „Lauf stornieren“ alle Zahlungen des Laufs. Schon an DATEV übergebene Zahlungen werden in
+ * beiden Fällen nicht gelöscht, sondern rückgebucht (payments.ts › reversePayment, Gegenbuchung im nächsten Export).
  *
  * Regeln der Banken: Einzugstag an einem TARGET2-Bankarbeitstag, Datei spätestens einen Bankarbeitstag vorher bei
  * der Bank (CORE); erster Einzug eines Mandats als FRST, danach RCUR; ein Mandat ohne Einzug seit 36 Monaten ist erloschen.
@@ -12,7 +13,7 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import type { Tx } from '../db/client';
 import { attachments, companies, debitRunLines, debitRuns, invoicePayments, invoices, messages, partnerBanks, partners } from '../db/schema';
-import { addPayment, removePayment } from './payments';
+import { addPayment, undoPayment } from './payments';
 import { buildPain008, validMandateRef } from './sepa';
 import { earliestCollection, isTargetDay, mandateExpired, targetDayAfter } from './target';
 
@@ -189,7 +190,7 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
 /**
  * Verbuchten Lauf stornieren (Bank hat die Datei abgelehnt, sie wurde nie eingereicht …): alle Zahlungen „Lastschrift LL-…“
  * werden zurückgenommen, die Rechnungen sind wieder offen und kommen in den nächsten Lauf. Schon an DATEV übergebene Zahlungen
- * lehnt die Datenbank ab; einzeln zurückgebuchte (Rücklastschrift) sind schon weg und werden übersprungen.
+ * werden rückgebucht (Gegenbuchung im nächsten Zahlungsexport); einzeln zurückgebuchte (Rücklastschrift) werden übersprungen.
  */
 export async function cancelRun(tx: Tx, user: UserContext, run: Run, reason: string) {
   if (run.state !== 'done') throw new UserError(run.state === 'cancelled' ? 'Der Lauf ist schon storniert' : 'Nur verbuchte Läufe werden storniert – einen Entwurf einfach löschen', 409);
@@ -200,9 +201,16 @@ export async function cancelRun(tx: Tx, user: UserContext, run: Run, reason: str
     const pays = await tx
       .select({ id: invoicePayments.id })
       .from(invoicePayments)
-      .where(and(eq(invoicePayments.invoiceId, l.invoiceId), eq(invoicePayments.note, note)));
+      .where(
+        and(
+          eq(invoicePayments.invoiceId, l.invoiceId),
+          eq(invoicePayments.note, note),
+          isNull(invoicePayments.reversalOfId),
+          sql`NOT EXISTS (SELECT 1 FROM invoice_payments rv WHERE rv.reversal_of_id = ${invoicePayments.id})`,
+        ),
+      );
     for (const p of pays) {
-      await removePayment(tx, user, p.id);
+      await undoPayment(tx, user, p.id, { date: today(), note: `Storno Lastschrift-Lauf ${run.number}` });
       removed++;
     }
     await tx.insert(messages).values({ model: 'invoice', recordId: l.invoiceId, body: `Lastschrift-Lauf ${run.number} storniert (${reason}) – die Rechnung ist wieder offen.`, createdBy: user.id });

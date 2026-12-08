@@ -5,6 +5,8 @@
  *   Erstattung         Bank (H) an Debitor            (Zahlung auf eine Gutschrift)
  *   Skonto (Kunde)     Debitor (H) an „Gewährte Skonti“ – Automatikkonto je Steuersatz, bei gemischten Sätzen anteilig
  *   Lieferantenzahlung Kreditor (S) an Bank           (bezahlte Eingangsrechnung, Datum = „bezahlt am“)
+ *   Rückbuchung        dieselben Zeilen mit vertauschtem Soll/Haben (Rücklastschrift oder storniertes Einzug nach der
+ *                      Übergabe; die ursprüngliche Zahlung bleibt in DATEV stehen)
  *
  * Jede Zahlung wird nur einmal übergeben (datev_payment_items). Kleindifferenz und Forderungsausfall übergibt Kraken nicht,
  * das entscheidet das Steuerbüro (Hinweis). Gedacht für Büros, die die Bank nicht selbst aus dem Kontoauszug buchen.
@@ -34,6 +36,8 @@ export interface PaymentsResult {
   lines: number;
   customerPayments: number;
   vendorPayments: number;
+  /** Rückbuchungen (Gegenbuchungen zu schon übergebenen Zahlungen) */
+  reversals: number;
   amountIn: number;
   amountOut: number;
   skontoAmount: number;
@@ -53,6 +57,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
 
   const pays = (await tx.execute(sql`
     SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.writeoff::float8 AS writeoff, p.writeoff_reason AS reason,
+           p.reversal_of_id IS NOT NULL AS reversal,
            i.id AS invoice_id, i.number, i.kind, i.reverse_charge, pa.name AS partner, pa.debitor_number AS debitor
     FROM invoice_payments p
     JOIN invoices i ON i.id = p.invoice_id
@@ -80,15 +85,22 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
   const row = (amount: number, sh: 'S' | 'H', konto: string | number, gegen: string | number, date: string, beleg: string, text: string) =>
     [dec(amount), q(sh), q('EUR'), '', '', '', String(konto), String(gegen), '', ddmm(date), q(beleg.slice(0, 36)), '', '', q(text.slice(0, 60))].join(';');
 
+  const flip = (sh: 'S' | 'H', rev: boolean): 'S' | 'H' => (rev ? (sh === 'S' ? 'H' : 'S') : sh);
+  let reversals = 0;
   for (const p of pays) {
     const isCredit = p.kind === 'credit_note';
-    const amount = Number(p.amount);
+    // Rückbuchungen sind mit negativen Beträgen gespeichert: gleiche Zeilen, Soll und Haben vertauscht
+    const rev = p.reversal === true;
+    if (rev) reversals++;
+    const amount = Math.abs(Number(p.amount));
     if (amount > 0) {
-      lines.push(row(amount, isCredit ? 'H' : 'S', bank, String(p.debitor), String(p.date), String(p.number), `${isCredit ? 'Erstattung' : 'Zahlung'} ${p.partner}`));
-      if (isCredit) amountOut = r2(amountOut + amount);
+      const what = rev ? (isCredit ? 'Rückbuchung Erstattung' : 'Rücklastschrift') : isCredit ? 'Erstattung' : 'Zahlung';
+      lines.push(row(amount, flip(isCredit ? 'H' : 'S', rev), bank, String(p.debitor), String(p.date), String(p.number), `${what} ${p.partner}`));
+      // Geld kommt herein: Zahlung einer Rechnung oder Rückbuchung einer Erstattung
+      if (isCredit !== rev) amountOut = r2(amountOut + amount);
       else amountIn = r2(amountIn + amount);
     }
-    const wo = Number(p.writeoff);
+    const wo = Math.abs(Number(p.writeoff));
     if (wo > 0) {
       if (p.reason === 'skonto') {
         // Skonto anteilig auf die Steuersätze der Rechnung (brutto), Rest auf den größten Anteil
@@ -100,11 +112,16 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
         split.sort((a, b) => b.amount - a.amount)[0].amount = r2(split[0].amount + diff);
         for (const s of split) {
           if (s.amount <= 0) continue;
-          lines.push(row(s.amount, isCredit ? 'S' : 'H', String(p.debitor), skontoAcc[s.rate] ?? skontoAcc['19'], String(p.date), String(p.number), `Skonto ${p.partner}`));
+          lines.push(row(s.amount, flip(isCredit ? 'S' : 'H', rev), String(p.debitor), skontoAcc[s.rate] ?? skontoAcc['19'], String(p.date), String(p.number), `${rev ? 'Storno Skonto' : 'Skonto'} ${p.partner}`));
         }
-        skontoTotal = r2(skontoTotal + wo);
+        skontoTotal = r2(skontoTotal + (rev ? -wo : wo));
       } else {
-        warnings.push(`${p.number} (${p.partner}): ${p.reason === 'bad_debt' ? 'Forderungsausfall' : 'Kleindifferenz'} über ${dec(wo)} EUR vom ${de(String(p.date))} nicht übergeben – bitte im Steuerbüro ausbuchen lassen.`);
+        const what = p.reason === 'bad_debt' ? 'Forderungsausfall' : 'Kleindifferenz';
+        warnings.push(
+          rev
+            ? `${p.number} (${p.partner}): ${what} über ${dec(wo)} EUR wurde mit der Zahlung am ${de(String(p.date))} zurückgebucht – bitte im Steuerbüro rückgängig machen lassen.`
+            : `${p.number} (${p.partner}): ${what} über ${dec(wo)} EUR vom ${de(String(p.date))} nicht übergeben – bitte im Steuerbüro ausbuchen lassen.`,
+        );
       }
     }
   }
@@ -116,6 +133,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
     else amountIn = r2(amountIn + Math.abs(total));
   }
   if (!lines.length && !warnings.length) throw new UserError(`Im Zeitraum ${de(from)}–${de(to)} gibt es keine neuen Zahlungen zu übergeben`, 400);
+  if (reversals) warnings.push(`${reversals} Rückbuchung(en) (z. B. Rücklastschrift) als Gegenbuchung enthalten – die ursprünglichen Zahlungen wurden schon früher übergeben.`);
   warnings.unshift(`Alle Bankbuchungen laufen auf Konto ${bank}${company.datevBankAccount ? '' : ' (Standard – eigenes Konto unter Einstellungen › Unternehmen › DATEV-Bankkonto)'}.`);
 
   const file = extfFile(company, from, to, 'Zahlungen', 'EXTF_Zahlungen', lines, lines.length);
@@ -125,6 +143,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
     count: lines.length,
     lines: lines.length,
     customerPayments: pays.filter((p) => Number(p.amount) > 0).length,
+    reversals,
     vendorPayments: bills.length,
     amountIn,
     amountOut,

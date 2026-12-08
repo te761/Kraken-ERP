@@ -288,3 +288,54 @@ test('Empfänger-Regel: Standard alle; „known“ mit erlaubten Domains (ungül
   assert.deepEqual(recipientPolicy({ MAIL_RECIPIENTS: 'Known', MAIL_ALLOWED_DOMAINS: '@Firma.de, partner.de;kaputt, x' }), { mode: 'known', domains: ['firma.de', 'partner.de'] });
   assert.equal(recipientPolicy({ MAIL_RECIPIENTS: 'irgendwas' }).mode, 'any');
 });
+
+/* Issue #2 */
+const { taxCents, netPrice } = createRequire(import.meta.url)('../dist/billing/xrechnung.js');
+
+test('XRechnung: Steuer je Satz in ganzen Cent wie die Datenbank, auch bei Sätzen mit Nachkommastellen', () => {
+  assert.equal(taxCents(4500n, 10.7), 482n, '45,00 × 10,7 % = 4,815 → 4,82 (Fließkomma ergab 4,81)');
+  assert.equal(taxCents(50n, 7), 4n, '0,50 × 7 % = 0,035 → 0,04');
+  assert.equal(taxCents(100500n, 19), 19095n);
+  assert.equal(taxCents(-4500n, 10.7), -482n, 'negativ symmetrisch (Gutschrift)');
+  // gegen exakte Rechnung: alle Beträge bis 3000 € in Cent, übliche und krumme Sätze
+  for (const rate of [7, 19, 5.5, 10.7, 16]) {
+    for (let c = 1n; c < 300000n; c += 7n) {
+      const exact = (c * BigInt(Math.round(rate * 100)) * 2n + 10000n) / 20000n;
+      assert.equal(taxCents(c, rate), exact, `${c} Cent zu ${rate} %`);
+    }
+  }
+});
+
+test('XRechnung: Nettopreis nach Rabatt genau, Menge × Nettopreis = Zeilensumme', () => {
+  assert.equal(netPrice(0.35, 33), '0.2345');
+  assert.equal(netPrice(1.37, 12.5), '1.19875');
+  assert.equal(netPrice(100, 0), '100.00');
+  assert.equal(netPrice(19.99, 10), '17.991');
+  const party = { street: 'Markt 1', zip: '44147', city: 'Dortmund', countryCode: 'DE', email: 'a@b.example', vatId: null };
+  const line = (quantity, unitPrice, discount, taxRate, subtotal) => ({ description: 'Pos', quantity, unitSymbol: null, unitPrice, discount, taxRate, subtotal });
+  const inv = (lines, amountUntaxed, amountTax) => ({
+    number: 'RE-1', kind: 'invoice', invoiceType: 'standard', invoiceDate: '2024-05-06', dueDate: '2024-06-05', serviceStart: null, serviceEnd: null,
+    buyerReference: null, customerRef: null, frameOrderRef: null, projectName: null, reverseCharge: false, note: null,
+    amountUntaxed, amountTax, amountTotal: Math.round((amountUntaxed + amountTax) * 100) / 100,
+    seller: { name: 'Muster GmbH', ...party, vatId: 'DE123456789', iban: 'DE89370400440532013000', bic: null, taxNumber: null, phone: '1', contactName: 'X' },
+    buyer: { name: 'Kunde', ...party }, lines,
+  });
+  // Datenbank: round(3 × 0,35 × 0,67) = 0,70 und round(1234,5 × 1,37 × 0,875) = 1479,86; Steuer round(1480,56 × 19 %) = 281,31
+  const ok = buildXRechnung(inv([line(3, 0.35, 33, 19, 0.7), line(1234.5, 1.37, 12.5, 19, 1479.86)], 1480.56, 281.31));
+  assert.match(ok.xml, /<ram:NetPriceProductTradePrice><ram:ChargeAmount>0\.2345<\/ram:ChargeAmount>/);
+  assert.match(ok.xml, /<ram:ActualAmount>0\.1155<\/ram:ActualAmount>/, 'Nachlass = Brutto − Netto');
+  assert.match(ok.xml, /<ram:CalculatedAmount>281\.31<\/ram:CalculatedAmount>/);
+  assert.ok(!ok.warnings.some((w) => /Steuer je Satz|Menge × Preis/.test(w)), ok.warnings.join('\n'));
+  // passt die Rechnung selbst nicht, sagt es der Export
+  const bad = buildXRechnung(inv([line(3, 0.35, 33, 19, 0.69)], 0.69, 0.14));
+  assert.ok(bad.warnings.some((w) => /Menge × Preis ergibt 0\.70/.test(w)), bad.warnings.join('\n'));
+  assert.ok(bad.warnings.some((w) => /Steuer je Satz \(0\.13\)/.test(w)), bad.warnings.join('\n'));
+});
+
+test('Mahnschreiben prüft selbst Fälligkeit und offenen Betrag (nicht nur die Aktion)', () => {
+  const f = src('src/billing/invoicing.ts');
+  const body = f.slice(f.indexOf('export async function dunningLetter'), f.indexOf('/* ───────────── DATEV: Buchungsstapel'));
+  assert.doesNotMatch(body, /dueDate!/, 'kein ! auf dem Fälligkeitsdatum');
+  assert.match(body, /ohne Fälligkeit keine Mahnung/);
+  assert.match(body, /Gemahnt werden nur gebuchte, offene Rechnungen/);
+});

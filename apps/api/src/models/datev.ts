@@ -81,7 +81,7 @@ export const datevPaymentExportModel = defineModel({
         await ctx.tx.insert(attachments).values({ model: 'datev_payment_export', recordId: rec.id, name: res.fileName, mimeType: 'text/csv', size: res.data.length, data: res.data, createdBy: ctx.user.id });
         const hint = res.warnings.length > 1 ? ` – ${res.warnings.length - 1} ${res.warnings.length === 2 ? 'Hinweis' : 'Hinweise'} im Nachweis (bitte ansehen)` : '';
         return {
-          message: `${res.lines} Buchungszeilen: ${res.customerPayments} Kunden-, ${res.vendorPayments} Lieferantenzahlungen${res.missingConsultant ? ' – Hinweis: Berater- und Mandantennummer unter Einstellungen › Unternehmen eintragen' : ''}${hint}`,
+          message: `${res.lines} Buchungszeilen: ${res.customerPayments} Kunden-, ${res.vendorPayments} Lieferantenzahlungen${res.reversals ? `, ${res.reversals} Rückbuchung(en)` : ''}${res.missingConsultant ? ' – Hinweis: Berater- und Mandantennummer unter Einstellungen › Unternehmen eintragen' : ''}${hint}`,
           file: { name: res.fileName, mimeType: 'text/csv', data: res.data },
         };
       },
