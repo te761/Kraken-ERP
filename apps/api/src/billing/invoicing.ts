@@ -861,8 +861,22 @@ export const DUNNING = [
   null,
   { title: 'Zahlungserinnerung', fee: 0, text: 'sicher haben Sie es nur übersehen: Die folgende Rechnung ist noch offen. Bitte überweisen Sie den Betrag innerhalb von 7 Tagen.' },
   { title: '1. Mahnung', fee: 5, text: 'trotz unserer Zahlungserinnerung konnten wir zu der folgenden Rechnung noch keinen Zahlungseingang feststellen. Bitte überweisen Sie den offenen Betrag innerhalb von 7 Tagen.' },
-  { title: 'Letzte Mahnung', fee: 10, text: 'die folgende Rechnung ist weiterhin offen. Wir bitten letztmalig um Zahlung innerhalb von 7 Tagen. Danach behalten wir uns weitere Schritte vor. Ab Verzugseintritt fallen Verzugszinsen von 9 Prozentpunkten über dem Basiszinssatz an (§ 288 Abs. 2 BGB).' },
+  { title: 'Letzte Mahnung', fee: 10, text: 'die folgende Rechnung ist weiterhin offen. Wir bitten letztmalig um Zahlung innerhalb von 7 Tagen. Danach behalten wir uns weitere Schritte vor.' },
 ] as const;
+
+/**
+ * Hinweis auf Verzugszinsen in der letzten Mahnung: 9 Prozentpunkte über dem Basiszinssatz nur, wenn kein Verbraucher
+ * beteiligt ist (§ 288 Abs. 2 BGB), sonst 5 Prozentpunkte (§ 288 Abs. 1 BGB). Als Unternehmen gilt ein Kontakt, der als
+ * Firma geführt ist oder zu einer Firma gehört (wie bei der Anrede im Angebot).
+ */
+export function interestNote(partner: { isCompany: boolean | null; parentId: number | null }) {
+  return partner.isCompany || partner.parentId
+    ? 'Ab Verzugseintritt fallen Verzugszinsen von 9 Prozentpunkten über dem Basiszinssatz an (§ 288 Abs. 2 BGB).'
+    : 'Ab Verzugseintritt fallen Verzugszinsen von 5 Prozentpunkten über dem Basiszinssatz an (§ 288 Abs. 1 BGB).';
+}
+
+/** Mahngebühren, die aus früheren Schreiben noch offen sind */
+export const openDunningFees = (inv: { dunningFees: string | null; dunningFeesPaid: string | null }) => r2(Math.max(0, num(inv.dunningFees) - num(inv.dunningFeesPaid)));
 
 /** Mahnschreiben; prüft selbst, dass die Rechnung gebucht, offen und mit Fälligkeit ist (nicht nur die Aktion davor). */
 export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
@@ -873,9 +887,13 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
   const due = d.inv.dueDate;
   if (!due || Number.isNaN(Date.parse(due))) throw new UserError(`${d.inv.number ?? 'Die Rechnung'} hat kein Fälligkeitsdatum – ohne Fälligkeit keine Mahnung`, 409);
   const daysOver = Math.max(0, Math.round((Date.parse(today()) - Date.parse(due)) / 86_400_000));
+  // Gebühren früherer Schreiben, die noch nicht bezahlt sind, stehen weiter im offenen Betrag
+  const earlierFees = openDunningFees(d.inv);
+  const open = r2(num(d.inv.amountResidual) + earlierFees + step.fee);
+  const text = level === 3 ? `${step.text} ${interestNote(d.partner)}` : step.text;
   const body: Content[] = [
     { text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] },
-    { text: step.text, margin: [0, 0, 0, mm(4)] },
+    { text, margin: [0, 0, 0, mm(4)] },
     {
       table: {
         headerRows: 1,
@@ -886,8 +904,9 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
           ...(num(d.inv.amountPaid) > 0 || num(d.inv.amountResidual) < num(d.inv.amountTotal)
             ? [[cell('bereits gezahlt'), cell(''), cell(''), cell(''), cell(`− ${money.format(num(d.inv.amountTotal) - num(d.inv.amountResidual))}`, { alignment: 'right' })]]
             : []),
+          ...(earlierFees ? [[cell('Mahngebühren bisher'), cell(''), cell(''), cell(''), cell(money.format(earlierFees), { alignment: 'right' })]] : []),
           ...(step.fee ? [[cell('Mahngebühr'), cell(''), cell(''), cell(''), cell(money.format(step.fee), { alignment: 'right' })]] : []),
-          [cell('Offener Betrag', { bold: true }), cell(''), cell(''), cell(''), cell(money.format(num(d.inv.amountResidual) + step.fee), { alignment: 'right', bold: true, color: BRAND })],
+          [cell('Offener Betrag', { bold: true }), cell(''), cell(''), cell(''), cell(money.format(open), { alignment: 'right', bold: true, color: BRAND })],
         ],
       },
       layout: 'lightHorizontalLines',
@@ -911,7 +930,7 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
     subject: `${step.title} zur Rechnung ${d.inv.number}`,
     body,
   });
-  return { pdf, fileName: `${step.title.replace(/\W+/g, '_')}_${d.inv.number}.pdf`, title: step.title, open: num(d.inv.amountResidual) + step.fee };
+  return { pdf, fileName: `${step.title.replace(/\W+/g, '_')}_${d.inv.number}.pdf`, title: step.title, open, fee: step.fee };
 }
 
 /* ───────────── DATEV: Buchungsstapel der Ausgangsrechnungen ───────────── */

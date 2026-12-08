@@ -27,11 +27,18 @@ export interface PaymentInput {
   /** zusätzlich ausgleichen: Skonto, Differenz oder Forderungsausfall */
   writeoff?: number;
   writeoffReason?: 'skonto' | 'difference' | 'bad_debt' | null;
+  /** zusätzlich gezahlte Mahngebühren (nicht Teil des Rechnungsbetrags) */
+  fee?: number;
   bankLineId?: number | null;
   note?: string | null;
 }
 
 type InvoiceRow = typeof invoices.$inferSelect;
+
+/** Mahngebühren aus den Mahnschreiben, die noch nicht bezahlt sind */
+const openFees = (inv: Pick<InvoiceRow, 'dunningFees' | 'dunningFeesPaid'>) => r2(Math.max(0, num(inv.dunningFees) - num(inv.dunningFeesPaid)));
+/** offener Betrag samt offener Mahngebühren – so steht er im letzten Mahnschreiben */
+const dueWithFees = (inv: InvoiceRow) => r2(num(inv.amountResidual) + openFees(inv));
 
 /** Skonto, das bei Zahlung am Tag `date` abgezogen werden darf (0, wenn nicht vereinbart oder Frist vorbei). */
 export function skontoAllowed(inv: Pick<InvoiceRow, 'skontoUntil' | 'skontoAmount' | 'amountResidual' | 'amountTotal'>, date: string) {
@@ -63,7 +70,9 @@ export function settle(inv: InvoiceRow, amount: number, date: string, skontoOn: 
     // mit Skonto gilt der Tag, nach dem die Frist entschieden wurde (die Datenbank prüft die Frist am Zahlungsdatum)
     return { date: skontoOn, amount: r2(amount), writeoff: r2(residual - amount), writeoffReason: 'skonto' };
   }
-  return { date, amount: r2(Math.min(amount, residual)) };
+  // mehr als offen: der Überschuss gleicht offene Mahngebühren aus (höchstens diese)
+  const fee = amount > residual ? Math.min(openFees(inv), r2(amount - residual)) : 0;
+  return { date, amount: r2(Math.min(amount, residual)), ...(fee > 0 ? { fee } : {}) };
 }
 
 export async function addPayment(tx: Tx, user: UserContext, invoiceId: number, p: PaymentInput) {
@@ -76,6 +85,7 @@ export async function addPayment(tx: Tx, user: UserContext, invoiceId: number, p
       amount: String(r2(p.amount)),
       writeoff: String(writeoff),
       writeoffReason: writeoff > 0 ? (p.writeoffReason ?? 'difference') : null,
+      fee: String(r2(p.fee ?? 0)),
       bankLineId: p.bankLineId ?? null,
       note: p.note ?? null,
       createdBy: user.id,
@@ -85,6 +95,7 @@ export async function addPayment(tx: Tx, user: UserContext, invoiceId: number, p
   const [inv] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId));
   const parts = [`${eur(num(row.amount))} am ${row.date.split('-').reverse().join('.')}`];
   if (writeoff > 0) parts.push(`${WRITEOFF[row.writeoffReason ?? 'difference']} ${eur(writeoff)}`);
+  if (num(row.fee) > 0) parts.push(`dazu Mahngebühren ${eur(num(row.fee))}`);
   const state = inv.state === 'paid' ? (inv.kind === 'credit_note' ? 'erstattet' : 'bezahlt') : `offen noch ${eur(num(inv.amountResidual))}`;
   await tx.insert(messages).values({
     model: 'invoice',
@@ -104,7 +115,7 @@ export async function removePayment(tx: Tx, user: UserContext, paymentId: number
   await tx.insert(messages).values({
     model: 'invoice',
     recordId: p.invoiceId,
-    body: `Zahlung über ${eur(num(p.amount))} vom ${p.date.split('-').reverse().join('.')} zurückgenommen.`,
+    body: `Zahlung über ${eur(num(p.amount) + num(p.fee))} vom ${p.date.split('-').reverse().join('.')} zurückgenommen.`,
     createdBy: user.id,
   });
   return p;
@@ -139,6 +150,7 @@ export async function reversePayment(
       amount: String(-num(p.amount)),
       writeoff: String(-num(p.writeoff)),
       writeoffReason: p.writeoffReason,
+      fee: String(-num(p.fee)),
       bankLineId: opts.bankLineId ?? null,
       note: opts.note.slice(0, 300),
       reversalOfId: p.id,
@@ -150,7 +162,7 @@ export async function reversePayment(
   await tx.insert(messages).values({
     model: 'invoice',
     recordId: p.invoiceId,
-    body: `Zahlung über ${eur(num(p.amount))} vom ${p.date.split('-').reverse().join('.')}${wo} zurückgebucht – sie war schon an DATEV übergeben, der nächste Zahlungsexport enthält die Gegenbuchung.`,
+    body: `Zahlung über ${eur(num(p.amount) + num(p.fee))} vom ${p.date.split('-').reverse().join('.')}${wo} zurückgebucht – sie war schon an DATEV übergeben, der nächste Zahlungsexport enthält die Gegenbuchung.`,
     createdBy: user.id,
   });
   return { payment: p, reversal: row };
@@ -447,7 +459,7 @@ async function openInvoices(tx: Tx, companyId: number | null, kind: 'invoice' | 
 }
 
 const invLabel = (inv: InvoiceRow, partnerName: string) =>
-  `${inv.number} · ${partnerName} · offen ${eur(num(inv.amountResidual))}${inv.skontoUntil ? ` (Skonto bis ${inv.skontoUntil.split('-').reverse().join('.')})` : ''}`;
+  `${inv.number} · ${partnerName} · offen ${eur(num(inv.amountResidual))}${openFees(inv) ? ` zzgl. Mahngebühren ${eur(openFees(inv))}` : ''}${inv.skontoUntil ? ` (Skonto bis ${inv.skontoUntil.split('-').reverse().join('.')})` : ''}`;
 
 /** Vorschläge für einen Kontoumsatz; `sure` = eindeutig genug für die automatische Zuordnung. */
 export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
@@ -487,20 +499,24 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
     if (named.length) {
       const total = named.reduce((s, { inv }) => s + num(inv.amountResidual), 0);
       const totalSk = named.reduce((s, { inv }) => s + num(inv.amountResidual) - skontoAllowed(inv, sday), 0);
-      const exact = Math.abs(total - free) < 0.011 || Math.abs(totalSk - free) < 0.011;
+      const totalFees = named.reduce((s, { inv }) => s + dueWithFees(inv), 0);
+      const withFees = Math.abs(totalFees - free) < 0.011 && Math.abs(total - free) >= 0.011;
+      const exact = Math.abs(total - free) < 0.011 || Math.abs(totalSk - free) < 0.011 || withFees;
       let rest = free;
       for (const { inv, partnerName } of named.sort((a, b) => (a.inv.number! < b.inv.number! ? -1 : 1))) {
         if (rest <= 0) break;
-        const want = Math.abs(totalSk - free) < 0.011 && Math.abs(total - free) >= 0.011 ? num(inv.amountResidual) - skontoAllowed(inv, sday) : num(inv.amountResidual);
+        const want = withFees ? dueWithFees(inv) : Math.abs(totalSk - free) < 0.011 && Math.abs(total - free) >= 0.011 ? num(inv.amountResidual) - skontoAllowed(inv, sday) : num(inv.amountResidual);
         const s = settle(inv, Math.min(r2(want), rest), line.bookingDate, sday);
-        rest = r2(rest - s.amount);
+        const cash = r2(s.amount + (s.fee ?? 0));
+        rest = r2(rest - cash);
         items.push({
           model: 'invoice',
           id: inv.id,
           label: invLabel(inv, partnerName),
-          amount: s.amount,
+          // Geldbetrag samt Mahngebühren; die Zuordnung teilt ihn wieder auf (settle)
+          amount: cash,
           writeoff: s.writeoff,
-          reason: exact ? (s.writeoffReason === 'skonto' ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Skonto' : 'Rechnungsnummer im Verwendungszweck, Betrag passt')
+          reason: exact ? (s.writeoffReason === 'skonto' ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Skonto' : s.fee ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Mahngebühren' : 'Rechnungsnummer im Verwendungszweck, Betrag passt')
             : s.amount < num(inv.amountResidual) - (s.writeoff ?? 0) ? 'Rechnungsnummer im Verwendungszweck – Teilzahlung' : 'Rechnungsnummer im Verwendungszweck',
           // auch Teilzahlungen und Überzahlungen ordnen wir zu, wenn die Nummer genannt ist
           sure: true,
@@ -509,13 +525,16 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
       return { items, partnerId: partnerId ?? named[0].inv.partnerId };
     }
     // 2. Kunde über IBAN, genau eine Rechnung mit passendem Betrag (auch mit Skonto)
-    const sameAmount = (inv: InvoiceRow) => Math.abs(num(inv.amountResidual) - free) < 0.011 || Math.abs(num(inv.amountResidual) - skontoAllowed(inv, sday) - free) < 0.011;
+    const sameAmount = (inv: InvoiceRow) =>
+      Math.abs(num(inv.amountResidual) - free) < 0.011 ||
+      Math.abs(num(inv.amountResidual) - skontoAllowed(inv, sday) - free) < 0.011 ||
+      (openFees(inv) > 0 && Math.abs(dueWithFees(inv) - free) < 0.011);
     if (partnerId) {
       const mine = open.filter(({ inv }) => inv.partnerId === partnerId);
       const hits = mine.filter(({ inv }) => sameAmount(inv));
       for (const { inv, partnerName } of hits) {
         const s = settle(inv, free, line.bookingDate, sday);
-        items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: 'Kunde (IBAN) und Betrag passen', sure: hits.length === 1 });
+        items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: r2(s.amount + (s.fee ?? 0)), writeoff: s.writeoff, reason: s.fee ? 'Kunde (IBAN) und Betrag mit Mahngebühren passen' : 'Kunde (IBAN) und Betrag passen', sure: hits.length === 1 });
       }
       // sonst die offenen Rechnungen des Kunden, älteste zuerst
       if (!hits.length) {
@@ -532,8 +551,8 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
       const byAmount = sameAmount(inv);
       const byName = nameKey.length >= 5 && norm(partnerName).includes(nameKey);
       if (!byAmount && !byName) continue;
-      const s = settle(inv, Math.min(free, num(inv.amountResidual)), line.bookingDate, sday);
-      items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: s.amount, writeoff: s.writeoff, reason: byAmount && byName ? 'Name und Betrag passen' : byAmount ? 'Betrag passt' : 'Name passt', sure: false });
+      const s = settle(inv, Math.min(free, dueWithFees(inv)), line.bookingDate, sday);
+      items.push({ model: 'invoice', id: inv.id, label: invLabel(inv, partnerName), amount: r2(s.amount + (s.fee ?? 0)), writeoff: s.writeoff, reason: byAmount && byName ? 'Name und Betrag passen' : byAmount ? 'Betrag passt' : 'Name passt', sure: false });
     }
     items.sort((a, b) => Number(b.reason.includes('Name und')) - Number(a.reason.includes('Name und')));
     return { items: items.slice(0, 6), partnerId };
@@ -605,7 +624,7 @@ async function returnSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
       });
     }
   };
-  const cols = sql`p.id, p.amount::float8 AS amount, p.date::text AS date, i.number, pa.name AS partner, i.partner_id`;
+  const cols = sql`p.id, (p.amount + p.fee)::float8 AS amount, p.date::text AS date, i.number, pa.name AS partner, i.partner_id`;
   const open = sql`p.reversal_of_id IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payments rv WHERE rv.reversal_of_id = p.id)`;
   if (line.endToEndId) {
     const run = (await tx.execute(sql`
@@ -625,7 +644,7 @@ async function returnSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
   if (line.counterpartyIban) {
     const byIban = (await tx.execute(sql`
       SELECT ${cols} FROM invoice_payments p JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
-      WHERE abs(p.amount - ${amount}) < 0.005 AND p.date >= ${line.bookingDate}::date - 120 AND p.date <= ${line.bookingDate}::date
+      WHERE abs(p.amount + p.fee - ${amount}) < 0.005 AND p.date >= ${line.bookingDate}::date - 120 AND p.date <= ${line.bookingDate}::date
         AND i.company_id IS NOT DISTINCT FROM ${line.companyId} AND ${open}
         AND EXISTS (SELECT 1 FROM partner_banks pb WHERE pb.partner_id = i.partner_id AND upper(replace(pb.iban, ' ', '')) = ${line.counterpartyIban})
       ORDER BY p.date DESC, p.id DESC LIMIT 5`)).rows as Record<string, unknown>[];
@@ -646,7 +665,7 @@ export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paym
   if (!(num(line.amount) < 0)) throw new UserError('Eine Rücklastschrift ist eine Abbuchung', 409);
   if (line.state !== 'open') throw new UserError('Der Umsatz ist schon zugeordnet oder abgelegt', 409);
   const [p] = await tx
-    .select({ id: invoicePayments.id, amount: invoicePayments.amount, bankLineId: invoicePayments.bankLineId, invoiceId: invoicePayments.invoiceId, number: invoices.number, companyId: invoices.companyId })
+    .select({ id: invoicePayments.id, amount: sql<string>`${invoicePayments.amount} + ${invoicePayments.fee}`, bankLineId: invoicePayments.bankLineId, invoiceId: invoicePayments.invoiceId, number: invoices.number, companyId: invoices.companyId })
     .from(invoicePayments)
     .innerJoin(invoices, eq(invoices.id, invoicePayments.invoiceId))
     .where(eq(invoicePayments.id, paymentId));
@@ -716,8 +735,13 @@ export async function assignLine(
     const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
     const free = r2(Math.abs(num(line.amount)) - num(cur.matched));
     if (free <= 0) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
-    const amount = it.amount ?? Math.min(free, num(inv.amountResidual));
-    const p: PaymentInput = it.writeoff !== undefined ? { date: it.writeoffReason === 'skonto' ? skontoDay(line) : line.bookingDate, amount, writeoff: it.writeoff, writeoffReason: it.writeoffReason } : settle(inv, amount, line.bookingDate, skontoDay(line));
+    const amount = it.amount ?? Math.min(free, dueWithFees(inv));
+    let p: PaymentInput;
+    if (it.writeoff !== undefined) {
+      // ausdrücklich gewählt; ein Überschuss über den offenen Betrag gleicht offene Mahngebühren aus
+      const fee = !(it.writeoff > 0) && amount > num(inv.amountResidual) ? Math.min(openFees(inv), r2(amount - num(inv.amountResidual))) : 0;
+      p = { date: it.writeoffReason === 'skonto' ? skontoDay(line) : line.bookingDate, amount: r2(amount - fee), fee, writeoff: it.writeoff, writeoffReason: it.writeoffReason };
+    } else p = settle(inv, amount, line.bookingDate, skontoDay(line));
     await addPayment(tx, user, inv.id, { ...p, bankLineId: lineId });
     done++;
   }

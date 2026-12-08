@@ -961,6 +961,32 @@ describe('Faktura: Angebot, ZUGFeRD, Mahnung, DATEV', () => {
     const files = (await admin.get(`/models/invoice/${id}/attachments`)).data;
     assert.equal(files.filter((f) => f.purpose === 'dunning').length, 3);
     assert.equal((await admin.patch(`/models/invoice/${id}`, { footerText: 'x' })).status, 409);
+
+    // Mahngebühren (Logik-Prüfung 2026): verlangt werden 0 + 5 + 10 €, die letzte Mahnung nennt die bisherigen mit
+    const dunned = (await admin.get(`/models/invoice/${id}`)).data;
+    assert.equal(Number(dunned.dunningFees), 15);
+    const last = files.filter((f) => f.purpose === 'dunning').sort((x, y) => y.id - x.id)[0];
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const text = (await pdfText(Buffer.from(await (await fetch(`${BASE}/attachments/${last.id}`, { headers: { authorization: `Bearer ${tok}` } })).arrayBuffer()))).replace(/\s+/g, ' ');
+    assert.match(text, /Mahngebühren bisher 5,00/);
+    const open = (Number(dunned.amountResidual) + 15).toLocaleString('de-DE', { minimumFractionDigits: 2 });
+    assert.ok(text.includes(open), `Offener Betrag ${open} in: ${text}`);
+    // Verzugszinsen: 9 Prozentpunkte nur ohne Verbraucher (§ 288 Abs. 2 BGB), sonst 5
+    const partner = (await admin.get(`/models/partner/${dunned.partnerId}`)).data;
+    assert.match(text, partner.isCompany || partner.parentId ? /9 Prozentpunkten .*§ 288 Abs\. 2 BGB/ : /5 Prozentpunkten .*§ 288 Abs\. 1 BGB/);
+    // mehr als Rest + offene Gebühren: abgelehnt; Rest + Gebühren: bezahlt, die Gebühr steht an der Zahlung
+    const due = Number(dunned.amountResidual) + 15;
+    const TODAY = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    let p = await act('invoice', id, 'pay', { date: TODAY, amount: (due + 1).toFixed(2), rest: 'open' });
+    assert.equal(p.status, 409, JSON.stringify(p.data));
+    p = await act('invoice', id, 'pay', { date: TODAY, amount: due.toFixed(2), rest: 'open' });
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    const paid = (await admin.get(`/models/invoice/${id}`)).data;
+    assert.equal(paid.state, 'paid');
+    assert.equal(Number(paid.dunningFeesPaid), 15);
+    const pay = (await admin.get(`/models/invoice_payment?f.invoiceId=${id}&sort=-id`)).data.items[0];
+    assert.equal(Number(pay.fee), 15);
+    assert.equal(Number(pay.amount), Number(dunned.amountResidual));
     // noch nicht fällige Rechnung kann nicht gemahnt werden
     const fresh = (await admin.get('/models/invoice?f.state=posted&sort=-id&limit=50')).data.items.find((i) => i.dueDate > '2026-11-03' && i.kind === 'invoice');
     if (fresh) assert.equal((await act('invoice', fresh.id, 'dun')).status, 409);
@@ -3181,6 +3207,26 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
     assert.equal(await minutes(), start);
     // storniert ist endgültig – neuer Antrag
     assert.equal((await act('overtime_payout', p.data.id, 'approve')).status, 409);
+    // eigene Auszahlung nicht selbst genehmigen oder ablehnen (Logik-Prüfung 2026, wie Urlaub und Spesen)
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    try {
+      const prev = (await cl.query('SELECT user_id FROM employees WHERE id = $1', [surplus.id])).rows[0].user_id;
+      const me = (await cl.query(`SELECT id FROM users WHERE login = 'admin@example.com'`)).rows[0].id;
+      const mine = (await cl.query('UPDATE employees SET user_id = NULL WHERE user_id = $1 RETURNING id', [me])).rows.map((r) => r.id);
+      await cl.query('UPDATE employees SET user_id = $1 WHERE id = $2', [me, surplus.id]);
+      const own = (await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '0.5' })).data;
+      for (const [key, body] of [['approve', {}], ['reject', { reason: 'x' }]]) {
+        const r = await act('overtime_payout', own.id, key, body);
+        assert.equal(r.status, 409, `${key}: ${JSON.stringify(r.data)}`);
+        assert.match(r.data.message, /eigene Überstundenauszahlung entscheidet jemand anderes/);
+      }
+      assert.equal((await act('overtime_payout', own.id, 'cancel')).status, 200, 'zurückziehen geht');
+      await cl.query('UPDATE employees SET user_id = $1 WHERE id = $2', [prev, surplus.id]);
+      if (mine.length) await cl.query('UPDATE employees SET user_id = $1 WHERE id = ANY($2)', [me, mine]);
+    } finally {
+      await cl.end();
+    }
     const again = (await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '1.5' })).data;
     assert.equal((await act('overtime_payout', again.id, 'approve')).status, 200);
     assert.equal(await minutes(), start - 90);
@@ -3613,11 +3659,27 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     assert.equal(r.status, 409, JSON.stringify(r.data));
     assert.match(r.data.message, /ist schon mit 5 von 5 abgerechnet \(RE-.*\) – diese Rechnung käme auf 10/);
 
-    // bewusste Mehrmenge in einer einzigen Rechnung (Nachtrag) bleibt möglich
+    // Mehrmenge: auch in einer einzigen Rechnung nicht über die Auftragsmenge (Logik-Prüfung 2026) – erst am Auftrag eintragen
     const o3 = await order(3);
     const e = (await bill(o3)).data.open.id;
     await admin.patch(`/models/invoice_line/${(await lineOf(e)).id}`, { quantity: '4' });
+    r = await act('invoice', e, 'post');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /ist mit 3 beauftragt – diese Rechnung käme auf 4\. Eine vereinbarte Mehrmenge \(Nachtrag\) bitte zuerst am Auftrag eintragen/);
+    const ol3 = (await admin.get(`/models/sale_order_line?f.orderId=${o3}`)).data.items[0];
+    assert.equal((await admin.patch(`/models/sale_order_line/${ol3.id}`, { quantity: '4' })).status, 200, 'Nachtrag am Auftrag');
     assert.equal((await act('invoice', e, 'post')).status, 200);
+    // zwei Teilrechnungen werden genauso behandelt: 2 + 3 von 4 geht nicht
+    const o4 = await order(4);
+    const f = (await bill(o4)).data.open.id;
+    await admin.patch(`/models/invoice_line/${(await lineOf(f)).id}`, { quantity: '2' });
+    assert.equal((await act('invoice', f, 'post')).status, 200);
+    const g = (await bill(o4)).data.open.id;
+    await admin.patch(`/models/invoice_line/${(await lineOf(g)).id}`, { quantity: '3' });
+    r = await act('invoice', g, 'post');
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /ist schon mit 2 von 4 abgerechnet/);
+    await admin.del(`/models/invoice/${g}`);
   });
 
   test('Versandgrenze (Issue #5): 200 Empfänger je Stunde und Absender, danach 429 und Hinweis an Admins; Zählung läuft ab', async () => {
@@ -5084,8 +5146,9 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     uom = (await admin.get('/models/uom?limit=1')).data.items[0];
   });
 
+  // 20 Tage alt: die Vorabankündigung (Standard 14 Tage) ist eingehalten
   const invoice = async (partnerId, extra = {}) => {
-    const inv = (await admin.post('/models/invoice', { partnerId, invoiceDate: today(), paymentTermDays: 0, ...extra })).data;
+    const inv = (await admin.post('/models/invoice', { partnerId, invoiceDate: today(-20), paymentTermDays: 0, ...extra })).data;
     assert.ok(inv.id, JSON.stringify(inv));
     const l = await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Pauschale', quantity: '1', uomId: uom.id, unitPrice: '100', taxRate: '19' });
     assert.equal(l.status, 201, JSON.stringify(l.data));
@@ -5128,7 +5191,7 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
   test('Einzugslauf: einsammeln, Datei erzeugen, Zahlungen verbucht, danach unveränderlich', async () => {
     // zweite fällige und eine noch nicht fällige Rechnung
     await invoice(kunde.id);
-    const spaeter = await invoice(kunde.id, { paymentTermDays: 30 });
+    const spaeter = await invoice(kunde.id, { paymentTermDays: 40 });
     const rr = await admin.post('/models/debit_run', {});
     assert.equal(rr.status, 201, JSON.stringify(rr.data));
     const run = rr.data;
@@ -5333,6 +5396,36 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.ok(fl.length && fl.every((l) => l.seqType === 'FRST'));
     await admin.del(`/models/debit_run/${fresh.id}`);
     await admin.patch(`/models/partner/${kunde.id}`, { mandateRef: 'K-100042', mandateDate: today(-30) });
+  });
+
+  test('Vorabankündigung (Logik-Prüfung 2026): Einzug frühestens 14 Tage nach Versand bzw. Rechnungsdatum, beim Verbuchen erneut geprüft', async (t) => {
+    const { prenoticeDays, prenoticeProblem } = createRequire(import.meta.url)('../dist/billing/debit.js');
+    assert.equal(prenoticeDays({}), 14);
+    assert.equal(prenoticeDays({ SEPA_PRENOTICE_DAYS: '1' }), 1);
+    assert.equal(prenoticeDays({ SEPA_PRENOTICE_DAYS: 'x' }), 14);
+    assert.equal(prenoticeProblem({ sentAt: null, invoiceDate: '2026-03-01' }, '2026-03-15', 14), null);
+    assert.match(prenoticeProblem({ sentAt: null, invoiceDate: '2026-03-01' }, '2026-03-14', 14), /frühestens am 15\.03\.2026/);
+    assert.match(prenoticeProblem({ sentAt: new Date('2026-03-10T09:00:00Z'), invoiceDate: '2026-03-01' }, '2026-03-15', 14), /am 10\.03\.2026 per E-Mail.*24\.03\.2026/);
+
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    t.after(() => cl.end().catch(() => {}));
+    const frisch = await invoice(kunde.id, { invoiceDate: today() });
+    const alt = await invoice(kunde.id);
+    const run = (await admin.post('/models/debit_run', {})).data;
+    let r = await act('debit_run', run.id, 'collect');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`${frisch.number} \\(Bäckerei Müller & Söhne KG: angekündigt am .* \\(Rechnungsdatum\\), Einzug frühestens am`));
+    assert.match(r.data.message, new RegExp(`Nicht per E-Mail versendet.*${alt.number}`));
+    let lines = (await admin.get(`/models/debit_run_line?f.runId=${run.id}`)).data.items;
+    assert.ok(lines.some((l) => l.invoiceId === alt.id) && !lines.some((l) => l.invoiceId === frisch.id));
+    // erst nach dem Einsammeln per E-Mail verschickt: die Ankündigung ist jetzt zu kurz, Verbuchen lehnt ab
+    await cl.query('UPDATE invoices SET sent_at = now() WHERE id = $1', [alt.id]);
+    r = await act('debit_run', run.id, 'execute');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Vorabankündigung zu kurz.*${alt.number}: angekündigt am .* per E-Mail`));
+    await admin.del(`/models/debit_run/${run.id}`);
+    for (const inv of [frisch, alt]) await act('invoice', inv.id, 'pay', { date: today(), amount: '119', rest: 'open' });
   });
 
   test('Vertrag: Preisanpassung zum Stichtag erhöht Positionen, vermerkt und verschiebt den Stichtag', async () => {

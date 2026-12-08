@@ -79,7 +79,7 @@ export class BankController {
     // was schon zugeordnet ist (für „Zuordnung lösen“ und die Anzeige)
     const pays = ids.length
       ? await db
-          .select({ lineId: invoicePayments.bankLineId, invoiceId: invoices.id, number: invoices.number, amount: invoicePayments.amount, writeoff: invoicePayments.writeoff, reason: invoicePayments.writeoffReason })
+          .select({ lineId: invoicePayments.bankLineId, invoiceId: invoices.id, number: invoices.number, amount: invoicePayments.amount, fee: invoicePayments.fee, writeoff: invoicePayments.writeoff, reason: invoicePayments.writeoffReason })
           .from(invoicePayments)
           .innerJoin(invoices, eq(invoices.id, invoicePayments.invoiceId))
           .where(inArray(invoicePayments.bankLineId, ids))
@@ -99,7 +99,7 @@ export class BankController {
         partnerName,
         statementName,
         assigned: [
-          ...pays.filter((p) => p.lineId === l.id).map((p) => ({ model: 'invoice', id: p.invoiceId, number: p.number, amount: Number(p.amount), writeoff: Number(p.writeoff), reason: p.reason })),
+          ...pays.filter((p) => p.lineId === l.id).map((p) => ({ model: 'invoice', id: p.invoiceId, number: p.number, amount: Number(p.amount) + Number(p.fee), writeoff: Number(p.writeoff), reason: p.reason })),
           ...bills.filter((b) => b.lineId === l.id).map((b) => ({ model: 'vendor_bill', id: b.id, number: b.number, amount: Number(b.amount), writeoff: 0, reason: null })),
         ],
       })),
@@ -215,7 +215,7 @@ export class BankController {
 
   private async openInvoices(user: UserContext, kind: 'invoice' | 'credit_note', term: string, filtered: boolean) {
     const rows = await db
-      .select({ id: invoices.id, number: invoices.number, residual: invoices.amountResidual, due: invoices.dueDate, skontoUntil: invoices.skontoUntil, skontoAmount: invoices.skontoAmount, partnerName: partners.name })
+      .select({ id: invoices.id, number: invoices.number, residual: invoices.amountResidual, fees: sql<string>`greatest(${invoices.dunningFees} - ${invoices.dunningFeesPaid}, 0)`, due: invoices.dueDate, skontoUntil: invoices.skontoUntil, skontoAmount: invoices.skontoAmount, partnerName: partners.name })
       .from(invoices)
       .innerJoin(partners, eq(partners.id, invoices.partnerId))
       .where(
@@ -232,8 +232,9 @@ export class BankController {
     return rows.map((r) => ({
       model: 'invoice',
       id: r.id,
-      label: `${kind === 'credit_note' ? 'Erstattung ' : ''}${r.number} · ${r.partnerName}`,
-      amount: Number(r.residual),
+      label: `${kind === 'credit_note' ? 'Erstattung ' : ''}${r.number} · ${r.partnerName}${Number(r.fees) > 0 ? ` (zzgl. Mahngebühren ${Number(r.fees).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })})` : ''}`,
+      // offener Betrag samt offener Mahngebühren; die Zuordnung teilt den Überschuss als Mahngebühr ab
+      amount: Number(r.residual) + Number(r.fees),
       due: r.due,
       skontoUntil: r.skontoUntil,
       skontoAmount: Number(r.skontoAmount),

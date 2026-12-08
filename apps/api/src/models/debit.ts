@@ -70,7 +70,9 @@ export const debitRunModel = defineModel({
       async run(record, _input, ctx) {
         const [run] = await ctx.tx.select().from(debitRuns).where(eq(debitRuns.id, record.id as number));
         const r = await collectDue(ctx.tx, ctx.user, run);
-        const skipped = r.skipped.length ? ` Übersprungen: ${r.skipped.join('; ')}.` : '';
+        const skipped =
+          (r.skipped.length ? ` Übersprungen: ${r.skipped.join('; ')}.` : '') +
+          (r.unsent.length ? ` Nicht per E-Mail versendet (Vorabankündigung ab Rechnungsdatum – bitte prüfen, dass sie per Post zugegangen ist): ${r.unsent.join(', ')}.` : '');
         if (r.added) await ctx.note(`${r.added} fällige Rechnung(en) in den Lauf übernommen.${skipped}`);
         return `${r.added} Rechnung${r.added === 1 ? '' : 'en'} übernommen (fällig bis ${run.executionDate.split('-').reverse().join('.')}).${skipped}`;
       },

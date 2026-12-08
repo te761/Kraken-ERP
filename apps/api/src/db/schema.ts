@@ -957,6 +957,9 @@ export const invoices = pgTable(
     /** Mahnstufe: 0 = keine, 1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung */
     dunningLevel: integer('dunning_level').notNull().default(0),
     dunnedAt: date('dunned_at'),
+    /** Mahngebühren: mit den Mahnschreiben verlangt bzw. mit Zahlungen eingegangen (gehören nicht zum Rechnungsbetrag) */
+    dunningFees: amount('dunning_fees'),
+    dunningFeesPaid: amount('dunning_fees_paid'),
     /** Skonto (vom Kunden übernommen, beim Buchen berechnet) */
     skontoDays: integer('skonto_days'),
     skontoPercent: numeric('skonto_percent', { precision: 5, scale: 2 }),
@@ -2264,6 +2267,8 @@ export const invoicePayments = pgTable(
     writeoff: amount('writeoff'),
     /** skonto / difference / bad_debt */
     writeoffReason: varchar('writeoff_reason', { length: 20 }),
+    /** zusätzlich zum Betrag eingegangene Mahngebühren (gleicher Geldfluss, nicht Teil des Rechnungsbetrags) */
+    fee: amount('fee'),
     bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
     note: varchar('note', { length: 300 }),
     /** Rückbuchung (z. B. Rücklastschrift nach der DATEV-Übergabe): hebt diese Zahlung mit umgekehrten Beträgen auf */
