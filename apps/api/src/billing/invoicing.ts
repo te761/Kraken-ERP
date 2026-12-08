@@ -864,10 +864,15 @@ export const DUNNING = [
   { title: 'Letzte Mahnung', fee: 10, text: 'die folgende Rechnung ist weiterhin offen. Wir bitten letztmalig um Zahlung innerhalb von 7 Tagen. Danach behalten wir uns weitere Schritte vor. Ab Verzugseintritt fallen Verzugszinsen von 9 Prozentpunkten über dem Basiszinssatz an (§ 288 Abs. 2 BGB).' },
 ] as const;
 
+/** Mahnschreiben; prüft selbst, dass die Rechnung gebucht, offen und mit Fälligkeit ist (nicht nur die Aktion davor). */
 export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
   const d = await loadInvoice(tx, id);
-  const step = DUNNING[level]!;
-  const daysOver = Math.round((Date.parse(today()) - Date.parse(d.inv.dueDate!)) / 86_400_000);
+  const step = DUNNING[level];
+  if (!step) throw new UserError('Unbekannte Mahnstufe', 400);
+  if (d.inv.kind !== 'invoice' || d.inv.state !== 'posted' || !(num(d.inv.amountResidual) > 0)) throw new UserError('Gemahnt werden nur gebuchte, offene Rechnungen', 409);
+  const due = d.inv.dueDate;
+  if (!due || Number.isNaN(Date.parse(due))) throw new UserError(`${d.inv.number ?? 'Die Rechnung'} hat kein Fälligkeitsdatum – ohne Fälligkeit keine Mahnung`, 409);
+  const daysOver = Math.max(0, Math.round((Date.parse(today()) - Date.parse(due)) / 86_400_000));
   const body: Content[] = [
     { text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] },
     { text: step.text, margin: [0, 0, 0, mm(4)] },

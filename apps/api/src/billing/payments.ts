@@ -110,6 +110,64 @@ export async function removePayment(tx: Tx, user: UserContext, paymentId: number
   return p;
 }
 
+/** Wurde die Zahlung schon im DATEV-Zahlungsexport übergeben? */
+export async function paymentExported(tx: Tx, paymentId: number) {
+  const r = await tx.execute(sql`SELECT 1 FROM datev_payment_items WHERE kind = 'invoice_payment' AND ref_id = ${paymentId}`);
+  return r.rows.length > 0;
+}
+
+/**
+ * Zahlung rückbuchen: eine eigene Zahlung mit umgekehrten Beträgen (auch Skonto), verknüpft über `reversal_of_id`.
+ * Für Zahlungen, die schon an DATEV übergeben sind – der nächste Zahlungsexport übergibt die Rückbuchung als Gegenbuchung.
+ */
+export async function reversePayment(
+  tx: Tx,
+  user: UserContext,
+  paymentId: number,
+  opts: { date: string; bankLineId?: number | null; note: string },
+) {
+  const [p] = await tx.select().from(invoicePayments).where(eq(invoicePayments.id, paymentId)).for('update');
+  if (!p) throw new UserError('Zahlung nicht gefunden', 404);
+  if (p.reversalOfId) throw new UserError('Eine Rückbuchung kann nicht selbst zurückgebucht werden', 409);
+  const [done] = await tx.select({ id: invoicePayments.id }).from(invoicePayments).where(eq(invoicePayments.reversalOfId, p.id));
+  if (done) throw new UserError('Die Zahlung ist schon zurückgebucht', 409);
+  const [row] = await tx
+    .insert(invoicePayments)
+    .values({
+      invoiceId: p.invoiceId,
+      date: opts.date < p.date ? p.date : opts.date,
+      amount: String(-num(p.amount)),
+      writeoff: String(-num(p.writeoff)),
+      writeoffReason: p.writeoffReason,
+      bankLineId: opts.bankLineId ?? null,
+      note: opts.note.slice(0, 300),
+      reversalOfId: p.id,
+      createdBy: user.id,
+      updatedBy: user.id,
+    })
+    .returning();
+  const wo = num(p.writeoff) > 0 ? ` (mit ${WRITEOFF[p.writeoffReason ?? 'difference']} ${eur(num(p.writeoff))})` : '';
+  await tx.insert(messages).values({
+    model: 'invoice',
+    recordId: p.invoiceId,
+    body: `Zahlung über ${eur(num(p.amount))} vom ${p.date.split('-').reverse().join('.')}${wo} zurückgebucht – sie war schon an DATEV übergeben, der nächste Zahlungsexport enthält die Gegenbuchung.`,
+    createdBy: user.id,
+  });
+  return { payment: p, reversal: row };
+}
+
+/**
+ * Zahlung aufheben: noch nicht an DATEV übergeben → löschen (als wäre sie nie gebucht), sonst Rückbuchung.
+ * Liefert, was passiert ist.
+ */
+export async function undoPayment(tx: Tx, user: UserContext, paymentId: number, opts: { date: string; bankLineId?: number | null; note: string }) {
+  if (await paymentExported(tx, paymentId)) {
+    const r = await reversePayment(tx, user, paymentId, opts);
+    return { mode: 'reversed' as const, payment: r.payment, reversal: r.reversal };
+  }
+  return { mode: 'removed' as const, payment: await removePayment(tx, user, paymentId), reversal: null };
+}
+
 /* ───────────── Kontoauszug lesen (camt) ───────────── */
 
 export interface CamtLine {
@@ -548,18 +606,19 @@ async function returnSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
     }
   };
   const cols = sql`p.id, p.amount::float8 AS amount, p.date::text AS date, i.number, pa.name AS partner, i.partner_id`;
+  const open = sql`p.reversal_of_id IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payments rv WHERE rv.reversal_of_id = p.id)`;
   if (line.endToEndId) {
     const run = (await tx.execute(sql`
       SELECT ${cols} FROM debit_run_lines dl JOIN debit_runs r ON r.id = dl.run_id
         JOIN invoice_payments p ON p.invoice_id = dl.invoice_id AND p.note = 'Lastschrift ' || r.number
         JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
-      WHERE r.number || '-' || dl.id = ${line.endToEndId} AND i.company_id IS NOT DISTINCT FROM ${line.companyId}
+      WHERE r.number || '-' || dl.id = ${line.endToEndId} AND i.company_id IS NOT DISTINCT FROM ${line.companyId} AND ${open}
       ORDER BY p.id DESC LIMIT 3`)).rows as Record<string, unknown>[];
     push(run, 'Einzugslauf (End-to-End-ID)');
     const earlier = (await tx.execute(sql`
       SELECT ${cols} FROM bank_statement_lines b JOIN invoice_payments p ON p.bank_line_id = b.id
         JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
-      WHERE b.end_to_end_id = ${line.endToEndId} AND b.id <> ${line.id} AND b.amount > 0 AND b.company_id IS NOT DISTINCT FROM ${line.companyId}
+      WHERE b.end_to_end_id = ${line.endToEndId} AND b.id <> ${line.id} AND b.amount > 0 AND b.company_id IS NOT DISTINCT FROM ${line.companyId} AND ${open}
       ORDER BY p.id DESC LIMIT 3`)).rows as Record<string, unknown>[];
     push(earlier, 'Zahlungseingang mit gleicher End-to-End-ID');
   }
@@ -567,7 +626,7 @@ async function returnSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
     const byIban = (await tx.execute(sql`
       SELECT ${cols} FROM invoice_payments p JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
       WHERE abs(p.amount - ${amount}) < 0.005 AND p.date >= ${line.bookingDate}::date - 120 AND p.date <= ${line.bookingDate}::date
-        AND i.company_id IS NOT DISTINCT FROM ${line.companyId}
+        AND i.company_id IS NOT DISTINCT FROM ${line.companyId} AND ${open}
         AND EXISTS (SELECT 1 FROM partner_banks pb WHERE pb.partner_id = i.partner_id AND upper(replace(pb.iban, ' ', '')) = ${line.counterpartyIban})
       ORDER BY p.date DESC, p.id DESC LIMIT 5`)).rows as Record<string, unknown>[];
     push(byIban, 'Kunde (IBAN) und Betrag passen');
@@ -578,7 +637,8 @@ async function returnSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
 /**
  * Rücklastschrift buchen: die Zahlung an der Rechnung zurücknehmen (die Rechnung ist wieder offen und kann gemahnt oder neu
  * eingezogen werden); Rücklastschrift und – falls zugeordnet – der ursprüngliche Zahlungseingang werden als erledigt abgelegt,
- * weil sich beide Bankbuchungen aufheben. War die Zahlung schon an DATEV übergeben, lehnt die Datenbank das ab.
+ * weil sich beide Bankbuchungen aufheben. War die Zahlung schon an DATEV übergeben, bleibt sie stehen: die Rücklastschrift
+ * wird als Rückbuchung zugeordnet, die der nächste Zahlungsexport als Gegenbuchung übergibt.
  */
 export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paymentId: number) {
   const [line] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, lineId)).for('update');
@@ -594,9 +654,24 @@ export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paym
   if (Math.abs(num(p.amount) - Math.abs(num(line.amount))) >= 0.005) {
     throw new UserError(`Die Rücklastschrift (${eur(Math.abs(num(line.amount)))}) passt nicht zur Zahlung (${eur(num(p.amount))})`, 409);
   }
-  await removePayment(tx, user, p.id); // wirft, wenn schon an DATEV übergeben
   const reason = returnReasonText(line.returnReason);
   const day = line.bookingDate.split('-').reverse().join('.');
+  if (await paymentExported(tx, p.id)) {
+    // schon an DATEV übergeben: Zahlung bleibt stehen, die Rücklastschrift wird als Rückbuchung zugeordnet (Gegenbuchung im nächsten Export)
+    await reversePayment(tx, user, p.id, { date: line.bookingDate, bankLineId: line.id, note: `Rücklastschrift${reason ? ` (${reason})` : ''}` });
+    await tx.insert(messages).values({
+      model: 'invoice',
+      recordId: p.invoiceId,
+      body: `Rücklastschrift am ${day}${reason ? ` (${reason})` : ''} – die Rechnung ist wieder offen.`,
+      createdBy: user.id,
+    });
+    await tx
+      .update(bankStatementLines)
+      .set({ note: `Rücklastschrift zu ${p.number}${reason ? ` (${reason})` : ''} – zurückgebucht`.slice(0, 300), suggestions: [], updatedBy: user.id, updatedAt: new Date() })
+      .where(eq(bankStatementLines.id, line.id));
+    return { invoiceId: p.invoiceId, number: p.number, mode: 'reversed' as const };
+  }
+  await removePayment(tx, user, p.id);
   await tx.insert(messages).values({
     model: 'invoice',
     recordId: p.invoiceId,
@@ -613,7 +688,7 @@ export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paym
       .where(eq(bankStatementLines.id, p.bankLineId));
   }
   // open_count pflegt der Trigger bank_line_state_changed
-  return { invoiceId: p.invoiceId, number: p.number };
+  return { invoiceId: p.invoiceId, number: p.number, mode: 'removed' as const };
 }
 
 /** Zuordnung ausführen: Zahlungen anlegen bzw. Eingangsrechnungen als bezahlt markieren. */

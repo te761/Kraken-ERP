@@ -2248,7 +2248,7 @@ export const invoicePayments = pgTable(
       .notNull()
       .references(() => invoices.id),
     date: date('date').notNull(),
-    /** gezahlter Betrag (immer positiv) */
+    /** gezahlter Betrag (positiv; negativ nur bei einer Rückbuchung) */
     amount: amount('amount'),
     /** zusätzlich ausgeglichen ohne Geldfluss: Skonto, Kleindifferenz, Forderungsausfall */
     writeoff: amount('writeoff'),
@@ -2256,10 +2256,16 @@ export const invoicePayments = pgTable(
     writeoffReason: varchar('writeoff_reason', { length: 20 }),
     bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
     note: varchar('note', { length: 300 }),
+    /** Rückbuchung (z. B. Rücklastschrift nach der DATEV-Übergabe): hebt diese Zahlung mit umgekehrten Beträgen auf */
+    reversalOfId: integer('reversal_of_id').references((): AnyPgColumn => invoicePayments.id),
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
-  (t) => [index('invoice_payments_invoice_idx').on(t.invoiceId), index('invoice_payments_bank_idx').on(t.bankLineId)],
+  (t) => [
+    index('invoice_payments_invoice_idx').on(t.invoiceId),
+    index('invoice_payments_bank_idx').on(t.bankLineId),
+    uniqueIndex('invoice_payments_reversal_uq').on(t.reversalOfId),
+  ],
 );
 
 /** eingelesener Kontoauszug (camt.053 / camt.052 / camt.054) */

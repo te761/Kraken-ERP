@@ -5,7 +5,7 @@
  */
 import { defineModel, Options } from '../core/model';
 import { bankStatementLines, bankStatements, invoicePayments, mailOutbox } from '../db/schema';
-import { removePayment } from '../billing/payments';
+import { today, undoPayment } from '../billing/payments';
 import { UserError } from '../core/errors';
 
 const APP = 'Faktura';
@@ -41,6 +41,7 @@ export const invoicePaymentModel = defineModel({
     writeoffReason: { label: 'Grund', type: 'selection', options: WRITEOFF_REASONS, list: true },
     bankLineId: { label: 'Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, list: true },
     note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
+    reversalOfId: { label: 'Rückbuchung zu', type: 'many2one', relation: 'invoice_payment', readonly: true, list: true, help: 'Hebt diese Zahlung auf (z. B. Rücklastschrift nach der DATEV-Übergabe)' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
   },
   actions: [
@@ -48,10 +49,15 @@ export const invoicePaymentModel = defineModel({
       key: 'remove',
       label: 'Zahlung zurücknehmen',
       permission: 'delete',
-      confirm: 'Die Zahlung zurücknehmen? Die Rechnung ist danach wieder (teilweise) offen, ein zugeordneter Kontoumsatz wieder frei.',
-      async run(record, _input, ctx) {
-        const p = await removePayment(ctx.tx, ctx.user, record.id as number);
-        return { message: 'Zahlung zurückgenommen', open: { model: 'invoice', id: p.invoiceId } };
+      confirm: 'Die Zahlung zurücknehmen? Die Rechnung ist danach wieder (teilweise) offen, ein zugeordneter Kontoumsatz wieder frei. War die Zahlung schon an DATEV übergeben, bleibt sie stehen und wird zum angegebenen Tag rückgebucht.',
+      input: {
+        date: { label: 'Rückbuchung am', type: 'date', help: 'Nur für Zahlungen, die schon an DATEV übergeben sind (z. B. Buchungstag der Bank); sonst wird die Zahlung einfach gelöscht' },
+      },
+      defaults: () => ({ date: today() }),
+      async run(record, input, ctx) {
+        const date = typeof input.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : today();
+        const r = await undoPayment(ctx.tx, ctx.user, record.id as number, { date, note: 'Zahlung zurückgenommen' });
+        return { message: r.mode === 'reversed' ? 'Zahlung rückgebucht – Gegenbuchung im nächsten DATEV-Zahlungsexport' : 'Zahlung zurückgenommen', open: { model: 'invoice', id: r.payment.invoiceId } };
       },
     },
   ],
