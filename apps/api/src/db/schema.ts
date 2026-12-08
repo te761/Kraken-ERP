@@ -164,6 +164,12 @@ export const revokedTokens = pgTable('revoked_tokens', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 });
 
+/** Zähler (eine Zeile): steigt bei jeder Änderung an Anmeldung und Rechten – die API verwirft dann ihren Zwischenspeicher (auth.ts) */
+export const authVersion = pgTable('auth_version', {
+  id: integer('id').primaryKey().default(1),
+  v: bigint('v', { mode: 'number' }).notNull().default(1),
+});
+
 /** Stand des Odoo-Imports (eine Zeile): nach „Umstellung abgeschlossen“ läuft der Import nur noch mit --force */
 export const odooImportState = pgTable('odoo_import_state', {
   id: integer('id').primaryKey().default(1),

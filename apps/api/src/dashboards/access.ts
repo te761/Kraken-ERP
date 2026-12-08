@@ -10,7 +10,7 @@
 
 /** gar nicht lesbar: Zugangsdaten, Dateien, Notizen und Verläufe, Postfächer, Gesundheitsdaten, Bankdaten, Lohn */
 export const HIDDEN_TABLES = [
-  'api_keys', 'revoked_tokens', 'odoo_import_state', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
+  'api_keys', 'revoked_tokens', 'auth_version', 'odoo_import_state', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
   'inbox_messages', 'health_checks', 'injuries', 'injury_body_parts', 'partner_banks', 'payroll_exports', '__drizzle_migrations',
   'lms_scorm_files', 'payroll_master_exports', 'job_runs'
 ];

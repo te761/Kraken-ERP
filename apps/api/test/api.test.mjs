@@ -9773,3 +9773,79 @@ describe('Datenbank: Indizes (Audit P1)', () => {
     assert.deepEqual(missing.sort(), [], 'Index anlegen (Migration und index() in src/db/schema.ts)');
   });
 });
+
+describe('Anmeldung aus dem Zwischenspeicher (Audit P3)', () => {
+  let role, user, tok, key, c;
+  const version = async () => Number((await c.query('SELECT v FROM auth_version')).rows[0].v);
+  const status = async (t, url = '/models/uom?limit=1') => (await call(t, 'GET', url)).status;
+
+  before(async () => {
+    c = new pg.Client(DB);
+    await c.connect();
+    role = (await admin.post('/models/role', { name: 'Einheiten lesen (Cache)', permissions: ['uom.read'] })).data;
+    user = (await admin.post('/models/user', { name: 'Cora Cache', login: 'cora@cache.example', password: 'cache-test-1', companyId: 1, roleIds: [role.id] })).data;
+    tok = (await call(null, 'POST', '/auth/login', { login: 'cora@cache.example', password: 'cache-test-1' })).data.token;
+    key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${user.id}/actions/apiKey`, { name: 'Cache-Test' })).data.message)[1];
+  });
+  after(() => c.end());
+
+  test('wiederholte Anfragen lesen Benutzer, Rollen, Unternehmen und Sitzungen nicht neu', async () => {
+    assert.equal(await status(tok), 200); // füllt den Zwischenspeicher
+    assert.equal(await status(key), 200);
+    const lock = new pg.Client(DB);
+    await lock.connect();
+    await lock.query('BEGIN');
+    await lock.query('LOCK TABLE users, roles, user_roles, user_companies, revoked_tokens, api_keys IN ACCESS EXCLUSIVE MODE');
+    try {
+      const soon = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r('wartet auf gesperrte Tabelle'), 3000))]);
+      assert.equal(await soon(status(tok)), 200, 'Anmeldetoken');
+      assert.equal(await soon(status(key)), 200, 'API-Schlüssel');
+    } finally {
+      await lock.query('ROLLBACK');
+      await lock.end();
+    }
+  });
+
+  test('Änderungen an Rechten, Schlüsseln und Sitzungen wirken bei der nächsten Anfrage', async () => {
+    assert.equal(await status(tok), 200);
+    // Recht aus der Rolle nehmen und zurückgeben
+    await admin.patch(`/models/role/${role.id}`, { permissions: ['task.read'] });
+    assert.equal(await status(tok), 403);
+    assert.equal(await status(key), 403);
+    await admin.patch(`/models/role/${role.id}`, { permissions: ['uom.read'] });
+    assert.equal(await status(tok), 200);
+    // Rolle abnehmen
+    await admin.patch(`/models/user/${user.id}`, { roleIds: [] });
+    assert.equal(await status(tok), 403);
+    await admin.patch(`/models/user/${user.id}`, { roleIds: [role.id] });
+    assert.equal(await status(tok), 200);
+    // Unternehmen: nur freigeschaltete lassen sich anzeigen
+    const c2 = (await admin.post('/models/company', { name: 'Cache Zwei GmbH' })).data.id;
+    const shown = async () => (await (await fetch(`${BASE}/auth/me`, { headers: { authorization: `Bearer ${tok}` } })).json()).companies.map((x) => x.id);
+    assert.ok(!(await shown()).includes(c2));
+    await admin.patch(`/models/user/${user.id}`, { companyIds: [c2] });
+    assert.ok((await shown()).includes(c2));
+    // API-Schlüssel sperren
+    const [k] = (await c.query('SELECT id FROM api_keys WHERE user_id = $1', [user.id])).rows;
+    await c.query('UPDATE api_keys SET active = false WHERE id = $1', [k.id]);
+    assert.equal(await status(key), 401);
+    // abmelden und archivieren
+    const second = (await call(null, 'POST', '/auth/login', { login: 'cora@cache.example', password: 'cache-test-1' })).data.token;
+    await call(tok, 'POST', '/auth/logout', {});
+    assert.equal(await status(tok), 401);
+    assert.equal(await status(second), 200);
+    await admin.patch(`/models/user/${user.id}`, { active: false });
+    assert.equal(await status(second), 401);
+  });
+
+  test('Anmelden und „zuletzt benutzt“ verwerfen den Zwischenspeicher nicht', async () => {
+    const u = (await admin.post('/models/user', { name: 'Leo Login', login: 'leo@cache.example', password: 'cache-test-2', companyId: 1, roleIds: [role.id] })).data;
+    const before = await version();
+    const t = (await call(null, 'POST', '/auth/login', { login: 'leo@cache.example', password: 'cache-test-2' })).data.token;
+    assert.ok(t);
+    await c.query('UPDATE api_keys SET last_used_at = now()');
+    assert.equal(await version(), before, 'letzte Anmeldung und Schlüssel-Nutzung sind keine Rechteänderung');
+    await admin.patch(`/models/user/${u.id}`, { name: 'Leo L.' });
+    assert.ok((await version()) > before, 'echte Änderung am Benutzer');
+  });
+});
