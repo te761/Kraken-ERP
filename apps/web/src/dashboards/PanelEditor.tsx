@@ -240,6 +240,12 @@ export function PanelEditor(props: { panel: Panel; range: Range; canSql: boolean
               </label>
             </details>
           </div>
+          {p.source === 'sql' && (
+            <label className="pe-check">
+              <input type="checkbox" checked={!!p.options.allCompanies} disabled={!sqlAllowed} onChange={(e) => setO({ allCompanies: e.target.checked || undefined })} />
+              zeigt alle Unternehmen (ohne <code>company_id = ANY($__companies)</code>) – alle, die das Dashboard sehen, sehen dann die Daten aller Unternehmen
+            </label>
+          )}
           {p.source === 'sql' && <SchemaBrowser onPick={(t) => set({ sql: `${p.sql ?? ''}${t}` })} />}
         </div>
 

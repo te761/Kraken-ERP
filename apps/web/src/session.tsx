@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, getToken, Me, ModelMeta, setToken } from './api';
+import { clearOffline, pendingCount, setOfflineOwner } from './offline';
 
 /** Rückkehr vom Anmeldedienst (OIDC): Sitzung oder Fehler steht im Adress-Fragment; danach aus der Adresse entfernen */
 export let ssoError: string | null = null;
@@ -17,7 +18,20 @@ interface Session {
   me: Me | null;
   loading: boolean;
   login: (login: string, password: string) => Promise<void>;
-  logout: () => void;
+  /** expired: Sitzung abgelaufen (eigene Vormerkungen bleiben); sonst bewusstes Abmelden (alles Offline-Gespeicherte wird gelöscht) */
+  logout: (opts?: { expired?: boolean }) => void;
+}
+
+/**
+ * Vor dem bewussten Abmelden: Gibt es noch nicht übertragene Änderungen, nachfragen – beim Abmelden werden sie gelöscht.
+ * true = abmelden.
+ */
+export async function confirmLogout(): Promise<boolean> {
+  const n = await pendingCount();
+  if (!n) return true;
+  return window.confirm(
+    `${n} ${n === 1 ? 'Änderung ist' : 'Änderungen sind'} noch nicht übertragen (ohne Netz vorgemerkt). Beim Abmelden ${n === 1 ? 'geht sie' : 'gehen sie'} verloren. Trotzdem abmelden?`,
+  );
 }
 
 const Ctx = createContext<Session | null>(null);
@@ -30,19 +44,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!getToken()) return;
     api<Me>('/auth/me')
-      .then(setMe)
+      .then((m) => {
+        setOfflineOwner(m.id);
+        setMe(m);
+      })
       .catch(() => setMe(null))
       .finally(() => setLoading(false));
   }, []);
 
-  const logout = useCallback(() => {
-    setToken(null);
-    setMe(null);
-    qc.clear();
-  }, [qc]);
+  const logout = useCallback(
+    (opts: { expired?: boolean } = {}) => {
+      setToken(null);
+      setMe(null);
+      qc.clear();
+      // gelesene Daten nie für die nächste Person auf dem Gerät liegen lassen
+      void clearOffline({ keepQueue: !!opts.expired }).then(() => setOfflineOwner(null));
+    },
+    [qc],
+  );
 
   useEffect(() => {
-    const onLogout = () => logout();
+    const onLogout = () => logout({ expired: true });
     window.addEventListener('erp:logout', onLogout);
     return () => window.removeEventListener('erp:logout', onLogout);
   }, [logout]);
@@ -50,6 +72,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (login: string, password: string) => {
     const res = await api<{ token: string; user: Me }>('/auth/login', { method: 'POST', body: { login, password } });
     setToken(res.token);
+    setOfflineOwner(res.user.id);
     setMe(res.user);
   }, []);
 

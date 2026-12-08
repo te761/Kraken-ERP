@@ -73,6 +73,8 @@ export const panelSchema = z.object({
       /** gutes Ergebnis ist ein kleinerer Wert (z. B. überfällige Rechnungen) */
       lowerIsBetter: z.boolean().optional(),
       description: z.string().max(300).optional(),
+      /** SQL-Panel zeigt bewusst die Daten aller Unternehmen (ohne $__companies) – beim Speichern bestätigt */
+      allCompanies: z.boolean().optional(),
     })
     .default({}),
 });
@@ -87,6 +89,8 @@ export interface QueryResult {
   links?: { model: string; ids: number[] };
   /** Geschäftsbereich gewählt, aber dieser Bereich hat keinen – Panel zeigt alles */
   areaIgnored?: boolean;
+  /** SQL-Panel ohne Einschränkung auf die Unternehmen der ansehenden Person (nur bei mehreren Unternehmen gesetzt) */
+  allCompanies?: boolean;
 }
 
 /* ───────────── Zeitraum ───────────── */

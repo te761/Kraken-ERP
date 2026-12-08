@@ -45,6 +45,11 @@ export function PanelView(props: {
         <h3 title={panel.options.description}>
           {link && !props.editing ? <Link to={link}>{panel.title || 'Ohne Titel'}</Link> : panel.title || 'Ohne Titel'}
         </h3>
+        {q.data?.allCompanies && (
+          <span className="dash-area-ignored" title="Diese SQL-Abfrage schränkt nicht auf deine Unternehmen ein – sie zeigt die Daten aller Unternehmen">
+            alle Unternehmen
+          </span>
+        )}
         {q.data?.areaIgnored && (
           <span className="dash-area-ignored" title="Dieser Bereich kennt keinen Geschäftsbereich – das Panel zeigt alle">
             alle Bereiche

@@ -35,13 +35,12 @@ export function passwordOfUrl(url: string): string | null {
 export function productionSecretProblems(env: NodeJS.ProcessEnv): { jwt: string[]; stored: string[] } {
   const jwt: string[] = [];
   const stored: string[] = [];
-  const check = (into: string[], name: string, value: string | undefined, min: number, optional = false) => {
-    if (optional && !value) return;
+  const check = (into: string[], name: string, value: string | undefined, min: number) => {
     const p = weakSecretProblem(value, min);
     if (p) into.push(`${name} ${p}`);
   };
   check(jwt, 'JWT_SECRET', env.JWT_SECRET, 32);
-  check(stored, 'SECRET_KEY', env.SECRET_KEY, 32, true);
+  check(stored, 'SECRET_KEY', env.SECRET_KEY, 32);
   const dbPw = passwordOfUrl(env.DATABASE_URL ?? '');
   if (dbPw !== null) check(stored, 'Das Datenbank-Passwort (POSTGRES_PASSWORD)', dbPw, 12);
   return { jwt, stored };

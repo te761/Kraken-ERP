@@ -6,7 +6,8 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import { Bold, Heading2, Heading3, Italic, List, ListOrdered, Minus, Quote, Redo2, Table as TableIcon, Undo2 } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
+import { sanitizeHtml } from './safeHtml';
 
 export function RichText({ id, value, onChange }: { id?: string; value: string; onChange: (html: string) => void }) {
   const editor = useEditor({
@@ -49,6 +50,8 @@ export function RichText({ id, value, onChange }: { id?: string; value: string; 
 
 /** Anzeige (HTML kommt bereinigt vom Server) */
 export function RichView({ html }: { html: string | null | undefined }) {
+  // zweite Bereinigung beim Anzeigen (siehe safeHtml.ts)
+  const safe = useMemo(() => (html ? sanitizeHtml(html) : ''), [html]);
   if (!html) return <span className="ro">—</span>;
-  return <div className="rich-body ro-rich" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="rich-body ro-rich" dangerouslySetInnerHTML={{ __html: safe }} />;
 }

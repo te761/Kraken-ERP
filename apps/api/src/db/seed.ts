@@ -1,6 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { hashPassword } from '../auth/password';
 import { config } from '../config';
+import { ENCRYPTED_COLUMNS, decryptSecretInfo, encryptSecret } from '../core/secrets';
 import { productionSecretProblems, weakAllowed, weakSecretProblem } from '../core/weak';
 import { db } from './client';
 import { bodyParts, stockLocations, companies, findingStages, injuryStages, roles, sequences, taskStages, uoms, userCompanies, userRoles, users } from './schema';
@@ -155,7 +156,7 @@ export async function seed() {
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill',
           'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
-        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
+        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
       },
       {
         name: 'Dashboards gestalten',
@@ -279,6 +280,27 @@ export async function seed() {
     if (n > 0 && config.isProduction) {
       const { stored } = productionSecretProblems(process.env);
       if (stored.length) console.warn(`[Kraken] Schwache Zugangsdaten in .env: ${stored.join('; ')}. Bei laufendem Betrieb nicht erzwungen – bitte planen und ändern (gespeicherte Geheimnisse danach neu eingeben).`);
+    }
+    // SECRET_KEY nachträglich gesetzt: Geheimnisse, die noch mit dem Schlüssel aus JWT_SECRET verschlüsselt sind, umschlüsseln
+    if (process.env.SECRET_KEY) {
+      let moved = 0;
+      for (const [table, cols] of Object.entries(ENCRYPTED_COLUMNS)) {
+        for (const col of cols) {
+          const rows = (await tx.execute(sql`SELECT id, ${sql.identifier(col)} AS v FROM ${sql.identifier(table)} WHERE ${sql.identifier(col)} IS NOT NULL`)).rows as { id: number; v: string }[];
+          for (const r of rows) {
+            let info: { plain: string; legacy: boolean };
+            try {
+              info = decryptSecretInfo(r.v);
+            } catch {
+              continue; // nicht lesbar: bleibt, die Anmeldung meldet es
+            }
+            if (!info.legacy) continue;
+            await tx.execute(sql`UPDATE ${sql.identifier(table)} SET ${sql.identifier(col)} = ${encryptSecret(info.plain)} WHERE id = ${r.id}`);
+            moved++;
+          }
+        }
+      }
+      if (moved) console.log(`[Kraken] ${moved} gespeicherte(s) Geheimnis(se) auf SECRET_KEY umgeschlüsselt`);
     }
     if (n === 0) {
       // erster Start einer leeren Datenbank: Beispielwerte und schwache Zugangsdaten gar nicht erst zulassen

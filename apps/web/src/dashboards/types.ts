@@ -43,6 +43,8 @@ export interface PanelOptions {
   stacked?: boolean;
   lowerIsBetter?: boolean;
   description?: string;
+  /** SQL-Panel zeigt bewusst alle Unternehmen (ohne $__companies) */
+  allCompanies?: boolean;
 }
 
 export interface Panel {
@@ -99,6 +101,8 @@ export interface QueryResult {
   links?: { model: string; ids: number[] };
   /** Geschäftsbereich gewählt, dieser Bereich kennt keinen – Panel zeigt alles */
   areaIgnored?: boolean;
+  /** SQL-Panel ohne Einschränkung auf die eigenen Unternehmen (bei mehreren Unternehmen) */
+  allCompanies?: boolean;
 }
 
 const nf = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });

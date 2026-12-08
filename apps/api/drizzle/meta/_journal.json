@@ -981,6 +981,13 @@
       "when": 1794704536816,
       "tag": "0139_attendance_account_leave_work",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1794704546816,
+      "tag": "0140_notes_permission",
+      "breakpoints": true
     }
   ]
 }

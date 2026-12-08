@@ -19,9 +19,10 @@ import { allModels, getModel, hasPermission, tableOf } from '../core/registry';
 import { db } from '../db/client';
 import { dashboards, roles, userRoles, users } from '../db/schema';
 import { DEFAULT_DASHBOARDS } from './defaults';
-import { areaPathOf, panelSchema, RANGES, runModelQuery, runSql, type Panel, type Range } from './query';
+import { areaPathOf, panelSchema, RANGES, runModelQuery, runSql, type Panel, type QueryResult, type Range } from './query';
 import { HIDDEN_COLUMNS, HIDDEN_TABLES, isReadableTable } from './access';
 import { ReaderService } from './reader';
+import { multiCompany, unscopedTables } from './company-scope';
 import { errText } from '../core/logsafe';
 
 type Dashboard = typeof dashboards.$inferSelect;
@@ -211,6 +212,7 @@ export class DashboardsController {
     if (!has(user, 'dashboard.create')) throw new ForbiddenException('Keine Berechtigung (dashboard.create)');
     const p = this.parse(body);
     this.checkSql(user, p.panels, []);
+    await this.checkCompanyScope(p.panels);
     const [d] = await db
       .insert(dashboards)
       .values({ ...p, description: p.description ?? null, ownerId: user.id, sequence: 500, createdBy: user.id, updatedBy: user.id })
@@ -224,6 +226,7 @@ export class DashboardsController {
     if (!this.service.canEdit(user, d)) throw new ForbiddenException('Dieses Dashboard ändert jemand anderes – kopieren und anpassen');
     const p = this.parse(body);
     this.checkSql(user, p.panels, d.panels as Panel[]);
+    await this.checkCompanyScope(p.panels);
     const [r] = await db
       .update(dashboards)
       .set({ ...p, description: p.description ?? null, updatedAt: new Date(), updatedBy: user.id })
@@ -296,7 +299,8 @@ export class DashboardsController {
   private async run(user: UserContext, panel: Panel, range: Range, area: number | null) {
     if (panel.source === 'sql') {
       if (!panel.sql?.trim()) throw new UserError('SQL fehlt', 400, { sql: 'Pflicht' });
-      const r = await runSql(this.reader, user, panel.sql, range, area);
+      const r: QueryResult = await runSql(this.reader, user, panel.sql, range, area);
+      if ((await unscopedTables(panel.sql)).length && (await multiCompany())) r.allCompanies = true;
       // eine Abfrage ohne Platzhalter für den Geschäftsbereich zeigt weiter alles
       return area && !/\$__(areaFilter|businessArea)/.test(panel.sql) ? { ...r, areaIgnored: true } : r;
     }
@@ -318,6 +322,25 @@ export class DashboardsController {
       ids.add(x.id);
     }
     return p.data;
+  }
+
+  /**
+   * SQL-Panels ohne $__companies, die Tabellen mit company_id lesen, zeigen allen Ansehenden die Daten aller Unternehmen.
+   * Speichern nur mit ausdrücklicher Bestätigung (Option allCompanies), sonst Fehler mit den betroffenen Tabellen.
+   */
+  private async checkCompanyScope(panels: Panel[]) {
+    for (const p of panels) {
+      if (p.source !== 'sql' || !p.sql?.trim() || p.options?.allCompanies) continue;
+      const t = await unscopedTables(p.sql);
+      if (!t.length) continue;
+      throw new UserError(
+        `Panel „${p.title || p.id}“: Die Abfrage liest ${t.slice(0, 5).join(', ')}${t.length > 5 ? ' …' : ''} ohne Einschränkung auf die Unternehmen ` +
+          'der ansehenden Person und zeigt damit allen, die das Dashboard sehen, die Daten aller Unternehmen. ' +
+          'Bitte „company_id = ANY($__companies)“ ergänzen oder im Panel „zeigt alle Unternehmen“ bestätigen.',
+        400,
+        { sql: 'ohne $__companies' },
+      );
+    }
   }
 
   /** neue oder geänderte SQL-Abfragen nur mit dashboard.sql */

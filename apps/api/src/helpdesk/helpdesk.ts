@@ -77,21 +77,27 @@ export async function replyMatches(tx: Tx, hit: { ticket: typeof tickets.$inferS
   return senderBelongs(await ticketAddresses(tx, hit.ticket), from);
 }
 
-/** Kunde zur Absenderadresse (E-Mail oder Rechnungs-E-Mail), nur bei eindeutigem Treffer */
+/**
+ * Kunde zur Absenderadresse (E-Mail oder eine der Rechnungs-E-Mails), nur bei eindeutigem Treffer. Verglichen wird die
+ * ganze Adresse – kein Teilstring (haltung@ ≠ buchhaltung@), und _ oder % im Absender sind keine Platzhalter.
+ */
 async function partnerByEmail(tx: Tx, email: string | null, companyId: number) {
-  if (!email) return null;
+  const addr = normalizeEmail(email);
+  if (!addr) return null;
   const rows = await tx
-    .select({ id: partners.id })
+    .select({ id: partners.id, email: partners.email, invoiceEmail: partners.invoiceEmail })
     .from(partners)
     .where(
       and(
         eq(partners.active, true),
         sql`(${partners.companyId} IS NULL OR ${partners.companyId} = ${companyId})`,
-        sql`(lower(${partners.email}) = lower(${email}) OR lower(${partners.invoiceEmail}) LIKE '%' || lower(${email}) || '%')`,
+        // Vorauswahl ohne Platzhalter (strpos), genau geprüft wird unten
+        sql`(lower(${partners.email}) = ${addr} OR strpos(lower(${partners.invoiceEmail}), ${addr}) > 0)`,
       ),
     )
-    .limit(2);
-  return rows.length === 1 ? rows[0].id : null;
+    .limit(50);
+  const hits = rows.filter((r) => normalizeEmail(r.email) === addr || splitAddresses(r.invoiceEmail).includes(addr));
+  return hits.length === 1 ? hits[0].id : null;
 }
 
 /** Alle Adressen, von denen eine Antwort an dieses Ticket kommen darf */

@@ -318,7 +318,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
             </div>
           )}
         </form>
-        {!isNew && id && <History def={def} id={id} />}
+        {!isNew && id && <History def={def} id={id} canNote={(def.access.note ?? def.access.write) && !locked} />}
         {dialog && <ActionDialog action={dialog} record={{ ...values, id: Number(id) }} defaultsUrl={`/models/${def.name}/${id}/actions/${dialog.key}/defaults`} onRun={(input) => runAction(dialog, input)} onClose={() => setDialog(null)} />}
       </div>
     </div>

@@ -63,7 +63,7 @@ export class SystemController {
       if (j.error && j.failedAt && (!j.okAt || new Date(String(j.failedAt)) > new Date(String(j.okAt))))
         warnings.push(`Regelmäßige Aufgabe „${j.job}“ ist zuletzt fehlgeschlagen: ${String(j.error).slice(0, 200)}`);
     }
-    if (!process.env.SECRET_KEY) warnings.push('SECRET_KEY ist nicht gesetzt: gespeicherte Zugangsdaten (z. B. LDAP) hängen dann am JWT_SECRET. Beide Werte sichern – ohne sie sind diese Zugangsdaten nach einer Wiederherstellung nicht lesbar.');
+    if (!process.env.SECRET_KEY) warnings.push('SECRET_KEY ist nicht gesetzt: gespeicherte Zugangsdaten (z. B. LDAP) hängen dann am JWT_SECRET, der auch die Anmeldungen schützt. SECRET_KEY in .env setzen (openssl rand -base64 36) und sichern – beim nächsten Start werden die Zugangsdaten umgeschlüsselt.');
     if (!process.env.APP_URL) warnings.push('APP_URL ist nicht gesetzt: Links in E-Mails zeigen ins Leere.');
     if (!process.env.MAIL_SMTP_HOST) warnings.push('Kein Mailserver eingerichtet (MAIL_SMTP_HOST): Benachrichtigungen erscheinen nur in der App.');
     if (Number(mail.failed) > 0) warnings.push(`${mail.failed} E-Mail-Benachrichtigungen der letzten 7 Tage konnten nicht gesendet werden.`);

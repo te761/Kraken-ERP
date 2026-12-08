@@ -76,8 +76,9 @@ export async function toXlsx(def: ModelDef, fields: [string, FieldDef][], rows: 
 
 /** CSV für deutsches Excel: Semikolon, Komma als Dezimalzeichen, UTF-8 mit BOM. */
 export function toCsv(fields: [string, FieldDef][], rows: Row[]): Buffer {
-  // Schutz vor Formel-Injektion: Texte, die Excel als Formel deuten würde, mit ' entschärfen (Telefonnummern bleiben).
-  const defuse = (s: string) => (/^[=@\t\r]/.test(s) || /^[+-][^\d\s(]/.test(s) ? `'${s}` : s);
+  // Schutz vor Formel-Injektion: Texte, die Excel als Formel deuten würde, mit ' entschärfen.
+  // Führendes +/- bleibt nur bei reinen Zahlen, Beträgen, Zeiten und Telefonnummern (Ziffern, Leerzeichen, ()./,:-).
+  const defuse = (s: string) => (/^[=@\t\r]/.test(s) || (/^[+-]/.test(s) && !/^[+-][\d\s()./,:-]*$/.test(s)) ? `'${s}` : s);
   const esc = (raw: string) => {
     const s = defuse(raw);
     return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;

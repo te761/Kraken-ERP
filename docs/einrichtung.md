@@ -34,5 +34,5 @@ Unter **Einstellungen › Anmeldedienste** einen Dienst anlegen, „Verbindung t
 - **Andere OIDC-Anbieter** (Keycloak, Authentik, Google …): Aussteller, Client-ID und -Geheimnis eintragen, Rückkehr-Adresse wie oben; Gruppen über einen „groups“-Mapper.
 - **Gruppen → Rollen**: AD-Gruppenname (CN) oder DN, bei Entra die Gruppen-ID; `*` gilt für alle. Mit „Nur Mitglieder zugeordneter Gruppen“ kommt sonst niemand hinein; mit „Rollen bei jeder Anmeldung setzen“ steuert das Verzeichnis die Rechte (Austritt aus der Gruppe = Recht weg bei der nächsten Anmeldung). Gruppen können auch Unternehmen freischalten.
 - Benutzer entstehen bei der ersten Anmeldung (abschaltbar); Mitarbeiter mit gleicher dienstlicher E-Mail werden verknüpft. Vorhandene Benutzer mit eigenem Kraken-Passwort stellt die Verwaltung am Benutzer unter „Anmeldung über“ um (das Kraken-Passwort wird dabei gelöscht). In Kraken gesperrte Benutzer kommen auch mit gültigem Windows-Passwort nicht hinein.
-- Client-Geheimnis und Passwort des Dienstkontos liegen verschlüsselt in der Datenbank (AES-256-GCM, Schlüssel `SECRET_KEY`, sonst aus `JWT_SECRET`) und werden nie angezeigt.
+- Client-Geheimnis und Passwort des Dienstkontos liegen verschlüsselt in der Datenbank (AES-256-GCM, Schlüssel `SECRET_KEY`; nur ältere Installationen ohne ihn nutzen einen aus `JWT_SECRET` abgeleiteten) und werden nie angezeigt.
 

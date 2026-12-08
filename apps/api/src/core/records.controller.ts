@@ -78,7 +78,10 @@ export class RecordsController {
         calendar: m.calendar,
         archivable: !!columns(m).active,
         groups: m.groups ?? [],
-        access: Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a)])),
+        access: {
+          ...Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a)])),
+          note: hasPermission(user.permissions, m.name, 'write') || user.permissions.has('notes.write'),
+        },
         // Verweise auf ausgeschaltete Module ausblenden
         fields: Object.entries(m.fields).filter(([, f]) => !f.relation || isModelOn(f.relation)).map(([key, f]) => ({
           key,
@@ -170,7 +173,12 @@ export class RecordsController {
   @Post('models/:model/:id/notes')
   async note(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const { text } = z.object({ text: z.string() }).parse(body);
-    await this.records.addNote(this.model(model, user, 'read'), user, id, text);
+    // Notizen: Bearbeiten-Recht am Modell oder Lesen + „notes.write“ (Dienstzugang Node-RED); gesperrte Datensätze nie
+    const def = this.model(model, user, 'read');
+    if (!hasPermission(user.permissions, def.name, 'write') && !user.permissions.has('notes.write') && !user.permissions.has('*')) {
+      throw new ForbiddenException({ message: 'Dafür fehlen Ihnen die Rechte' });
+    }
+    await this.records.addNote(def, user, id, text);
     return { ok: true };
   }
 

@@ -423,6 +423,14 @@ describe('Export, Massenaktionen, PDF', () => {
     assert.equal(line, `"'=HYPERLINK(""http://x"")";+49 201 1`);
   });
 
+  test('CSV: Vorzeichen mit Ziffer und Formel wird entschärft, Beträge und Telefonnummern bleiben', async () => {
+    await admin.post('/models/partner', { name: "+1+cmd|' /C calc'!A0 DDE", phone: '-2+3' });
+    await admin.post('/models/partner', { name: 'DDE Telefon', phone: '+49 (201) 123-45' });
+    const r = await file('/models/partner/export?format=csv&q=DDE&columns=name,phone');
+    const lines = r.buf.toString('utf8').slice(1).trim().split('\r\n').slice(1).sort();
+    assert.deepEqual(lines, [`'+1+cmd|' /C calc'!A0 DDE;'-2+3`, 'DDE Telefon;+49 (201) 123-45']);
+  });
+
   test('Export nur ausgewählter Datensätze', async () => {
     const { data } = await admin.get('/models/partner?q=Export');
     const r = await file(`/models/partner/export?format=csv&columns=name&ids=${data.items[0].id}`);
@@ -624,7 +632,8 @@ describe('Außendienst: Bautagesbericht, Anhänge, Notizen, Aktionen', () => {
     assert.equal((await admin.post('/models/work_report_line', { reportId, description: 'Nachtrag', quantity: 1 })).status, 409);
     assert.equal((await admin.post(`/models/work_report/${reportId}/actions/sign`, { signedBy: 'X', signature: SIG })).status, 409);
 
-    // gesperrt: keine Fotos mehr, nichts löschen
+    // gesperrt: keine Fotos und keine Notizen mehr, nichts löschen
+    assert.equal((await admin.post(`/models/work_report/${reportId}/notes`, { text: 'nachträglich' })).status, 409);
     assert.equal((await admin.post(`/models/work_report/${reportId}/attachments`, { name: 'spät.jpg', mimeType: 'image/jpeg', data: 'YQ==' })).status, 409);
     assert.equal((await admin.del(`/models/work_report/${reportId}`)).status, 409);
     const files = (await admin.get(`/models/work_report/${reportId}/attachments`)).data;
@@ -1433,9 +1442,15 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     assert.ok(!r.data.events.some((e) => e.model === 'injury'));
     const adminEvents = (await admin.get(`/events?after=${cursor}&models=injury`)).data.events;
     assert.equal(adminEvents.length, 1);
-    // Notiz schreiben darf der Dienst (Leserecht genügt)
+    // Notiz schreiben darf der Dienst (Leserecht + „notes.write“), wer nur lesen darf, nicht
     const p = (await admin.get('/models/partner?q=Geweckt')).data.items[0];
     assert.equal((await bot.post(`/models/partner/${p.id}/notes`, { text: 'Von Node-RED' })).status, 201);
+    const readRole = (await admin.post('/models/role', { name: 'Nur Kontakte lesen', permissions: ['partner.read'] })).data;
+    assert.ok(readRole.id, JSON.stringify(readRole));
+    await admin.post('/models/user', { name: 'Leser Notiz', login: 'leser.notiz@example.com', password: 'leser-notiz-1234', companyId: 1, roleIds: [readRole.id] });
+    const reader = await login('leser.notiz@example.com', 'leser-notiz-1234');
+    assert.equal((await reader.post(`/models/partner/${p.id}/notes`, { text: 'Nur Leserecht' })).status, 403);
+    assert.equal((await reader.get('/meta')).data.find((m) => m.name === 'partner').access.note, false);
     assert.equal((await bot.patch(`/models/partner/${p.id}`, { city: 'x' })).status, 403);
     // Formular mit Unterschrift: Inhalt (groß) bleibt draußen
     const sig = 'data:image/png;base64,' + 'A'.repeat(3000);
@@ -4937,7 +4952,18 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
       assert.equal(r.status, 200, `${ok}: ${JSON.stringify(r.data)}`);
     }
     // gespeichert und geteilt: Betrachter ohne SQL-Recht sieht das Ergebnis
-    sqlDash = (await entwickler.post('/dashboards', { name: 'SQL geteilt', visibility: 'all', panels: [sqlPanel('SELECT name FROM partners ORDER BY id LIMIT 2')] })).data;
+    // ohne $__companies: Speichern nur mit Bestätigung „zeigt alle Unternehmen“ (sonst sähen alle Ansehenden alle Unternehmen)
+    const unscoped = sqlPanel('SELECT name FROM partners ORDER BY id LIMIT 2');
+    r = await entwickler.post('/dashboards', { name: 'SQL geteilt', visibility: 'all', panels: [unscoped] });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /partners/);
+    r = await entwickler.post('/dashboards', { name: 'SQL Kommentar', panels: [sqlPanel('-- $__companies\nSELECT name FROM partners')] });
+    assert.equal(r.status, 400, 'Platzhalter nur im Kommentar zählt nicht');
+    r = await entwickler.post('/dashboards', { name: 'SQL eingeschränkt', panels: [sqlPanel('SELECT name FROM partners WHERE company_id = ANY($__companies)')] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    r = await entwickler.post('/dashboards', { name: 'SQL ohne Unternehmen', panels: [sqlPanel('SELECT count(*) FROM uoms')] });
+    assert.equal(r.status, 201, 'Tabelle ohne company_id braucht keine Bestätigung');
+    sqlDash = (await entwickler.post('/dashboards', { name: 'SQL geteilt', visibility: 'all', panels: [{ ...unscoped, options: { allCompanies: true } }] })).data;
     r = await q(lesend, { dashboardId: sqlDash.id, panelId: 's1', range: '30d' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.equal(r.data.rows.length, 2);
@@ -5369,6 +5395,18 @@ describe('Kundendienst: Tickets aus E-Mail und Formular, Fristen, Antwort per E-
     r = await admin.patch(`/models/ticket/${t.id}`, { deviceId: dev.id });
     assert.equal(r.status, 400);
     assert.ok(r.data.fields?.deviceId, JSON.stringify(r.data));
+  });
+
+  test('Kunde zur Absenderadresse: nur ganze Adressen, keine Teilstücke oder Platzhalter', async () => {
+    const p = (await admin.post('/models/partner', { name: 'Teilstring GmbH', isCompany: true, invoiceEmail: 'buchhaltung@teilstring.example; max-mustermann@teilstring.example' })).data;
+    assert.ok(p.id, JSON.stringify(p));
+    const send = async (from, subject) => {
+      await smtpSend({ from, raw: mail(from, subject, 'Hallo') });
+      return waitFor(async () => (await admin.get(`/models/ticket?q=${encodeURIComponent(subject)}`)).data.items[0]);
+    };
+    assert.equal((await send('haltung@teilstring.example', 'Absender Teilstueck')).partnerId, null, 'Teil einer Rechnungsadresse');
+    assert.equal((await send('max_mustermann@teilstring.example', 'Absender Platzhalter')).partnerId, null, '_ ist kein Platzhalter');
+    assert.equal((await send('Buchhaltung@Teilstring.example', 'Absender Rechnungsadresse')).partnerId, p.id, 'ganze Rechnungsadresse passt');
   });
 
   test('E-Mail an die Kundendienst-Adresse wird ein Ticket mit Kunde und Anhang', async () => {

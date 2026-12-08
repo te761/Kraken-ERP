@@ -3,6 +3,9 @@
  *  - Lesen: jede erfolgreiche GET-Antwort landet im Zwischenspeicher (IndexedDB); ohne Netz wird sie von dort geliefert.
  *  - Schreiben: Änderungen an Formularen und Bautagesberichten gehen ohne Netz in eine Warteschlange und werden
  *    der Reihe nach übertragen, sobald wieder Netz da ist. Abschließen und Unterschreiben brauchen Netz (Sperre im Server).
+ *  - Beides gehört der angemeldeten Person (Benutzer-ID im Schlüssel bzw. im Eintrag): Nach einem Wechsel der Person auf
+ *    demselben Gerät liest niemand die Daten der Person davor, und vorgemerkte Änderungen gehen nur unter der Anmeldung
+ *    hinaus, unter der sie entstanden sind. Abmelden löscht den Zwischenspeicher (siehe clearOffline).
  * Hand geschrieben, ohne Zusatzbibliothek.
  */
 
@@ -20,14 +23,55 @@ export interface QueuedChange {
   body: unknown;
   at: string;
   error?: string;
+  /** Benutzer-ID der Person, die die Änderung gemacht hat */
+  owner?: string;
 }
+
+/* ───────────── Wem gehört der Speicher? ───────────── */
+
+const OWNER_KEY = 'erp.offlineOwner';
+/** angemeldete Person; bleibt über das Neuladen erhalten, damit die App auch ohne Netz startet */
+let owner: string | null = (() => {
+  try {
+    return localStorage.getItem(OWNER_KEY);
+  } catch {
+    return null;
+  }
+})();
+
+/** Nach Anmeldung bzw. /auth/me mit der Benutzer-ID aufrufen, beim Abmelden mit null */
+export function setOfflineOwner(id: number | null) {
+  owner = id === null ? null : String(id);
+  try {
+    if (owner) localStorage.setItem(OWNER_KEY, owner);
+    else localStorage.removeItem(OWNER_KEY);
+  } catch {
+    /* nur bis zum Neuladen */
+  }
+  notify();
+}
+
+const ownKey = (path: string) => (owner ? `u${owner}:${path}` : null);
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => {
-      req.result.createObjectStore(STORE_CACHE);
-      req.result.createObjectStore(STORE_QUEUE, { keyPath: 'id', autoIncrement: true });
+    const req = indexedDB.open(DB, 2);
+    req.onupgradeneeded = (ev) => {
+      if (ev.oldVersion < 1) {
+        req.result.createObjectStore(STORE_CACHE);
+        req.result.createObjectStore(STORE_QUEUE, { keyPath: 'id', autoIncrement: true });
+        return;
+      }
+      // Version 1 kannte keine Person: Zwischenspeicher verwerfen, alte Vormerkungen nicht mehr automatisch senden
+      const t = req.transaction!;
+      t.objectStore(STORE_CACHE).clear();
+      const q = t.objectStore(STORE_QUEUE).openCursor();
+      q.onsuccess = () => {
+        const c = q.result;
+        if (!c) return;
+        c.update({ ...(c.value as QueuedChange), error: 'vor einem Update vorgemerkt – bitte prüfen und neu eingeben' });
+        c.continue();
+      };
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -53,10 +97,33 @@ async function safe<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-export const cachePut = (path: string, data: unknown) => safe(() => tx(STORE_CACHE, 'readwrite', (s) => s.put(data, path)).then(() => undefined), undefined);
-export const cacheGet = <T>(path: string) => safe(() => tx<T | undefined>(STORE_CACHE, 'readonly', (s) => s.get(path) as IDBRequest<T | undefined>), undefined);
+export const cachePut = (path: string, data: unknown) => {
+  const k = ownKey(path);
+  return k ? safe(() => tx(STORE_CACHE, 'readwrite', (s) => s.put(data, k)).then(() => undefined), undefined) : Promise.resolve(undefined);
+};
+export const cacheGet = <T>(path: string) => {
+  const k = ownKey(path);
+  return k ? safe(() => tx<T | undefined>(STORE_CACHE, 'readonly', (s) => s.get(k) as IDBRequest<T | undefined>), undefined) : Promise.resolve(undefined);
+};
 
-export const queueList = () => safe(() => tx<QueuedChange[]>(STORE_QUEUE, 'readonly', (s) => s.getAll() as IDBRequest<QueuedChange[]>), []);
+/** Vormerkungen der angemeldeten Person (Einträge anderer Personen bleiben liegen, bis diese sich wieder anmelden) */
+const allQueued = () => safe(() => tx<QueuedChange[]>(STORE_QUEUE, 'readonly', (s) => s.getAll() as IDBRequest<QueuedChange[]>), []);
+export const queueList = async () => (owner ? (await allQueued()).filter((c) => c.owner === owner || (!c.owner && !!c.error)) : []);
+
+/** Wie viele Änderungen der angemeldeten Person noch nicht übertragen sind */
+export const pendingCount = async () => (await queueList()).filter((c) => !c.error).length;
+
+/**
+ * Beim Abmelden: Zwischenspeicher immer leeren (er enthält die gelesenen Daten). Mit keepQueue (Sitzung nur abgelaufen)
+ * bleiben die eigenen Vormerkungen, damit nach erneuter Anmeldung nichts verloren geht; sonst werden auch sie gelöscht.
+ */
+export async function clearOffline(opts: { keepQueue?: boolean } = {}) {
+  await safe(() => tx(STORE_CACHE, 'readwrite', (s) => s.clear()).then(() => undefined), undefined);
+  if (!opts.keepQueue && owner) {
+    for (const c of await queueList()) if (c.id !== undefined) await safe(() => queueDelete(c.id!), undefined);
+  }
+  notify();
+}
 const queueAdd = (c: QueuedChange) => tx(STORE_QUEUE, 'readwrite', (s) => s.add(c));
 const queueDelete = (id: number) => tx(STORE_QUEUE, 'readwrite', (s) => s.delete(id));
 const queuePut = (c: QueuedChange) => tx(STORE_QUEUE, 'readwrite', (s) => s.put(c));
@@ -72,7 +139,8 @@ export function isNetworkError(err: unknown) {
 
 /** Änderung vormerken und eine vorläufige Antwort aus dem Zwischenspeicher bauen */
 export async function enqueue(path: string, body: unknown): Promise<Record<string, unknown>> {
-  await queueAdd({ method: 'PATCH', path, body, at: new Date().toISOString() });
+  if (!owner) throw new TypeError('offline ohne Anmeldung');
+  await queueAdd({ method: 'PATCH', path, body, at: new Date().toISOString(), owner });
   const cached = ((await cacheGet<Record<string, unknown>>(path)) ?? {}) as Record<string, unknown>;
   const merged = { ...cached, ...(body as Record<string, unknown>), _offline: true };
   await cachePut(path, merged);
@@ -89,7 +157,7 @@ export async function flushQueue(send: (method: string, path: string, body: unkn
   let sent = 0;
   try {
     for (const c of await queueList()) {
-      if (c.error) continue;
+      if (c.error || c.owner !== owner) continue;
       try {
         const res = await send(c.method, c.path, c.body);
         await cachePut(c.path, res);

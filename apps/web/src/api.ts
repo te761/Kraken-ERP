@@ -176,7 +176,7 @@ export interface ModelMeta {
   readonlyIf?: Record<string, unknown>;
   archivable: boolean;
   groups: { key: string; label: string }[];
-  access: { read: boolean; create: boolean; write: boolean; delete: boolean };
+  access: { read: boolean; create: boolean; write: boolean; delete: boolean; note?: boolean };
   fields: FieldMeta[];
 }
 

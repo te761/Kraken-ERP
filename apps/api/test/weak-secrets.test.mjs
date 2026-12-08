@@ -41,8 +41,9 @@ test('Produktion: gute Werte bestehen, Beispielwerte aus .env.example fallen auf
   });
   assert.equal(example.jwt.length, 1);
   assert.match(example.jwt[0], /JWT_SECRET/);
-  assert.equal(example.stored.length, 1, 'leerer SECRET_KEY ist erlaubt (dann gilt JWT_SECRET)');
-  assert.match(example.stored[0], /POSTGRES_PASSWORD/);
+  assert.equal(example.stored.length, 2, 'leerer SECRET_KEY fällt beim ersten Start auf (sonst hinge er am JWT_SECRET)');
+  assert.match(example.stored[0], /SECRET_KEY ist leer/);
+  assert.match(example.stored[1], /POSTGRES_PASSWORD/);
   assert.ok(productionSecretProblems({ ...GOOD, SECRET_KEY: 'zu-kurz' }).stored.some((p) => p.startsWith('SECRET_KEY')), 'gesetzter Schlüssel wird geprüft');
 });
 

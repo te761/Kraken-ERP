@@ -216,7 +216,7 @@ export class RecordsService {
   }
 
   async addNote(def: ModelDef, user: UserContext, id: number, body: string) {
-    await this.assertVisible(def, user, id);
+    this.assertNotLocked(def, await this.assertVisible(def, user, id));
     const text = body.trim();
     if (!text) throw new UserError('Die Notiz ist leer');
     if (text.length > 10_000) throw new UserError('Die Notiz ist zu lang');

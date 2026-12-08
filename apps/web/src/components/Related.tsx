@@ -75,7 +75,7 @@ const ACTIONS: Record<HistoryEntry['action'], string> = {
 };
 
 /** Änderungsverlauf: wer hat wann was geändert. */
-export function History({ def, id }: { def: ModelMeta; id: number }) {
+export function History({ def, id, canNote = true }: { def: ModelMeta; id: number; canNote?: boolean }) {
   const qc = useQueryClient();
   const [text, setText] = useState('');
   const [error, setError] = useState('');
@@ -105,11 +105,11 @@ export function History({ def, id }: { def: ModelMeta; id: number }) {
   return (
     <aside className="history" aria-label="Verlauf">
       <h2>Verlauf</h2>
-      <form className="note-form" onSubmit={addNote}>
+      {canNote && <form className="note-form" onSubmit={addNote}>
         <textarea rows={2} placeholder="Notiz schreiben …" aria-label="Notiz" value={text} onChange={(e) => setText(e.target.value)} />
         {text.trim() && <button className="btn small primary">Notiz speichern</button>}
         {error && <p className="field-error">{error}</p>}
-      </form>
+      </form>}
       {data && !data.length && <p className="muted">Noch keine Änderungen erfasst.</p>}
       <ol>
         {data?.map((e) => (
