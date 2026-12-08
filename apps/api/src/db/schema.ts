@@ -1910,6 +1910,64 @@ export const leaveAdjustments = pgTable('leave_adjustments', {
   ...tracking,
 });
 
+/**
+ * Hinweis des Arbeitgebers auf den Resturlaub eines Jahres und dessen Verfall (BAG 9 AZR 541/15).
+ * Ohne Hinweis vor dem Stichtag verfällt der Übertrag nicht (leave_vacation_balance).
+ */
+export const vacationNotices = pgTable(
+  'vacation_notices',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    /** Urlaubsjahr, dessen Rest gemeint ist (verfällt zum Stichtag im Folgejahr) */
+    year: integer('year').notNull(),
+    notifiedOn: date('notified_on').notNull(),
+    /** Resturlaub laut Konto beim Erfassen (von der Datenbank) */
+    days: numeric('days', { precision: 5, scale: 1 }),
+    note: varchar('note', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('vacation_notices_emp_idx').on(t.employeeId, t.year)],
+);
+
+/** Durch eine Krankmeldung herausgenommene Urlaubstage – stehen wieder, wenn die Krankmeldung entfällt (von der Datenbank) */
+export const leaveSickCuts = pgTable(
+  'leave_sick_cuts',
+  {
+    id: serial('id').primaryKey(),
+    /** ohne Fremdschlüssel: wird beim Löschen der Krankmeldung noch gebraucht */
+    sickLeaveId: integer('sick_leave_id').notNull(),
+    vacationLeaveId: integer('vacation_leave_id')
+      .notNull()
+      .references(() => leaves.id, { onDelete: 'cascade' }),
+    tailLeaveId: integer('tail_leave_id').references(() => leaves.id, { onDelete: 'set null' }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    typeId: integer('type_id')
+      .notNull()
+      .references(() => leaveTypes.id),
+    dateFrom: date('date_from').notNull(),
+    dateTo: date('date_to').notNull(),
+    dayPart: varchar('day_part', { length: 4 }).notNull(),
+    state: varchar('state', { length: 12 }).notNull(),
+    approverId: integer('approver_id').references(() => users.id),
+    decidedBy: integer('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    /** true: Urlaub gekürzt (Anfang blieb), false: storniert */
+    shortened: boolean('shortened').notNull(),
+    restoredLeaveId: integer('restored_leave_id').references(() => leaves.id, { onDelete: 'set null' }),
+    restoredAt: timestamp('restored_at', { withTimezone: true }),
+    note: varchar('note', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('leave_sick_cuts_sick_idx').on(t.sickLeaveId), index('leave_sick_cuts_vacation_idx').on(t.vacationLeaveId)],
+);
+
 
 /* ───────────── Benachrichtigungen ───────────── */
 

@@ -2661,7 +2661,7 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
   });
   after(() => pgc.end());
 
-  test('Urlaubskonto: Anspruch anteilig im Eintrittsjahr, Übertrag verfällt nach dem 31. März, soweit nicht genommen', async () => {
+  test('Urlaubskonto: Anspruch im Eintrittsjahr, Übertrag verfällt nach dem 31. März (nur nach Hinweis), soweit nicht genommen', async () => {
     const a = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2025-08-04', dateTo: '2025-08-15' });
     assert.equal(a.status, 201, JSON.stringify(a.data));
     assert.deepEqual([Number(a.data.days), a.data.state, a.data.name], [10, 'requested', 'Urlaub 04.08.–15.08.2025']);
@@ -2669,9 +2669,19 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     const b = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-02-02', dateTo: '2026-02-06' });
     await act(admin, 'leave', b.data.id, 'approve');
     const { rows: [y25] } = await pgc.query('SELECT * FROM leave_vacation_balance($1, 2025)', [tina.id]);
-    assert.deepEqual([Number(y25.entitlement), Number(y25.taken), Number(y25.remaining)], [20, 10, 10]); // Eintritt 15.04. → 8 volle Monate
-    const { rows: [y26] } = await pgc.query('SELECT * FROM leave_vacation_balance($1, 2026)', [tina.id]);
-    assert.deepEqual([Number(y26.carried), Number(y26.expired), Number(y26.remaining)], [10, 5, 30]); // 5 vom Übertrag genommen, 5 verfallen
+    assert.deepEqual([Number(y25.entitlement), Number(y25.taken), Number(y25.remaining)], [20, 10, 10]); // Eintritt 15.04. → Wartezeit im Jahr erfüllt: voller gesetzlicher Urlaub (8/12 von 30 wären auch 20)
+    const y26 = async () => (await pgc.query('SELECT * FROM leave_vacation_balance($1, 2026)', [tina.id])).rows[0];
+    // ohne Hinweis des Arbeitgebers verfällt nichts (BAG 9 AZR 541/15)
+    assert.deepEqual([Number((await y26()).carried), Number((await y26()).expired), Number((await y26()).remaining)], [10, 0, 35]);
+    // Hinweis nach dem Stichtag gilt nicht mehr für 2025, einer in der Zukunft gar nicht
+    let n = await admin.post('/models/vacation_notice', { employeeId: tina.id, year: 2025, notifiedOn: '2026-04-01' });
+    assert.equal(n.status, 400, JSON.stringify(n.data));
+    assert.match(n.data.message, /Stichtag \(31\.03\.2026\) vorbei.*als Hinweis für 2026/);
+    assert.equal((await admin.post('/models/vacation_notice', { employeeId: tina.id, year: 2026, notifiedOn: addDays(today, 1) })).status, 400);
+    n = await admin.post('/models/vacation_notice', { employeeId: tina.id, year: 2025, notifiedOn: '2025-11-03', note: 'Schreiben ausgehändigt' });
+    assert.equal(n.status, 201, JSON.stringify(n.data));
+    assert.equal(Number(n.data.days), 10, 'Resturlaub laut Konto');
+    assert.deepEqual([Number((await y26()).carried), Number((await y26()).expired), Number((await y26()).remaining)], [10, 5, 30]); // 5 vom Übertrag genommen, 5 verfallen
     assert.equal(Number((await admin.get(`/models/employee/${tina.id}`)).data.vacationDaysLeft), 30);
     // Korrektur (z. B. Zusatzurlaub) wirkt sofort
     assert.equal((await admin.post('/models/leave_adjustment', { employeeId: tina.id, year: 2026, days: '5', reason: 'Zusatzurlaub' })).status, 201);
@@ -2750,6 +2760,85 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     assert.equal(await ent(), 17, 'Einstellung „immer 1/12“: 20 × 10/12 = 16,7 → 17');
     await admin.patch('/models/company/1', { vacationExitRule: 'statutory' });
     assert.equal(await ent(), 20);
+  });
+
+  test('Logikprüfung: Eintrittsjahr mit erfüllter Wartezeit, kein Verfall bei Krankheit am Stichtag, Hinweise für alle, Storno der Krankmeldung gibt Urlaub zurück', async () => {
+    const ent = async (id, y) => Number((await pgc.query('SELECT leave_entitlement($1, $2) AS e', [id, y])).rows[0].e);
+    const bal = async (id, y) => (await pgc.query('SELECT * FROM leave_vacation_balance($1, $2)', [id, y])).rows[0];
+    // 1. Eintritt 1.6., 24 Tage Vertrag: Wartezeit endet im Jahr → voller gesetzlicher Urlaub 20 statt 7/12 = 14 (BUrlG §§ 4, 5)
+    const joiner = (await admin.post('/models/employee', { firstName: 'Jana', lastName: 'Eintritt', weeklyHours: '40', entryDate: '2027-06-01', vacationDays: '24' })).data;
+    assert.equal(joiner.vacationDaysLeft != null, true, 'Anlegen mit künftigem Eintritt geht (Konto 0 statt Fehler)');
+    assert.equal(await ent(joiner.id, 2027), 20);
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-07-01' });
+    assert.equal(await ent(joiner.id, 2027), 20, 'Eintritt 1.7.: Wartezeit endet am 31.12.');
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-07-02' });
+    assert.equal(await ent(joiner.id, 2027), 10, 'Eintritt nach dem 1.7.: nur Teilurlaub (5/12 von 24)');
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-03-01', exitDate: '2027-08-15' });
+    assert.equal(await ent(joiner.id, 2027), 10, 'Ausscheiden vor Ende der Wartezeit: 5/12');
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-06-01', exitDate: null });
+    await admin.patch('/models/company/1', { vacationExitRule: 'prorata' });
+    assert.equal(await ent(joiner.id, 2027), 14, 'Einstellung „immer 1/12“');
+    await admin.patch('/models/company/1', { vacationExitRule: 'statutory' });
+
+    // 2. Übertrag 2025 → 2026 mit Hinweis, aber am 31.03.2026 krank: bleibt stehen, verfällt erst zum nächsten Stichtag (15 Monate)
+    const kurt = (await admin.post('/models/employee', { firstName: 'Kurt', lastName: 'Krank', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    await admin.post('/models/leave_adjustment', { employeeId: kurt.id, year: 2025, days: '-20', reason: 'Test: 10 Tage Rest' });
+    assert.equal((await admin.post('/models/vacation_notice', { employeeId: kurt.id, year: 2025, notifiedOn: '2025-10-01' })).status, 201);
+    assert.equal(Number((await bal(kurt.id, 2026)).expired), 10, 'Hinweis gegeben, gesund am Stichtag: verfällt');
+    const sick = await admin.post('/models/leave', { employeeId: kurt.id, typeId: types.sick, dateFrom: '2026-03-30', dateTo: '2026-04-02' });
+    assert.equal(sick.status, 201, JSON.stringify(sick.data));
+    let b = await bal(kurt.id, 2026);
+    assert.deepEqual([Number(b.carried), Number(b.expired), Number(b.remaining)], [10, 0, 40], 'am Stichtag krank: nichts verfällt');
+
+    // 3. Hinweise für alle mit Resturlaub (Personal): App-Nachricht an alle mit Benutzerkonto, die anderen schriftlich
+    const year = Number(today.slice(0, 4));
+    const role = (nm) => roles.find((r) => r.name === nm).id;
+    const uNina = (await admin.post('/models/user', { name: 'Nina Hinweis', login: 'nina.leave@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Monteur')] })).data;
+    const nina = (await admin.post('/models/employee', { firstName: 'Nina', lastName: 'Hinweis', weeklyHours: '40', entryDate: '2020-01-01', userId: uNina.id })).data;
+    let r = await personal.post('/models/vacation_notice/list-actions/remind', { year, employeeId: nina.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`^1 Hinweis auf den Resturlaub ${year} erfasst$`));
+    const note = (await pgc.query(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'leave.notice'`, [uNina.id])).rows;
+    assert.equal(note.length, 1);
+    assert.match(note[0].title, new RegExp(`Resturlaub ${year}: 30 Tage`));
+    assert.match(note[0].body, new RegExp(`bis zum 31\\.03\\.${year + 1}.*verfällt`));
+    r = await personal.post('/models/vacation_notice/list-actions/remind', { year });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Hinweise auf den Resturlaub .* ohne Benutzerkonto: bitte schriftlich aushändigen/);
+    // spätere Tests zählen Benachrichtigungen: die Hinweise an alle anderen wieder entfernen
+    await pgc.query(`DELETE FROM notifications WHERE topic = 'leave.notice'`);
+    await pgc.query('DELETE FROM vacation_notices WHERE year = $1', [year]);
+    // nach dem Stichtag geht es für dieses Jahr nicht mehr
+    r = await personal.post('/models/vacation_notice/list-actions/remind', { year: 2025, employeeId: nina.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Stichtag \(31\.03\.2026\) vorbei/);
+    assert.equal((await worker.post('/models/vacation_notice/list-actions/remind', { year })).status, 403, 'Monteur darf das nicht');
+
+    // 4. krank im Urlaub: Attest nötig (auch bei 3 Tagen), Storno der Krankmeldung stellt den Urlaub wieder her
+    const rita = (await admin.post('/models/employee', { firstName: 'Rita', lastName: 'Rück', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    const vac = (await admin.post('/models/leave', { employeeId: rita.id, typeId: types.vacation, dateFrom: '2027-06-07', dateTo: '2027-06-18' })).data;
+    assert.equal((await act(admin, 'leave', vac.id, 'approve')).status, 200);
+    assert.equal(Number((await bal(rita.id, 2027)).remaining), 20);
+    const s2 = await admin.post('/models/leave', { employeeId: rita.id, typeId: types.sick, dateFrom: '2027-06-09', dateTo: '2027-06-11' });
+    assert.equal(s2.status, 201, JSON.stringify(s2.data));
+    assert.equal(s2.data.certificateRequired, true, 'Gutschrift nur mit Attest (BUrlG § 9)');
+    assert.equal(Number((await bal(rita.id, 2027)).remaining), 23);
+    assert.equal((await act(personal, 'leave', s2.data.id, 'certificate')).status, 200);
+    assert.equal((await admin.get(`/models/leave/${s2.data.id}`)).data.certificateRequired, true, 'bleibt nötig');
+    r = await act(admin, 'leave', s2.data.id, 'cancel', { reason: 'AU kam nicht' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(JSON.stringify(r.data), /der gekürzte Urlaub steht wieder/);
+    assert.equal(Number((await bal(rita.id, 2027)).remaining), 20, 'die 3 Tage zählen wieder als Urlaub');
+    const parts = (await pgc.query(`SELECT date_from::text, date_to::text, state FROM leaves WHERE employee_id = $1 AND type_id = $2 AND state <> 'cancelled' ORDER BY date_from`, [rita.id, types.vacation])).rows;
+    assert.deepEqual(parts.map((p) => [p.date_from, p.date_to, p.state]), [['2027-06-07', '2027-06-08', 'approved'], ['2027-06-09', '2027-06-11', 'approved'], ['2027-06-12', '2027-06-18', 'approved']]);
+    // nochmal krank, aber der Rest des Urlaubs wurde inzwischen storniert: kein stilles Wiederherstellen, nur ein Hinweis
+    const s3 = (await admin.post('/models/leave', { employeeId: rita.id, typeId: types.sick, dateFrom: '2027-06-14', dateTo: '2027-06-14' })).data;
+    const tail = (await pgc.query(`SELECT id FROM leaves WHERE employee_id = $1 AND date_from = '2027-06-15' AND state = 'approved'`, [rita.id])).rows[0];
+    assert.equal((await act(admin, 'leave', tail.id, 'cancel')).status, 200);
+    r = await act(admin, 'leave', s3.id, 'cancel');
+    assert.match(JSON.stringify(r.data), /0 von 1 Abschnitten/);
+    const msg = (await pgc.query(`SELECT body FROM messages WHERE model = 'leave' AND body LIKE '%nicht wiederhergestellt%' ORDER BY id DESC LIMIT 1`)).rows[0].body;
+    assert.match(msg, /Krankmeldung 14\.06\.2027 ist nicht mehr gültig.*Urlaub danach inzwischen storniert/);
   });
 
   test('App: Antrag geht an die Vorgesetzte; nur sie (oder Personal) entscheidet, nie man selbst', async () => {
