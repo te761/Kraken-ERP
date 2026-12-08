@@ -2815,6 +2815,15 @@ export const ticketTeams = pgTable('ticket_teams', {
   email: varchar('email', { length: 200 }).unique(),
   description: text('description'),
   sequence: integer('sequence').notNull().default(10),
+  /** Mitarbeitende dürfen unter „Meine Tickets“ „dringend“ wählen */
+  requesterUrgent: boolean('requester_urgent').notNull().default(false),
+  /** Geschäftszeiten (HH:MM, deutsche Zeit): Fristen zählen nur darin; leer = rund um die Uhr */
+  hoursFrom: varchar('hours_from', { length: 5 }),
+  hoursTo: varchar('hours_to', { length: 5 }),
+  /** Arbeitstage 1 = Montag … 7 = Sonntag */
+  workDays: varchar('work_days', { length: 7 }).notNull().default('12345'),
+  /** Feiertage (Bundesland des Unternehmens) zählen nicht */
+  skipHolidays: boolean('skip_holidays').notNull().default(true),
   companyId: integer('company_id').references(() => companies.id),
   active: boolean('active').notNull().default(true),
   ...tracking,
@@ -2881,6 +2890,8 @@ export const tickets = pgTable(
     resolveDue: timestamp('resolve_due', { withTimezone: true }),
     firstResponseAt: timestamp('first_response_at', { withTimezone: true }),
     solvedAt: timestamp('solved_at', { withTimezone: true }),
+    /** zuletzt wieder geöffnet: die Lösungsfrist läuft ab hier neu */
+    reopenedAt: timestamp('reopened_at', { withTimezone: true }),
     /** Erinnerung wegen überschrittener Frist verschickt (r = Reaktion, l = Lösung) */
     escalated: varchar('escalated', { length: 2 }).notNull().default(''),
     companyId: integer('company_id')
