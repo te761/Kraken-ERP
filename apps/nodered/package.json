@@ -4,12 +4,18 @@
   "license": "AGPL-3.0-only",
   "description": "Node-RED für Kraken: Prozess-Editor ohne Programmierung",
   "dependencies": {
-    "node-red": "5.0.9",
+    "node-red": "5.0.10",
     "node-red-node-email": "5.2.5",
     "node-red-contrib-kraken": "file:./node-red-contrib-kraken"
   },
   "overrides": {
     "body-parser": "1.20.9",
-    "multer": "^2.5.0"
+    "multer": "^2.5.0",
+    "@node-red/editor-api": {
+      "ws": "7.5.14"
+    },
+    "@node-red/nodes": {
+      "ws": "7.5.14"
+    }
   }
 }
