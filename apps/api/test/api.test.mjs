@@ -5056,6 +5056,10 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
     assert.ok(s.tables.find((t) => t.name === 'debit_run_lines').columns.some((c) => c.name === 'amount'));
     const users = s.tables.find((t) => t.name === 'users');
     assert.ok(!users.columns.some((c) => c.name === 'password_hash'));
+    // Felder mit Feldrecht employee.private (Audit S4)
+    const emps = s.tables.find((t) => t.name === 'employees');
+    for (const col of ['overtime_minutes', 'wage_type', 'vacation_days', 'vacation_days_left', 'birthday']) assert.ok(!emps.columns.some((c) => c.name === col), col);
+    assert.ok(emps.columns.some((c) => c.name === 'last_name'));
     const inv = s.tables.find((t) => t.name === 'invoices');
     assert.equal(inv.label, 'Rechnungen');
     assert.equal(inv.app, 'Faktura');
@@ -6498,6 +6502,46 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     learner = as(learnerTok);
     course = (await trainer.post('/models/lms_course', { title: 'Leitern sicher benutzen', kind: 'scorm', passPercent: 80, validityMonths: 24 })).data;
     assert.ok(course.id && emp.id);
+  });
+
+  test('Upload: ohne Recht wird nichts eingelesen, höchstens ein Paket gleichzeitig (Audit S3)', async () => {
+    // Upload mit großer angekündigter Länge, von dem nur der Anfang gesendet wird: kommt die Antwort trotzdem,
+    // hat der Server den Rest gar nicht erst gelesen
+    const partial = (token, total = 200 * 1024 * 1024) => {
+      const req = httpModule.request({
+        host: 'localhost', port: PORT, method: 'POST', path: `/api/lms/courses/${course.id}/scorm`,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/zip', 'content-length': total },
+      });
+      req.on('error', () => {});
+      const response = new Promise((resolve) => req.on('response', (res) => {
+        let body = '';
+        res.on('data', (d) => (body += d));
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      }));
+      req.write(Buffer.alloc(64 * 1024));
+      return { req, response };
+    };
+    const soon = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('keine Antwort – die Anfrage wird eingelesen')), 5000))]);
+    const pause = () => new Promise((r) => setTimeout(r, 300));
+
+    // ohne lms_course.write: sofort 403, nach 64 KB von angekündigten 200 MB
+    const denied = partial(learnerTok);
+    assert.equal((await soon(denied.response)).status, 403);
+    denied.req.destroy();
+
+    // ein Upload wird noch übertragen: ein zweiter wird sofort abgewiesen, ohne eingelesen zu werden
+    const first = partial(trainerTok);
+    await pause();
+    const second = partial(trainerTok);
+    assert.equal((await soon(second.response)).status, 429);
+    second.req.destroy();
+    first.req.destroy();
+    // nach dem Abbruch ist der Platz wieder frei
+    await pause();
+    assert.equal((await raw(trainerTok, `/lms/courses/${course.id}/scorm`, Buffer.from('kein zip'))).status, 400);
+    // fehlerhaft kodierter Dateiname: 400 (kein ZIP) statt Absturz
+    const res = await fetch(`${BASE}/lms/courses/${course.id}/scorm`, { method: 'POST', headers: { authorization: `Bearer ${trainerTok}`, 'content-type': 'application/zip', 'x-file-name': '%E0%A4%A' }, body: Buffer.from('kein zip') });
+    assert.equal(res.status, 400);
   });
 
   test('Paket prüfen: nur ZIP mit Manifest, keine Pfade nach außen, nur Schulungsverwaltung, nur SCORM-Kurse', async () => {

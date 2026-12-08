@@ -4,8 +4,8 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { config } from './config';
-import { verifyToken } from './auth/token';
 import { limitAnonymousBodies } from './auth/bodyLimit';
+import { guardScormUpload, scormUploadAllowed } from './lms/uploadGuard';
 import { parseQuery } from './core/query';
 import { runMigrations } from './db/client';
 import { seed } from './db/seed';
@@ -36,17 +36,17 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
   // Fotos und Unterschriften kommen als Base64 – größere Anfragen erlauben, aber nur mit Anmeldung (sonst z. B. 25 MB an /auth/login)
   app.use(limitAnonymousBodies());
+  // SCORM-Upload: Recht und „nur eines gleichzeitig“ prüfen, bevor bis zu 1 GB eingelesen werden
+  app.use(guardScormUpload());
   app.useBodyParser('json', { limit: '25mb' });
-  // SCORM-Pakete kommen als ZIP-Rohdaten (oft mit Videos): nur auf dem Upload-Pfad und nur mit gültiger Anmeldung
-  // (sonst könnte jede/r ohne Konto den Speicher mit riesigen Anfragen füllen)
+  // SCORM-Pakete kommen als ZIP-Rohdaten (oft mit Videos): nur auf dem Upload-Pfad und nur, wenn guardScormUpload
+  // das Recht lms_course.write geprüft hat (sonst könnte jedes Konto den Speicher mit riesigen Anfragen füllen)
   app.useBodyParser('raw', {
     limit: '1gb',
     type: (req) => {
       const ct = String(req.headers['content-type'] ?? '').split(';')[0].trim();
       if (ct !== 'application/zip' && ct !== 'application/x-zip-compressed') return false;
-      if (!/^\/api\/lms\/courses\/\d+\/scorm$/.test((req.url ?? '').split('?')[0])) return false;
-      const m = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ''));
-      return !!m && verifyToken(m[1]) !== null;
+      return scormUploadAllowed(req);
     },
   });
   // hinter dem mitgelieferten nginx (oder einem anderen Proxy): echte Client-Adresse aus X-Forwarded-For (Anmelde-Sperre je IP)

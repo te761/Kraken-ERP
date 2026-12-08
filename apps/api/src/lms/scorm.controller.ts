@@ -30,7 +30,12 @@ export class ScormController {
   async upload(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown, @Headers('x-file-name') name: string | undefined) {
     need(user, 'lms_course.write');
     if (!Buffer.isBuffer(body) || !body.length) throw new UserError('Bitte die ZIP-Datei des SCORM-Pakets senden', 400);
-    const fileName = name ? decodeURIComponent(name) : 'paket.zip';
+    let fileName = 'paket.zip';
+    try {
+      if (name) fileName = decodeURIComponent(name);
+    } catch {
+      fileName = name ?? fileName; // fehlerhaft kodiert (z. B. „%E0“): Name wie gesendet statt Absturz
+    }
     return db.transaction((tx) => importPackage(tx, user, id, body, fileName));
   }
 
