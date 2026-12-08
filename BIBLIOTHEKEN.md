@@ -38,7 +38,7 @@ node scripts/licenses.js apps/nodered
 
 | Paket | Wofür | Lizenz |
 | --- | --- | --- |
-| node-red 5.0.9 | Abläufe ohne Programmierung zusammenstecken (OpenJS Foundation, breit im Einsatz) | Apache-2.0 |
+| node-red 5.0.10 | Abläufe ohne Programmierung zusammenstecken (OpenJS Foundation, breit im Einsatz) | Apache-2.0 |
 | node-red-node-email | E-Mails aus Abläufen senden | Apache-2.0 |
 | node-red-contrib-kraken | eigene Bausteine für Kraken (in diesem Repository) | Apache-2.0 |
 
