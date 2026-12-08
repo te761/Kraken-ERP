@@ -189,40 +189,77 @@ export async function scheduleContract(tx: Tx, contractId: number, asOf: string,
   return t.id;
 }
 
+/** Vorlauf des Hinweises auf die Preisanpassung (Tage vor dem Stichtag) */
+export const PRICE_ADJUST_LEAD_DAYS = 60;
+
+/** Verantwortliche/r des Vertrags, sonst alle, die Verträge bearbeiten dürfen */
+async function notifyOwners(tx: Tx, c: Contract, title: string, body: string) {
+  await tx.execute(sql`SELECT kraken_notify(u.ids, ${title}, ${body}, ${`/m/service_contract/${c.id}`}, 'service_contract_end', 'service_contract', ${c.id})
+    FROM (SELECT CASE WHEN ${c.userId}::int IS NOT NULL THEN ARRAY[${c.userId}::int] ELSE kraken_users_with('service_contract.write', ${c.companyId}::int) END AS ids) u
+    WHERE coalesce(array_length(u.ids, 1), 0) > 0`);
+}
+
 /** Tageslauf: Laufzeiten (Datenbank), fällige Rechnungen, fällige Termine */
 export async function runContractJobs(tx: Tx, asOf = today()) {
   // Tageslauf und manuelle Aktion nacheinander, nie gleichzeitig (sonst würde eine Preisanpassung doppelt angewendet)
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('kraken_contract_jobs'))`);
   const status = (await tx.execute(sql`SELECT service_contracts_daily() AS r`)).rows[0] as { r: { renewed: number; ended: number; reminded: number } };
-  // Preisanpassung zuerst: fällt der Stichtag auf den Rechnungstag, gilt der neue Preis schon für diesen Zeitraum
-  // (alle Positionen um den Prozentsatz, Vermerk, nächster Stichtag +12 Monate)
+  // Preisanpassung zuerst: fällt der Stichtag auf den Rechnungstag, gilt der neue Preis schon für diesen Zeitraum.
+  // Verpasste Stichtage (Server lief nicht) werden in einem Durchgang nachgeholt, damit Rechnungen dazwischen
+  // keine Zwischenpreise bekommen. Gerechnet wird mit dem ungerundeten Preis (price_exact), gerundet nur der Einzelpreis.
   const adjust = await tx
     .select()
     .from(serviceContracts)
     .where(and(inArray(serviceContracts.state, ['active', 'notice']), isNotNull(serviceContracts.priceAdjustOn), lte(serviceContracts.priceAdjustOn, asOf)));
   for (const c of adjust) {
     const pct = Number(c.priceAdjustPercent ?? 0);
+    const dates: string[] = [];
+    for (let d = c.priceAdjustOn!; d <= asOf && dates.length < 50; d = addMonths(d, 12)) dates.push(d);
+    const next = addMonths(dates[dates.length - 1], 12);
     if (pct) {
-      await tx.execute(sql`UPDATE service_contract_lines SET unit_price = round(unit_price * ${1 + pct / 100}, 2), updated_at = now()
+      await tx.execute(sql`UPDATE service_contract_lines
+        SET price_exact = coalesce(price_exact, unit_price) * power(${1 + pct / 100}::numeric, ${dates.length}::int),
+            unit_price = round(coalesce(price_exact, unit_price) * power(${1 + pct / 100}::numeric, ${dates.length}::int), 2),
+            updated_at = now()
         WHERE contract_id = ${c.id} AND active`);
     }
-    await tx
-      .update(serviceContracts)
-      .set({ priceAdjustOn: addMonths(c.priceAdjustOn!, 12), updatedAt: new Date() })
-      .where(eq(serviceContracts.id, c.id));
+    await tx.update(serviceContracts).set({ priceAdjustOn: next, updatedAt: new Date() }).where(eq(serviceContracts.id, c.id));
     const [after] = await tx.select({ y: serviceContracts.amountPerYear }).from(serviceContracts).where(eq(serviceContracts.id, c.id));
+    const pctDe = pct.toLocaleString('de-DE');
+    const when = dates.length === 1 ? `zum ${de(dates[0])}` : `zu ${dates.length} verpassten Stichtagen (${dates.map(de).join(', ')}) nachgeholt`;
     await tx.insert(messages).values({
       model: 'service_contract',
       recordId: c.id,
       body: pct
-        ? `Preisanpassung ${pct.toLocaleString('de-DE')} % zum ${de(c.priceAdjustOn!)}: neuer Jahresbetrag ${Number(after.y).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}. Nächster Stichtag ${de(addMonths(c.priceAdjustOn!, 12))}.`
-        : `Preisanpassung zum ${de(c.priceAdjustOn!)} übersprungen (0 %).`,
+        ? `Preisanpassung ${pctDe} % ${when}: neuer Jahresbetrag ${Number(after.y).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}. Nächster Stichtag ${de(next)}.`
+        : `Preisanpassung ${when} übersprungen (0 %).`,
       createdBy: null,
     });
-    if (c.userId && pct) {
-      await tx.execute(sql`SELECT kraken_notify(ARRAY[${c.userId}::int], ${`Preisanpassung ${c.number}: ${pct.toLocaleString('de-DE')} %`},
-        ${`${c.name} – Kunden rechtzeitig informieren (Textform, § 315 BGB bzw. Vertragsklausel).`}, ${`/m/service_contract/${c.id}`}, 'service_contract_end', 'service_contract', ${c.id})`);
+    if (pct) {
+      await notifyOwners(tx, c, `Preisanpassung ${c.number}: ${pctDe} %${dates.length > 1 ? ` × ${dates.length}` : ''}`,
+        `${c.name} – ${dates.length > 1 ? `${dates.length} Stichtage auf einmal nachgeholt. ` : ''}Kunden rechtzeitig informieren (Textform, § 315 BGB bzw. Vertragsklausel).`);
     }
+  }
+  // Hinweis vorab: so viele Tage vor dem Stichtag, damit der Kunde rechtzeitig informiert werden kann (einmal je Stichtag)
+  const upcoming = await tx
+    .select()
+    .from(serviceContracts)
+    .where(
+      and(
+        inArray(serviceContracts.state, ['active', 'notice']),
+        isNotNull(serviceContracts.priceAdjustOn),
+        sql`coalesce(${serviceContracts.priceAdjustPercent}, 0) <> 0`,
+        sql`${serviceContracts.priceAdjustOn} > ${asOf}::date AND ${serviceContracts.priceAdjustOn} - ${PRICE_ADJUST_LEAD_DAYS}::int <= ${asOf}::date`,
+        sql`${serviceContracts.priceAdjustRemindedFor} IS DISTINCT FROM ${serviceContracts.priceAdjustOn}`,
+      ),
+    );
+  for (const c of upcoming) {
+    const stop = finalEnd(c);
+    if (!stop || stop >= c.priceAdjustOn!) {
+      await notifyOwners(tx, c, `Preisanpassung ${c.number} am ${de(c.priceAdjustOn!)}: ${Number(c.priceAdjustPercent).toLocaleString('de-DE')} %`,
+        `${c.name} – jetzt den Kunden informieren (Textform, § 315 BGB bzw. Vertragsklausel). Kraken passt die Preise am Stichtag an.`);
+    }
+    await tx.update(serviceContracts).set({ priceAdjustRemindedFor: c.priceAdjustOn }).where(eq(serviceContracts.id, c.id));
   }
   const due = await tx
     .select({ id: serviceContracts.id })

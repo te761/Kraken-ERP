@@ -9220,3 +9220,117 @@ describe('Lager und Eingangsrechnungen (Issue #3): Nachzügler der Inventur, Zus
     assert.equal((await get(man.id)).dueDate, '2026-12-05');
   });
 });
+
+describe('Serviceverträge (Issue #1): Kündigung zurücknehmen, Erinnerung vor Verlängerung, Preisanpassung nachholen, Rundung', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const act = (id, key, body = {}) => admin.post(`/models/service_contract/${id}/actions/${key}`, body);
+  const get = async (id) => (await admin.get(`/models/service_contract/${id}`)).data;
+  const day = (n = 0) => new Date(Date.now() + n * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const plusYears = (d, y) => `${Number(d.slice(0, 4)) + y}${d.slice(4)}`;
+  const notes = async (id, like) => sql(`SELECT title, body FROM notifications WHERE model = 'service_contract' AND record_id = $1 AND title LIKE $2`, [id, like]);
+  let customer;
+  const contract = async (extra = {}, line = { quantity: '1', unitPrice: '100' }) => {
+    const c = (await admin.post('/models/service_contract', {
+      name: 'I1 Wartung', partnerId: customer.id, startDate: '2026-01-01', minTermMonths: 12, renewMonths: 12, noticeDays: 90,
+      billingMonths: '12', billingMode: 'advance', serviceMonths: '0', ...extra,
+    })).data;
+    assert.ok(c.id, JSON.stringify(c));
+    await admin.post('/models/service_contract_line', { contractId: c.id, description: 'Pauschale', taxRate: '19', ...line });
+    const r = await act(c.id, 'activate');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return c;
+  };
+
+  before(async () => {
+    customer = (await admin.post('/models/partner', { name: 'I1 Kunde', isCompany: true, isCustomer: true })).data;
+  });
+
+  test('Kündigung zurücknehmen stellt das Ende vor der Kündigung wieder her', async () => {
+    const c = await contract();
+    assert.equal((await get(c.id)).endDate, '2026-12-31');
+    assert.match((await act(c.id, 'notice', { noticeReceivedOn: '2026-11-10' })).data.message, /31\.12\.2027/, 'Frist verpasst');
+    assert.equal((await act(c.id, 'withdraw_notice')).status, 200);
+    let x = await get(c.id);
+    assert.equal(x.state, 'active');
+    assert.equal(x.endDate, '2026-12-31', 'nicht ein Jahr länger');
+    assert.equal(x.noticeReceivedOn, null);
+    // unbefristet: nach der Rücknahme wieder ohne Ende
+    const u = await contract({ minTermMonths: 0 });
+    assert.equal((await get(u.id)).endDate, null);
+    await act(u.id, 'notice', { noticeReceivedOn: '2026-11-10' });
+    assert.ok((await get(u.id)).endDate);
+    await act(u.id, 'withdraw_notice');
+    x = await get(u.id);
+    assert.equal(x.endDate, null);
+  });
+
+  test('Verlängert sich von selbst: Erinnerung 30 Tage vor Ablauf der Kündigungsfrist, einmal je Laufzeitende', async () => {
+    const c = await contract();
+    await sql(`UPDATE service_contracts SET end_date = current_date + 200 WHERE id = $1`, [c.id]);
+    await sql(`SELECT service_contracts_daily()`);
+    assert.equal((await notes(c.id, 'Vertrag verlängert sich%')).length, 0, 'noch nicht im Fenster');
+    await sql(`UPDATE service_contracts SET end_date = current_date + 100 WHERE id = $1`, [c.id]); // Frist endet in 10 Tagen
+    await sql(`SELECT service_contracts_daily()`);
+    const n = await notes(c.id, 'Vertrag verlängert sich%');
+    assert.equal(n.length, 1);
+    assert.match(n[0].body, /Verlängert sich um 12 Monate, kündbar bis/);
+    await sql(`SELECT service_contracts_daily()`);
+    assert.equal((await notes(c.id, 'Vertrag verlängert sich%')).length, 1, 'nur einmal');
+    // Frist schon vorbei: keine Erinnerung mehr (zu spät)
+    const late = await contract();
+    await sql(`UPDATE service_contracts SET end_date = current_date + 50 WHERE id = $1`, [late.id]);
+    await sql(`SELECT service_contracts_daily()`);
+    assert.equal((await notes(late.id, 'Vertrag verlängert sich%')).length, 0);
+  });
+
+  test('Preisanpassung: verpasste Stichtage auf einmal, ungerundet weitergerechnet; von Hand geänderter Preis gilt', async () => {
+    // 0,10 € × 1000: jährlich gerundet bliebe der Preis bei 0,10 € (0,1035 → 0,10)
+    const first = day(-400);
+    const c = await contract({ priceAdjustPercent: '3.5', priceAdjustOn: first }, { quantity: '1000', unitPrice: '0.10' });
+    const r = await admin.post('/models/service_contract/list-actions/run_due', {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const line = async () => (await sql(`SELECT unit_price, price_exact FROM service_contract_lines WHERE contract_id = $1`, [c.id]))[0];
+    let l = await line();
+    assert.equal(l.price_exact, '0.107123', '0,10 × 1,035² in einem Durchgang');
+    assert.equal(l.unit_price, '0.11');
+    const x = await get(c.id);
+    assert.equal(x.priceAdjustOn, plusYears(first, 2));
+    const [msg] = await sql(`SELECT body FROM messages WHERE model = 'service_contract' AND record_id = $1 AND body LIKE 'Preisanpassung%'`, [c.id]);
+    assert.match(msg.body, /zu 2 verpassten Stichtagen/);
+    const n = await notes(c.id, 'Preisanpassung%× 2');
+    assert.equal(n.length, 1);
+    // dritter Stichtag: weiter mit dem ungerundeten Preis
+    await sql(`UPDATE service_contracts SET price_adjust_on = $2 WHERE id = $1`, [c.id, day()]);
+    await admin.post('/models/service_contract/list-actions/run_due', {});
+    l = await line();
+    assert.equal(l.price_exact, '0.110872');
+    // von Hand geändert: der ungerundete Wert entfällt
+    await sql(`UPDATE service_contract_lines SET unit_price = 0.12 WHERE contract_id = $1`, [c.id]);
+    l = await line();
+    assert.equal(l.price_exact, null);
+    assert.equal(l.unit_price, '0.12');
+  });
+
+  test('Preisanpassung: Hinweis 60 Tage vorher, einmal je Stichtag', async () => {
+    const c = await contract({ priceAdjustPercent: '2', priceAdjustOn: day(90) });
+    await admin.post('/models/service_contract/list-actions/run_due', {});
+    assert.equal((await notes(c.id, 'Preisanpassung%am%')).length, 0, 'noch zu früh');
+    await sql(`UPDATE service_contracts SET price_adjust_on = $2 WHERE id = $1`, [c.id, day(30)]);
+    await admin.post('/models/service_contract/list-actions/run_due', {});
+    const n = await notes(c.id, 'Preisanpassung%am%');
+    assert.equal(n.length, 1);
+    assert.match(n[0].body, /jetzt den Kunden informieren/);
+    await admin.post('/models/service_contract/list-actions/run_due', {});
+    assert.equal((await notes(c.id, 'Preisanpassung%am%')).length, 1, 'nur einmal');
+    const line = (await sql(`SELECT unit_price FROM service_contract_lines WHERE contract_id = $1`, [c.id]))[0];
+    assert.equal(line.unit_price, '100.00', 'angepasst wird erst am Stichtag');
+  });
+});
