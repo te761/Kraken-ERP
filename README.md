@@ -36,3 +36,11 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 
 **Hinweise**
 - [Korrekturen aus der Logik-Prüfung](docs/logik-pruefung.md)
+
+## Lizenz und Haftung
+
+Kraken ist freie Software unter der **GNU Affero General Public License v3.0** ([LICENSE](LICENSE)). Wer Kraken verändert und anderen über ein Netzwerk zur Verfügung stellt, muss ihnen den Quelltext seiner Fassung anbieten (AGPL § 13).
+
+**Ohne Gewähr und ohne Haftung:** Kraken wird so bereitgestellt, wie es ist, ohne jede ausdrückliche oder stillschweigende Gewährleistung – insbesondere nicht für Marktgängigkeit, Eignung für einen bestimmten Zweck, Richtigkeit von Berechnungen (z. B. Rechnungen, Steuern, Lohn- und Zeitdaten) oder Rechtskonformität (z. B. GoBD, DSGVO, Arbeitszeitrecht). Die Autoren und Mitwirkenden haften nicht für Schäden aus der Nutzung oder der Unmöglichkeit der Nutzung, soweit gesetzlich zulässig (AGPL §§ 15, 16). Betrieb, Datensicherung, Prüfung der Ergebnisse und die Einhaltung gesetzlicher Pflichten liegen allein beim Betreiber.
+
+Sicherheitslücken bitte nicht öffentlich melden, sondern wie in [SECURITY.md](SECURITY.md) beschrieben.

@@ -650,7 +650,7 @@ export const taskAssignees = pgTable(
   (t) => [primaryKey({ columns: [t.taskId, t.employeeId] })],
 );
 
-/* ───────────── Einsatzplanung (in Odoo: Studio-Objekt x_assignment) ───────────── */
+/* ───────────── Einsatzplanung (in Odoo meist ein Studio-Modell, siehe Import-Zuordnung) ───────────── */
 
 export const assignments = pgTable(
   'assignments',

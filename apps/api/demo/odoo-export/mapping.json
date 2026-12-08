@@ -1,0 +1,129 @@
+{
+  "$comment": "Zuordnung der Demodaten (fiktive Odoo-Installation) – Vorlage für eigene: docs/odoo-mapping.example.json",
+  "models": {
+    "assignment": "x_assignment",
+    "maintenanceTag": "x_maintenance_tag",
+    "maintenance": "x_maintenance",
+    "accident": "x_accident",
+    "inspection": "x_inspection",
+    "findingStage": "x_finding_stage",
+    "finding": "x_finding",
+    "bodyPart": "x_body_part",
+    "injuryStage": "x_injury_stage",
+    "injury": "x_injury",
+    "healthCheck": "x_health_check"
+  },
+  "fields": {
+    "employee": {
+      "personnelNumber": "x_studio_personnel_number",
+      "entryDate": "x_studio_entry_date",
+      "firstEntryDate": "x_studio_first_entry_date",
+      "weeklyHours": "x_studio_weekly_hours"
+    },
+    "project": {
+      "digitalMeasurements": "x_studio_digital_measurements"
+    },
+    "task": {
+      "voucherNumber": "x_studio_voucher_number",
+      "region": "x_studio_region",
+      "coordinates": "x_studio_coordinates",
+      "visitMinutes": "x_studio_visit_minutes",
+      "arrivalWindowHours": "x_studio_arrival_window_hours",
+      "department": "x_studio_department"
+    },
+    "assignment": {
+      "employee": "x_studio_employee",
+      "project": "x_studio_project",
+      "vehicle": "x_studio_vehicle",
+      "label": "x_studio_slot_label"
+    },
+    "maintenance": {
+      "vehicle": "x_studio_vehicle",
+      "type": "x_studio_type",
+      "plannedDate": "x_studio_planned_date",
+      "doneOn": "x_studio_done_on",
+      "intervalDays": "x_studio_interval_days",
+      "status": "x_studio_state"
+    },
+    "accident": {
+      "location": "x_studio_location",
+      "vehicle": "x_studio_vehicle",
+      "type": "x_studio_type",
+      "ownFault": "x_studio_own_fault",
+      "thirdPartyFault": "x_studio_third_party_fault",
+      "totalLoss": "x_studio_total_loss",
+      "supervisor": "x_studio_supervisor",
+      "state": "x_studio_state",
+      "notesText": "x_studio_notes_text"
+    },
+    "inspection": {
+      "number": "x_studio_number",
+      "area": "x_studio_area",
+      "department": "x_studio_department",
+      "project": "x_studio_project"
+    },
+    "finding": {
+      "inspection": "x_studio_inspection",
+      "inspectionAlt": "x_studio_inspection_alt",
+      "description": "x_studio_description",
+      "rating": "x_studio_rating",
+      "actionNeed": "x_studio_action_need",
+      "recommendedMeasures": "x_studio_recommended_measures",
+      "implementedMeasures": "x_studio_implemented_measures",
+      "deadline": "x_studio_deadline",
+      "checkedOn": "x_studio_checked_on"
+    },
+    "injury": {
+      "employee": "x_studio_employee",
+      "department": "x_studio_department",
+      "project": "x_studio_project",
+      "incidentType": "x_studio_incident_type",
+      "occurredAt": "x_studio_occurred_at",
+      "reportedOn": "x_studio_reported_on",
+      "location": "x_studio_location",
+      "course": "x_studio_course",
+      "cause": "x_studio_cause",
+      "injuryDescription": "x_studio_injury_description",
+      "bodyParts": "x_studio_body_parts",
+      "firstAid": "x_studio_first_aid",
+      "firstAider": "x_studio_first_aider",
+      "dressingMaterial": "x_studio_dressing_material",
+      "witnesses": "x_studio_witnesses",
+      "ppeStatus": "x_studio_ppe_status",
+      "ppeWorn": "x_studio_ppe_worn",
+      "firstNoticeBy": "x_studio_first_notice_by",
+      "immediateMeasures": "x_studio_immediate_measures",
+      "reasons": "x_studio_reasons",
+      "improvements": "x_studio_improvements",
+      "trafficAccident": "x_studio_traffic_accident",
+      "violence": "x_studio_violence",
+      "policeStation": "x_studio_police_station",
+      "policeFileNumber": "x_studio_police_file_number",
+      "travelStart": "x_studio_travel_start",
+      "travelDestination": "x_studio_travel_destination",
+      "transport": "x_studio_transport",
+      "routeDeviation": "x_studio_route_deviation",
+      "deviationReason": "x_studio_deviation_reason",
+      "priorityText": "x_studio_priority_text"
+    },
+    "healthCheck": {
+      "employee": "x_studio_employee",
+      "kind": "x_studio_kind",
+      "checkType": "x_studio_check_type",
+      "offeredOn": "x_studio_offered_on",
+      "accepted": "x_studio_accepted",
+      "acceptedOn": "x_studio_accepted_on",
+      "proofFile": "x_studio_proof_file"
+    }
+  },
+  "customFields": {
+    "task.netzbetreiber": "x_studio_grid_operator",
+    "task.objekt_id": "x_studio_object_ref",
+    "task.anschlusszusage_bis": "x_studio_connection_commitment_until",
+    "task.angebot_an_ag_am": "x_studio_offer_sent_on",
+    "task.angebot_angenommen_am": "x_studio_offer_accepted_on",
+    "task.nvp_gestellt_am": "x_studio_nvp_requested_on",
+    "task.nvp_genehmigt": "x_studio_nvp_approved",
+    "task.nvp_abgelehnt": "x_studio_nvp_rejected"
+  }
+}

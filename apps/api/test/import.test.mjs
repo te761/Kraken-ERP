@@ -61,7 +61,7 @@ describe('Import aus CSV (Demodaten)', () => {
   before(resetDb);
 
   test('erster Lauf legt alles an, meldet nur die fehlerhafte IBAN', async () => {
-    // Vorlagenpaket mit eigenen Feldern (Importfeld = Odoo-Studio-Feld) vorher installieren
+    // Vorlagenpaket mit eigenen Feldern vorher installieren; die Studio-Felder dazu stehen in demo/odoo-export/mapping.json
     const r = await runImport(['--demo', '--no-showcase', '--package', 'energie-netzbau']);
     assert.match(r.out, /Vorlagenpaket energie-netzbau installiert \(aussendienst-basis, energie-netzbau\)/);
     assert.equal(r.code, 0, r.out);
@@ -444,7 +444,10 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
   });
   after(() => server.close());
 
-  const env = (key) => ({ ODOO_URL: url, ODOO_DB: 'firma', ODOO_USER: 'import@firma.de', ODOO_API_KEY: key });
+  // Zuordnung der eigenen Felder (Wochenstunden gibt es in dieser Odoo-Datenbank nicht)
+  const mappingFile = path.join(mkdtempSync(path.join(tmpdir(), 'zuordnung-')), 'zuordnung.json');
+  writeFileSync(mappingFile, JSON.stringify({ fields: { employee: { personnelNumber: 'x_studio_personnel_number', weeklyHours: 'x_studio_weekly_hours' } } }));
+  const env = (key) => ({ ODOO_URL: url, ODOO_DB: 'firma', ODOO_USER: 'import@firma.de', ODOO_API_KEY: key, ODOO_MAPPING: mappingFile });
 
   test('falscher API-Schlüssel bricht ab', async () => {
     const r = await runImport(['--odoo'], env('falsch'));
@@ -461,6 +464,7 @@ describe('Import live aus Odoo (nachgebauter Odoo-Server)', () => {
 
     const empReads = calls.filter((c) => c.args?.[3] === 'hr.employee' && c.args[4] === 'search_read');
     assert.deepEqual(empReads.map((c) => c.args[6].offset), [0, 500], 'zwei Seiten à 500');
+    assert.ok(empReads[0].args[6].fields.includes('x_studio_personnel_number'), 'zugeordnetes Feld wird gelesen');
     assert.ok(!empReads[0].args[6].fields.includes('x_studio_weekly_hours'), 'nicht vorhandene Felder werden nicht angefragt');
     assert.equal(empReads[0].args[6].context.active_test, false, 'auch archivierte Datensätze');
 

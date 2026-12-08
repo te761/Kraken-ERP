@@ -1,6 +1,6 @@
 # Verwendete Bibliotheken und Lizenzen
 
-Grundsatz: Wir übernehmen bewährte Open-Source-Bausteine, aber nur mit **freizügigen Lizenzen** (MIT, Apache-2.0, BSD, ISC, OFL für Schriften). Diese erlauben Nutzung, Änderung und auch den Verkauf des ERP ohne Pflicht, eigenen Code offenzulegen. GPL/AGPL-Code übernehmen wir nicht, damit das System uns gehört und frei weitergegeben oder verkauft werden kann.
+Kraken selbst steht unter der **GNU AGPL-3.0** (siehe [LICENSE](LICENSE)). Grundsatz für Abhängigkeiten: Wir übernehmen bewährte Open-Source-Bausteine, aber nur mit **freizügigen Lizenzen** (MIT, Apache-2.0, BSD, ISC, OFL für Schriften). Sie sind mit der AGPL vereinbar und lassen dem Rechteinhaber zusätzlich andere Lizenzen offen. Fremden GPL/AGPL-Code übernehmen wir nicht.
 
 Prüfen jederzeit mit:
 

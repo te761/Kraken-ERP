@@ -1,6 +1,6 @@
 # Daten aus Odoo übernehmen
 
-Der Import übernimmt Kontakte (mit Ansprechpartnern und Bankkonten), Abteilungen, Mitarbeiter, Produktkategorien, Produkte, Fahrzeuge, Aufgabenphasen, Projekte, Aufgaben und die Einsatzplanung (Studio-Objekt `x_assignment`) sowie die Studio-Objekte für Fuhrpark und Arbeitssicherheit: Wartungstermine mit Stichwörtern, Unfallberichte, Begehungen mit Feststellungen und Phasen, Personenschäden mit Körperteilen und Phasen, Vorsorge – und das Lager: Lagerorte, Bestände und Kabelstücke (Eigenmodul `cable_roll`). Auswahlwerte aus Studio werden über ihren Text zugeordnet; was nicht passt, steht unter „Hinweise“ im Bericht. Erledigte Wartungstermine aus Odoo erzeugen keinen zweiten Folgetermin. Jeder Datensatz durchläuft dieselbe Prüfung wie eine Eingabe in der Oberfläche; im Verlauf steht „Odoo-Import“. Über die Odoo-API kommen außerdem die Dateianhänge (bis 15 MB je Datei, Datum bleibt erhalten) und die Notizen/Nachrichten mit Text an Kontakten, Mitarbeitern, Produkten, Fahrzeugen, Projekten, Aufgaben und den Fuhrpark-/Arbeitssicherheits-Objekten mit; Statusmeldungen ohne Text, Verweise auf Webadressen und Dateien an nicht übernommenen Datensätzen (z. B. Rechnungen) bleiben draußen. Im CSV-Export fehlt die Zuordnung, dort entfällt dieser Schritt mit Hinweis. Ein erneuter Lauf aktualisiert nur, was sich in Odoo geändert hat – Odoo und ERP können also eine Weile parallel laufen.
+Der Import übernimmt Kontakte (mit Ansprechpartnern und Bankkonten), Abteilungen, Mitarbeiter, Produktkategorien, Produkte, Fahrzeuge, Aufgabenphasen, Projekte, Aufgaben und – über die Zuordnungsdatei (siehe unten) – Studio-Modelle für Einsatzplanung, Fuhrpark und Arbeitssicherheit: Wartungstermine mit Stichwörtern, Unfallberichte, Begehungen mit Feststellungen und Phasen, Personenschäden mit Körperteilen und Phasen, Vorsorge – und das Lager: Lagerorte, Bestände und Kabelstücke (Eigenmodul `cable_roll`). Auswahlwerte aus Studio werden über ihren Text zugeordnet; was nicht passt, steht unter „Hinweise“ im Bericht. Erledigte Wartungstermine aus Odoo erzeugen keinen zweiten Folgetermin. Jeder Datensatz durchläuft dieselbe Prüfung wie eine Eingabe in der Oberfläche; im Verlauf steht „Odoo-Import“. Über die Odoo-API kommen außerdem die Dateianhänge (bis 15 MB je Datei, Datum bleibt erhalten) und die Notizen/Nachrichten mit Text an Kontakten, Mitarbeitern, Produkten, Fahrzeugen, Projekten, Aufgaben und den Fuhrpark-/Arbeitssicherheits-Objekten mit; Statusmeldungen ohne Text, Verweise auf Webadressen und Dateien an nicht übernommenen Datensätzen (z. B. Rechnungen) bleiben draußen. Im CSV-Export fehlt die Zuordnung, dort entfällt dieser Schritt mit Hinweis. Ein erneuter Lauf aktualisiert nur, was sich in Odoo geändert hat – Odoo und ERP können also eine Weile parallel laufen.
 
 ```bash
 # Demodaten für alle Bereiche (fiktiver Netzbau-Betrieb, siehe unten)
@@ -15,7 +15,30 @@ docker compose exec -e ODOO_URL=https://firma.odoo.com -e ODOO_DB=firma \
 # Aus CSV-Exporten (Odoo: Liste › Exportieren › „Importkompatibler Export“, Datei je Modell, z. B. res.partner.csv)
 docker compose cp ./odoo-export api:/tmp/odoo-export
 docker compose exec api node dist/importer/cli.js --csv /tmp/odoo-export
+
+# Mit Zuordnung der eigenen Felder und Studio-Modelle
+docker compose cp ./zuordnung.json api:/tmp/zuordnung.json
+docker compose exec api node dist/importer/cli.js --odoo --mapping /tmp/zuordnung.json
 ```
+
+**Zuordnungsdatei:** Odoo-Standardfelder kennt der Import selbst. Was jede Installation anders nennt – eigene Felder aus Odoo Studio (`x_studio_…`) und eigene Studio-Modelle (z. B. für Einsatzplanung oder Unfallberichte) –, steht in einer JSON-Datei. Vorlage mit allen Schlüsseln und ihrer Bedeutung: [`odoo-mapping.example.json`](odoo-mapping.example.json); ein vollständiges Beispiel sind die Demodaten (`apps/api/demo/odoo-export/mapping.json`).
+
+```json
+{
+  "models": { "assignment": "x_planning", "accident": "x_vehicle_accident" },
+  "fields": {
+    "employee": { "personnelNumber": "x_studio_staff_no", "weeklyHours": "x_studio_hours_per_week" },
+    "assignment": { "employee": "x_studio_employee_id", "vehicle": "x_studio_vehicle_id" }
+  },
+  "customFields": { "task.netzbetreiber": "x_studio_grid_operator" }
+}
+```
+
+- `models`: Studio-Modell je Bereich (`assignment`, `maintenanceTag`, `maintenance`, `accident`, `inspection`, `findingStage`, `finding`, `bodyPart`, `injuryStage`, `injury`, `healthCheck`). Ohne Eintrag wird der Bereich übersprungen.
+- `fields`: Odoo-Feld je Schlüssel. Bei Studio-Modellen sind die Felder vorbelegt, die Studio selbst anlegt (`x_name`, `x_active`, `x_color`, `x_studio_sequence`, `x_studio_stage_id`, `x_studio_priority`, `x_studio_partner_id`, `x_studio_date`, `x_studio_date_start`, `x_studio_date_stop`, `x_studio_notes`, `x_studio_value`, `x_studio_company_id`, `x_studio_tag_ids`).
+- `customFields`: „Feld beim Import“ für eigene Felder in Kraken (`modell.code`), überschreibt für diesen Lauf den Wert aus Einstellungen › Eigene Felder.
+
+Gesucht wird `--mapping`, dann die Umgebungsvariable `ODOO_MAPPING`, dann `mapping.json` im CSV-Ordner. Unbekannte Schlüssel brechen mit einer Meldung ab (Tippfehler sollen nicht still nichts übernehmen). Ohne Zuordnung übernimmt der Import nur Standardfelder.
 
 **Demodaten:** `--demo` lädt zuerst den Odoo-Teil (44 Kontakte, 21 Mitarbeiter, 31 Produkte, 6 Projekte, 30 Aufgaben, 145 Einsätze – Termine in der aktuellen Woche –, Lager Musterstadt mit Regalen, Fächern, Fahrzeugbeständen und Kabelstücken, Fuhrpark, Arbeitssicherheit) und ergänzt dann alle übrigen Bereiche, bezogen auf heute:
 
@@ -50,13 +73,13 @@ Abbildung der Odoo-Felder (u. a.):
 | `l10n_de_datev_identifier_customer` / `l10n_de_datev_identifier` | Debitoren- / Kreditorennummer |
 | `customer_rank`, `supplier_rank` | Kunde, Lieferant |
 | `property_payment_term_id` | Zahlungsziel in Tagen |
-| `x_studio_personnel_number` (sonst `registration_number`) | Personalnummer |
+| Zuordnung `employee.personnelNumber` (sonst `registration_number`) | Personalnummer |
 | `private_street_name` + `private_street_number` (sonst aus `private_street` getrennt) | Straße, Hausnummer |
-| `employee_type`, `x_studio_weekly_hours` | Beschäftigungsart |
+| `employee_type`, Zuordnung `employee.weeklyHours` | Beschäftigungsart |
 | `type` + `is_storable` | Produktart |
 | `project.task.user_ids` (Benutzer) | Ausführende (Mitarbeiter mit diesem Benutzer) |
-| `x_studio_grid_operator`, `x_studio_voucher_number`, `x_studio_object_ref`, `x_studio_nvp_*` … | Hausanschluss-Felder der Aufgabe |
-| `x_assignment`: Mitarbeiter, Projekt, Fahrzeug, Start/Ende (sonst Datum → 7–16 Uhr), Label | Einsatz |
+| Zuordnung `task.*` und eigene Felder mit „Feld beim Import“ | Belegnummer, Region, Koordinaten … und eigene Felder der Aufgabe |
+| Studio-Modell `assignment`: Mitarbeiter, Projekt, Fahrzeug, Start/Ende (sonst Datum → 7–16 Uhr), Label | Einsatz |
 | `taxes_id` | Umsatzsteuersatz |
 
 **Lager aus Odoo:**

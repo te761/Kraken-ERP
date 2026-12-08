@@ -89,7 +89,7 @@ export const customFieldModel = defineModel({
     options: { label: 'Auswahlwerte (gelesen)', type: 'json', readonly: true, hidden: true },
     tableName: { label: 'Tabelle', type: 'char', readonly: true, hidden: true },
     relationTable: { label: 'Tabelle des Ziels', type: 'char', readonly: true, hidden: true },
-    importKey: { label: 'Feld beim Import', type: 'char', maxLength: 100, group: 'more', help: 'Name des Feldes in der Fremd-Software, z. B. ein x_studio_…-Feld aus Odoo' },
+    importKey: { label: 'Feld beim Import', type: 'char', maxLength: 100, group: 'more', help: 'Name des Feldes in der Fremd-Software, z. B. ein x_studio_…-Feld aus Odoo (die Zuordnungsdatei des Imports kann ihn für einen Lauf überschreiben)' },
   },
   hooks: {
     async beforeCreate(data) {

@@ -5,7 +5,7 @@ import { defineModel, HookContext } from '../core/model';
 
 /**
  * Einsatz: ein Mitarbeiter ist von–bis auf einem Projekt (optional einer Aufgabe) mit einem Fahrzeug eingeplant.
- * Entspricht dem Odoo-Studio-Objekt x_assignment inkl. der Automatisierungen
+ * Entspricht einem Odoo-Studio-Modell für die Einsatzplanung inkl. der Automatisierungen
  * „Einsatzplanung Sequenz setzen“ und „Label aktualisieren bei Projektänderung“.
  */
 async function fillFromProject(data: Record<string, unknown>, old: Record<string, unknown>, ctx: HookContext) {

@@ -1,0 +1,193 @@
+{
+  "$comment": "Vorlage: Zuordnung der eigenen Odoo-Felder (meist x_studio_…) und Studio-Modelle. Leere Werte werden ignoriert. Für Studio-Modelle sind x_name, x_active, x_studio_sequence, x_studio_stage_id, x_studio_date … vorbelegt. Aufruf: --mapping datei.json (siehe docs/odoo-import.md).",
+  "models": {
+    "$comment": "Bereich → Name des Studio-Modells in Odoo (Einstellungen › Technisch › Modelle), z. B. \"x_planning\"",
+    "assignment": "",
+    "maintenanceTag": "",
+    "maintenance": "",
+    "accident": "",
+    "inspection": "",
+    "findingStage": "",
+    "finding": "",
+    "bodyPart": "",
+    "injuryStage": "",
+    "injury": "",
+    "healthCheck": ""
+  },
+  "fields": {
+    "employee": {
+      "$comment": "personnelNumber: Personalnummer (sonst registration_number); entryDate: Eintrittsdatum (sonst first_contract_date); firstEntryDate: Ersteintritt, falls abweichend; weeklyHours: Wochenstunden (unter 35 → Teilzeit)",
+      "personnelNumber": "",
+      "entryDate": "",
+      "firstEntryDate": "",
+      "weeklyHours": ""
+    },
+    "project": {
+      "$comment": "digitalMeasurements: Digitales Aufmaß (Ja/Nein)",
+      "digitalMeasurements": ""
+    },
+    "task": {
+      "$comment": "voucherNumber: Belegnummer; region: Region; coordinates: Koordinaten; visitMinutes: Besuchsdauer in Minuten; arrivalWindowHours: Ankunftsfenster in Stunden; department: Zuständige Abteilung (Verknüpfung)",
+      "voucherNumber": "",
+      "region": "",
+      "coordinates": "",
+      "visitMinutes": "",
+      "arrivalWindowHours": "",
+      "department": ""
+    },
+    "assignment": {
+      "$comment": "name: Name; employee: Mitarbeiter; project: Projekt; vehicle: Fahrzeug; date: Datum (ganzer Tag); start: Beginn; stop: Ende; label: Bezeichnung; active: Aktiv",
+      "name": "",
+      "employee": "",
+      "project": "",
+      "vehicle": "",
+      "date": "",
+      "start": "",
+      "stop": "",
+      "label": "",
+      "active": ""
+    },
+    "maintenanceTag": {
+      "$comment": "name: Name; color: Farbe",
+      "name": "",
+      "color": ""
+    },
+    "maintenance": {
+      "$comment": "name: Name; vehicle: Fahrzeug; type: Wartungstyp; plannedDate: Geplant am; start: Beginn (statt „Geplant am“); doneOn: Erledigt am; intervalDays: Intervall in Tagen; status: Status; partner: Werkstatt; tags: Stichwörter; active: Aktiv",
+      "name": "",
+      "vehicle": "",
+      "type": "",
+      "plannedDate": "",
+      "start": "",
+      "doneOn": "",
+      "intervalDays": "",
+      "status": "",
+      "partner": "",
+      "tags": "",
+      "active": ""
+    },
+    "accident": {
+      "$comment": "name: Name; date: Datum; location: Ort; vehicle: Fahrzeug; type: Art des Unfalls; ownFault: Eigenverschulden; thirdPartyFault: Fremdverschulden; totalLoss: Totalschaden; value: Schadenshöhe; partner: Gegner/Versicherung; supervisor: Vorgesetzte(r); state: Status; notes: Notizen (HTML); notesText: Notizen (Text); active: Aktiv",
+      "name": "",
+      "date": "",
+      "location": "",
+      "vehicle": "",
+      "type": "",
+      "ownFault": "",
+      "thirdPartyFault": "",
+      "totalLoss": "",
+      "value": "",
+      "partner": "",
+      "supervisor": "",
+      "state": "",
+      "notes": "",
+      "notesText": "",
+      "active": ""
+    },
+    "inspection": {
+      "$comment": "name: Name; number: Begehungsnummer; date: Datum; start: Beginn (statt Datum); area: Bereich; department: Abteilung; project: Projekt; company: Unternehmen; active: Aktiv",
+      "name": "",
+      "number": "",
+      "date": "",
+      "start": "",
+      "area": "",
+      "department": "",
+      "project": "",
+      "company": "",
+      "active": ""
+    },
+    "findingStage": {
+      "$comment": "name: Name; sequence: Reihenfolge; fold: Eingeklappt; foldAlt: Eingeklappt (anderes Feld); active: Aktiv",
+      "name": "",
+      "sequence": "",
+      "fold": "",
+      "foldAlt": "",
+      "active": ""
+    },
+    "finding": {
+      "$comment": "name: Name; inspection: Begehung; inspectionAlt: Begehung (zweites Feld); description: Beschreibung; rating: Bewertung; actionNeed: Handlungsbedarf; recommendedMeasures: Empfohlene Maßnahmen; implementedMeasures: Umgesetzte Maßnahmen; deadline: Frist; priority: Priorität; stage: Phase; checkedOn: Wirksamkeit kontrolliert am; sequence: Reihenfolge; active: Aktiv",
+      "name": "",
+      "inspection": "",
+      "inspectionAlt": "",
+      "description": "",
+      "rating": "",
+      "actionNeed": "",
+      "recommendedMeasures": "",
+      "implementedMeasures": "",
+      "deadline": "",
+      "priority": "",
+      "stage": "",
+      "checkedOn": "",
+      "sequence": "",
+      "active": ""
+    },
+    "bodyPart": {
+      "$comment": "name: Name; sequence: Reihenfolge; active: Aktiv",
+      "name": "",
+      "sequence": "",
+      "active": ""
+    },
+    "injuryStage": {
+      "$comment": "name: Name; sequence: Reihenfolge; fold: Eingeklappt; foldAlt: Eingeklappt (anderes Feld); active: Aktiv",
+      "name": "",
+      "sequence": "",
+      "fold": "",
+      "foldAlt": "",
+      "active": ""
+    },
+    "injury": {
+      "$comment": "name: Name; employee: Betroffene(r) Mitarbeiter(in); department: Abteilung; project: Projekt; company: Unternehmen; incidentType: Vorfallart; occurredAt: Unfallzeitpunkt; reportedOn: Gemeldet am; location: Unfallort; course: Unfallhergang; cause: Unfallursache; injuryDescription: Verletzung; bodyParts: Verletzte Körperteile; firstAid: Erste-Hilfe-Maßnahme; firstAider: Ersthelfer(in); dressingMaterial: Verbrauchtes Verbandmaterial; witnesses: Augenzeugen; ppeStatus: PSA-Status; ppeWorn: Getragene PSA; firstNoticeBy: Erste Kenntnisnahme durch; immediateMeasures: Sofortmaßnahmen; reasons: Gründe; improvements: Maßnahmen zur Verbesserung; trafficAccident: Verkehrsunfall (Ja/Nein); violence: Gewaltereignis (Ja/Nein); policeStation: Polizeidienststelle; policeFileNumber: Polizeiliches Aktenzeichen; travelStart: Startort der Dienstreise; travelDestination: Zielort der Dienstreise; transport: Verkehrsmittel; routeDeviation: Abweichung vom direkten Weg; deviationReason: Begründung der Abweichung; priority: Priorität (Stern); priorityText: Priorität (Auswahl); stage: Phase; active: Aktiv",
+      "name": "",
+      "employee": "",
+      "department": "",
+      "project": "",
+      "company": "",
+      "incidentType": "",
+      "occurredAt": "",
+      "reportedOn": "",
+      "location": "",
+      "course": "",
+      "cause": "",
+      "injuryDescription": "",
+      "bodyParts": "",
+      "firstAid": "",
+      "firstAider": "",
+      "dressingMaterial": "",
+      "witnesses": "",
+      "ppeStatus": "",
+      "ppeWorn": "",
+      "firstNoticeBy": "",
+      "immediateMeasures": "",
+      "reasons": "",
+      "improvements": "",
+      "trafficAccident": "",
+      "violence": "",
+      "policeStation": "",
+      "policeFileNumber": "",
+      "travelStart": "",
+      "travelDestination": "",
+      "transport": "",
+      "routeDeviation": "",
+      "deviationReason": "",
+      "priority": "",
+      "priorityText": "",
+      "stage": "",
+      "active": ""
+    },
+    "healthCheck": {
+      "$comment": "name: Name; employee: Mitarbeiter; kind: Vorsorge (Pflicht/Angebot/Wunsch); checkType: Vorsorgeart; offeredOn: Angeboten am; accepted: Angebot angenommen; acceptedOn: Angenommen am; proofFile: Nachweisdatei (Dateiname); active: Aktiv",
+      "name": "",
+      "employee": "",
+      "kind": "",
+      "checkType": "",
+      "offeredOn": "",
+      "accepted": "",
+      "acceptedOn": "",
+      "proofFile": "",
+      "active": ""
+    }
+  },
+  "customFields": {
+    "$comment": "„modell.code“ eines eigenen Feldes in Kraken → Odoo-Feld, z. B. \"task.netzbetreiber\": \"x_studio_grid_operator\""
+  }
+}

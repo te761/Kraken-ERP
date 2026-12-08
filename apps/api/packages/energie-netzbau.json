@@ -14,8 +14,7 @@
       "type": "char",
       "section": "Netzanschluss",
       "sequence": 10,
-      "searchable": true,
-      "importKey": "x_studio_grid_operator"
+      "searchable": true
     },
     {
       "model": "task",
@@ -26,7 +25,6 @@
       "sequence": 20,
       "searchable": true,
       "reference": true,
-      "importKey": "x_studio_object_ref",
       "help": "Steht sie auf einem Aufmaßblatt, wird es dieser Aufgabe zugeordnet"
     },
     {
@@ -35,8 +33,7 @@
       "label": "Anschlusszusage gültig bis",
       "type": "date",
       "section": "Netzanschluss",
-      "sequence": 30,
-      "importKey": "x_studio_connection_commitment_until"
+      "sequence": 30
     },
     {
       "model": "task",
@@ -44,8 +41,7 @@
       "label": "Angebot an AG gesendet am",
       "type": "date",
       "section": "Netzanschluss",
-      "sequence": 40,
-      "importKey": "x_studio_offer_sent_on"
+      "sequence": 40
     },
     {
       "model": "task",
@@ -53,8 +49,7 @@
       "label": "Angebot angenommen am",
       "type": "date",
       "section": "Netzanschluss",
-      "sequence": 50,
-      "importKey": "x_studio_offer_accepted_on"
+      "sequence": 50
     },
     {
       "model": "task",
@@ -62,8 +57,7 @@
       "label": "NVP gestellt am",
       "type": "date",
       "section": "Netzanschluss",
-      "sequence": 60,
-      "importKey": "x_studio_nvp_requested_on"
+      "sequence": 60
     },
     {
       "model": "task",
@@ -71,8 +65,7 @@
       "label": "NVP genehmigt",
       "type": "bool",
       "section": "Netzanschluss",
-      "sequence": 70,
-      "importKey": "x_studio_nvp_approved"
+      "sequence": 70
     },
     {
       "model": "task",
@@ -80,8 +73,7 @@
       "label": "NVP abgelehnt",
       "type": "bool",
       "section": "Netzanschluss",
-      "sequence": 80,
-      "importKey": "x_studio_nvp_rejected"
+      "sequence": 80
     }
   ],
   "deviceKinds": [

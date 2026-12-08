@@ -9,9 +9,11 @@
  * In Docker:            docker compose exec api node dist/importer/cli.js --demo
  * Der Bericht wird ausgegeben und zusätzlich als JSON gespeichert (--report datei.json).
  * Vorlagenpaket vorher installieren (z. B. eigene Felder mit Importfeld): --package <paket>
+ * Zuordnung der eigenen Odoo-Felder und Studio-Modelle: --mapping datei.json (oder ODOO_MAPPING, oder mapping.json im
+ * CSV-Ordner) – siehe docs/odoo-mapping.example.json. Ohne Zuordnung werden nur Odoo-Standardfelder übernommen.
  */
 import 'reflect-metadata';
-import { chmodSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pool, runMigrations } from '../db/client';
 import { seed } from '../db/seed';
@@ -19,6 +21,7 @@ import { registerAllModels } from '../models';
 import { loadCustomFields } from '../core/customFields';
 import { installPackage } from '../packages/packages';
 import { demoBlockedBy } from './limits';
+import { EMPTY_MAPPING, loadMapping } from './mapping';
 import { ImportReport, OdooImport } from './run';
 import { CsvSource, OdooApiSource, Source } from './source';
 import { DEMO_PASSWORD, SHOWCASE_MARKER, Showcase } from '../demo/showcase';
@@ -89,8 +92,9 @@ export function printReport(r: ImportReport) {
 
 async function main() {
   let source: Source;
-  if (arg('demo') !== undefined) source = new CsvSource(path.join(__dirname, '..', '..', 'demo', 'odoo-export'));
-  else if (arg('csv')) source = new CsvSource(path.resolve(arg('csv')!));
+  let csvDir: string | null = null;
+  if (arg('demo') !== undefined) source = new CsvSource((csvDir = path.join(__dirname, '..', '..', 'demo', 'odoo-export')));
+  else if (arg('csv')) source = new CsvSource((csvDir = path.resolve(arg('csv')!)));
   else if (arg('odoo') !== undefined) {
     source = new OdooApiSource({
       url: need('ODOO_URL'),
@@ -101,9 +105,14 @@ async function main() {
       timeoutMs: Number(process.env.ODOO_TIMEOUT_MS) || undefined,
     });
   } else {
-    console.log('Aufruf: --demo [--no-showcase] | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--report bericht.json] [--strict] [--package <vorlagenpaket>] [--force]');
+    console.log('Aufruf: --demo [--no-showcase] | --csv <ordner> | --odoo (mit ODOO_URL, ODOO_DB, ODOO_USER, ODOO_API_KEY)   [--mapping zuordnung.json] [--report bericht.json] [--strict] [--package <vorlagenpaket>] [--force]');
     process.exit(2);
   }
+
+  // Zuordnung: --mapping, sonst ODOO_MAPPING, sonst mapping.json im CSV-Ordner (die Demodaten bringen ihre mit)
+  const mappingFile = arg('mapping') || process.env.ODOO_MAPPING || (csvDir && existsSync(path.join(csvDir, 'mapping.json')) ? path.join(csvDir, 'mapping.json') : '');
+  const mapping = mappingFile ? loadMapping(path.resolve(mappingFile)) : EMPTY_MAPPING;
+  console.log(mappingFile ? `Zuordnung: ${mappingFile}` : 'Ohne Zuordnungsdatei: nur Odoo-Standardfelder, keine Studio-Modelle (siehe docs/odoo-mapping.example.json)');
 
   registerAllModels();
   await runMigrations();
@@ -128,7 +137,7 @@ async function main() {
     console.log(`Vorlagenpaket ${code} installiert (${r.installed.join(', ')})`);
   }
   await loadCustomFields();
-  const job = new OdooImport(source);
+  const job = new OdooImport(source, mapping);
   // Demodaten: Termine in die aktuelle Woche legen, damit Plantafel und Board sofort etwas zeigen
   if (arg('demo') !== undefined) job.setDemoAnchor('2026-11-02');
   const report = await job.run();
