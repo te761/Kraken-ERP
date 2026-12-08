@@ -25,6 +25,19 @@ export interface QueuedChange {
   error?: string;
   /** Benutzer-ID der Person, die die Änderung gemacht hat */
   owner?: string;
+  /** Schlüssel im Zwischenspeicher (mit Unternehmensauswahl, wie beim Lesen); ältere Einträge: der Pfad */
+  cacheKey?: string;
+  /** Stand des Datensatzes (updatedAt), auf dem die Änderung beruht – der Server lehnt ab, wenn er inzwischen anders ist */
+  baseUpdatedAt?: string;
+}
+
+/** Kein Server erreichbar (fetch selbst ist gescheitert) – im Unterschied zu Programmfehlern und Serverantworten */
+export class NetworkError extends Error {
+  constructor(cause?: unknown) {
+    super('Keine Verbindung');
+    this.name = 'NetworkError';
+    if (cause !== undefined) (this as { cause?: unknown }).cause = cause;
+  }
 }
 
 /* ───────────── Wem gehört der Speicher? ───────────── */
@@ -132,18 +145,27 @@ export function canQueue(method: string, path: string) {
   return method === 'PATCH' && QUEUEABLE.test(path);
 }
 
-/** Netzfehler (kein Server erreichbar) – nicht: der Server hat mit einem Fehler geantwortet */
+/**
+ * Netzfehler (kein Server erreichbar) – nicht: der Server hat mit einem Fehler geantwortet, und nicht: ein
+ * Programmfehler (früher galt jeder TypeError als „kein Netz“ und legte die Änderung still in die Warteschlange).
+ */
 export function isNetworkError(err: unknown) {
-  return err instanceof TypeError || !navigator.onLine;
+  return err instanceof NetworkError;
 }
 
-/** Änderung vormerken und eine vorläufige Antwort aus dem Zwischenspeicher bauen */
-export async function enqueue(path: string, body: unknown): Promise<Record<string, unknown>> {
-  if (!owner) throw new TypeError('offline ohne Anmeldung');
-  await queueAdd({ method: 'PATCH', path, body, at: new Date().toISOString(), owner });
-  const cached = ((await cacheGet<Record<string, unknown>>(path)) ?? {}) as Record<string, unknown>;
+/**
+ * Änderung vormerken und eine vorläufige Antwort aus dem Zwischenspeicher bauen. key = Schlüssel, unter dem der Datensatz
+ * gelesen wird (mit Unternehmensauswahl) – sonst sähe man offline die eigene Änderung nicht.
+ */
+export async function enqueue(path: string, body: unknown, key: string = path): Promise<Record<string, unknown>> {
+  if (!owner) throw new NetworkError('offline ohne Anmeldung');
+  const cached = ((await cacheGet<Record<string, unknown>>(key)) ?? {}) as Record<string, unknown>;
+  // Stand, auf dem die Änderung beruht: der zuletzt vom Server gelesene (eine frühere Vormerkung ändert ihn nicht)
+  const earlier = (await queueList()).find((c) => !c.error && c.path === path);
+  const base = earlier ? earlier.baseUpdatedAt : typeof cached.updatedAt === 'string' ? cached.updatedAt : undefined;
+  await queueAdd({ method: 'PATCH', path, body, at: new Date().toISOString(), owner, cacheKey: key, baseUpdatedAt: base });
   const merged = { ...cached, ...(body as Record<string, unknown>), _offline: true };
-  await cachePut(path, merged);
+  await cachePut(key, merged);
   notify();
   return merged;
 }
@@ -151,20 +173,28 @@ export async function enqueue(path: string, body: unknown): Promise<Record<strin
 /** Warteschlange der Reihe nach übertragen; send = der eigentliche Netzaufruf */
 let running = false;
 /** Vorgemerkte Änderungen senden; Ergebnis: wie viele übertragen wurden (0 = nichts zu tun) */
-export async function flushQueue(send: (method: string, path: string, body: unknown) => Promise<unknown>): Promise<number> {
+export async function flushQueue(
+  send: (method: string, path: string, body: unknown, headers: Record<string, string>) => Promise<unknown>,
+): Promise<number> {
   if (running || !navigator.onLine) return 0;
   running = true;
   let sent = 0;
+  /** nach einer übertragenen Vormerkung: neuer Stand des Datensatzes für die nächsten zum selben Pfad */
+  const after = new Map<string, string>();
   try {
     for (const c of await queueList()) {
       if (c.error || c.owner !== owner) continue;
       try {
-        const res = await send(c.method, c.path, c.body);
-        await cachePut(c.path, res);
+        const base = after.get(c.path) ?? c.baseUpdatedAt;
+        const res = await send(c.method, c.path, c.body, base ? { 'x-kraken-base-updated-at': base } : {});
+        const now = (res as { updatedAt?: unknown } | null)?.updatedAt;
+        if (typeof now === 'string') after.set(c.path, now);
+        await cachePut(c.cacheKey ?? c.path, res);
         await queueDelete(c.id!);
         sent++;
       } catch (err) {
         if (isNetworkError(err)) break; // wieder offline – später weiter
+        // 409 = inzwischen anderswo geändert: wie jede Ablehnung zeigen, die Person entscheidet
         await queuePut({ ...c, error: (err as Error).message }); // vom Server abgelehnt: zeigen, nicht endlos wiederholen
       }
       notify();

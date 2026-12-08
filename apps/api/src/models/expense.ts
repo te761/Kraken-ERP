@@ -2,6 +2,10 @@
  * Spesen: Verpflegungspauschalen, Auslöse nach Tarif, Fahrten mit dem Privat-Pkw, Auslagen und Einkäufe gegen Beleg.
  * Beträge, Kürzungen bei gestellten Mahlzeiten, Prüfregeln, Statusfolge und Prüfer ermittelt die Datenbank
  * (drizzle/0090_expenses_logic.sql). Hier: Formulare, Knöpfe und wer entscheiden darf.
+ *
+ * Grenze: Die Dreimonatsfrist für Verpflegungspauschalen (§ 9 Abs. 4a Satz 6 EStG – nach drei Monaten an derselben
+ * Tätigkeitsstätte entfällt die Steuerfreiheit) ist nicht abgebildet, weil die Tätigkeitsstätte je Reise nicht geführt
+ * wird. Pauschalen gehen immer steuerfrei an die Lohnabrechnung; der Hinweis am Feld „Abwesenheit“ sagt es.
  */
 import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
@@ -254,7 +258,14 @@ export const expenseModel = defineModel({
     kind: { label: 'Art', type: 'selection', options: EXPENSE_KINDS, required: true, list: true, group: 'main' },
     day: { label: 'Tag', type: 'date', required: true, list: true, group: 'main' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', group: 'main', help: 'Die Projektleitung prüft; ohne Projekt die Vorgesetzten' },
-    trip: { label: 'Abwesenheit', type: 'selection', options: TRIPS, group: 'main', showIf: { kind: 'meal' } },
+    trip: {
+      label: 'Abwesenheit',
+      type: 'selection',
+      options: TRIPS,
+      group: 'main',
+      showIf: { kind: 'meal' },
+      help: 'Steuerfrei nur in den ersten drei Monaten an derselben Tätigkeitsstätte (§ 9 Abs. 4a EStG). Kraken prüft das nicht – bei langen Einsätzen an einem Ort bitte mit dem Lohnbüro klären.',
+    },
     timeFrom: { label: 'Abfahrt', type: 'char', maxLength: 5, group: 'main', showIf: { kind: 'meal', trip: 'day' }, help: 'HH:MM, z. B. 06:30' },
     timeTo: { label: 'Rückkehr', type: 'char', maxLength: 5, group: 'main', showIf: { kind: 'meal', trip: 'day' }, help: 'HH:MM, z. B. 17:15' },
     hours: { label: 'Stunden', type: 'decimal', digits: 1, readonly: true, group: 'main', showIf: { kind: 'meal', trip: 'day' } },

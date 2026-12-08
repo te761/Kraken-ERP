@@ -59,16 +59,24 @@ interface Pending {
   name: string;
 }
 
+/** Wie viele Tage alte, nie versuchte E-Mails nach dem Einrichten des Mailservers noch nachgeschickt werden */
+export function backlogDays(env: NodeJS.ProcessEnv = process.env) {
+  const n = Number(env.MAIL_BACKLOG_DAYS);
+  return Number.isInteger(n) && n >= 0 && n <= 365 ? n : 7;
+}
+
 /** Ein Durchlauf: bis zu 20 offene E-Mails holen (für 10 Minuten reserviert), senden, Ergebnis eintragen. */
 export async function processMailQueue(): Promise<{ sent: number; failed: number; skipped: number }> {
   const res = { sent: 0, failed: 0, skipped: 0 };
-  if (!mailConfigured()) {
-    const r = await pool.query(
-      `UPDATE notifications SET email_state = 'skipped', email_error = 'Kein Mailserver eingerichtet (MAIL_SMTP_HOST)' WHERE email_state = 'pending'`,
-    );
-    res.skipped = r.rowCount ?? 0;
-    return res;
-  }
+  // Ohne Mailserver bleiben die E-Mails offen: wird er später eingerichtet, gehen sie noch hinaus (in der App stehen sie ohnehin).
+  // Was dann älter als MAIL_BACKLOG_DAYS ist (Standard 7), wird nicht mehr nachgeschickt – das wäre nur noch Rauschen.
+  if (!mailConfigured()) return res;
+  const old = await pool.query(
+    `UPDATE notifications SET email_state = 'skipped', email_error = 'Zu alt – der Mailserver war beim Entstehen nicht eingerichtet'
+     WHERE email_state = 'pending' AND email_attempts = 0 AND created_at < now() - make_interval(days => $1)`,
+    [backlogDays()],
+  );
+  res.skipped += old.rowCount ?? 0;
   const { rows } = await pool.query<Pending>(`
     WITH c AS (
       SELECT id FROM notifications

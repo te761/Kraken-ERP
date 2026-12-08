@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { CurrentUser } from '../auth/auth';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
+import { requireModule } from '../core/modules';
 import { db } from '../db/client';
 
 type Row = Record<string, string | number | boolean | null>;
@@ -34,6 +35,9 @@ export async function lookup(query: string): Promise<{ lat: number; lng: number 
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   lastCall = Date.now();
   const base = process.env.MAP_GEOCODER_URL || 'https://nominatim.openstreetmap.org/search';
+  // Nominatim verlangt eine Kontaktangabe; ohne droht die Sperre des Servers
+  if (!process.env.MAP_GEOCODER_URL && !process.env.MAP_GEOCODER_CONTACT)
+    throw new UserError('Für den Adressdienst von OpenStreetMap fehlt MAP_GEOCODER_CONTACT (E-Mail oder Webseite des Betreibers) – bitte in der Server-Konfiguration eintragen', 400);
   const url = new URL(base);
   url.searchParams.set('format', 'jsonv2');
   url.searchParams.set('limit', '1');
@@ -59,6 +63,7 @@ export async function lookup(query: string): Promise<{ lat: number; lng: number 
 export class MapController {
   @Get('points')
   async points(@CurrentUser() user: UserContext, @Query('projectId') projectParam?: string) {
+    requireModule('map');
     const mayProjects = has(user, 'project.read');
     const mayOrders = has(user, 'work_order.read');
     if (!mayProjects && !mayOrders) throw new ForbiddenException('Keine Berechtigung');
@@ -112,6 +117,7 @@ export class MapController {
   @Post('geocode')
   @HttpCode(200)
   async geocode(@CurrentUser() user: UserContext, @Body() body: unknown) {
+    requireModule('map');
     const mayProjects = has(user, 'project.write');
     const mayOrders = has(user, 'work_order.write');
     if (!mayProjects && !mayOrders) throw new ForbiddenException('Keine Berechtigung');

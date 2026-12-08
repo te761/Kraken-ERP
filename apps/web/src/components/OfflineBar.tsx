@@ -12,7 +12,7 @@ export function OfflineBar() {
   useEffect(() => {
     const refresh = () => queueList().then(setQueue);
     const flush = () =>
-      flushQueue((method, path, body) => apiDirect(path, { method, body })).then((sent) => {
+      flushQueue((method, path, body, headers) => apiDirect(path, { method, body, headers })).then((sent) => {
         // nur neu laden, wenn wirklich etwas übertragen wurde (sonst liefe alle 30 s alles neu)
         if (sent) void qc.invalidateQueries();
       });

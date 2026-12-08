@@ -10,7 +10,7 @@ import type { Response } from 'express';
 import { UserError } from '../core/errors';
 import { CurrentUser } from '../auth/auth';
 import type { UserContext } from '../core/model';
-import { exportPackage, installPackage, installUploaded, listPackages } from './packages';
+import { exportPackage, InstallResult, installPackage, installUploaded, listPackages } from './packages';
 
 @Controller('packages')
 export class PackagesController {
@@ -35,17 +35,22 @@ export class PackagesController {
     admin(user);
     if (!body || typeof body !== 'object') throw new UserError('Paketdatei fehlt', 400);
     const r = await installUploaded(body, user.id);
-    const n = Object.values(r.created).reduce((a, b) => a + b, 0);
-    return { ...r, message: n ? `Installiert – ${n} Einträge angelegt` : 'Installiert – alles war schon vorhanden' };
+    return { ...r, message: installMessage(r) };
   }
 
   @Post(':code/install')
   async install(@CurrentUser() user: UserContext, @Param('code') code: string) {
     admin(user);
     const r = await installPackage(code, user.id);
-    const n = Object.values(r.created).reduce((a, b) => a + b, 0);
-    return { ...r, message: n ? `Installiert – ${n} Einträge angelegt` : 'Installiert – alles war schon vorhanden' };
+    return { ...r, message: installMessage(r) };
   }
+}
+
+function installMessage(r: InstallResult) {
+  const n = Object.values(r.created).reduce((a, b) => a + b, 0);
+  const u = Object.values(r.updated).reduce((a, b) => a + b, 0);
+  if (!n && !u) return 'Installiert – alles war schon vorhanden';
+  return `Installiert – ${[n ? `${n} Einträge angelegt` : '', u ? `${u} auf den Stand der neuen Paketversion gebracht` : ''].filter(Boolean).join(', ')}`;
 }
 
 function admin(user: UserContext) {

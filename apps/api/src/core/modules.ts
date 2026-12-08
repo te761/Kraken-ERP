@@ -28,6 +28,13 @@ export const MODULES: ModuleDef[] = [
   { code: 'forms', label: 'Formulare vor Ort', description: 'Formular-Baukasten, Prüfprotokolle und Checklisten mit Unterschrift', models: ['form_entry', 'form_template'] },
   { code: 'measurement', label: 'Abrechnung nach Aufmaß', description: 'Mengen erfassen, prüfen und abrechnen; Aufmaßblätter hochladen', models: ['measurement', 'measurement_line', 'measurement_sheet'] },
   { code: 'bank', label: 'Bankabgleich', description: 'Kontoauszüge (camt) einlesen und Zahlungen zuordnen', models: ['bank_statement', 'bank_statement_line', 'datev_payment_export'] },
+  {
+    code: 'map',
+    label: 'Karte',
+    description:
+      'Projekte und Aufträge auf der Karte. Achtung Datenschutz: Zur Berechnung der Koordinaten gehen die Adressen an den Adressdienst (Standard: Nominatim von OpenStreetMap), und der Browser lädt Kartenkacheln von tile.openstreetmap.org – das ist eine Übermittlung an Dritte, bitte in die Datenschutzhinweise aufnehmen oder eigene Dienste einstellen (MAP_GEOCODER_URL, MAP_TILE_URL). Für Nominatim ist MAP_GEOCODER_CONTACT Pflicht.',
+    models: [],
+  },
   { code: 'devices', label: 'Geräte beim Kunden', description: 'Verbaute Geräte mit Seriennummer, Garantie und Tausch', models: ['device', 'device_kind'] },
   { code: 'stock', label: 'Lager', description: 'Lagerorte und Fahrzeuglager, Bestand, Scannen, Inventur', models: ['stock_quant', 'stock_move', 'stock_inventory', 'stock_inventory_line', 'stock_location'] },
   { code: 'pieces', label: 'Reststücke mit Länge', description: 'Einzelne Stücke (z. B. Kabel, Rohr) mit Restlänge und Zuschnitt', models: ['cable_piece', 'cable_cut'], requires: ['stock'] },

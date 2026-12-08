@@ -78,7 +78,7 @@ export function useApps(): AppDef[] {
     }
     if (mayExpense) app(field ? 'Außendienst' : 'Zeiterfassung').entries.push({ to: '/spesen', label: 'Meine Spesen', icon: 'receipt' });
     if (me?.modules?.includes('payroll') && (admin || me.permissions.includes('payroll_export.create'))) app('Zeiterfassung').entries.push({ to: '/lohn/vorschau', label: 'Lohnvorschau', icon: 'file-text' });
-    if (me && (admin || me.permissions.includes('project.read'))) app('Projekte').entries.push({ to: '/karte', label: 'Karte', icon: 'map' });
+    if (me?.modules?.includes('map') && (admin || me.permissions.includes('project.read'))) app('Projekte').entries.push({ to: '/karte', label: 'Karte', icon: 'map' });
     if (mayPerf) app('Projekte').entries.push({ to: '/auftraege/meine', label: 'Meine Aufträge', icon: 'clipboard' });
     if (mayPerf) app('Projekte').entries.push({ to: '/leistung', label: 'Meine Leistung', icon: 'clipboard' });
     if (me?.modules?.includes('performance') && (admin || me.permissions.includes('work_order.write'))) app('Projekte').entries.push({ to: '/auftraege', label: 'Aufträge zuteilen', icon: 'clipboard' });

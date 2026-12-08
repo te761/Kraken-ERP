@@ -339,3 +339,14 @@ test('Mahnschreiben prüft selbst Fälligkeit und offenen Betrag (nicht nur die 
   assert.match(body, /ohne Fälligkeit keine Mahnung/);
   assert.match(body, /Gemahnt werden nur gebuchte, offene Rechnungen/);
 });
+
+test('Benachrichtigungen ohne Mailserver bleiben offen; nach dem Einrichten wird nur Frisches nachgeschickt (Issue #7)', () => {
+  const { backlogDays } = createRequire(import.meta.url)('../dist/notify/mailer.js');
+  assert.equal(backlogDays({}), 7);
+  assert.equal(backlogDays({ MAIL_BACKLOG_DAYS: '30' }), 30);
+  assert.equal(backlogDays({ MAIL_BACKLOG_DAYS: '0' }), 0);
+  assert.equal(backlogDays({ MAIL_BACKLOG_DAYS: 'x' }), 7);
+  const s = src('src/notify/mailer.ts');
+  assert.doesNotMatch(s, /email_state = 'skipped'[^;]*Kein Mailserver/, 'nicht mehr als übersprungen markieren');
+  assert.match(s, /if \(!mailConfigured\(\)\) return res;/);
+});
