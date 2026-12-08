@@ -1,0 +1,83 @@
+<!-- Seitenleiste „Freigaben“: alle Abläufe, öffentliche Webhooks mit Freigabe und die letzte Änderung (Plugin webhooks.js) -->
+<script type="text/javascript">
+  (function () {
+    var STATE = { approved: 'freigegeben', changed: 'geändert – neu freigeben', pending: 'wartet auf Freigabe' };
+    var COLOR = { approved: '#2e7d32', changed: '#c62828', pending: '#c62828' };
+    function esc(s) {
+      return $('<div>').text(s == null ? '' : String(s)).html();
+    }
+    function when(iso) {
+      return iso ? new Date(iso).toLocaleString('de-DE') : '–';
+    }
+    RED.plugins.registerPlugin('kraken-webhooks', {
+      type: 'kraken-webhooks',
+      onadd: function () {
+        var content = $('<div style="padding: 10px; height: 100%; overflow-y: auto; box-sizing: border-box"></div>');
+        var canApprove = RED.user.hasPermission('kraken.webhooks.approve');
+        function render(d) {
+          var html = '<p style="margin-top: 0">Öffentliche Webhooks (<code>/prozesse/hook/…</code>) antworten erst nach Freigabe durch Administratoren. ' +
+            'Eine Freigabe gilt für Methode, Adresse und den Ablauf dahinter; jede Änderung daran braucht eine neue.</p>';
+          html += '<h4>Webhooks</h4>';
+          if (!d.webhooks.length) html += '<p>Keine.</p>';
+          d.webhooks.forEach(function (h) {
+            html += '<div style="border: 1px solid #ddd; border-radius: 4px; padding: 6px; margin-bottom: 6px">' +
+              '<div><b>' + esc(h.method.toUpperCase()) + ' ' + esc(h.url) + '</b>' + (h.disabled ? ' <i>(ausgeschaltet)</i>' : '') + '</div>' +
+              '<div>Ablauf: ' + esc(h.flow) + (h.name ? ' · ' + esc(h.name) : '') + '</div>' +
+              '<div style="color: ' + COLOR[h.state] + '">' + esc(STATE[h.state]) + '</div>' +
+              (h.approvedBy ? '<div>zuletzt freigegeben von ' + esc(h.approvedBy) + ', ' + esc(when(h.approvedAt)) + '</div>' : '') +
+              (canApprove
+                ? '<div style="margin-top: 4px">' +
+                  (h.state !== 'approved' ? '<button class="red-ui-button red-ui-button-small" data-approve="' + esc(h.id) + '">Freigeben</button> ' : '') +
+                  (h.approvedBy ? '<button class="red-ui-button red-ui-button-small" data-revoke="' + esc(h.id) + '">Freigabe entziehen</button> ' : '') +
+                  '<button class="red-ui-button red-ui-button-small" data-show="' + esc(h.id) + '">Anzeigen</button></div>'
+                : '') +
+              '</div>';
+          });
+          html += '<h4>Abläufe</h4><table style="width: 100%">';
+          d.flows.forEach(function (f) {
+            html += '<tr><td>' + esc(f.label) + (f.disabled ? ' <i>(aus)</i>' : '') + '</td><td style="text-align: right">' + f.nodes + ' Bausteine' +
+              (f.webhooks ? ', ' + f.webhooks + ' Webhook' + (f.webhooks > 1 ? 's' : '') : '') + '</td></tr>';
+          });
+          html += '</table>';
+          html += '<h4>Letzte Änderung</h4><p>' + (d.lastChange ? esc(when(d.lastChange.at)) + ' von ' + esc(d.lastChange.by) : '–') + '</p>';
+          content.html(html);
+        }
+        function load() {
+          $.getJSON('kraken/webhooks').done(render).fail(function () {
+            content.text('Freigaben nicht lesbar.');
+          });
+        }
+        function post(url) {
+          $.ajax({ url: url, type: 'POST' }).done(render).fail(function (xhr) {
+            RED.notify((xhr.responseJSON && xhr.responseJSON.message) || 'Nicht möglich (nur Administratoren)', 'error');
+          });
+        }
+        content.on('click', 'button[data-approve]', function () {
+          post('kraken/webhooks/' + encodeURIComponent($(this).attr('data-approve')) + '/approve');
+        });
+        content.on('click', 'button[data-revoke]', function () {
+          post('kraken/webhooks/' + encodeURIComponent($(this).attr('data-revoke')) + '/revoke');
+        });
+        content.on('click', 'button[data-show]', function () {
+          RED.view.reveal($(this).attr('data-show'));
+        });
+        RED.sidebar.addTab({
+          id: 'kraken-webhooks',
+          label: 'Freigaben',
+          name: 'Freigaben (Webhooks und Abläufe)',
+          iconClass: 'fa fa-shield',
+          content: content,
+          enableOnEdit: true,
+          onchange: load,
+        });
+        RED.comms.subscribe('kraken/webhooks', function (topic, d) {
+          load();
+          if (d && d.waiting && d.waiting.length) {
+            RED.notify('Webhooks warten auf Freigabe durch Administratoren: ' + d.waiting.map(esc).join(', ') + ' – bis dahin antworten sie mit 403.', 'warning');
+          }
+        });
+        load();
+      },
+    });
+  })();
+</script>

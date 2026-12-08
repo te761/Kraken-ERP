@@ -143,7 +143,41 @@ before(async () => {
   // Ereignis-Bausteine holen ihren Startpunkt („ab jetzt“)
   await waitFor(() => (nrLog.match(/Started flows/) ? true : null), 'Abläufe gestartet');
   await sleep(2500);
+  await approveWebhooks();
 });
+
+/**
+ * Issue #8: neue öffentliche Webhooks antworten erst nach Freigabe – freigeben dürfen nur Administratoren,
+ * nicht die Rolle „Prozessverantwortliche“ (die Abläufe bearbeiten darf).
+ */
+async function approveWebhooks() {
+  const pre = await fetch(`${NR}/hook/anfrage`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Vorab' }) });
+  assert.equal(pre.status, 403);
+  assert.match(await pre.text(), /noch nicht freigegeben/);
+  const roles = ok(await admin.get('/models/role?limit=100')).items;
+  ok(await admin.post('/models/user', { name: 'Paula Prozess', login: 'paula@example.com', password: 'prozess-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Prozessverantwortliche').id] }));
+  // anmelden wie der Editor (Rechte = die des Kontos)
+  const t = await fetch(`${NR}/auth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_id: 'node-red-editor', grant_type: 'password', scope: '', username: 'paula@example.com', password: 'prozess-1234' }),
+  });
+  assert.equal(t.status, 200);
+  const paula = (await t.json()).access_token;
+  const list = await http(NR, paula, 'GET', '/kraken/webhooks');
+  assert.equal(list.status, 200, 'Übersicht für alle, die Abläufe sehen');
+  const hooks = list.data.webhooks;
+  assert.deepEqual(hooks.map((h) => `${h.method} ${h.url} ${h.state}`).sort(), ['post /anfrage pending', 'post /service pending']);
+  assert.ok(list.data.flows.length >= 5 && list.data.lastChange.by === 'admin@example.com', JSON.stringify(list.data.lastChange));
+  assert.equal((await http(NR, paula, 'POST', `/kraken/webhooks/${hooks[0].id}/approve`)).status, 401, 'Prozessverantwortliche geben nicht frei');
+  assert.equal((await http(NR, paula, 'GET', '/flows')).status, 200);
+  for (const h of hooks) {
+    const r = await http(NR, nrToken, 'POST', `/kraken/webhooks/${h.id}/approve`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  }
+  const after = (await http(NR, nrToken, 'GET', '/kraken/webhooks')).data.webhooks;
+  assert.ok(after.every((h) => h.state === 'approved' && h.approvedBy === 'admin@example.com'));
+}
 
 // Prozesse erst beenden lassen, dann aufräumen: Node-RED schreibt beim Beenden noch in sein Verzeichnis (sonst ENOTEMPTY)
 const stop = (proc) =>

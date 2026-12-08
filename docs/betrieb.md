@@ -26,7 +26,19 @@ Für den Betrieb im Internet gehört ein Reverse-Proxy mit HTTPS davor (z. B. Ca
 
 **Beim Update:** Gespeicherte Abläufe, die ausgeblendete Bausteine benutzen (z. B. eine Function aus früheren Versionen), laufen nicht mehr. Das steht beim Start im Protokoll des Dienstes `nodered` (`docker compose logs nodered`, Zeile „[Kraken] Gespeicherte Abläufe nutzen Bausteine …“) mit Typen, Anzahl und dem Namen der Abläufe. Dann entweder die Abläufe ohne diese Bausteine umbauen oder `NODERED_ALLOW_CODE=1` setzen.
 
-**Mit `NODERED_ALLOW_CODE=1`** (in `.env`) stehen alle Bausteine wieder bereit (z. B. Function oder E-Mail abrufen per IMAP). Dann ist das Recht `prozesse.edit` **wie ein Serverzugang**: Befehle im Container, Lesen der gespeicherten Zugangsdaten, Aufrufe interner Dienste. Nur an vertrauenswürdige Administratoren vergeben. „Prozesse ansehen“ (`prozesse.view`) ist in beiden Fällen unkritisch.
+**Mit `NODERED_ALLOW_CODE=1`** (in `.env`) stehen alle Bausteine wieder bereit (z. B. Function oder E-Mail abrufen per IMAP). Dann ist Bearbeiten **wie ein Serverzugang**: Befehle im Container, Lesen der gespeicherten Zugangsdaten, Aufrufe interner Dienste. Deshalb bearbeiten dann **nur Administratoren**; `prozesse.edit` (Rolle „Prozessverantwortliche“) wirkt wie „nur ansehen“. „Prozesse ansehen“ (`prozesse.view`) ist in beiden Fällen unkritisch.
+
+**Wer was darf (Issue #8):**
+
+| Kraken-Recht | ohne Code-Bausteine (Standard) | mit `NODERED_ALLOW_CODE=1` |
+|---|---|---|
+| Administrator | bearbeiten, übernehmen, Webhooks freigeben | ebenso |
+| `prozesse.edit` | bearbeiten und übernehmen, **keine** Webhooks freigeben | nur ansehen |
+| `prozesse.view` | nur ansehen | nur ansehen |
+
+**Freigabe öffentlicher Webhooks:** Ein `http in`-Baustein öffnet einen Endpunkt unter `/prozesse/hook/…` ohne Anmeldung. Er antwortet mit 403, bis ein Administrator ihn freigibt – in der Seitenleiste **„Freigaben“** des Editors (Schild-Symbol). Die Freigabe gilt für Methode, Adresse und den Ablauf dahinter (alles, was vom Endpunkt aus erreichbar ist, auch über Link-Bausteine und Teilabläufe; die Lage im Editor zählt nicht). Wird daran etwas geändert, steht der Webhook auf „geändert – neu freigeben“ und antwortet bis dahin wieder mit 403 – sonst ließe sich ein harmloser Endpunkt nachträglich zu einem machen, der mit dem Dienstzugang Daten ändert. Wer übernimmt und dabei Webhooks ohne Freigabe hat, sieht einen Hinweis; im Protokoll steht „[Kraken] Webhooks warten auf Freigabe …“. Freigaben liegen in `kraken-webhooks.json` im Datenverzeichnis von Node-RED (mit sichern). **Beim Update:** Beim ersten Start mit dieser Version gelten die schon vorhandenen Webhooks als freigegeben (steht im Protokoll), damit Formulare auf der Website nicht ausfallen.
+
+**Übersicht:** Dieselbe Seitenleiste zeigt allen, die den Editor öffnen dürfen, alle Abläufe (Anzahl Bausteine, Webhooks, ausgeschaltet), alle Webhooks mit Stand der Freigabe (wer, wann) und die letzte Übernahme (wer, wann).
 
 Was Kraken dafür tut:
 - **Anmeldung mit dem Kraken-Konto**, Notzugang über `NODERED_ADMIN_USER`/`NODERED_ADMIN_PASSWORD`. Bestehende Sitzungen werden **jede Minute bei Kraken nachgeprüft**: wird ein Konto deaktiviert oder verliert es das Recht, endet der Zugang nach spätestens einer Minute (Rechte „bearbeiten“ → „ansehen“ gelten ebenso sofort). Ist Kraken gerade nicht erreichbar (z. B. beim Update), bleibt die Sitzung bestehen.

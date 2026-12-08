@@ -145,7 +145,7 @@ export const PERMISSION_ACTIONS = [
 export const EXTRA_PERMISSIONS: [string, string][] = [
   ['employee.private', 'Mitarbeiter: Privatdaten sehen und ändern (Anschrift, Geburtsdatum, Notizen, Ausweisnummer, Entlohnung, Urlaubsanspruch und -rest, Überstunden-Saldo) – alle anderen sehen nur ihre eigenen'],
   ['notes.write', 'Notizen: an alle lesbaren Datensätze Notizen schreiben, auch ohne Bearbeiten-Recht (z. B. Dienstzugang Node-RED) – nicht an gesperrte'],
-  ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen – die Abläufe handeln mit dem Dienstzugang von Kraken; mit NODERED_ALLOW_CODE=1 zusätzlich gleichzusetzen mit Serverzugang'],
+  ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen – die Abläufe handeln mit dem Dienstzugang von Kraken; neue öffentliche Webhooks gibt ein Administrator frei. Mit NODERED_ALLOW_CODE=1 wirkt das Recht nur noch wie „ansehen“ (Bearbeiten mit Code-Bausteinen = Serverzugang, nur Administratoren)'],
   ['prozesse.view', 'Prozess-Editor (Node-RED): Abläufe nur ansehen'],
   ['attendance.self', 'Zeiterfassung: selbst Kommen/Gehen buchen (App)'],
   ['attendance.kiosk', 'Zeiterfassung: Stempel-Terminal/Kiosk (RFID-Ausweise aller Mitarbeiter)'],

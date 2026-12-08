@@ -15,12 +15,13 @@ const need = (name) => {
 
 /**
  * Anmeldung am Editor mit dem Kraken-Konto (Ablauf: auth.js). Das Recht kommt aus den Kraken-Rollen:
- *   „prozesse.edit“ (Rolle „Prozessverantwortliche“) oder Administrator → bearbeiten und übernehmen
+ *   Administrator → bearbeiten, übernehmen und öffentliche Webhooks freigeben
+ *   „prozesse.edit“ (Rolle „Prozessverantwortliche“) → bearbeiten und übernehmen (mit NODERED_ALLOW_CODE=1 nur ansehen)
  *   „prozesse.view“ → nur ansehen
  * Notzugang ohne Kraken: NODERED_ADMIN_USER / NODERED_ADMIN_PASSWORD (optional).
  */
 const { createAuth } = require('./auth');
-const { excludedUsage, excludedUsageMessage, nodesExcludes, secretProblems, takeSecrets } = require('./hardening');
+const { allowCode, excludedUsage, excludedUsageMessage, nodesExcludes, secretProblems, takeSecrets } = require('./hardening');
 // Geheimnisse lesen und aus der Umgebung entfernen (sonst gibt sie $env(…) in einem change-Baustein aus) – siehe hardening.js
 need('NODERED_CREDENTIAL_SECRET');
 {
@@ -53,6 +54,7 @@ const adminAuth = createAuth({
   emergencyUser: process.env.NODERED_ADMIN_USER,
   emergencyPassword: secrets.emergencyPassword,
   bcrypt,
+  allowCode: allowCode(),
 });
 
 module.exports = {

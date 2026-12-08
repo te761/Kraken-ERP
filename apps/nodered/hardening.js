@@ -2,8 +2,8 @@
  * Prozess-Editor ohne Programmierung (Standard). Die Function-Bausteine von Node-RED sind keine Sicherheitsgrenze: wer Abläufe
  * bearbeitet, kann damit Befehle im Container ausführen. Deshalb sind im Standard alle Bausteine ausgeblendet, die Code ausführen,
  * Dateien lesen/schreiben oder beliebige Verbindungen aufbauen – die mitgelieferten Abläufe brauchen keinen davon (change, switch,
- * template, Kraken-Bausteine, http in/response). `NODERED_ALLOW_CODE=1` stellt sie wieder bereit; das Recht „Prozesse bearbeiten“
- * ist dann einem Serverzugang gleichzusetzen.
+ * template, Kraken-Bausteine, http in/response). `NODERED_ALLOW_CODE=1` stellt sie wieder bereit; Bearbeiten ist dann einem
+ * Serverzugang gleichzusetzen und bleibt Administratoren vorbehalten (auth.js).
  * Außerdem verschwinden die Geheimnisse nach dem Lesen aus der Umgebung: der JSONata-Ausdruck $env("NODERED_CREDENTIAL_SECRET") in
  * einem change-Baustein gab sie sonst im Klartext aus.
  */
@@ -72,7 +72,7 @@ function excludedUsageMessage(usage) {
   return (
     `Gespeicherte Abläufe nutzen Bausteine, die im Prozess-Editor ohne Programmierung fehlen (${list}; Ablauf/Abläufe: ${usage.tabs.join(', ') || '–'}). ` +
     'Diese Bausteine laufen nicht mehr. Entweder die Abläufe ohne sie umbauen (change/switch/template und Kraken-Bausteine) oder ' +
-    'NODERED_ALLOW_CODE=1 in .env setzen (dann gilt das Recht „Prozesse bearbeiten“ als Serverzugang, siehe README).'
+    'NODERED_ALLOW_CODE=1 in .env setzen (dann bearbeiten nur noch Administratoren, siehe docs/betrieb.md).'
   );
 }
 
