@@ -1,0 +1,26 @@
+name: Feature request / Funktionswunsch
+description: Suggest an idea or improvement / Idee oder Verbesserung vorschlagen
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case – Problem / Anwendungsfall
+      description: What are you trying to do, and what is missing or cumbersome today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution / Lösungsvorschlag
+      description: How could Kraken support this?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / workarounds – Alternativen / Umwege
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution / Mitarbeit
+      options:
+        - label: I would like to work on this myself / Ich möchte das selbst umsetzen
