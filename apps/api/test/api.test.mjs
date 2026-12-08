@@ -8094,6 +8094,9 @@ describe('Karte: Standorte aus der Adresse, Projekte und Aufträge', () => {
     partner = (await admin.post('/models/partner', { name: 'Stadtwerke Karte', isCompany: true, street: 'Marktplatz 1', zip: '60311', city: 'Frankfurt' })).data;
     project = (await admin.post('/models/project', { name: 'Kartenprojekt', street: 'Hafenstraße 5', zip: '20457', city: 'Hamburg' })).data;
     unit = (await admin.post('/models/work_unit_type', { name: 'Karte Art', unitLabel: 'Stück' })).data;
+    // Karte ist standardmäßig aus (Datenschutz): ohne Modul 404
+    assert.equal((await planner.get('/map/points')).status, 404);
+    assert.equal((await admin.put('/modules/map', { active: true })).status, 200);
   });
   after(() => geo.close());
 
@@ -9517,5 +9520,105 @@ describe('Schulungen (Issue #5): Lösungen erst nach Bestehen, Versuche je Tag, 
     assert.equal(pdf.status, 200);
     const text = await pdfText(Buffer.from(await pdf.arrayBuffer()));
     assert.match(text, /, 2\.3\.2026 Unterschrift/, 'Ort, Datum = Abschlussdatum (nicht heute)');
+  });
+});
+
+describe('Kleinere Punkte (Issue #7): Kreise in Hierarchien, Versionsprüfung, Vorlagenpakete, Karte', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+
+  test('Kreise A → B → A werden abgelehnt (Abteilung, Kategorie, Kontakt, Vorgesetzte, Aufgabe)', async () => {
+    const a = (await admin.post('/models/department', { name: 'I7 A' })).data;
+    const b = (await admin.post('/models/department', { name: 'I7 B', parentId: a.id })).data;
+    const c = (await admin.post('/models/department', { name: 'I7 C', parentId: b.id })).data;
+    let r = await admin.patch(`/models/department/${a.id}`, { parentId: c.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Kreis/);
+    assert.ok(r.data.fields?.parentId);
+    const k1 = (await admin.post('/models/product_category', { name: 'I7 K1' })).data;
+    const k2 = (await admin.post('/models/product_category', { name: 'I7 K2', parentId: k1.id })).data;
+    assert.equal((await admin.patch(`/models/product_category/${k1.id}`, { parentId: k2.id })).status, 400);
+    const p1 = (await admin.post('/models/partner', { name: 'I7 Firma', isCompany: true })).data;
+    const p2 = (await admin.post('/models/partner', { name: 'I7 Tochter', isCompany: true, parentId: p1.id })).data;
+    assert.equal((await admin.patch(`/models/partner/${p1.id}`, { parentId: p2.id })).status, 400);
+    const [e1] = await sql(`INSERT INTO employees (last_name, active) VALUES ('I7 Chefin', true) RETURNING id`);
+    const [e2] = await sql(`INSERT INTO employees (last_name, active, manager_id) VALUES ('I7 Mitarbeiter', true, $1) RETURNING id`, [e1.id]);
+    await assert.rejects(sql(`UPDATE employees SET manager_id = $1 WHERE id = $2`, [e2.id, e1.id]), /Kreis/);
+    const t1 = (await admin.post('/models/task', { name: 'I7 Aufgabe' })).data;
+    const t2 = (await admin.post('/models/task', { name: 'I7 Teilaufgabe', parentId: t1.id })).data;
+    assert.equal((await admin.patch(`/models/task/${t1.id}`, { parentId: t2.id })).status, 400);
+    // gültige Umhängung geht weiter
+    assert.equal((await admin.patch(`/models/department/${c.id}`, { parentId: a.id })).status, 200);
+  });
+
+  test('Änderung mit veraltetem Stand (offline auf zwei Geräten) wird mit 409 abgelehnt', async () => {
+    const p = (await admin.post('/models/partner', { name: 'I7 Versionskunde', isCompany: true })).data;
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const patch = (body, base) =>
+      fetch(`${BASE}/models/partner/${p.id}`, {
+        method: 'PATCH',
+        headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json', 'x-kraken-base-updated-at': base },
+        body: JSON.stringify(body),
+      });
+    let r = await patch({ city: 'Gerät A' }, p.updatedAt);
+    assert.equal(r.status, 200);
+    const a = await r.json();
+    r = await patch({ city: 'Gerät B' }, p.updatedAt); // beruht auf dem alten Stand
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).message, /anderen Gerät/);
+    assert.equal((await admin.get(`/models/partner/${p.id}`)).data.city, 'Gerät A', 'nicht überschrieben');
+    r = await patch({ city: 'Gerät B' }, a.updatedAt);
+    assert.equal(r.status, 200);
+  });
+
+  test('Vorlagenpaket: Prüfung mit Fundstelle; neuere Version bringt Vorhandenes auf den neuen Stand', async () => {
+    const bad = await admin.post('/packages/upload', { code: 'i7-paket', name: 'I7', version: 1, projectTemplates: [{ name: 'I7 Vorlage', steps: [{ name: 'Start', dueFrom: 'start' }] }] });
+    assert.equal(bad.status, 400);
+    assert.match(bad.data.message, /projectTemplates › 1 › steps › 1 › kind/);
+    const [tpl] = await sql(`SELECT schema, applies_to FROM form_templates ORDER BY id LIMIT 1`);
+    const v1 = {
+      code: 'i7-paket', name: 'I7', version: 1,
+      formTemplates: [{ code: 'i7-form', name: 'I7 Prüfprotokoll', appliesTo: tpl.applies_to, schema: tpl.schema }],
+      terms: [{ model: 'lead', label: 'I7 Anfrage', labelPlural: 'I7 Anfragen' }],
+      projectTemplates: [{ name: 'I7 Vorlage', steps: [{ name: 'Start', kind: 'office', dueFrom: 'start', dueDays: 0 }] }],
+    };
+    let r = await admin.post('/packages/upload', v1);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.created.formTemplates, 1);
+    // gleiche Version noch einmal: nichts ändert sich
+    r = await admin.post('/packages/upload', { ...v1, formTemplates: [{ ...v1.formTemplates[0], name: 'I7 geändert' }] });
+    assert.match(r.data.message, /alles war schon vorhanden/);
+    assert.equal((await sql(`SELECT name FROM form_templates WHERE code = 'i7-form'`))[0].name, 'I7 Prüfprotokoll');
+    // Version 2: korrigierte Vorlage, Bezeichnung, zusätzlicher Schritt
+    const v2 = {
+      ...v1, version: 2,
+      formTemplates: [{ ...v1.formTemplates[0], name: 'I7 Prüfprotokoll (neu)' }],
+      terms: [{ model: 'lead', label: 'I7 Interessent', labelPlural: 'I7 Interessenten' }],
+      projectTemplates: [{ name: 'I7 Vorlage', steps: [...v1.projectTemplates[0].steps, { name: 'Abnahme', kind: 'milestone', dueFrom: 'step', after: 'Start', dueDays: 5 }] }],
+    };
+    r = await admin.post('/packages/upload', v2);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.updated.formTemplates, 1);
+    assert.match(r.data.message, /auf den Stand der neuen Paketversion/);
+    assert.equal((await sql(`SELECT name FROM form_templates WHERE code = 'i7-form'`))[0].name, 'I7 Prüfprotokoll (neu)');
+    assert.equal((await sql(`SELECT label FROM terms WHERE model = 'lead' AND field IS NULL`))[0].label, 'I7 Interessent');
+    const steps = await sql(`SELECT s.name FROM project_template_steps s JOIN project_templates t ON t.id = s.template_id WHERE t.name = 'I7 Vorlage' ORDER BY s.id`);
+    assert.deepEqual(steps.map((x) => x.name), ['Start', 'Abnahme']);
+    assert.equal((await sql(`SELECT version FROM installed_packages WHERE code = 'i7-paket'`))[0].version, 2);
+  });
+
+  test('Karte: Modulbeschreibung nennt den Datenfluss an Dritte', async () => {
+    const mods = (await admin.get('/modules')).data;
+    const map = mods.find((m) => m.code === 'map');
+    assert.ok(map);
+    assert.match(map.description, /Datenschutz/);
+    assert.match(map.description, /OpenStreetMap/);
   });
 });

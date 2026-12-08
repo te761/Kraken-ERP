@@ -5,6 +5,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   HttpCode,
   NotFoundException,
   Param,
@@ -323,8 +324,10 @@ export class RecordsController {
     @Param('model') model: string,
     @Param('id', ParseIntPipe) id: number,
     @Body() body: unknown,
+    @Headers('x-kraken-base-updated-at') base?: string,
   ) {
-    return this.records.update(this.model(model, user, 'write'), user, id, body);
+    // offline vorgemerkte Änderungen schicken den Stand mit, auf dem sie beruhen (sonst überschreiben sich zwei Geräte)
+    return this.records.update(this.model(model, user, 'write'), user, id, body, { baseUpdatedAt: base || undefined });
   }
 
   @Delete('models/:model/:id')

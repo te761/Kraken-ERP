@@ -1,4 +1,4 @@
-import { cacheGet, cachePut, canQueue, enqueue, isNetworkError } from './offline';
+import { cacheGet, cachePut, canQueue, enqueue, isNetworkError, NetworkError } from './offline';
 
 const TOKEN_KEY = 'erp.token';
 
@@ -87,20 +87,26 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
       const cached = await cacheGet<T>(key);
       if (cached !== undefined) return cached;
     }
-    if (canQueue(method, path)) return (await enqueue(path, opts.body)) as T;
+    if (canQueue(method, path)) return (await enqueue(path, opts.body, key)) as T;
     throw new ApiError('Keine Verbindung – das geht erst wieder mit Netz', 0);
   }
 }
 
 /** Direkter Netzaufruf ohne Zwischenspeicher */
-export async function apiDirect<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const headers: Record<string, string> = authHeaders();
+export async function apiDirect<T = unknown>(path: string, opts: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
+  const headers: Record<string, string> = { ...authHeaders(), ...opts.headers };
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
-  const res = await fetch(`/api${path}`, {
-    method: opts.method ?? 'GET',
-    headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch (err) {
+    // nur hier heißt ein Fehler „kein Netz“ – alles danach ist eine Antwort des Servers oder ein Programmfehler
+    throw new NetworkError(err);
+  }
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

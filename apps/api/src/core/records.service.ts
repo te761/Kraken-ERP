@@ -32,6 +32,8 @@ export interface WriteOptions {
   system?: Row;
   /** Meldet nach dem Speichern, ob sich tatsächlich etwas geändert hat. */
   onResult?: (changed: boolean) => void;
+  /** Stand (updatedAt), auf dem die Änderung beruht: weicht der gespeicherte ab, wird nicht überschrieben (409) */
+  baseUpdatedAt?: string;
 }
 
 const SYSTEM_COLUMNS = ['id', 'active', 'createdAt', 'updatedAt'];
@@ -358,6 +360,11 @@ export class RecordsService {
     let changed = false;
     await db.transaction(async (tx) => {
       const old = await this.fetchRow(tx, def, user, id, true);
+      if (opts.baseUpdatedAt && old.updatedAt) {
+        const base = Date.parse(opts.baseUpdatedAt);
+        if (Number.isFinite(base) && new Date(old.updatedAt as string | Date).getTime() !== base)
+          throw new UserError('Inzwischen auf einem anderen Gerät oder von jemand anderem geändert – bitte neu laden, prüfen und die Änderung noch einmal eintragen', 409);
+      }
       for (const [key, f] of Object.entries(def.fields)) {
         if (f.type === 'many2many') old[key] = await this.m2mIds(tx, f, id);
       }
