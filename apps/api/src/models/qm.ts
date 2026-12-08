@@ -1,5 +1,5 @@
 /**
- * QM › Dokumente (Dokumentenlenkung, Dokumentenlenkung): Dokumente mit Nummer je Art, Fassungen mit Prüfung und
+ * QM › Dokumente (Dokumentenlenkung): Dokumente mit Nummer je Art, Fassungen mit Prüfung und
  * Freigabe, Normkapitel, Verteiler für Lesebestätigungen, Wiedervorlage. Lesen für alle unter „QM-Handbuch“ (/qm).
  */
 import { eq, sql } from 'drizzle-orm';

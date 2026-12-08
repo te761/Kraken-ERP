@@ -1,6 +1,6 @@
 /**
- * Einkauf und Materialanforderung (Stufe 6), angelehnt an Odoo Einkauf/Genehmigungen und das Eigenmodul
- * „Freigabe erst ab Betrag“ sowie Lieferstatus.
+ * Einkauf und Materialanforderung (Stufe 6), angelehnt an Odoo Einkauf/Genehmigungen
+ * (Freigabe erst ab Betrag, Lieferstatus fehlender Positionen).
  *
  *  Materialanforderung (Baustelle) → Freigabe ab Betrag → Beschaffen: aus dem Lager kommissionieren, Rest bestellen
  *  Bestellung → Freigabe ab Betrag (Vier-Augen, Freigabegrenze je Benutzer) → bestellt → Wareneingang

@@ -1,6 +1,6 @@
 # Kraken
 
-**Kraken** ist unser eigenes ERP als Ablösung für Odoo 18 – viele Arme, ein Kopf: Stammdaten, Projekte, Einsatzplanung, Außendienst und Faktura in einem System. Stand: Stufen 1–3 fertig, Außendienst (Stufe 4) und Faktura (Stufe 5) im ersten Ausbau. Alle Prozesse lassen sich im Prozess-Editor (Node-RED) ohne Programmierung anpassen.
+**Kraken** ist ein ERP für Handwerks- und Netzbaubetriebe – viele Arme, ein Kopf: Stammdaten, Projekte, Einsatzplanung, Außendienst und Faktura in einem System. Daten aus Odoo lassen sich übernehmen. Alle Prozesse lassen sich im Prozess-Editor (Node-RED) ohne Programmierung anpassen.
 
 ## Starten mit Docker
 
@@ -27,7 +27,6 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 **Entwicklung**
 - [Entwickeln, Aufbau, Modelle beschreiben](docs/entwicklung.md) · [Bibliotheken und Lizenzen](BIBLIOTHEKEN.md)
 - [Branchenneutral: eigene Felder, Vorlagenpakete, Module](docs/module/branchenneutral.md)
-- [Eigene Odoo-Module (Referenz)](docs/odoo-eigenmodule/README.md)
 
 **Funktionen je Bereich**
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
@@ -35,5 +34,5 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 - [Qualitätsmanagement](docs/module/qualitaetsmanagement.md) · [Schulungen (LMS)](docs/module/schulungen.md) · [Tickets](docs/module/tickets.md)
 - [Suche und Dubletten](docs/module/suche-und-dubletten.md) · [Dashboards](docs/module/dashboards.md) · [Für alle Bereiche](docs/module/fuer-alle-bereiche.md)
 
-**Planung**
-- [Fahrplan zur Odoo-Ablösung und Korrekturen aus der Logik-Prüfung](docs/fahrplan.md)
+**Hinweise**
+- [Korrekturen aus der Logik-Prüfung](docs/logik-pruefung.md)
