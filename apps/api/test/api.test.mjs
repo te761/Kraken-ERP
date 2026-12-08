@@ -9726,3 +9726,25 @@ describe('Kleinere Punkte (Issue #7): Kreise in Hierarchien, Versionsprüfung, V
     assert.match(map.description, /OpenStreetMap/);
   });
 });
+
+describe('Datenbank: Indizes (Audit P1)', () => {
+  test('jeder Verweis auf Geschäftsdaten hat einen Index (Reiter, Filter, Auslöser, Löschprüfung)', async () => {
+    const require = createRequire(import.meta.url);
+    const { registerAllModels } = require('../dist/models');
+    const { allModels, tableOf } = require('../dist/core/registry');
+    registerAllModels();
+    // ohne Index: Unternehmen, kleine gemeinsame Auswahllisten (Modelle ohne Unternehmen), Lohn-Exporte (nur Nachschlagen beim Löschen);
+    // Verweise auf Benutzer nur, wenn sie „gehört zu“ bedeuten (user_id), nicht Bearbeiter/Genehmiger
+    const skip = new Set(['companies', 'work_unit_types', 'payroll_exports', 'payroll_master_exports', ...allModels().filter((d) => !d.companyField && !d.companyVia).map(tableOf)]);
+    const c = new pg.Client(DB);
+    await c.connect();
+    const { rows } = await c.query(`
+      SELECT c.conrelid::regclass::text AS t, a.attname AS col, c.confrelid::regclass::text AS ref
+      FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+      WHERE c.contype = 'f' AND array_length(c.conkey, 1) = 1
+        AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1])`);
+    await c.end();
+    const missing = rows.filter((r) => !skip.has(r.ref) && (r.ref !== 'users' || r.col === 'user_id')).map((r) => `${r.t}.${r.col} → ${r.ref}`);
+    assert.deepEqual(missing.sort(), [], 'Index anlegen (Migration und index() in src/db/schema.ts)');
+  });
+});

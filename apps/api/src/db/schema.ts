@@ -324,6 +324,7 @@ export const partners = pgTable(
     uniqueIndex('partners_creditor_uq').on(t.creditorNumber),
     index('partners_parent_idx').on(t.parentId),
     index('partners_name_idx').on(t.name),
+    index('partners_mandate_bank_idx').on(t.mandateBankId),
   ],
 );
 
@@ -349,18 +350,25 @@ export const partnerBanks = pgTable(
 
 /* ───────────── Personal ───────────── */
 
-export const departments = pgTable('departments', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 100 }).notNull(),
-  parentId: integer('parent_id').references((): AnyPgColumn => departments.id),
-  managerId: integer('manager_id').references((): AnyPgColumn => employees.id),
-  costCenter: varchar('cost_center', { length: 20 }),
-  companyId: integer('company_id').references(() => companies.id),
-  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
-  active: boolean('active').notNull().default(true),
-  ...custom,
-  ...tracking,
-});
+export const departments = pgTable(
+  'departments',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    parentId: integer('parent_id').references((): AnyPgColumn => departments.id),
+    managerId: integer('manager_id').references((): AnyPgColumn => employees.id),
+    costCenter: varchar('cost_center', { length: 20 }),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [
+    index('departments_manager_idx').on(t.managerId),
+    index('departments_parent_idx').on(t.parentId),
+  ],
+);
 
 export const employees = pgTable(
   'employees',
@@ -422,6 +430,9 @@ export const employees = pgTable(
     uniqueIndex('employees_personnel_number_uq').on(t.companyId, t.personnelNumber),
     uniqueIndex('employees_badge_uq').on(t.badge),
     index('employees_department_idx').on(t.departmentId),
+    index('employees_deputy_idx').on(t.deputyId),
+    index('employees_manager_idx').on(t.managerId),
+    index('employees_user_idx').on(t.userId),
   ],
 );
 
@@ -486,7 +497,12 @@ export const products = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [uniqueIndex('products_odoo_ref_uq').on(t.odooRef), uniqueIndex('products_barcode_uq').on(t.barcode), index('products_code_idx').on(t.defaultCode)],
+  (t) => [
+    uniqueIndex('products_odoo_ref_uq').on(t.odooRef),
+    uniqueIndex('products_barcode_uq').on(t.barcode),
+    index('products_code_idx').on(t.defaultCode),
+    index('products_supplier_idx').on(t.supplierId),
+  ],
 );
 
 /* ───────────── System ───────────── */
@@ -523,23 +539,29 @@ export const auditLog = pgTable(
 
 /* ───────────── Fuhrpark (Grundlage für die Einsatzplanung) ───────────── */
 
-export const vehicles = pgTable('vehicles', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 100 }).notNull(),
-  licensePlate: varchar('license_plate', { length: 20 }).unique(),
-  type: varchar('type', { length: 20 }).notNull().default('van'),
-  companyId: integer('company_id').references(() => companies.id),
-  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
-  active: boolean('active').notNull().default(true),
-  /** Fahrer/in, der/dem das Fahrzeug überwiegend zugeordnet ist (Vorbelegung bei Tankungen) */
-  driverId: integer('driver_id').references((): AnyPgColumn => employees.id),
-  fuelType: varchar('fuel_type', { length: 10 }),
-  /** letzter bekannter Kilometerstand (hält die Datenbank aus den Meldungen aktuell) */
-  odometer: integer('odometer'),
-  odometerDay: date('odometer_day'),
-  ...custom,
-  ...tracking,
-});
+export const vehicles = pgTable(
+  'vehicles',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    licensePlate: varchar('license_plate', { length: 20 }).unique(),
+    type: varchar('type', { length: 20 }).notNull().default('van'),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    /** Fahrer/in, der/dem das Fahrzeug überwiegend zugeordnet ist (Vorbelegung bei Tankungen) */
+    driverId: integer('driver_id').references((): AnyPgColumn => employees.id),
+    fuelType: varchar('fuel_type', { length: 10 }),
+    /** letzter bekannter Kilometerstand (hält die Datenbank aus den Meldungen aktuell) */
+    odometer: integer('odometer'),
+    odometerDay: date('odometer_day'),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [
+    index('vehicles_driver_idx').on(t.driverId),
+  ],
+);
 
 /* ───────────── Projekte und Aufgaben ───────────── */
 
@@ -581,7 +603,13 @@ export const projects = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [uniqueIndex('projects_code_uq').on(t.code)],
+  (t) => [
+    uniqueIndex('projects_code_uq').on(t.code),
+    index('projects_business_area_idx').on(t.businessAreaId),
+    index('projects_department_idx').on(t.departmentId),
+    index('projects_manager_idx').on(t.managerId),
+    index('projects_partner_idx').on(t.partnerId),
+  ],
 );
 
 export const taskStages = pgTable('task_stages', {
@@ -646,6 +674,9 @@ export const tasks = pgTable(
     uniqueIndex('tasks_number_uq').on(t.number),
     index('tasks_project_idx').on(t.projectId),
     index('tasks_stage_idx').on(t.stageId),
+    index('tasks_department_idx').on(t.departmentId),
+    index('tasks_parent_idx').on(t.parentId),
+    index('tasks_partner_idx').on(t.partnerId),
   ],
 );
 
@@ -655,7 +686,10 @@ export const taskAssignees = pgTable(
     taskId: integer('task_id').notNull().references(() => tasks.id, { onDelete: 'cascade' }),
     employeeId: integer('employee_id').notNull().references(() => employees.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.taskId, t.employeeId] })],
+  (t) => [
+    primaryKey({ columns: [t.taskId, t.employeeId] }),
+    index('task_assignees_employee_idx').on(t.employeeId),
+  ],
 );
 
 /* ───────────── Einsatzplanung (in Odoo meist ein Studio-Modell, siehe Import-Zuordnung) ───────────── */
@@ -685,6 +719,9 @@ export const assignments = pgTable(
     uniqueIndex('assignments_number_uq').on(t.number),
     index('assignments_employee_start_idx').on(t.employeeId, t.start),
     index('assignments_range_idx').on(t.start, t.end),
+    index('assignments_project_idx').on(t.projectId),
+    index('assignments_task_idx').on(t.taskId),
+    index('assignments_vehicle_idx').on(t.vehicleId),
   ],
 );
 
@@ -753,7 +790,11 @@ export const workReports = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [uniqueIndex('work_reports_number_uq').on(t.number), index('work_reports_task_idx').on(t.taskId)],
+  (t) => [
+    uniqueIndex('work_reports_number_uq').on(t.number),
+    index('work_reports_task_idx').on(t.taskId),
+    index('work_reports_project_idx').on(t.projectId),
+  ],
 );
 
 export const workReportCrew = pgTable(
@@ -762,7 +803,10 @@ export const workReportCrew = pgTable(
     reportId: integer('report_id').notNull().references(() => workReports.id, { onDelete: 'cascade' }),
     employeeId: integer('employee_id').notNull().references(() => employees.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.reportId, t.employeeId] })],
+  (t) => [
+    primaryKey({ columns: [t.reportId, t.employeeId] }),
+    index('work_report_crew_employee_idx').on(t.employeeId),
+  ],
 );
 
 /** Leistungen und Material je Bericht – Grundlage für das Aufmaß (Stufe 5) */
@@ -782,7 +826,10 @@ export const workReportLines = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('work_report_lines_report_idx').on(t.reportId)],
+  (t) => [
+    index('work_report_lines_report_idx').on(t.reportId),
+    index('work_report_lines_product_idx').on(t.productId),
+  ],
 );
 
 /* ───────────── Faktura: Auftrag → Aufmaß → Rechnung ─────────────
@@ -824,7 +871,12 @@ export const saleOrders = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [uniqueIndex('sale_orders_number_uq').on(t.number), index('sale_orders_partner_idx').on(t.partnerId), index('sale_orders_project_idx').on(t.projectId)],
+  (t) => [
+    uniqueIndex('sale_orders_number_uq').on(t.number),
+    index('sale_orders_partner_idx').on(t.partnerId),
+    index('sale_orders_project_idx').on(t.projectId),
+    index('sale_orders_business_area_idx').on(t.businessAreaId),
+  ],
 );
 
 export const saleOrderLines = pgTable(
@@ -853,7 +905,10 @@ export const saleOrderLines = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('sale_order_lines_order_idx').on(t.orderId)],
+  (t) => [
+    index('sale_order_lines_order_idx').on(t.orderId),
+    index('sale_order_lines_product_idx').on(t.productId),
+  ],
 );
 
 export const measurements = pgTable(
@@ -880,7 +935,13 @@ export const measurements = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [uniqueIndex('measurements_number_uq').on(t.number), index('measurements_order_idx').on(t.orderId)],
+  (t) => [
+    uniqueIndex('measurements_number_uq').on(t.number),
+    index('measurements_order_idx').on(t.orderId),
+    index('measurements_invoice_idx').on(t.invoiceId),
+    index('measurements_partner_idx').on(t.partnerId),
+    index('measurements_project_idx').on(t.projectId),
+  ],
 );
 
 export const measurementLines = pgTable(
@@ -916,6 +977,10 @@ export const measurementLines = pgTable(
     uniqueIndex('measurement_lines_wrl_uq').on(t.workReportLineId),
     // jede Formular-Leistung nur einmal ins Aufmaß
     uniqueIndex('measurement_lines_form_uq').on(t.formEntryId, t.formFieldKey),
+    index('measurement_lines_order_line_idx').on(t.orderLineId),
+    index('measurement_lines_product_idx').on(t.productId),
+    index('measurement_lines_sheet_idx').on(t.sheetId),
+    index('measurement_lines_task_idx').on(t.taskId),
   ],
 );
 
@@ -980,6 +1045,10 @@ export const invoices = pgTable(
     uniqueIndex('invoices_number_uq').on(t.companyId, t.number),
     index('invoices_partner_idx').on(t.partnerId),
     index('invoices_order_idx').on(t.orderId),
+    index('invoices_business_area_idx').on(t.businessAreaId),
+    index('invoices_debit_run_idx').on(t.debitRunId),
+    index('invoices_project_idx').on(t.projectId),
+    index('invoices_reversal_of_idx').on(t.reversalOfId),
   ],
 );
 
@@ -1016,7 +1085,15 @@ export const invoiceLines = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('invoice_lines_invoice_idx').on(t.invoiceId)],
+  (t) => [
+    index('invoice_lines_invoice_idx').on(t.invoiceId),
+    index('invoice_lines_deducts_invoice_idx').on(t.deductsInvoiceId),
+    index('invoice_lines_measurement_idx').on(t.measurementId),
+    index('invoice_lines_order_line_idx').on(t.orderLineId),
+    index('invoice_lines_product_idx').on(t.productId),
+    index('invoice_lines_task_idx').on(t.taskId),
+    index('invoice_lines_vendor_bill_line_idx').on(t.vendorBillLineId),
+  ],
 );
 
 /* ───────────── Außendienst-Formulare (Baukasten) ─────────────
@@ -1079,6 +1156,9 @@ export const formEntries = pgTable(
     uniqueIndex('form_entries_number_uq').on(t.number),
     index('form_entries_task_idx').on(t.taskId),
     index('form_entries_template_idx').on(t.templateId),
+    index('form_entries_employee_idx').on(t.employeeId),
+    index('form_entries_project_idx').on(t.projectId),
+    index('form_entries_vehicle_idx').on(t.vehicleId),
   ],
 );
 
@@ -1116,7 +1196,13 @@ export const vehicleMaintenances = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('vehicle_maintenances_vehicle_idx').on(t.vehicleId), index('vehicle_maintenances_due_idx').on(t.state, t.plannedDate)],
+  (t) => [
+    index('vehicle_maintenances_vehicle_idx').on(t.vehicleId),
+    index('vehicle_maintenances_due_idx').on(t.state, t.plannedDate),
+    index('vehicle_maintenances_next_idx').on(t.nextId),
+    index('vehicle_maintenances_partner_idx').on(t.partnerId),
+    index('vehicle_maintenances_user_idx').on(t.userId),
+  ],
 );
 
 export const vehicleMaintenanceTags = pgTable(
@@ -1161,30 +1247,45 @@ export const vehicleAccidents = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [uniqueIndex('vehicle_accidents_number_uq').on(t.number), index('vehicle_accidents_vehicle_idx').on(t.vehicleId)],
+  (t) => [
+    uniqueIndex('vehicle_accidents_number_uq').on(t.number),
+    index('vehicle_accidents_vehicle_idx').on(t.vehicleId),
+    index('vehicle_accidents_driver_idx').on(t.driverId),
+    index('vehicle_accidents_partner_idx').on(t.partnerId),
+    index('vehicle_accidents_supervisor_idx').on(t.supervisorId),
+    index('vehicle_accidents_user_idx').on(t.userId),
+  ],
 );
 
 /* ───────────── Arbeitssicherheit (Studio: Begehungen, Feststellungen, Personenschäden, Arbeitssicherheit) ───────────── */
 
-export const inspections = pgTable('inspections', {
-  id: serial('id').primaryKey(),
-  number: varchar('number', { length: 20 }).unique(),
-  name: varchar('name', { length: 200 }).notNull(),
-  date: date('date').notNull().default(sql`current_date`),
-  area: varchar('area', { length: 20 }),
-  departmentId: integer('department_id').references(() => departments.id),
-  projectId: integer('project_id').references(() => projects.id),
-  userId: integer('user_id').references(() => users.id),
-  participants: text('participants'),
-  notes: text('notes'),
-  /** von der Datenbank gezählt */
-  findingCount: integer('finding_count').notNull().default(0),
-  openFindings: integer('open_findings').notNull().default(0),
-  companyId: integer('company_id').references(() => companies.id),
-  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const inspections = pgTable(
+  'inspections',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }).unique(),
+    name: varchar('name', { length: 200 }).notNull(),
+    date: date('date').notNull().default(sql`current_date`),
+    area: varchar('area', { length: 20 }),
+    departmentId: integer('department_id').references(() => departments.id),
+    projectId: integer('project_id').references(() => projects.id),
+    userId: integer('user_id').references(() => users.id),
+    participants: text('participants'),
+    notes: text('notes'),
+    /** von der Datenbank gezählt */
+    findingCount: integer('finding_count').notNull().default(0),
+    openFindings: integer('open_findings').notNull().default(0),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('inspections_department_idx').on(t.departmentId),
+    index('inspections_project_idx').on(t.projectId),
+    index('inspections_user_idx').on(t.userId),
+  ],
+);
 
 export const findingStages = pgTable('finding_stages', {
   id: serial('id').primaryKey(),
@@ -1223,7 +1324,11 @@ export const findings = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('findings_inspection_idx').on(t.inspectionId), index('findings_open_idx').on(t.deadline).where(sql`closed_at IS NULL`)],
+  (t) => [
+    index('findings_inspection_idx').on(t.inspectionId),
+    index('findings_open_idx').on(t.deadline).where(sql`closed_at IS NULL`),
+    index('findings_user_idx').on(t.userId),
+  ],
 );
 
 export const bodyParts = pgTable('body_parts', {
@@ -1293,7 +1398,13 @@ export const injuries = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [uniqueIndex('injuries_number_uq').on(t.number), index('injuries_employee_idx').on(t.employeeId)],
+  (t) => [
+    uniqueIndex('injuries_number_uq').on(t.number),
+    index('injuries_employee_idx').on(t.employeeId),
+    index('injuries_department_idx').on(t.departmentId),
+    index('injuries_project_idx').on(t.projectId),
+    index('injuries_user_idx').on(t.userId),
+  ],
 );
 
 export const injuryBodyParts = pgTable(
@@ -1363,39 +1474,52 @@ export const events = pgTable(
 );
 
 /** Zugangsschlüssel für Dienste (z. B. Node-RED); gespeichert wird nur der SHA-256-Wert. */
-export const apiKeys = pgTable('api_keys', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  name: varchar('name', { length: 100 }).notNull(),
-  prefix: varchar('prefix', { length: 12 }).notNull(),
-  keyHash: varchar('key_hash', { length: 64 }).notNull().unique(),
-  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 100 }).notNull(),
+    prefix: varchar('prefix', { length: 12 }).notNull(),
+    keyHash: varchar('key_hash', { length: 64 }).notNull().unique(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('api_keys_user_idx').on(t.userId),
+  ],
+);
 
 /* ───────────── Lager (Stufe 6) ───────────── */
 
 /** Lagerorte: intern (Lager, Regal), Fahrzeug (rollendes Lager), Baustelle (Verbrauch), Lieferant, Ausschuss, Inventur */
-export const stockLocations = pgTable('stock_locations', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 100 }).notNull(),
-  code: varchar('code', { length: 20 }).unique(),
-  /** voller Pfad, z. B. „Hauptlager / Regal A / Fach 3“ (Trigger) */
-  completeName: varchar('complete_name', { length: 400 }),
-  /** zum Scannen (Etikett); Vorgabe LP-<Nummer> */
-  barcode: varchar('barcode', { length: 60 }).unique(),
-  kind: varchar('kind', { length: 20 }).notNull().default('internal'),
-  parentId: integer('parent_id').references((): AnyPgColumn => stockLocations.id),
-  vehicleId: integer('vehicle_id').references(() => vehicles.id),
-  companyId: integer('company_id').references(() => companies.id),
-  odooRef: varchar('odoo_ref', { length: 150 }).unique(),
-  active: boolean('active').notNull().default(true),
-  ...custom,
-  ...tracking,
-});
+export const stockLocations = pgTable(
+  'stock_locations',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    code: varchar('code', { length: 20 }).unique(),
+    /** voller Pfad, z. B. „Hauptlager / Regal A / Fach 3“ (Trigger) */
+    completeName: varchar('complete_name', { length: 400 }),
+    /** zum Scannen (Etikett); Vorgabe LP-<Nummer> */
+    barcode: varchar('barcode', { length: 60 }).unique(),
+    kind: varchar('kind', { length: 20 }).notNull().default('internal'),
+    parentId: integer('parent_id').references((): AnyPgColumn => stockLocations.id),
+    vehicleId: integer('vehicle_id').references(() => vehicles.id),
+    companyId: integer('company_id').references(() => companies.id),
+    odooRef: varchar('odoo_ref', { length: 150 }).unique(),
+    active: boolean('active').notNull().default(true),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [
+    index('stock_locations_parent_idx').on(t.parentId),
+    index('stock_locations_vehicle_idx').on(t.vehicleId),
+  ],
+);
 
 /** Bestand je Produkt und Lagerort – nur über Lagerbewegungen veränderbar (Trigger) */
 export const stockQuants = pgTable(
@@ -1415,7 +1539,11 @@ export const stockQuants = pgTable(
     warehouseId: integer('warehouse_id').references((): AnyPgColumn => stockLocations.id),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('stock_quants_product_location_uq').on(t.productId, t.locationId), index('stock_quants_location_idx').on(t.locationId)],
+  (t) => [
+    uniqueIndex('stock_quants_product_location_uq').on(t.productId, t.locationId),
+    index('stock_quants_location_idx').on(t.locationId),
+    index('stock_quants_warehouse_idx').on(t.warehouseId),
+  ],
 );
 
 export const stockMoves = pgTable(
@@ -1448,6 +1576,11 @@ export const stockMoves = pgTable(
     index('stock_moves_product_idx').on(t.productId),
     index('stock_moves_purchase_line_idx').on(t.purchaseLineId),
     index('stock_moves_request_line_idx').on(t.requestLineId),
+    index('stock_moves_cable_piece_idx').on(t.cablePieceId),
+    index('stock_moves_from_location_idx').on(t.fromLocationId),
+    index('stock_moves_project_idx').on(t.projectId),
+    index('stock_moves_task_idx').on(t.taskId),
+    index('stock_moves_to_location_idx').on(t.toLocationId),
   ],
 );
 
@@ -1484,7 +1617,12 @@ export const purchaseOrders = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('purchase_orders_partner_idx').on(t.partnerId), index('purchase_orders_state_idx').on(t.state)],
+  (t) => [
+    index('purchase_orders_partner_idx').on(t.partnerId),
+    index('purchase_orders_state_idx').on(t.state),
+    index('purchase_orders_location_idx').on(t.locationId),
+    index('purchase_orders_project_idx').on(t.projectId),
+  ],
 );
 
 export const purchaseOrderLines = pgTable(
@@ -1513,7 +1651,12 @@ export const purchaseOrderLines = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('purchase_order_lines_order_idx').on(t.orderId), index('purchase_order_lines_request_idx').on(t.requestLineId)],
+  (t) => [
+    index('purchase_order_lines_order_idx').on(t.orderId),
+    index('purchase_order_lines_request_idx').on(t.requestLineId),
+    index('purchase_order_lines_product_idx').on(t.productId),
+    index('purchase_order_lines_project_idx').on(t.projectId),
+  ],
 );
 
 /* ───────────── Materialanforderung (Bedarf aus Projekt/Baustelle) ───────────── */
@@ -1544,7 +1687,13 @@ export const materialRequests = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('material_requests_project_idx').on(t.projectId), index('material_requests_state_idx').on(t.state)],
+  (t) => [
+    index('material_requests_project_idx').on(t.projectId),
+    index('material_requests_state_idx').on(t.state),
+    index('material_requests_location_idx').on(t.locationId),
+    index('material_requests_source_location_idx').on(t.sourceLocationId),
+    index('material_requests_task_idx').on(t.taskId),
+  ],
 );
 
 export const materialRequestLines = pgTable(
@@ -1569,7 +1718,10 @@ export const materialRequestLines = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('material_request_lines_request_idx').on(t.requestId)],
+  (t) => [
+    index('material_request_lines_request_idx').on(t.requestId),
+    index('material_request_lines_product_idx').on(t.productId),
+  ],
 );
 
 /* ───────────── Kabelstücke (Eigenmodul cable_roll) ───────────── */
@@ -1594,7 +1746,10 @@ export const cablePieces = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('cable_pieces_product_idx').on(t.productId)],
+  (t) => [
+    index('cable_pieces_product_idx').on(t.productId),
+    index('cable_pieces_location_idx').on(t.locationId),
+  ],
 );
 
 /** Zuschnittprotokoll – unveränderlich */
@@ -1613,27 +1768,38 @@ export const cableCuts = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     createdBy: integer('created_by'),
   },
-  (t) => [index('cable_cuts_piece_idx').on(t.pieceId)],
+  (t) => [
+    index('cable_cuts_piece_idx').on(t.pieceId),
+    index('cable_cuts_move_idx').on(t.moveId),
+    index('cable_cuts_project_idx').on(t.projectId),
+    index('cable_cuts_task_idx').on(t.taskId),
+  ],
 );
 
 /* ───────────── Inventur ───────────── */
 
-export const stockInventories = pgTable('stock_inventories', {
-  id: serial('id').primaryKey(),
-  number: varchar('number', { length: 20 }).unique(),
-  name: varchar('name', { length: 200 }),
-  /** Lager oder Lagerplatz; gezählt werden er und alle Unterplätze */
-  locationId: integer('location_id')
-    .notNull()
-    .references(() => stockLocations.id),
-  date: date('date').notNull().default(sql`current_date`),
-  state: varchar('state', { length: 20 }).notNull().default('draft'),
-  doneAt: timestamp('done_at', { withTimezone: true }),
-  notes: text('notes'),
-  companyId: integer('company_id').references(() => companies.id),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const stockInventories = pgTable(
+  'stock_inventories',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 20 }).unique(),
+    name: varchar('name', { length: 200 }),
+    /** Lager oder Lagerplatz; gezählt werden er und alle Unterplätze */
+    locationId: integer('location_id')
+      .notNull()
+      .references(() => stockLocations.id),
+    date: date('date').notNull().default(sql`current_date`),
+    state: varchar('state', { length: 20 }).notNull().default('draft'),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('stock_inventories_location_idx').on(t.locationId),
+  ],
+);
 
 export const stockInventoryLines = pgTable(
   'stock_inventory_lines',
@@ -1658,7 +1824,11 @@ export const stockInventoryLines = pgTable(
     addedAfterStart: boolean('added_after_start').notNull().default(false),
     ...tracking,
   },
-  (t) => [uniqueIndex('stock_inventory_lines_uq').on(t.inventoryId, t.locationId, t.productId)],
+  (t) => [
+    uniqueIndex('stock_inventory_lines_uq').on(t.inventoryId, t.locationId, t.productId),
+    index('stock_inventory_lines_location_idx').on(t.locationId),
+    index('stock_inventory_lines_product_idx').on(t.productId),
+  ],
 );
 
 /* ───────────── Eingangsrechnungen (Lieferantenrechnungen) ───────────── */
@@ -1711,7 +1881,14 @@ export const vendorBills = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('vendor_bills_partner_idx').on(t.partnerId), index('vendor_bills_order_idx').on(t.purchaseOrderId), index('vendor_bills_state_idx').on(t.state)],
+  (t) => [
+    index('vendor_bills_partner_idx').on(t.partnerId),
+    index('vendor_bills_order_idx').on(t.purchaseOrderId),
+    index('vendor_bills_state_idx').on(t.state),
+    index('vendor_bills_bank_line_idx').on(t.bankLineId),
+    index('vendor_bills_inbox_message_idx').on(t.inboxMessageId),
+    index('vendor_bills_project_idx').on(t.projectId),
+  ],
 );
 
 export const vendorBillLines = pgTable(
@@ -1746,6 +1923,8 @@ export const vendorBillLines = pgTable(
     index('vendor_bill_lines_bill_idx').on(t.billId),
     index('vendor_bill_lines_po_line_idx').on(t.purchaseLineId),
     index('vendor_bill_lines_rebill_idx').on(t.projectId).where(sql`rebill AND rebill_invoice_id IS NULL`),
+    index('vendor_bill_lines_product_idx').on(t.productId),
+    index('vendor_bill_lines_rebill_invoice_idx').on(t.rebillInvoiceId),
   ],
 );
 
@@ -1971,7 +2150,10 @@ export const datevPaymentItems = pgTable(
     kind: varchar('kind', { length: 20 }).notNull(),
     refId: integer('ref_id').notNull(),
   },
-  (t) => [uniqueIndex('datev_payment_items_uq').on(t.kind, t.refId)],
+  (t) => [
+    uniqueIndex('datev_payment_items_uq').on(t.kind, t.refId),
+    index('datev_payment_items_export_idx').on(t.exportId),
+  ],
 );
 
 export const payrollMasterExports = pgTable('payroll_master_exports', {
@@ -2092,7 +2274,10 @@ export const expenseTrips = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('expense_trips_employee_idx').on(t.employeeId, t.startDay)],
+  (t) => [
+    index('expense_trips_employee_idx').on(t.employeeId, t.startDay),
+    index('expense_trips_project_idx').on(t.projectId),
+  ],
 );
 
 /** Reisekostenvorschuss zu einer geplanten Dienstreise: Auszahlung und Verrechnung laufen über die Lohnabrechnung (DATEV LODAS) */
@@ -2189,6 +2374,9 @@ export const expenses = pgTable(
     uniqueIndex('expenses_meal_day_uq')
       .on(t.employeeId, t.day)
       .where(sql`${t.kind} = 'meal' AND ${t.state} IN ('draft', 'submitted', 'approved') AND ${t.active}`),
+    index('expenses_project_idx').on(t.projectId),
+    index('expenses_rate_idx').on(t.rateId),
+    index('expenses_trip_idx').on(t.tripId),
   ],
 );
 
@@ -2218,7 +2406,10 @@ export const debitRuns = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('debit_runs_state_idx').on(t.state)],
+  (t) => [
+    index('debit_runs_state_idx').on(t.state),
+    index('debit_runs_file_idx').on(t.fileId),
+  ],
 );
 
 export const debitRunLines = pgTable(
@@ -2247,7 +2438,11 @@ export const debitRunLines = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
-  (t) => [uniqueIndex('debit_run_lines_uq').on(t.runId, t.invoiceId)],
+  (t) => [
+    uniqueIndex('debit_run_lines_uq').on(t.runId, t.invoiceId),
+    index('debit_run_lines_invoice_idx').on(t.invoiceId),
+    index('debit_run_lines_partner_idx').on(t.partnerId),
+  ],
 );
 
 export const invoicePayments = pgTable(
@@ -2336,6 +2531,7 @@ export const bankStatementLines = pgTable(
     uniqueIndex('bank_statement_lines_uq').on(t.companyId, t.dedupeKey),
     index('bank_statement_lines_statement_idx').on(t.statementId),
     index('bank_statement_lines_state_idx').on(t.companyId, t.state),
+    index('bank_statement_lines_partner_idx').on(t.partnerId),
   ],
 );
 
@@ -2404,6 +2600,10 @@ export const measurementSheets = pgTable(
     uniqueIndex('measurement_sheets_sha_uq').on(t.companyId, t.sha256),
     index('measurement_sheets_state_idx').on(t.companyId, t.state),
     index('measurement_sheets_task_idx').on(t.taskId),
+    index('measurement_sheets_measurement_idx').on(t.measurementId),
+    index('measurement_sheets_order_idx').on(t.orderId),
+    index('measurement_sheets_partner_idx').on(t.partnerId),
+    index('measurement_sheets_project_idx').on(t.projectId),
   ],
 );
 
@@ -2428,15 +2628,21 @@ export const businessAreas = pgTable(
   (t) => [uniqueIndex('business_areas_name_uq').on(t.name)],
 );
 
-export const projectTemplates = pgTable('project_templates', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 150 }).notNull(),
-  businessAreaId: integer('business_area_id').references(() => businessAreas.id),
-  description: text('description'),
-  sequence: integer('sequence').notNull().default(10),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const projectTemplates = pgTable(
+  'project_templates',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 150 }).notNull(),
+    businessAreaId: integer('business_area_id').references(() => businessAreas.id),
+    description: text('description'),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('project_templates_business_area_idx').on(t.businessAreaId),
+  ],
+);
 
 export const projectTemplateSteps = pgTable(
   'project_template_steps',
@@ -2489,7 +2695,12 @@ export const devices = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('devices_partner_idx').on(t.partnerId), index('devices_project_idx').on(t.projectId)],
+  (t) => [
+    index('devices_partner_idx').on(t.partnerId),
+    index('devices_project_idx').on(t.projectId),
+    index('devices_replaced_by_idx').on(t.replacedById),
+    index('devices_task_idx').on(t.taskId),
+  ],
 );
 
 /* ───────────── Vertrieb: Leads (Anfragen) bis zum Auftrag ───────────── */
@@ -2572,6 +2783,10 @@ export const leads = pgTable(
     index('leads_partner_idx').on(t.partnerId),
     index('leads_stage_idx').on(t.stageId),
     index('leads_next_action_idx').on(t.nextActionOn),
+    index('leads_business_area_idx').on(t.businessAreaId),
+    index('leads_order_idx').on(t.orderId),
+    index('leads_project_idx').on(t.projectId),
+    index('leads_user_idx').on(t.userId),
   ],
 );
 
@@ -2723,28 +2938,38 @@ export const serviceContracts = pgTable(
     index('service_contracts_partner_idx').on(t.partnerId),
     index('service_contracts_next_invoice_idx').on(t.nextInvoiceOn),
     index('service_contracts_next_service_idx').on(t.nextServiceOn),
+    index('service_contracts_business_area_idx').on(t.businessAreaId),
+    index('service_contracts_project_idx').on(t.projectId),
+    index('service_contracts_user_idx').on(t.userId),
   ],
 );
 
 /** Position eines Servicevertrags – Preis je Abrechnungszeitraum */
-export const serviceContractLines = pgTable('service_contract_lines', {
-  id: serial('id').primaryKey(),
-  contractId: integer('contract_id')
-    .notNull()
-    .references(() => serviceContracts.id, { onDelete: 'cascade' }),
-  sequence: integer('sequence').notNull().default(10),
-  productId: integer('product_id').references(() => products.id),
-  description: varchar('description', { length: 500 }).notNull(),
-  quantity: qty('quantity'),
-  uomId: integer('uom_id').references(() => uoms.id),
-  unitPrice: amount('unit_price'),
-  /** ungerundeter Preis nach Preisanpassungen (Datenbank: leer, sobald der Preis von Hand geändert wird) */
-  priceExact: numeric('price_exact', { precision: 18, scale: 6 }),
-  taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
-  subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const serviceContractLines = pgTable(
+  'service_contract_lines',
+  {
+    id: serial('id').primaryKey(),
+    contractId: integer('contract_id')
+      .notNull()
+      .references(() => serviceContracts.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: qty('quantity'),
+    uomId: integer('uom_id').references(() => uoms.id),
+    unitPrice: amount('unit_price'),
+    /** ungerundeter Preis nach Preisanpassungen (Datenbank: leer, sobald der Preis von Hand geändert wird) */
+    priceExact: numeric('price_exact', { precision: 18, scale: 6 }),
+    taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('service_contract_lines_contract_idx').on(t.contractId),
+    index('service_contract_lines_product_idx').on(t.productId),
+  ],
+);
 
 /** Geräte, die ein Vertrag abdeckt */
 export const serviceContractDevices = pgTable(
@@ -2757,7 +2982,10 @@ export const serviceContractDevices = pgTable(
       .notNull()
       .references(() => devices.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.contractId, t.deviceId] })],
+  (t) => [
+    primaryKey({ columns: [t.contractId, t.deviceId] }),
+    index('service_contract_devices_device_idx').on(t.deviceId),
+  ],
 );
 
 /* ───────────── Dashboards (Übersicht je App, eigene und geteilte) ───────────── */
@@ -2803,31 +3031,37 @@ export const ticketStages = pgTable('ticket_stages', {
 });
 
 /** Ticket-Teams je Abteilung: extern (Kunden) oder intern (Mitarbeitende, z. B. IT); eigene Mailadresse, Mitglieder */
-export const ticketTeams = pgTable('ticket_teams', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 100 }).notNull(),
-  /** intern = Anliegen von Mitarbeitenden (Meine Tickets), sonst Kunden */
-  internal: boolean('internal').notNull().default(false),
-  /** Mitarbeitende dieser Abteilung gehören automatisch zum Team */
-  departmentId: integer('department_id').references(() => departments.id),
-  leaderId: integer('leader_id').references(() => users.id),
-  /** eingehende Mails an diese Adresse werden Tickets dieses Teams */
-  email: varchar('email', { length: 200 }).unique(),
-  description: text('description'),
-  sequence: integer('sequence').notNull().default(10),
-  /** Mitarbeitende dürfen unter „Meine Tickets“ „dringend“ wählen */
-  requesterUrgent: boolean('requester_urgent').notNull().default(false),
-  /** Geschäftszeiten (HH:MM, deutsche Zeit): Fristen zählen nur darin; leer = rund um die Uhr */
-  hoursFrom: varchar('hours_from', { length: 5 }),
-  hoursTo: varchar('hours_to', { length: 5 }),
-  /** Arbeitstage 1 = Montag … 7 = Sonntag */
-  workDays: varchar('work_days', { length: 7 }).notNull().default('12345'),
-  /** Feiertage (Bundesland des Unternehmens) zählen nicht */
-  skipHolidays: boolean('skip_holidays').notNull().default(true),
-  companyId: integer('company_id').references(() => companies.id),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const ticketTeams = pgTable(
+  'ticket_teams',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    /** intern = Anliegen von Mitarbeitenden (Meine Tickets), sonst Kunden */
+    internal: boolean('internal').notNull().default(false),
+    /** Mitarbeitende dieser Abteilung gehören automatisch zum Team */
+    departmentId: integer('department_id').references(() => departments.id),
+    leaderId: integer('leader_id').references(() => users.id),
+    /** eingehende Mails an diese Adresse werden Tickets dieses Teams */
+    email: varchar('email', { length: 200 }).unique(),
+    description: text('description'),
+    sequence: integer('sequence').notNull().default(10),
+    /** Mitarbeitende dürfen unter „Meine Tickets“ „dringend“ wählen */
+    requesterUrgent: boolean('requester_urgent').notNull().default(false),
+    /** Geschäftszeiten (HH:MM, deutsche Zeit): Fristen zählen nur darin; leer = rund um die Uhr */
+    hoursFrom: varchar('hours_from', { length: 5 }),
+    hoursTo: varchar('hours_to', { length: 5 }),
+    /** Arbeitstage 1 = Montag … 7 = Sonntag */
+    workDays: varchar('work_days', { length: 7 }).notNull().default('12345'),
+    /** Feiertage (Bundesland des Unternehmens) zählen nicht */
+    skipHolidays: boolean('skip_holidays').notNull().default(true),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('ticket_teams_department_idx').on(t.departmentId),
+  ],
+);
 
 export const ticketTeamMembers = pgTable(
   'ticket_team_members',
@@ -2839,21 +3073,31 @@ export const ticketTeamMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.teamId, t.userId] })],
+  (t) => [
+    primaryKey({ columns: [t.teamId, t.userId] }),
+    index('ticket_team_members_user_idx').on(t.userId),
+  ],
 );
 
 /** Kategorien mit Reaktions- und Lösungszeit (Stunden) und zuständiger Person */
-export const ticketCategories = pgTable('ticket_categories', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 100 }).notNull(),
-  teamId: integer('team_id').references(() => ticketTeams.id),
-  responseHours: integer('response_hours'),
-  resolveHours: integer('resolve_hours'),
-  userId: integer('user_id').references(() => users.id),
-  sequence: integer('sequence').notNull().default(10),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const ticketCategories = pgTable(
+  'ticket_categories',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    teamId: integer('team_id').references(() => ticketTeams.id),
+    responseHours: integer('response_hours'),
+    resolveHours: integer('resolve_hours'),
+    userId: integer('user_id').references(() => users.id),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('ticket_categories_team_idx').on(t.teamId),
+    index('ticket_categories_user_idx').on(t.userId),
+  ],
+);
 
 export const tickets = pgTable(
   'tickets',
@@ -2900,7 +3144,18 @@ export const tickets = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('tickets_partner_idx').on(t.partnerId), index('tickets_state_idx').on(t.state), index('tickets_team_idx').on(t.teamId), index('tickets_requester_idx').on(t.requesterId)],
+  (t) => [
+    index('tickets_partner_idx').on(t.partnerId),
+    index('tickets_state_idx').on(t.state),
+    index('tickets_team_idx').on(t.teamId),
+    index('tickets_requester_idx').on(t.requesterId),
+    index('tickets_business_area_idx').on(t.businessAreaId),
+    index('tickets_device_idx').on(t.deviceId),
+    index('tickets_project_idx').on(t.projectId),
+    index('tickets_service_contract_idx').on(t.serviceContractId),
+    index('tickets_task_idx').on(t.taskId),
+    index('tickets_user_idx').on(t.userId),
+  ],
 );
 
 /* ───────────── Eigene Bezeichnungen (z. B. „Aufmaß“ → „Leistungsnachweis“) ───────────── */
@@ -2977,7 +3232,11 @@ export const qmDocuments = pgTable(
     ...custom,
     ...tracking,
   },
-  (t) => [index('qm_documents_type_idx').on(t.typeId)],
+  (t) => [
+    index('qm_documents_type_idx').on(t.typeId),
+    index('qm_documents_current_version_idx').on(t.currentVersionId),
+    index('qm_documents_department_idx').on(t.departmentId),
+  ],
 );
 
 export const qmDocumentChapters = pgTable(
@@ -3004,7 +3263,10 @@ export const qmDocumentDepartments = pgTable(
       .notNull()
       .references(() => departments.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.documentId, t.departmentId] })],
+  (t) => [
+    primaryKey({ columns: [t.documentId, t.departmentId] }),
+    index('qm_document_departments_department_idx').on(t.departmentId),
+  ],
 );
 
 export const qmDocumentRoles = pgTable(
@@ -3076,7 +3338,11 @@ export const qmReadReceipts = pgTable(
     confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
     reminded: boolean('reminded').notNull().default(false),
   },
-  (t) => [uniqueIndex('qm_read_receipts_uq').on(t.versionId, t.userId), index('qm_read_receipts_user_idx').on(t.userId)],
+  (t) => [
+    uniqueIndex('qm_read_receipts_uq').on(t.versionId, t.userId),
+    index('qm_read_receipts_user_idx').on(t.userId),
+    index('qm_read_receipts_document_idx').on(t.documentId),
+  ],
 );
 
 /* ───────────── Schulungen (LMS) ───────────── */
@@ -3103,75 +3369,100 @@ export const employeeFunctionLinks = pgTable(
   (t) => [primaryKey({ columns: [t.employeeId, t.functionId] })],
 );
 
-export const lmsCourses = pgTable('lms_courses', {
-  id: serial('id').primaryKey(),
-  title: varchar('title', { length: 200 }).notNull(),
-  /** online (Lektionen und Test in Kraken) | scorm | presence (Präsenz mit Unterschrift) | external (Nachweis von außen) */
-  kind: varchar('kind', { length: 10 }).notNull().default('online'),
-  topic: varchar('topic', { length: 60 }),
-  description: text('description'),
-  durationMinutes: integer('duration_minutes'),
-  /** Test bzw. SCORM: mindestens so viel Prozent */
-  passPercent: integer('pass_percent').notNull().default(80),
-  /** SCORM: Abschluss zählt erst nach so vielen Minuten (vom Server gemessen, ab Start des Durchgangs); leer = keine Mindestdauer */
-  minMinutes: integer('min_minutes'),
-  /** nicht bestandene Durchgänge je Tag (online); leer = unbegrenzt */
-  maxAttemptsPerDay: integer('max_attempts_per_day').default(3),
-  /** Gültigkeit eines Nachweises; leer = unbefristet (Schulungspflichten können kürzer sein) */
-  validityMonths: integer('validity_months'),
-  /** z. B. die Betriebsanweisung aus dem QM */
-  documentId: integer('document_id').references(() => qmDocuments.id),
-  ownerId: integer('owner_id').references(() => users.id),
-  companyId: integer('company_id').references(() => companies.id),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const lmsCourses = pgTable(
+  'lms_courses',
+  {
+    id: serial('id').primaryKey(),
+    title: varchar('title', { length: 200 }).notNull(),
+    /** online (Lektionen und Test in Kraken) | scorm | presence (Präsenz mit Unterschrift) | external (Nachweis von außen) */
+    kind: varchar('kind', { length: 10 }).notNull().default('online'),
+    topic: varchar('topic', { length: 60 }),
+    description: text('description'),
+    durationMinutes: integer('duration_minutes'),
+    /** Test bzw. SCORM: mindestens so viel Prozent */
+    passPercent: integer('pass_percent').notNull().default(80),
+    /** SCORM: Abschluss zählt erst nach so vielen Minuten (vom Server gemessen, ab Start des Durchgangs); leer = keine Mindestdauer */
+    minMinutes: integer('min_minutes'),
+    /** nicht bestandene Durchgänge je Tag (online); leer = unbegrenzt */
+    maxAttemptsPerDay: integer('max_attempts_per_day').default(3),
+    /** Gültigkeit eines Nachweises; leer = unbefristet (Schulungspflichten können kürzer sein) */
+    validityMonths: integer('validity_months'),
+    /** z. B. die Betriebsanweisung aus dem QM */
+    documentId: integer('document_id').references(() => qmDocuments.id),
+    ownerId: integer('owner_id').references(() => users.id),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('lms_courses_document_idx').on(t.documentId),
+  ],
+);
 
-export const lmsLessons = pgTable('lms_lessons', {
-  id: serial('id').primaryKey(),
-  courseId: integer('course_id')
-    .notNull()
-    .references(() => lmsCourses.id, { onDelete: 'cascade' }),
-  sequence: integer('sequence').notNull().default(10),
-  title: varchar('title', { length: 200 }).notNull(),
-  /** text | document (QM-Dokument lesen) | file (Video/PDF als Anhang) | quiz */
-  kind: varchar('kind', { length: 10 }).notNull().default('text'),
-  content: text('content'),
-  documentId: integer('document_id').references(() => qmDocuments.id),
-  ...tracking,
-});
+export const lmsLessons = pgTable(
+  'lms_lessons',
+  {
+    id: serial('id').primaryKey(),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => lmsCourses.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    title: varchar('title', { length: 200 }).notNull(),
+    /** text | document (QM-Dokument lesen) | file (Video/PDF als Anhang) | quiz */
+    kind: varchar('kind', { length: 10 }).notNull().default('text'),
+    content: text('content'),
+    documentId: integer('document_id').references(() => qmDocuments.id),
+    ...tracking,
+  },
+  (t) => [
+    index('lms_lessons_course_idx').on(t.courseId),
+    index('lms_lessons_document_idx').on(t.documentId),
+  ],
+);
 
-export const lmsQuestions = pgTable('lms_questions', {
-  id: serial('id').primaryKey(),
-  lessonId: integer('lesson_id')
-    .notNull()
-    .references(() => lmsLessons.id, { onDelete: 'cascade' }),
-  sequence: integer('sequence').notNull().default(10),
-  question: text('question').notNull(),
-  /** eine Antwort je Zeile, richtige mit * davor */
-  answersText: text('answers_text').notNull(),
-  explanation: text('explanation'),
-  ...tracking,
-});
+export const lmsQuestions = pgTable(
+  'lms_questions',
+  {
+    id: serial('id').primaryKey(),
+    lessonId: integer('lesson_id')
+      .notNull()
+      .references(() => lmsLessons.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    question: text('question').notNull(),
+    /** eine Antwort je Zeile, richtige mit * davor */
+    answersText: text('answers_text').notNull(),
+    explanation: text('explanation'),
+    ...tracking,
+  },
+  (t) => [
+    index('lms_questions_lesson_idx').on(t.lessonId),
+  ],
+);
 
 /** Schulungspflicht: wer welchen Kurs wie oft braucht */
-export const lmsRequirements = pgTable('lms_requirements', {
-  id: serial('id').primaryKey(),
-  courseId: integer('course_id')
-    .notNull()
-    .references(() => lmsCourses.id),
-  /** all | departments | functions | employees */
-  appliesTo: varchar('applies_to', { length: 12 }).notNull().default('all'),
-  /** Wiederholung; leer = einmalig */
-  intervalMonths: integer('interval_months'),
-  /** Frist für die erste Schulung (ab Eintritt bzw. ab heute) */
-  firstDueDays: integer('first_due_days').notNull().default(30),
-  remindDays: integer('remind_days').notNull().default(14),
-  note: text('note'),
-  companyId: integer('company_id').references(() => companies.id),
-  active: boolean('active').notNull().default(true),
-  ...tracking,
-});
+export const lmsRequirements = pgTable(
+  'lms_requirements',
+  {
+    id: serial('id').primaryKey(),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => lmsCourses.id),
+    /** all | departments | functions | employees */
+    appliesTo: varchar('applies_to', { length: 12 }).notNull().default('all'),
+    /** Wiederholung; leer = einmalig */
+    intervalMonths: integer('interval_months'),
+    /** Frist für die erste Schulung (ab Eintritt bzw. ab heute) */
+    firstDueDays: integer('first_due_days').notNull().default(30),
+    remindDays: integer('remind_days').notNull().default(14),
+    note: text('note'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('lms_requirements_course_idx').on(t.courseId),
+  ],
+);
 
 export const lmsRequirementDepartments = pgTable(
   'lms_requirement_departments',
@@ -3183,7 +3474,10 @@ export const lmsRequirementDepartments = pgTable(
       .notNull()
       .references(() => departments.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.requirementId, t.departmentId] })],
+  (t) => [
+    primaryKey({ columns: [t.requirementId, t.departmentId] }),
+    index('lms_requirement_departments_department_idx').on(t.departmentId),
+  ],
 );
 export const lmsRequirementFunctions = pgTable(
   'lms_requirement_functions',
@@ -3207,26 +3501,35 @@ export const lmsRequirementEmployees = pgTable(
       .notNull()
       .references(() => employees.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.requirementId, t.employeeId] })],
+  (t) => [
+    primaryKey({ columns: [t.requirementId, t.employeeId] }),
+    index('lms_requirement_employees_employee_idx').on(t.employeeId),
+  ],
 );
 
 /** Präsenz-Termin mit Teilnehmerliste und Unterschriften */
-export const lmsSessions = pgTable('lms_sessions', {
-  id: serial('id').primaryKey(),
-  courseId: integer('course_id')
-    .notNull()
-    .references(() => lmsCourses.id),
-  name: varchar('name', { length: 200 }),
-  startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
-  endsAt: timestamp('ends_at', { withTimezone: true }),
-  location: varchar('location', { length: 200 }),
-  trainer: varchar('trainer', { length: 200 }),
-  content: text('content'),
-  /** planned | done | cancelled */
-  state: varchar('state', { length: 10 }).notNull().default('planned'),
-  companyId: integer('company_id').references(() => companies.id),
-  ...tracking,
-});
+export const lmsSessions = pgTable(
+  'lms_sessions',
+  {
+    id: serial('id').primaryKey(),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => lmsCourses.id),
+    name: varchar('name', { length: 200 }),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    location: varchar('location', { length: 200 }),
+    trainer: varchar('trainer', { length: 200 }),
+    content: text('content'),
+    /** planned | done | cancelled */
+    state: varchar('state', { length: 10 }).notNull().default('planned'),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [
+    index('lms_sessions_course_idx').on(t.courseId),
+  ],
+);
 
 export const lmsSessionParticipants = pgTable(
   'lms_session_participants',
@@ -3243,7 +3546,10 @@ export const lmsSessionParticipants = pgTable(
     signatureId: integer('signature_id'),
     ...tracking,
   },
-  (t) => [uniqueIndex('lms_session_participants_uq').on(t.sessionId, t.employeeId)],
+  (t) => [
+    uniqueIndex('lms_session_participants_uq').on(t.sessionId, t.employeeId),
+    index('lms_session_participants_employee_idx').on(t.employeeId),
+  ],
 );
 
 /** Schulungsnachweis (Grundlage für Matrix und Audits) */
@@ -3270,7 +3576,11 @@ export const lmsCompletions = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
-  (t) => [index('lms_completions_emp_idx').on(t.employeeId, t.courseId)],
+  (t) => [
+    index('lms_completions_emp_idx').on(t.employeeId, t.courseId),
+    index('lms_completions_course_idx').on(t.courseId),
+    index('lms_completions_session_idx').on(t.sessionId),
+  ],
 );
 
 /** fällige Schulung je Person (aus Pflicht oder von Hand zugewiesen) */
@@ -3294,35 +3604,48 @@ export const lmsAssignments = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
-  (t) => [index('lms_assignments_emp_idx').on(t.employeeId)],
+  (t) => [
+    index('lms_assignments_emp_idx').on(t.employeeId),
+    index('lms_assignments_completion_idx').on(t.completionId),
+    index('lms_assignments_course_idx').on(t.courseId),
+    index('lms_assignments_requirement_idx').on(t.requirementId),
+  ],
 );
 
 /** Durchgang durch einen Online- oder SCORM-Kurs */
-export const lmsAttempts = pgTable('lms_attempts', {
-  id: serial('id').primaryKey(),
-  employeeId: integer('employee_id')
-    .notNull()
-    .references(() => employees.id),
-  courseId: integer('course_id')
-    .notNull()
-    .references(() => lmsCourses.id),
-  assignmentId: integer('assignment_id').references(() => lmsAssignments.id),
-  /** running | passed | failed */
-  state: varchar('state', { length: 10 }).notNull().default('running'),
-  lessonsDone: jsonb('lessons_done').$type<number[]>().notNull().default([]),
-  answers: jsonb('answers').$type<Record<string, number[]>>(),
-  /** gemischte Reihenfolge: Frage-Id → ursprüngliche Antwortnummern in der angezeigten Reihenfolge; „order“ = Frage-Ids */
-  layout: jsonb('layout').$type<{ order: number[]; answers: Record<string, number[]> }>(),
-  score: integer('score'),
-  /** SCORM-Daten je Lerneinheit (SCO) */
-  cmi: jsonb('cmi').$type<Record<string, unknown>>(),
-  /** SCORM: mit welchem Paket der Durchgang läuft (neues Paket → neue Durchgänge) */
-  scormPackageId: integer('scorm_package_id').references(() => lmsScormPackages.id),
-  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
-  finishedAt: timestamp('finished_at', { withTimezone: true }),
-  /** SCORM: wann Kraken die erste Seite des Kurses für diesen Durchgang ausgeliefert hat (ohne: kein Abschluss) */
-  contentServedAt: timestamp('content_served_at', { withTimezone: true }),
-});
+export const lmsAttempts = pgTable(
+  'lms_attempts',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    courseId: integer('course_id')
+      .notNull()
+      .references(() => lmsCourses.id),
+    assignmentId: integer('assignment_id').references(() => lmsAssignments.id),
+    /** running | passed | failed */
+    state: varchar('state', { length: 10 }).notNull().default('running'),
+    lessonsDone: jsonb('lessons_done').$type<number[]>().notNull().default([]),
+    answers: jsonb('answers').$type<Record<string, number[]>>(),
+    /** gemischte Reihenfolge: Frage-Id → ursprüngliche Antwortnummern in der angezeigten Reihenfolge; „order“ = Frage-Ids */
+    layout: jsonb('layout').$type<{ order: number[]; answers: Record<string, number[]> }>(),
+    score: integer('score'),
+    /** SCORM-Daten je Lerneinheit (SCO) */
+    cmi: jsonb('cmi').$type<Record<string, unknown>>(),
+    /** SCORM: mit welchem Paket der Durchgang läuft (neues Paket → neue Durchgänge) */
+    scormPackageId: integer('scorm_package_id').references(() => lmsScormPackages.id),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    /** SCORM: wann Kraken die erste Seite des Kurses für diesen Durchgang ausgeliefert hat (ohne: kein Abschluss) */
+    contentServedAt: timestamp('content_served_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('lms_attempts_assignment_idx').on(t.assignmentId),
+    index('lms_attempts_course_idx').on(t.courseId),
+    index('lms_attempts_scorm_package_idx').on(t.scormPackageId),
+  ],
+);
 
 /** SCORM-Paket (1.2 oder 2004) eines Kurses; das neueste aktive gilt */
 export const lmsScormPackages = pgTable('lms_scorm_packages', {
@@ -3346,48 +3669,62 @@ export const lmsScormPackages = pgTable('lms_scorm_packages', {
 /* ───────────── QM: Prozesslandkarte ───────────── */
 
 /** Prozess der Prozesslandkarte (Führung, Kern, Unterstützung), auch mit Teilprozessen */
-export const qmProcesses = pgTable('qm_processes', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 200 }).notNull(),
-  /** management | core | support */
-  kind: varchar('kind', { length: 12 }).notNull().default('core'),
-  sequence: integer('sequence').notNull().default(10),
-  parentId: integer('parent_id').references((): AnyPgColumn => qmProcesses.id, { onDelete: 'set null' }),
-  ownerId: integer('owner_id').references(() => users.id),
-  departmentId: integer('department_id').references(() => departments.id),
-  purpose: text('purpose'),
-  description: text('description'),
-  inputs: text('inputs'),
-  outputs: text('outputs'),
-  kpis: text('kpis'),
-  /** Ablauf in Node-RED (Name oder Adresse), z. B. die automatisierten Schritte des Prozesses */
-  flowRef: varchar('flow_ref', { length: 300 }),
-  /** Ablaufdiagramm in BPMN 2.0 (XML mit Diagramm-Daten); nur über /api/qm/processes/:id/bpmn */
-  bpmn: text('bpmn'),
-  /** QM-Dokument, über das Prüfung und Freigabe laufen (Dokumentart „Prozessbeschreibung“) */
-  documentId: integer('document_id').references((): AnyPgColumn => qmDocuments.id),
-  bpmnUpdatedAt: timestamp('bpmn_updated_at', { withTimezone: true }),
-  bpmnUpdatedBy: integer('bpmn_updated_by').references(() => users.id),
-  companyId: integer('company_id').references(() => companies.id),
-  active: boolean('active').notNull().default(true),
-  ...custom,
-  ...tracking,
-});
+export const qmProcesses = pgTable(
+  'qm_processes',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    /** management | core | support */
+    kind: varchar('kind', { length: 12 }).notNull().default('core'),
+    sequence: integer('sequence').notNull().default(10),
+    parentId: integer('parent_id').references((): AnyPgColumn => qmProcesses.id, { onDelete: 'set null' }),
+    ownerId: integer('owner_id').references(() => users.id),
+    departmentId: integer('department_id').references(() => departments.id),
+    purpose: text('purpose'),
+    description: text('description'),
+    inputs: text('inputs'),
+    outputs: text('outputs'),
+    kpis: text('kpis'),
+    /** Ablauf in Node-RED (Name oder Adresse), z. B. die automatisierten Schritte des Prozesses */
+    flowRef: varchar('flow_ref', { length: 300 }),
+    /** Ablaufdiagramm in BPMN 2.0 (XML mit Diagramm-Daten); nur über /api/qm/processes/:id/bpmn */
+    bpmn: text('bpmn'),
+    /** QM-Dokument, über das Prüfung und Freigabe laufen (Dokumentart „Prozessbeschreibung“) */
+    documentId: integer('document_id').references((): AnyPgColumn => qmDocuments.id),
+    bpmnUpdatedAt: timestamp('bpmn_updated_at', { withTimezone: true }),
+    bpmnUpdatedBy: integer('bpmn_updated_by').references(() => users.id),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [
+    index('qm_processes_department_idx').on(t.departmentId),
+    index('qm_processes_document_idx').on(t.documentId),
+    index('qm_processes_parent_idx').on(t.parentId),
+  ],
+);
 
 /** Stand eines Prozesses zum Zeitpunkt der Einreichung (Texte + Diagramm) – gehört zu einer QM-Fassung, nach der Einreichung unveränderlich */
-export const qmProcessSnapshots = pgTable('qm_process_snapshots', {
-  versionId: integer('version_id')
-    .primaryKey()
-    .references(() => qmDocVersions.id, { onDelete: 'cascade' }),
-  processId: integer('process_id')
-    .notNull()
-    .references(() => qmProcesses.id, { onDelete: 'cascade' }),
-  data: jsonb('data').notNull(),
-  bpmn: text('bpmn'),
-  /** SHA-256 über Texte und Diagramm – zeigt „geändert seit Freigabe“ */
-  fingerprint: varchar('fingerprint', { length: 64 }).notNull(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const qmProcessSnapshots = pgTable(
+  'qm_process_snapshots',
+  {
+    versionId: integer('version_id')
+      .primaryKey()
+      .references(() => qmDocVersions.id, { onDelete: 'cascade' }),
+    processId: integer('process_id')
+      .notNull()
+      .references(() => qmProcesses.id, { onDelete: 'cascade' }),
+    data: jsonb('data').notNull(),
+    bpmn: text('bpmn'),
+    /** SHA-256 über Texte und Diagramm – zeigt „geändert seit Freigabe“ */
+    fingerprint: varchar('fingerprint', { length: 64 }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('qm_process_snapshots_process_idx').on(t.processId),
+  ],
+);
 
 export const qmProcessDocuments = pgTable(
   'qm_process_documents',
@@ -3399,7 +3736,10 @@ export const qmProcessDocuments = pgTable(
       .notNull()
       .references(() => qmDocuments.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.processId, t.documentId] })],
+  (t) => [
+    primaryKey({ columns: [t.processId, t.documentId] }),
+    index('qm_process_documents_document_idx').on(t.documentId),
+  ],
 );
 
 export const qmProcessCourses = pgTable(
@@ -3412,35 +3752,45 @@ export const qmProcessCourses = pgTable(
       .notNull()
       .references(() => lmsCourses.id, { onDelete: 'cascade' }),
   },
-  (t) => [primaryKey({ columns: [t.processId, t.courseId] })],
+  (t) => [
+    primaryKey({ columns: [t.processId, t.courseId] }),
+    index('qm_process_courses_course_idx').on(t.courseId),
+  ],
 );
 
 /* ───────────── QM: Gefährdungsbeurteilungen und Risiken ───────────── */
 
 /** Gefährdungsbeurteilung (§ 5 ArbSchG) oder QM-Risikobetrachtung (ISO 9001 6.1) */
-export const qmAssessments = pgTable('qm_assessments', {
-  id: serial('id').primaryKey(),
-  number: varchar('number', { length: 30 }).unique(),
-  /** hazard (Gefährdungsbeurteilung) | risk (Risiken und Chancen) */
-  kind: varchar('kind', { length: 10 }).notNull().default('hazard'),
-  title: varchar('title', { length: 300 }).notNull(),
-  /** Arbeitsplatz, Tätigkeit oder Bereich */
-  scope: text('scope'),
-  departmentId: integer('department_id').references(() => departments.id),
-  processId: integer('process_id').references(() => qmProcesses.id),
-  responsibleId: integer('responsible_id').references(() => users.id),
-  participants: text('participants'),
-  /** draft | active | archived */
-  state: varchar('state', { length: 10 }).notNull().default('draft'),
-  assessedOn: date('assessed_on'),
-  reviewMonths: integer('review_months').notNull().default(12),
-  nextReview: date('next_review'),
-  reviewReminded: boolean('review_reminded').notNull().default(false),
-  companyId: integer('company_id').references(() => companies.id),
-  active: boolean('active').notNull().default(true),
-  ...custom,
-  ...tracking,
-});
+export const qmAssessments = pgTable(
+  'qm_assessments',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).unique(),
+    /** hazard (Gefährdungsbeurteilung) | risk (Risiken und Chancen) */
+    kind: varchar('kind', { length: 10 }).notNull().default('hazard'),
+    title: varchar('title', { length: 300 }).notNull(),
+    /** Arbeitsplatz, Tätigkeit oder Bereich */
+    scope: text('scope'),
+    departmentId: integer('department_id').references(() => departments.id),
+    processId: integer('process_id').references(() => qmProcesses.id),
+    responsibleId: integer('responsible_id').references(() => users.id),
+    participants: text('participants'),
+    /** draft | active | archived */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    assessedOn: date('assessed_on'),
+    reviewMonths: integer('review_months').notNull().default(12),
+    nextReview: date('next_review'),
+    reviewReminded: boolean('review_reminded').notNull().default(false),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...custom,
+    ...tracking,
+  },
+  (t) => [
+    index('qm_assessments_department_idx').on(t.departmentId),
+    index('qm_assessments_process_idx').on(t.processId),
+  ],
+);
 
 /** Gefährdung bzw. Risiko mit Bewertung vorher/nachher (Wahrscheinlichkeit × Schwere, je 1–5) */
 export const qmHazards = pgTable(
@@ -3494,7 +3844,11 @@ export const qmMeasures = pgTable(
     reminded: boolean('reminded').notNull().default(false),
     ...tracking,
   },
-  (t) => [index('qm_measures_hazard_idx').on(t.hazardId)],
+  (t) => [
+    index('qm_measures_hazard_idx').on(t.hazardId),
+    index('qm_measures_course_idx').on(t.courseId),
+    index('qm_measures_document_idx').on(t.documentId),
+  ],
 );
 
 /** Entpackte Dateien eines SCORM-Pakets (ausgeliefert in einem abgeschotteten Rahmen) */
@@ -3555,7 +3909,11 @@ export const vehicleContracts = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('vehicle_contracts_vehicle_idx').on(t.vehicleId), index('vehicle_contracts_end_idx').on(t.endDate)],
+  (t) => [
+    index('vehicle_contracts_vehicle_idx').on(t.vehicleId),
+    index('vehicle_contracts_end_idx').on(t.endDate),
+    index('vehicle_contracts_partner_idx').on(t.partnerId),
+  ],
 );
 
 /** Tank-, Service-, Lade- und Mautkarten je Fahrzeug */
@@ -3598,7 +3956,11 @@ export const vehicleOdometer = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('vehicle_odometer_vehicle_idx').on(t.vehicleId, t.day), uniqueIndex('vehicle_odometer_fueling_uq').on(t.fuelingId)],
+  (t) => [
+    index('vehicle_odometer_vehicle_idx').on(t.vehicleId, t.day),
+    uniqueIndex('vehicle_odometer_fueling_uq').on(t.fuelingId),
+    index('vehicle_odometer_employee_idx').on(t.employeeId),
+  ],
 );
 
 export const vehicleFuelings = pgTable(
@@ -3628,7 +3990,12 @@ export const vehicleFuelings = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('vehicle_fuelings_vehicle_idx').on(t.vehicleId, t.day), index('vehicle_fuelings_ref_idx').on(t.externalRef)],
+  (t) => [
+    index('vehicle_fuelings_vehicle_idx').on(t.vehicleId, t.day),
+    index('vehicle_fuelings_ref_idx').on(t.externalRef),
+    index('vehicle_fuelings_card_idx').on(t.cardId),
+    index('vehicle_fuelings_employee_idx').on(t.employeeId),
+  ],
 );
 
 /** Wartungsintervalle: fällig nach Kilometern und/oder Zeit */
@@ -3775,7 +4142,10 @@ export const workTargets = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('work_targets_employee_idx').on(t.employeeId, t.projectId, t.unitTypeId)],
+  (t) => [
+    index('work_targets_employee_idx').on(t.employeeId, t.projectId, t.unitTypeId),
+    index('work_targets_project_idx').on(t.projectId),
+  ],
 );
 
 /** Tagesleistung: was ein Monteur an einem Tag geschafft hat – mit Vorgabe und Bonus zum Zeitpunkt der Erfassung */
@@ -3809,7 +4179,11 @@ export const workOutputs = pgTable(
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [uniqueIndex('work_outputs_uq').on(t.employeeId, t.projectId, t.unitTypeId, t.day), index('work_outputs_day_idx').on(t.day)],
+  (t) => [
+    uniqueIndex('work_outputs_uq').on(t.employeeId, t.projectId, t.unitTypeId, t.day),
+    index('work_outputs_day_idx').on(t.day),
+    index('work_outputs_project_idx').on(t.projectId),
+  ],
 );
 
 /** Einzelauftrag im Projekt: wird einem Monteur zugeteilt und von ihm als erledigt oder nicht erledigt (mit Grund) gemeldet */
