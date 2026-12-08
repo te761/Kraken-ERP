@@ -2,6 +2,8 @@
 
 **Kraken** ist ein ERP für Handwerks- und Netzbaubetriebe – viele Arme, ein Kopf: Stammdaten, Projekte, Einsatzplanung, Außendienst und Faktura in einem System. Daten aus Odoo lassen sich übernehmen. Alle Prozesse lassen sich im Prozess-Editor (Node-RED) ohne Programmierung anpassen.
 
+*English: see [About Kraken (English)](#about-kraken-english) below.*
+
 ## Starten mit Docker
 
 ```bash
@@ -36,6 +38,42 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 
 **Hinweise**
 - [Korrekturen aus der Logik-Prüfung](docs/logik-pruefung.md)
+
+## About Kraken (English)
+
+**Kraken** is a self-hosted ERP for trade and utility-construction businesses (civil works, network and service-connection
+construction, field service): master data, projects, scheduling, field service and invoicing in one system. The user
+interface and the documentation are **in German**, and several features are built for German law and German tools.
+
+**What it covers**
+- Projects, tasks, a planning board for crews and vehicles, site reports with photos and signatures, forms
+- Sales (leads), orders, invoicing incl. measurement-based billing, e-invoices (XRechnung), dunning, DATEV export,
+  SEPA direct debit, service contracts, bank statement import (camt.053)
+- Purchasing and stock (locations, cable pieces, inventory), fleet, time tracking (app and kiosk), leave, expenses,
+  payroll export (DATEV LODAS)
+- Quality management, training (LMS, SCORM), helpdesk tickets, dashboards, custom fields and industry template packages
+- Sign-in via Active Directory/LDAP or OpenID Connect (e.g. Microsoft Entra), optional modules per company
+- Import from Odoo (API or CSV), with a mapping file for your own Studio fields ([docs/odoo-import.md](docs/odoo-import.md))
+- Process automation without code in an embedded Node-RED editor
+- Native Android and iOS apps: [te761/Kraken-ERP-mobile](https://github.com/te761/Kraken-ERP-mobile)
+
+**Stack:** NestJS (Node.js) and PostgreSQL 16 with Drizzle ORM, React web app with offline support, Node-RED, all in
+Docker Compose.
+
+**Quick start:** `cp .env.example .env`, set the passwords and keys (production refuses to start with example values),
+then `docker compose up -d --build` and open `http://<server>:8080`. The first start creates the company and the
+administrator from `.env`; database migrations run on every start. Demo data: `docker compose exec api node
+dist/importer/cli.js --demo`. Tests: `scripts/test.sh` (needs PostgreSQL 16 with an empty database `erp_test`).
+
+**Contributing:** issues and pull requests are welcome, in English or German. Code, comments and the user interface are
+German; please keep new user-facing text in German. Report security issues privately as described in
+[SECURITY.md](SECURITY.md).
+
+**License and liability:** Kraken is free software under the **GNU AGPL-3.0** ([LICENSE](LICENSE)). It is provided
+**"as is", without any warranty** – including correctness of calculations (invoices, taxes, payroll and time data) or
+legal compliance – and the authors and contributors accept **no liability** for damage from its use, to the extent
+permitted by law (AGPL-3.0, sections 15 and 16). Operating the system, backups, checking results and meeting legal
+obligations are solely the operator's responsibility.
 
 ## Lizenz und Haftung
 
