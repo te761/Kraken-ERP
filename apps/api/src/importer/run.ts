@@ -11,7 +11,7 @@
  * Verweise auf Datensätze desselben Typs (übergeordneter Kontakt, Vorgesetzte) werden sofort gesetzt, wenn das Ziel
  * schon importiert ist (in Odoo der Normalfall), sonst in einem zweiten Durchgang – so bleibt der Verlauf sauber.
  */
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, getTableName, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../db/client';
 import {
@@ -47,10 +47,12 @@ import {
   stockLocations,
   stockMoves,
   stockQuants,
+  odooImportState,
 } from '../db/schema';
 import { ModelDef, UserContext } from '../core/model';
 import { RecordsService } from '../core/records.service';
-import { getModel } from '../core/registry';
+import { allModels, getModel } from '../core/registry';
+import { PaymentTerm, parseNumber, parsePaymentTerm, taxRateOf } from './convert';
 import { decodeBase64Limited } from './limits';
 import { EMPTY_MAPPING, OdooMapping, StudioModel, sectionFields } from './mapping';
 import { OdooRecord, Ref, Source } from './source';
@@ -74,12 +76,8 @@ type Values = Record<string, unknown>;
 
 const str = (v: unknown) => (v === null || v === undefined || v === false ? null : String(v).trim() || null);
 const bool = (v: unknown) => v === true || v === 'True' || v === 'true' || v === '1' || v === 1;
-const num = (v: unknown) => {
-  const s = str(v);
-  if (s === null) return null;
-  const n = Number(s.replace(',', '.'));
-  return Number.isFinite(n) ? n : null;
-};
+/** Zahl aus API oder CSV, auch „1.234,56“ aus Excel mit deutschem Zahlenformat (convert.ts) */
+const num = parseNumber;
 const int = (v: unknown) => {
   const n = num(v);
   return n === null ? null : Math.trunc(n);
@@ -149,23 +147,12 @@ const UOM_BY_NAME: [RegExp, string][] = [
   [/^(psch|pauschal)$/i, 'psch'],
 ];
 
-/** "30 Tage netto" → 30, "Sofort zahlbar" → 0. */
-function paymentDays(v: unknown): number | null {
+/** Zahlungsbedingung: Ziel und Skonto aus dem Namen (sonst der externen Kennung), siehe convert.ts › parsePaymentTerm */
+function paymentTerm(v: unknown): (PaymentTerm & { label: string }) | null {
   const r = ref(v);
   if (!r) return null;
-  const text = `${r.name ?? ''} ${r.ref}`;
-  if (/sofort|immediate/i.test(text)) return 0;
-  const m = /(\d{1,3})\s*(tage|days)/i.exec(text) ?? /(\d{1,3})/.exec(r.name ?? '');
-  return m ? Number(m[1]) : null;
-}
-
-/** "19% USt" bzw. "account.1_tax_ust_19_skr03" → "19". */
-function taxRate(v: unknown): string | null {
-  for (const t of refs(v)) {
-    const m = /(\d{1,2})\s*%/.exec(t.name ?? '') ?? /_(19|7|0)(?:_|$)/.exec(t.ref);
-    if (m && ['19', '7', '0'].includes(m[1])) return m[1];
-  }
-  return null;
+  const label = r.name || r.ref;
+  return { ...parsePaymentTerm(r.name ? `${r.name}` : r.ref), label };
 }
 
 /** "Mehmet Ali Yilmaz" → Vorname "Mehmet Ali", Nachname "Yilmaz". */
@@ -207,6 +194,44 @@ const ODOO_MODELS: Record<string, string> = {
   'project.task': 'task',
 };
 
+/* ───────────── Umstellung abgeschlossen ───────────── */
+
+export const IMPORT_LOGIN = 'odoo-import@system.local';
+
+export class CutoverError extends Error {}
+
+export async function importState() {
+  const [row] = await db.select().from(odooImportState).where(eq(odooImportState.id, 1));
+  return { cutoverAt: row?.cutoverAt ?? null, cutoverNote: row?.cutoverNote ?? null, lastRunAt: row?.lastRunAt ?? null };
+}
+
+/** „Umstellung abgeschlossen“ setzen (Datum, Vermerk) oder wieder aufheben (null) */
+export async function setCutover(done: boolean, note: string | null = null) {
+  const values = { cutoverAt: done ? new Date() : null, cutoverNote: done ? (note?.slice(0, 300) ?? null) : null };
+  await db.insert(odooImportState).values({ id: 1, ...values }).onConflictDoUpdate({ target: odooImportState.id, set: values });
+}
+
+/**
+ * Aus Odoo übernommene Datensätze, die danach in Kraken jemand anderes als der Import geändert hat – je Modell.
+ * Alle Tabellen mit Herkunft (odoo_ref) und Änderungsvermerk (updated_by).
+ */
+export async function changedSinceImport(): Promise<{ table: string; label: string; count: number }[]> {
+  const [u] = await db.select({ id: users.id }).from(users).where(eq(users.login, IMPORT_LOGIN));
+  if (!u) return [];
+  const tables = (await db.execute(sql`
+    SELECT c.table_name AS t FROM information_schema.columns c
+    WHERE c.table_schema = 'public' AND c.column_name = 'odoo_ref'
+      AND EXISTS (SELECT 1 FROM information_schema.columns x WHERE x.table_schema = 'public' AND x.table_name = c.table_name AND x.column_name = 'updated_by')
+    ORDER BY 1`)).rows as { t: string }[];
+  const labels = new Map(allModels().map((m) => [getTableName(m.table), m.labelPlural]));
+  const out: { table: string; label: string; count: number }[] = [];
+  for (const { t } of tables) {
+    const r = (await db.execute(sql`SELECT count(*)::int AS n FROM ${sql.identifier(t)} WHERE odoo_ref IS NOT NULL AND updated_by IS NOT NULL AND updated_by <> ${u.id}`)).rows[0] as { n: number };
+    if (r.n > 0) out.push({ table: t, label: labels.get(t) ?? t, count: r.n });
+  }
+  return out;
+}
+
 /* ───────────── Import ───────────── */
 
 export class OdooImport {
@@ -220,11 +245,27 @@ export class OdooImport {
   constructor(
     private readonly source: Source,
     private readonly mapping: OdooMapping = EMPTY_MAPPING,
+    private readonly opts: { force?: boolean } = {},
   ) {
     this.report = { source: source.label, startedAt: new Date().toISOString(), models: {}, errors: [], warnings: [] };
   }
 
   async run(): Promise<ImportReport> {
+    // Nach der Umstellung nur mit --force; geänderte Datensätze vorher nennen (sie werden auf den Odoo-Stand gesetzt)
+    const state = await importState();
+    const changed = await changedSinceImport();
+    const total = changed.reduce((a, c) => a + c.count, 0);
+    const list = changed.map((c) => `${c.label} ${c.count}`).join(', ');
+    if (state.cutoverAt && !this.opts.force) {
+      throw new CutoverError(
+        `Die Umstellung auf Kraken ist abgeschlossen (${state.cutoverAt.toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })}${state.cutoverNote ? `, ${state.cutoverNote}` : ''}). ` +
+          `Ein erneuter Import setzt Adressen, Preise, Archivierungen und Bankkonten auf den Odoo-Stand zurück und bucht Lagerdifferenzen` +
+          `${total ? ` – betroffen wären ${total} seit dem Import in Kraken geänderte Datensätze (${list})` : ''}. Nur mit --force.`,
+      );
+    }
+    if (state.cutoverAt) this.report.warnings.push('Import trotz abgeschlossener Umstellung (--force)');
+    if (total) this.report.warnings.push(`${total} Datensätze waren seit dem letzten Import in Kraken geändert und wurden mit dem Odoo-Stand überschrieben, wo Odoo andere Werte hat (${list})`);
+
     await this.prepare();
 
     const banks = new Map(
@@ -281,7 +322,7 @@ export class OdooImport {
         isSupplier: (num(r.supplier_rank) ?? 0) > 0 || int(r.l10n_de_datev_identifier) !== null,
         debitorNumber: int(r.l10n_de_datev_identifier_customer),
         creditorNumber: int(r.l10n_de_datev_identifier),
-        paymentTermDays: paymentDays(r.property_payment_term_id),
+        ...this.termValues(r.property_payment_term_id),
         notes: plain(r.comment),
         companyId: this.company(r.company_id, null),
         active: r.active === undefined ? true : bool(r.active),
@@ -379,7 +420,7 @@ export class OdooImport {
         uomId: this.uomOf(r.uom_id) ?? fallbackUom,
         salePrice: money(r.list_price) ?? '0.00',
         costPrice: money(r.standard_price) ?? '0.00',
-        taxRate: taxRate(r.taxes_id) ?? '19',
+        taxRate: this.productTax(r),
         canBeSold: r.sale_ok === undefined ? true : bool(r.sale_ok),
         canBePurchased: r.purchase_ok === undefined ? true : bool(r.purchase_ok),
         description: plain(r.description_sale),
@@ -396,6 +437,10 @@ export class OdooImport {
     await this.importChatter();
 
     this.report.finishedAt = new Date().toISOString();
+    await db
+      .insert(odooImportState)
+      .values({ id: 1, lastRunAt: new Date() })
+      .onConflictDoUpdate({ target: odooImportState.id, set: { lastRunAt: new Date() } });
     return this.report;
   }
 
@@ -1258,11 +1303,11 @@ export class OdooImport {
     const all = await db.select({ id: companies.id, name: companies.name }).from(companies);
     this.companyByName = new Map(all.map((c) => [c.name.toLowerCase(), c.id]));
 
-    let [u] = await db.select().from(users).where(eq(users.login, 'odoo-import@system.local'));
+    let [u] = await db.select().from(users).where(eq(users.login, IMPORT_LOGIN));
     if (!u) {
       [u] = await db
         .insert(users)
-        .values({ login: 'odoo-import@system.local', name: 'Odoo-Import', companyId: main.id, active: false, passwordHash: null })
+        .values({ login: IMPORT_LOGIN, name: 'Odoo-Import', companyId: main.id, active: false, passwordHash: null })
         .returning();
     }
     this.user = {
@@ -1380,6 +1425,36 @@ export class OdooImport {
   }
 
   /** Anlegen oder aktualisieren über den normalen Weg (Prüfung, Geschäftslogik, Verlauf). */
+  private termNotes = new Set<string>();
+  /** Zahlungsziel und Skonto des Kontakts; bei mehreren Fristen im Namen ein Hinweis je Bedingung */
+  private termValues(v: unknown): Values {
+    const t = paymentTerm(v);
+    if (!t) return { paymentTermDays: null };
+    if (t.note && !this.termNotes.has(t.label)) {
+      this.termNotes.add(t.label);
+      this.report.warnings.push(`Zahlungsbedingung „${t.label}“: ${t.note}`);
+    }
+    if (t.days === null && !this.termNotes.has(t.label)) {
+      this.termNotes.add(t.label);
+      this.report.warnings.push(`Zahlungsbedingung „${t.label}“: kein Zahlungsziel erkannt – bitte am Kontakt eintragen`);
+    }
+    return {
+      paymentTermDays: t.days,
+      skontoDays: t.skontoDays,
+      skontoPercent: t.skontoPercent === null ? null : String(t.skontoPercent),
+    };
+  }
+
+  /** Steuersatz des Produkts; ohne oder mit unbekannter Steuer 19 % und ein Hinweis (steuerfrei, § 13b, Ausland prüfen) */
+  private productTax(r: OdooRecord): string {
+    const taxes = refs(r.taxes_id);
+    const rate = taxRateOf(taxes);
+    if (rate) return rate;
+    const what = taxes.length ? `Steuer „${taxes.map((t) => t.name || t.ref).join(', ')}“ nicht erkannt` : 'in Odoo ohne Steuer';
+    this.report.warnings.push(`Produkt „${str(r.name) ?? r._key}“: ${what} – mit 19 % übernommen, bitte prüfen`);
+    return '19';
+  }
+
   private async upsert(def: ModelDef, r: OdooRecord, name: string, values: Values, system: Values = {}) {
     const stats = this.stats(def.name);
     Object.assign(values, this.customValues(def.name, r));

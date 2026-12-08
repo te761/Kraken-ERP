@@ -107,3 +107,49 @@ test('Demodaten-Schutz: Hinweis nennt, was schon vorhanden ist', () => {
   assert.match(m, /--force/);
   assert.ok(!/Projekte/.test(m));
 });
+
+/* Issue #6 */
+const { parseNumber, parsePaymentTerm, taxRateOf } = createRequire(import.meta.url)('../dist/importer/convert.js');
+
+test('Zahlen: Dezimalkomma, Tausenderpunkt aus Excel, Odoo-Punkt, Zahlen aus der API', () => {
+  assert.equal(parseNumber('1.234,56'), 1234.56);
+  assert.equal(parseNumber('1,234.56'), 1234.56);
+  assert.equal(parseNumber('1.234.567'), 1234567);
+  assert.equal(parseNumber('12,5'), 12.5);
+  assert.equal(parseNumber('-3,25'), -3.25);
+  assert.equal(parseNumber('1.234'), 1.234, 'ein Punkt ohne Komma bleibt Dezimalpunkt (Odoo-Export)');
+  assert.equal(parseNumber('€ 1.000,00'), 1000);
+  assert.equal(parseNumber('1 234,56'), 1234.56);
+  assert.equal(parseNumber(12.5), 12.5);
+  assert.equal(parseNumber(''), null);
+  assert.equal(parseNumber('abc'), null);
+  assert.equal(parseNumber(false), null);
+});
+
+test('Zahlungsbedingung: Ziel netto, Skonto getrennt, Hinweis bei mehreren Fristen', () => {
+  assert.deepEqual(parsePaymentTerm('30 Tage netto'), { days: 30, skontoDays: null, skontoPercent: null, note: null });
+  assert.equal(parsePaymentTerm('Sofort zahlbar').days, 0);
+  assert.equal(parsePaymentTerm('account.account_payment_term_14days').days, 14);
+  const a = parsePaymentTerm('10 Tage 2 % Skonto, 30 Tage netto');
+  assert.deepEqual([a.days, a.skontoDays, a.skontoPercent], [30, 10, 2]);
+  assert.match(a.note, /Ziel 30 Tage, Skonto 2 % binnen 10 Tagen/);
+  const b = parsePaymentTerm('2,5 % Skonto innerhalb 14 Tagen, 45 Tage rein netto');
+  assert.deepEqual([b.days, b.skontoDays, b.skontoPercent], [45, 14, 2.5]);
+  const c = parsePaymentTerm('14 Tage 3%, 30 Tage');
+  assert.deepEqual([c.days, c.skontoDays, c.skontoPercent], [30, 14, 3], 'ohne „netto“ die längste Frist');
+  assert.equal(parsePaymentTerm('Zahlbar in 60 Tagen ohne Abzug').days, 60);
+  const d = parsePaymentTerm('2/10 net 30');
+  assert.equal(d.days, 30);
+  assert.match(d.note, /Skonto nicht erkannt/);
+  assert.equal(parsePaymentTerm('25 % Skonto in 10 Tagen, 30 Tage').skontoPercent, null, 'unplausibles Skonto nicht übernehmen');
+});
+
+test('Steuersatz: 19/7/0 aus Name oder Kennung, steuerfrei/§ 13b = 0, sonst unbekannt', () => {
+  assert.equal(taxRateOf([{ ref: 'account.1_tax_ust_19_skr03' }]), '19');
+  assert.equal(taxRateOf([{ ref: 'x', name: '7% USt' }]), '7');
+  assert.equal(taxRateOf([{ ref: 'x', name: '0% EU' }]), '0');
+  assert.equal(taxRateOf([{ ref: 'x', name: 'Steuerfreie Umsätze' }]), '0');
+  assert.equal(taxRateOf([{ ref: 'x', name: '§13b Bauleistung' }]), '0');
+  assert.equal(taxRateOf([{ ref: 'x', name: '16% USt' }]), null);
+  assert.equal(taxRateOf([]), null);
+});
