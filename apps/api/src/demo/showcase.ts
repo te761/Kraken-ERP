@@ -725,8 +725,15 @@ ${entries.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>${e.di
       const att: any = await startAttempt(tx as any, mehmet, Number(course.id));
       const attemptId = Number(att.id ?? att.attemptId ?? att.attempt?.id);
       for (const l of lessons) if (Number(l.id) !== Number(quiz.id)) await lessonDone(tx as any, mehmet, attemptId, Number(l.id));
+      // Antworten sind je Durchgang gemischt: die richtigen über den Text in der angezeigten Reihenfolge finden
+      const shown = new Map<number, string[]>((att.lessons ?? []).flatMap((l: any) => l.questions.map((x: any) => [Number(x.id), x.answers as string[]])));
       const answers: Record<string, number[]> = {};
-      for (const qq of qs) answers[String(qq.id)] = String(qq.answers_text).split('\n').flatMap((a, i) => (a.startsWith('*') ? [i] : []));
+      for (const qq of qs) {
+        const right = String(qq.answers_text).split('\n').filter((a) => a.startsWith('*')).map((a) => a.replace(/^\*\s*/, '').trim());
+        answers[String(qq.id)] = right.map((t) => (shown.get(Number(qq.id)) ?? []).indexOf(t));
+      }
+      // Mindestdauer des Kurses: der Demo-Durchgang begann vor einer Stunde
+      await tx.execute(sql`UPDATE lms_attempts SET started_at = now() - interval '1 hour' WHERE id = ${attemptId}`);
       await finishAttempt(tx as any, mehmet, attemptId, answers);
     });
     // Präsenzunterweisung mit Teilnehmern, abgeschlossen; nächste geplant

@@ -6311,23 +6311,38 @@ describe('Schulungen: Pflichten mit Intervall, Online-Kurs mit Test, Präsenz mi
   });
 
   test('Kurs durcharbeiten: Lösungen bleiben verborgen; durchgefallen, wiederholt, bestanden → Nachweis mit Gültigkeit', async () => {
+    // Antworten werden je Durchgang gemischt: per Text wählen
+    const pick = (st, qid, texts) => {
+      const q = st.lessons.flatMap((l) => l.questions).find((x) => x.id === qid);
+      return texts.map((t) => q.answers.indexOf(t));
+    };
+    const aged = (id) => sqlq(`UPDATE lms_attempts SET started_at = now() - interval '1 hour' WHERE id = $1`, [id]);
     let s = (await anna.post('/lms/attempts', { courseId: course.id })).data;
     assert.equal(s.lessons.length, 2);
     const qs = s.lessons[1].questions;
-    assert.deepEqual(qs[0].answers, ['70', '85', '100']);
-    assert.equal(qs[1].multiple, true);
+    assert.deepEqual([...qs.find((q) => q.id === q1.id).answers].sort(), ['100', '70', '85']);
+    assert.equal(qs.find((q) => q.id === q2.id).multiple, true);
     assert.ok(!JSON.stringify(s).includes('*'), 'keine Markierung der richtigen Antwort');
     assert.equal((await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: {} })).status, 400, 'erst Lektionen');
     assert.equal((await anna.post(`/lms/attempts/${s.attemptId}/lessons/${s.lessons[0].id}`)).status, 201);
-    let f = (await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: { [q1.id]: [1], [q2.id]: [0] } })).data;
+    // Kurs dauert 20 Minuten: Abschluss frühestens nach der Hälfte
+    let early = await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: {} });
+    assert.equal(early.status, 400);
+    assert.match(early.data.message, /mindestens 10 Minuten/);
+    await aged(s.attemptId);
+    let f = (await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: { [q1.id]: pick(s, q1.id, ['85']), [q2.id]: pick(s, q2.id, ['Kapselgehörschutz']) } })).data;
     assert.equal(f.passed, false);
     assert.equal(f.score, 50);
-    assert.deepEqual(f.details.find((d) => d.questionId === q2.id).correctAnswers, [0, 1]);
+    assert.equal(f.right, 1);
+    assert.equal(f.total, 2);
+    assert.deepEqual(f.details, [], 'keine Lösungen nach dem Durchfallen');
     assert.ok((await anna.get('/lms/my')).data.open.some((o) => o.courseId === course.id), 'noch offen');
     s = (await anna.post('/lms/attempts', { courseId: course.id })).data;
     assert.notEqual(s.attemptId, undefined);
     await anna.post(`/lms/attempts/${s.attemptId}/lessons/${s.lessons[0].id}`);
-    f = (await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: { [q1.id]: [1], [q2.id]: [0, 1] } })).data;
+    await aged(s.attemptId);
+    f = (await anna.post(`/lms/attempts/${s.attemptId}/finish`, { answers: { [q1.id]: pick(s, q1.id, ['85']), [q2.id]: pick(s, q2.id, ['Kapselgehörschutz', 'Stöpsel']) } })).data;
+    assert.deepEqual(f.details.find((d) => d.questionId === q2.id).correctAnswers.length, 2, 'Lösungen nach dem Bestehen');
     assert.equal(f.passed, true);
     assert.equal(f.score, 100);
     const my = (await anna.get('/lms/my')).data;
@@ -9431,5 +9446,76 @@ describe('Tickets (Issue #4): Dringlichkeit je Team, Fristen in Geschäftszeiten
     assert.equal(mine.teams.find((x) => x.id === round.id).urgent, true);
     r = await admin.post('/my-tickets', { teamId: round.id, name: 'Server aus', priority: '3' });
     assert.equal(r.status, 201, JSON.stringify(r.data));
+  });
+});
+
+describe('Schulungen (Issue #5): Lösungen erst nach Bestehen, Versuche je Tag, Kurs ohne Inhalt, Matrix, Bescheinigungsdatum', () => {
+  const sql = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  let learner, empId, course, q;
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const role = roles.find((r) => r.permissions.includes('lms.self') && !r.permissions.includes('*'));
+    const u = (await admin.post('/models/user', { name: 'Lena Lernt', login: 'lena@i5.example', password: 'lernen-i5-123', companyId: 1, roleIds: [role.id] })).data;
+    assert.ok(u.id, JSON.stringify(u));
+    // ohne Unternehmen: gilt als Unternehmen 1
+    [{ id: empId }] = await sql(`INSERT INTO employees (first_name, last_name, user_id, active, company_id) VALUES ('Lena', 'Lernt', $1, true, NULL) RETURNING id`, [u.id]);
+    learner = await login('lena@i5.example', 'lernen-i5-123');
+    course = (await admin.post('/models/lms_course', { title: 'I5 Brandschutz', kind: 'online', passPercent: 100, maxAttemptsPerDay: 2 })).data;
+    const quiz = (await admin.post('/models/lms_lesson', { courseId: course.id, title: 'Test', kind: 'quiz' })).data;
+    q = (await admin.post('/models/lms_question', { lessonId: quiz.id, question: 'Womit Fettbrand löschen?', answersText: 'Wasser\n* Löschdecke\nMehl\nZucker', explanation: 'Nie mit Wasser' })).data;
+  });
+
+  test('Kurs ohne Lektionen lässt sich nicht starten', async () => {
+    const empty = (await admin.post('/models/lms_course', { title: 'I5 Leer', kind: 'online' })).data;
+    const r = await learner.post('/lms/attempts', { courseId: empty.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /keine Lektionen/);
+  });
+
+  test('Nicht bestanden: nur die Zahl der richtigen; höchstens 2 Fehlversuche am Tag; gemischte Antworten', async () => {
+    const wrong = (st) => ({ [q.id]: [st.lessons[0].questions[0].answers.indexOf('Wasser')] });
+    for (let i = 0; i < 2; i++) {
+      const s = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+      assert.deepEqual([...s.lessons[0].questions[0].answers].sort(), ['Löschdecke', 'Mehl', 'Wasser', 'Zucker']);
+      const [lay] = await sql(`SELECT layout FROM lms_attempts WHERE id = $1`, [s.attemptId]);
+      assert.deepEqual([...lay.layout.answers[String(q.id)]].sort(), [0, 1, 2, 3], 'Reihenfolge gespeichert');
+      const f = (await learner.post(`/lms/attempts/${s.attemptId}/finish`, { answers: wrong(s) })).data;
+      assert.equal(f.passed, false);
+      assert.equal(f.right, 0);
+      assert.deepEqual(f.details, []);
+      assert.ok(!JSON.stringify(f).includes('Wasser'), 'keine Erklärung');
+    }
+    const third = await learner.post('/lms/attempts', { courseId: course.id });
+    assert.equal(third.status, 409);
+    assert.match(third.data.message, /morgen/);
+    // am nächsten Tag wieder (Fehlversuche zählen je Tag)
+    await sql(`UPDATE lms_attempts SET finished_at = finished_at - interval '1 day' WHERE employee_id = $1 AND course_id = $2`, [empId, course.id]);
+    const s = (await learner.post('/lms/attempts', { courseId: course.id })).data;
+    const ok = s.lessons[0].questions[0].answers.indexOf('Löschdecke');
+    const f = (await learner.post(`/lms/attempts/${s.attemptId}/finish`, { answers: { [q.id]: [ok] } })).data;
+    assert.equal(f.passed, true);
+    assert.deepEqual(f.details[0].correctAnswers, [ok], 'Lösung in der angezeigten Reihenfolge');
+    assert.equal(f.details[0].explanation, 'Nie mit Wasser');
+  });
+
+  test('Qualifikationsmatrix zeigt Mitarbeitende ohne Unternehmen; Bescheinigung trägt das Abschlussdatum', async () => {
+    const m = (await admin.get('/lms/matrix')).data;
+    assert.ok(m.rows.some((r) => r.id === empId), 'Lena (ohne Unternehmen) steht in der Matrix');
+    const [c] = await sql(`SELECT id FROM lms_completions WHERE employee_id = $1 AND course_id = $2`, [empId, course.id]);
+    await sql(`UPDATE lms_completions SET completed_on = '2026-03-02' WHERE id = $1`, [c.id]);
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'lena@i5.example', password: 'lernen-i5-123' })).data.token;
+    const pdf = await fetch(`${BASE}/lms/completions/${c.id}/certificate`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(pdf.status, 200);
+    const text = await pdfText(Buffer.from(await pdf.arrayBuffer()));
+    assert.match(text, /, 2\.3\.2026 Unterschrift/, 'Ort, Datum = Abschlussdatum (nicht heute)');
   });
 });

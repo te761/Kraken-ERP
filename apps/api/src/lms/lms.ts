@@ -3,7 +3,8 @@
  * Teilnahmebescheinigung (PDF), Qualifikationsmatrix. Fälligkeiten, Gültigkeit und Erinnerungen rechnet die
  * Datenbank (Migration 0083).
  */
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { randomInt } from 'node:crypto';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Content } from 'pdfmake/interfaces';
 import type { Tx } from '../db/client';
 import {
@@ -27,6 +28,7 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { htmlToText } from '../core/html';
 import { mm, renderPdfDoc } from '../core/pdf';
+import { completionHold } from './scorm';
 
 export const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
 export const de = (d: string | null | undefined) => (d ? new Date(`${d.slice(0, 10)}T12:00:00Z`).toLocaleDateString('de-DE', { timeZone: 'UTC' }) : '');
@@ -36,6 +38,20 @@ export async function employeeOf(tx: Tx, user: UserContext) {
   const [e] = await tx.select().from(employees).where(and(eq(employees.userId, user.id), eq(employees.active, true))).limit(1);
   if (!e) throw new UserError('Ihr Benutzer ist mit keinem Mitarbeiter verknüpft – bitte an die Personalabteilung wenden', 400);
   return e;
+}
+
+/** Mindestdauer eines Durchgangs: eingetragen, sonst die Hälfte der Kursdauer, ohne Dauer keine */
+export const minMinutesOf = (c: { minMinutes: number | null; durationMinutes: number | null }) =>
+  c.minMinutes ?? (c.durationMinutes ? Math.ceil(c.durationMinutes / 2) : null);
+
+/** Fisher-Yates mit kryptographischem Zufall */
+function shuffled<T>(xs: T[]): T[] {
+  const a = [...xs];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
 }
 
 /** Antworten aus „eine je Zeile, richtige mit *“ */
@@ -70,6 +86,8 @@ export async function startAttempt(tx: Tx, user: UserContext, courseId: number) 
   const [course] = await tx.select().from(lmsCourses).where(and(eq(lmsCourses.id, courseId), eq(lmsCourses.active, true)));
   if (!course) throw new UserError('Kurs nicht gefunden', 404);
   if (!['online', 'scorm'].includes(course.kind)) throw new UserError('Dieser Kurs findet als Präsenz-Termin oder extern statt', 400);
+  const { lessons, questions, files, docs } = await courseContent(tx, courseId);
+  if (course.kind === 'online' && !lessons.length) throw new UserError('Dieser Kurs hat noch keine Lektionen', 400);
   // gleichzeitige Starts (zwei Tabs, Neuladen) ergeben denselben Durchgang
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('lms_attempt'), ${emp.id})`);
   let [attempt] = await tx
@@ -90,14 +108,38 @@ export async function startAttempt(tx: Tx, user: UserContext, courseId: number) 
     if (!pkg) throw new UserError('Für diesen Kurs ist noch kein SCORM-Paket hochgeladen', 400);
     scormPackageId = pkg.id;
   }
+  if (!attempt && course.kind === 'online' && course.maxAttemptsPerDay) {
+    // durchgefallen: nicht beliebig oft am selben Tag – sonst wird der Test zum Raten
+    const [{ n }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(lmsAttempts)
+      .where(
+        and(
+          eq(lmsAttempts.employeeId, emp.id),
+          eq(lmsAttempts.courseId, courseId),
+          eq(lmsAttempts.state, 'failed'),
+          sql`kraken_local_day(${lmsAttempts.finishedAt}) = kraken_local_day(now())`,
+        ),
+      );
+    if (n >= course.maxAttemptsPerDay)
+      throw new UserError(`Heute ${n} Versuche nicht bestanden – ein neuer Versuch ist morgen möglich. Bitte die Lektionen in Ruhe noch einmal durcharbeiten.`, 409);
+  }
   if (!attempt) {
+    // Reihenfolge von Fragen und Antworten je Durchgang neu mischen
+    const layout = {
+      order: lessons.flatMap((l) => shuffled(questions.filter((q) => q.lessonId === l.id).map((q) => q.id))),
+      answers: Object.fromEntries(questions.map((q) => [String(q.id), shuffled(parseAnswers(q.answersText).map((_, i) => i))])),
+    };
     const [a] = await tx
       .select({ id: lmsAssignments.id })
       .from(lmsAssignments)
       .where(and(eq(lmsAssignments.employeeId, emp.id), eq(lmsAssignments.courseId, courseId), eq(lmsAssignments.state, 'open')));
-    [attempt] = await tx.insert(lmsAttempts).values({ employeeId: emp.id, courseId, assignmentId: a?.id ?? null, scormPackageId }).returning();
+    [attempt] = await tx.insert(lmsAttempts).values({ employeeId: emp.id, courseId, assignmentId: a?.id ?? null, scormPackageId, layout }).returning();
   }
-  const { lessons, questions, files, docs } = await courseContent(tx, courseId);
+  const pos = (qid: number) => {
+    const i = attempt.layout?.order.indexOf(qid) ?? -1;
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+  };
   return {
     attemptId: attempt.id,
     course: { id: course.id, title: course.title, description: course.description, kind: course.kind, passPercent: course.passPercent, durationMinutes: course.durationMinutes },
@@ -111,12 +153,20 @@ export async function startAttempt(tx: Tx, user: UserContext, courseId: number) 
       files: files.filter((f) => f.recordId === l.id).map(({ recordId: _r, ...f }) => f),
       questions: questions
         .filter((q) => q.lessonId === l.id)
+        .sort((x, y) => pos(x.id) - pos(y.id))
         .map((q) => {
           const ans = parseAnswers(q.answersText);
-          return { id: q.id, question: q.question, multiple: ans.filter((a) => a.correct).length > 1, answers: ans.map((a) => a.text) };
+          const order = displayOrder(attempt.layout, q.id, ans.length);
+          return { id: q.id, question: q.question, multiple: ans.filter((a) => a.correct).length > 1, answers: order.map((i) => ans[i].text) };
         }),
     })),
   };
+}
+
+/** angezeigte Reihenfolge → ursprüngliche Antwortnummern (ältere Durchgänge und geänderte Fragen: ungemischt) */
+function displayOrder(layout: { answers: Record<string, number[]> } | null, qid: number, n: number) {
+  const o = layout?.answers[String(qid)];
+  return o && o.length === n ? o : Array.from({ length: n }, (_, i) => i);
 }
 
 async function ownAttempt(tx: Tx, user: UserContext, attemptId: number) {
@@ -145,16 +195,22 @@ export async function finishAttempt(tx: Tx, user: UserContext, attemptId: number
   const [course] = await tx.select().from(lmsCourses).where(eq(lmsCourses.id, a.courseId));
   if (course.kind === 'scorm') throw new UserError('SCORM-Kurse schließen im Kurs selbst ab', 400);
   const { lessons, questions } = await courseContent(tx, a.courseId);
+  if (!lessons.length) throw new UserError('Dieser Kurs hat noch keine Lektionen', 400);
   const missing = lessons.filter((l) => l.kind !== 'quiz' && !a.lessonsDone.includes(l.id));
   if (missing.length) throw new UserError(`Bitte zuerst alle Lektionen durcharbeiten (offen: ${missing.map((l) => l.title).join(', ')})`, 400);
+  // Mindestdauer (Serveruhr): ein Klick je Lektion ist keine Schulung
+  const hold = completionHold({ contentServedAt: a.startedAt, startedAt: a.startedAt }, minMinutesOf(course));
+  if (hold) throw new UserError(hold, 400);
   let score: number | null = null;
+  let right = 0;
+  // angezeigte Antwortnummern (gemischt); in die Auswertung gehen die ursprünglichen
   const details: { questionId: number; correct: boolean; correctAnswers: number[]; explanation: string | null }[] = [];
   if (questions.length) {
-    let right = 0;
     for (const q of questions) {
       const ans = parseAnswers(q.answersText);
-      const want = ans.flatMap((x, i) => (x.correct ? [i] : [])).sort();
-      const got = [...new Set(answers[String(q.id)] ?? [])].sort();
+      const order = displayOrder(a.layout, q.id, ans.length);
+      const want = order.flatMap((orig, shown) => (ans[orig].correct ? [shown] : [])).sort((x, y) => x - y);
+      const got = [...new Set(answers[String(q.id)] ?? [])].sort((x, y) => x - y);
       const ok = want.length === got.length && want.every((v, i) => v === got[i]);
       if (ok) right++;
       details.push({ questionId: q.id, correct: ok, correctAnswers: want, explanation: q.explanation });
@@ -171,7 +227,8 @@ export async function finishAttempt(tx: Tx, user: UserContext, attemptId: number
       .returning({ id: lmsCompletions.id });
     completionId = c.id;
   }
-  return { passed, score, passPercent: course.passPercent, details, completionId };
+  // nicht bestanden: nur wie viele richtig waren – Lösungen erst nach dem Bestehen (sonst kennt man sie beim nächsten Versuch)
+  return { passed, score, passPercent: course.passPercent, right, total: questions.length, details: passed ? details : [], completionId };
 }
 
 /** Präsenz-Termin abschließen: Nachweis für alle, die teilgenommen (unterschrieben) haben */
@@ -248,7 +305,7 @@ export async function certificatePdf(tx: Tx, completionId: number) {
     { text: c.course, fontSize: 16, bold: true, margin: [0, 0, 0, 6] },
     ...(c.description ? [{ text: htmlToText(c.description), color: '#444444', margin: [0, 0, 0, mm(10)] } as Content] : []),
     { table: { widths: [mm(45), '*'], body: rows.map(([k, v]) => [{ text: k, color: '#5c6b6e' }, { text: v }]) }, layout: 'noBorders', margin: [0, 0, 0, mm(25)] },
-    { text: `${co?.city ? `${co.city}, ` : ''}${de(today())}`, margin: [0, 0, 0, mm(15)] },
+    { text: `${co?.city ? `${co.city}, ` : ''}${de(c.completedOn)}`, margin: [0, 0, 0, mm(15)] },
     { canvas: [{ type: 'line', x1: 0, y1: 0, x2: mm(70), y2: 0, lineWidth: 0.5 }] },
     { text: 'Unterschrift', fontSize: 8, color: '#5c6b6e' },
   ];
@@ -265,7 +322,14 @@ export async function matrix(tx: Tx, user: UserContext, departmentId?: number) {
     .select({ id: employees.id, name: employees.fullName, department: departments.name })
     .from(employees)
     .leftJoin(departments, eq(departments.id, employees.departmentId))
-    .where(and(eq(employees.active, true), inArray(employees.companyId, user.companyIds), departmentId ? eq(employees.departmentId, departmentId) : undefined))
+    .where(
+      and(
+        eq(employees.active, true),
+        // ohne Unternehmen gilt ein Mitarbeiter als Unternehmen 1 (wie überall sonst)
+        user.companyIds.includes(1) ? or(inArray(employees.companyId, user.companyIds), isNull(employees.companyId)) : inArray(employees.companyId, user.companyIds),
+        departmentId ? eq(employees.departmentId, departmentId) : undefined,
+      ),
+    )
     .orderBy(asc(departments.name), asc(employees.lastName));
   const ids = emps.map((e) => e.id);
   if (!ids.length) return { courses: [], rows: [] };
