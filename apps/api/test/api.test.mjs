@@ -6625,6 +6625,21 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.match((await learner.post('/lms/attempts', { courseId: course.id })).data.message, /kein SCORM-Paket/);
   });
 
+  test('Kurs eines anderen Unternehmens: weder hochladen noch Vorschau (Audit S6)', async () => {
+    const other = (await admin.get('/models/company?q=Zweite')).data.items[0];
+    assert.ok(other, 'zweites Unternehmen aus „Mehrere Unternehmen“');
+    const foreign = await admin.post('/models/lms_course', { title: 'Fremder SCORM-Kurs', kind: 'scorm', companyId: other.id });
+    assert.equal(foreign.status, 201, JSON.stringify(foreign.data));
+    assert.equal(foreign.data.companyId, other.id);
+    assert.equal((await trainer.get(`/lms/courses/${foreign.data.id}/scorm`)).status, 404);
+    assert.equal((await raw(trainerTok, `/lms/courses/${foreign.data.id}/scorm`, zip(fixture()))).status, 404);
+    const c = new pg.Client(DB);
+    await c.connect();
+    const n = (await c.query('SELECT count(*)::int AS n FROM lms_scorm_packages WHERE course_id = $1', [foreign.data.id])).rows[0].n;
+    await c.end();
+    assert.equal(n, 0, 'nichts eingelesen');
+  });
+
   test('Zip-Bombe (winziges Archiv, riesiger Inhalt) wird abgelehnt, ohne den Server zu blockieren', async () => {
     const bomb = zip({ ...fixture(), 'video.bin': new Uint8Array(80 * 1024 * 1024) });
     assert.ok(bomb.length < 1024 * 1024, `Testarchiv sollte klein sein, ist ${bomb.length}`);

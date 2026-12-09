@@ -8,18 +8,18 @@
  * nur ein Vermittler (CrossFrameAPI), der per postMessage fragt. Die Adressen enthalten ein signiertes,
  * befristetes Zeichen statt der Anmeldung.
  */
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { XMLParser } from 'fast-xml-parser';
-import { unzipSync } from 'fflate';
 import { config } from '../config';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import type { Tx } from '../db/client';
 import { employees, lmsAttempts, lmsCompletions, lmsCourses, lmsScormFiles, lmsScormPackages } from '../db/schema';
 import { minMinutesOf, today } from './lms';
+import { TooManyEntries, ZipError, ZipFile, type ZipEntry } from './zipfile';
 
 export type ScormVersion = '1.2' | '2004';
 export interface Sco {
@@ -37,43 +37,6 @@ const MAX_FILES = 20_000;
 const MAX_RATIO = 50;
 /** erst ab dieser Größe wird das Verhältnis geprüft (kleine Dateien sind harmlos) */
 const RATIO_FROM = 64 * 1024 ** 2;
-/** Entpacken läuft synchron: nach etwa so vielen Byte wird dem Server Luft für andere Anfragen gelassen */
-const SLICE_BYTES = 48 * 1024 ** 2;
-const SLICE_FILES = 2000;
-
-/** Entpackt das Archiv in Abschnitten und gibt dazwischen die Ereignisschleife frei (ein großes Paket legt sonst den ganzen Server lahm). */
-export async function unpack(zip: Buffer): Promise<{ files: Record<string, Uint8Array>; total: number }> {
-  const data = new Uint8Array(zip.buffer, zip.byteOffset, zip.length);
-  let total = 0;
-  const wanted: { name: string; size: number }[] = [];
-  // 1. Durchgang: nur das Inhaltsverzeichnis lesen und prüfen – es wird nichts entpackt
-  unzipSync(data, {
-    filter: (f) => {
-      if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/')) return false;
-      total += f.originalSize;
-      if (total > MAX_UNPACKED || wanted.length >= MAX_FILES) throw new UserError('Das Paket ist entpackt zu groß (höchstens 2 GB und 20 000 Dateien)', 400);
-      if (f.originalSize >= RATIO_FROM && f.originalSize > f.size * MAX_RATIO) throw new UserError(`Das Paket enthält eine Datei mit ungewöhnlich hoher Komprimierung (${f.name}) und wird abgelehnt`, 400);
-      wanted.push({ name: f.name, size: f.originalSize });
-      return false;
-    },
-  });
-  if (total >= RATIO_FROM && total > zip.length * MAX_RATIO) throw new UserError('Das Paket ist im Verhältnis zur Dateigröße ungewöhnlich groß entpackt und wird abgelehnt', 400);
-  // 2. Durchgang: in Abschnitten entpacken
-  const files: Record<string, Uint8Array> = {};
-  for (let i = 0; i < wanted.length; ) {
-    const names = new Set<string>();
-    let bytes = 0;
-    while (i < wanted.length && names.size < SLICE_FILES && (names.size === 0 || bytes + wanted[i].size <= SLICE_BYTES)) {
-      names.add(wanted[i].name);
-      bytes += wanted[i].size;
-      i++;
-    }
-    Object.assign(files, unzipSync(data, { filter: (f) => names.has(f.name) }));
-    await new Promise<void>((r) => setImmediate(r));
-  }
-  return { files, total };
-}
-
 /* ───────────── Paket einlesen ───────────── */
 
 const MIME: Record<string, string> = {
@@ -219,37 +182,79 @@ export function parseManifest(xml: string): { version: ScormVersion; title: stri
 }
 
 /** ZIP prüfen, entpacken und als neues Paket des Kurses speichern (das alte bleibt für Nachweise erhalten) */
-export async function importPackage(tx: Tx, user: UserContext, courseId: number, zip: Buffer, fileName: string) {
-  const [course] = await tx.select().from(lmsCourses).where(eq(lmsCourses.id, courseId)).for('update');
+/** Hochgeladenes Paket: liegt als Datei auf der Platte (nicht im Speicher), mit Größe und SHA-256. */
+export interface UploadedZip {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+const TOO_BIG = 'Das Paket ist entpackt zu groß (höchstens 2 GB und 20 000 Dateien)';
+
+/** Prüft, ob ein Kurs für ein SCORM-Paket bereit ist (vor dem Hochladen und noch einmal beim Einlesen). */
+export function checkCourse(course: { kind: string } | undefined) {
   if (!course) throw new UserError('Kurs nicht gefunden', 404);
   if (course.kind !== 'scorm') throw new UserError('Bitte zuerst die Art des Kurses auf „SCORM-Paket“ stellen', 400);
-  if (zip.length < 22 || zip.readUInt32LE(0) !== 0x04034b50) throw new UserError('Die Datei ist kein ZIP-Archiv', 400);
-  let files: Record<string, Uint8Array>;
-  let total: number;
+}
+
+/**
+ * Liest ein Paket ein: Inhaltsverzeichnis prüfen (Größe, Anzahl, Zip-Bomben), Manifest lesen, dann Datei für Datei
+ * entpacken und in Blöcken speichern. Im Speicher liegt höchstens ein Block (16 MB) bzw. eine große Datei.
+ */
+export async function importPackage(tx: Tx, user: UserContext, courseId: number, zip: UploadedZip, fileName: string) {
+  const [course] = await tx.select().from(lmsCourses).where(eq(lmsCourses.id, courseId)).for('update');
+  checkCourse(course);
+  let archive: ZipFile;
   try {
-    ({ files, total } = await unpack(zip));
+    archive = await ZipFile.open(zip.path, MAX_FILES * 2);
   } catch (err) {
-    if (err instanceof UserError) throw err;
-    throw new UserError('Das ZIP-Archiv lässt sich nicht entpacken', 400);
+    if (err instanceof TooManyEntries) throw new UserError(TOO_BIG, 400);
+    if (err instanceof ZipError) throw new UserError('Das ZIP-Archiv lässt sich nicht entpacken', 400);
+    throw err;
   }
+  try {
+    return await importFrom(tx, user, courseId, archive, zip, fileName);
+  } catch (err) {
+    if (err instanceof ZipError) throw new UserError('Das ZIP-Archiv lässt sich nicht entpacken', 400);
+    throw err;
+  } finally {
+    await archive.close();
+  }
+}
+
+async function importFrom(tx: Tx, user: UserContext, courseId: number, archive: ZipFile, zip: UploadedZip, fileName: string) {
+  // 1. nur das Inhaltsverzeichnis prüfen – es wird nichts entpackt
+  const byName = new Map<string, ZipEntry>();
+  let total = 0;
+  for (const f of archive.entries) {
+    if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/')) continue;
+    if (!byName.has(f.name)) total += f.originalSize;
+    else total += f.originalSize - byName.get(f.name)!.originalSize;
+    byName.set(f.name, f); // doppelte Namen: der letzte gilt
+    if (total > MAX_UNPACKED || byName.size > MAX_FILES) throw new UserError(TOO_BIG, 400);
+    if (f.originalSize >= RATIO_FROM && f.originalSize > f.size * MAX_RATIO) throw new UserError(`Das Paket enthält eine Datei mit ungewöhnlich hoher Komprimierung (${f.name}) und wird abgelehnt`, 400);
+  }
+  if (total >= RATIO_FROM && total > zip.size * MAX_RATIO) throw new UserError('Das Paket ist im Verhältnis zur Dateigröße ungewöhnlich groß entpackt und wird abgelehnt', 400);
+
   // Manifest im Wurzelverzeichnis oder in einem Unterordner (manche Werkzeuge packen einen Ordner ein)
-  const manifestName = Object.keys(files)
-    .filter((n) => /(^|\/)imsmanifest\.xml$/i.test(n))
-    .sort((a, b) => a.length - b.length)[0];
+  const manifestName = [...byName.keys()].filter((n) => /(^|\/)imsmanifest\.xml$/i.test(n)).sort((a, b) => a.length - b.length)[0];
   if (!manifestName) throw new UserError('Kein SCORM-Paket: imsmanifest.xml fehlt', 400);
   const prefix = manifestName.slice(0, manifestName.length - 'imsmanifest.xml'.length);
-  const parsed = parseManifest(Buffer.from(files[manifestName]).toString('utf8'));
+  const parsed = parseManifest((await archive.read(byName.get(manifestName)!)).toString('utf8'));
 
-  const entries: { path: string; data: Buffer }[] = [];
-  for (const [name, data] of Object.entries(files)) {
+  const entries: { path: string; entry: ZipEntry }[] = [];
+  const paths = new Set<string>();
+  for (const [name, entry] of byName) {
     if (!name.startsWith(prefix)) continue;
     const p = cleanPath(name.slice(prefix.length));
     if (!p) throw new UserError(`Unzulässiger Pfad im Archiv: ${name}`, 400);
-    entries.push({ path: p, data: Buffer.from(data.buffer, data.byteOffset, data.byteLength) });
+    if (paths.has(p)) continue;
+    paths.add(p);
+    entries.push({ path: p, entry });
   }
   for (const s of parsed.scos) {
     const start = cleanPath(decodeURIComponent(s.href.split(/[?#]/)[0]));
-    if (!start || !entries.some((e) => e.path === start)) throw new UserError(`Startdatei ${s.href} fehlt im Paket`, 400);
+    if (!start || !paths.has(start)) throw new UserError(`Startdatei ${s.href} fehlt im Paket`, 400);
   }
   const [pkg] = await tx
     .insert(lmsScormPackages)
@@ -261,13 +266,13 @@ export async function importPackage(tx: Tx, user: UserContext, courseId: number,
       scos: parsed.scos,
       fileCount: entries.length,
       size: total,
-      sha256: createHash('sha256').update(zip).digest('hex'),
+      sha256: zip.sha256,
       createdBy: user.id,
       updatedBy: user.id,
     })
     .returning();
-  // in Blöcken schreiben (große Videos einzeln)
-  let batch: (typeof entries)[number][] = [];
+  // 2. Datei für Datei entpacken, in Blöcken schreiben (große Videos einzeln)
+  let batch: { path: string; data: Buffer }[] = [];
   let bytes = 0;
   const flush = async () => {
     if (!batch.length) return;
@@ -276,8 +281,10 @@ export async function importPackage(tx: Tx, user: UserContext, courseId: number,
     bytes = 0;
   };
   for (const e of entries) {
-    batch.push(e);
-    bytes += e.data.length;
+    if (bytes && bytes + e.entry.originalSize > 16 * 1024 ** 2) await flush();
+    const data = await archive.read(e.entry);
+    batch.push({ path: e.path, data });
+    bytes += data.length;
     if (batch.length >= 200 || bytes > 16 * 1024 ** 2) await flush();
   }
   await flush();
