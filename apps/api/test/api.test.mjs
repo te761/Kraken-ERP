@@ -9409,6 +9409,34 @@ describe('Einkauf und Vertrieb (Issue #21): Freitextpositionen, DATEV-Übergabe,
     return o;
   };
 
+  test('Sammelrechnung: Entwurf und gebuchte Rechnung sperren beide Aufträge, auch den nur über Positionen verknüpften', async () => {
+    const [a, b] = [await order(), await order()];
+    for (const o of [a, b]) assert.equal((await act('sale_order', o.id, 'confirm')).status, 200);
+    let r = await act('sale_order', a.id, 'invoice', { invoiceType: 'standard', basis: 'ordered', extraOrderIds: [b.id] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const inv = r.data.open.id;
+    assert.equal((await admin.get(`/models/invoice/${inv}`)).data.orderId, a.id, 'Auftrag B hängt nur über die Positionen an der Rechnung');
+    for (const o of [a, b]) {
+      for (const key of ['cancel', 'done']) {
+        r = await act('sale_order', o.id, key);
+        assert.equal(r.status, 409, `${key} ${o.id}: ${JSON.stringify(r.data)}`);
+        assert.match(r.data.message, new RegExp(`Rechnungsentwürfe #${inv}\\b`));
+      }
+    }
+    assert.equal((await act('invoice', inv, 'post')).status, 200);
+    // berechneter Betrag am Programm vorbei auf 0: dann sperrt allein die Abfrage nach gebuchten Rechnungen
+    await pgc.query(`UPDATE sale_orders SET amount_invoiced = 0 WHERE id = ANY($1)`, [[a.id, b.id]]);
+    for (const o of [a, b]) {
+      r = await act('sale_order', o.id, 'cancel');
+      assert.equal(r.status, 409, JSON.stringify(r.data));
+      assert.match(r.data.message, /bereits \(teilweise\) berechnet/);
+    }
+    // ohne Rechnung: Stornieren geht
+    const c = await order();
+    assert.equal((await act('sale_order', c.id, 'confirm')).status, 200);
+    assert.equal((await act('sale_order', c.id, 'cancel')).status, 200);
+  });
+
   test('Auftrag mit Rechnungsentwurf lässt sich weder abschließen noch stornieren; Entwurf zu storniertem Auftrag nicht buchbar', async () => {
     const o = await order();
     assert.equal((await act('sale_order', o.id, 'confirm')).status, 200);

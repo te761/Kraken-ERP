@@ -70,9 +70,14 @@ export function expiredQuote(validUntil: string | null | undefined, today = new 
 async function openWorkOf(ctx: HookContext, orderId: number, what: string) {
   const res = await ctx.tx.execute(sql`
     SELECT
-      (SELECT string_agg('#' || i.id, ', ' ORDER BY i.id) FROM invoices i
-        WHERE i.state = 'draft' AND i.active AND (i.order_id = ${orderId} OR EXISTS (
-          SELECT 1 FROM invoice_lines il JOIN sale_order_lines ol ON ol.id = il.order_line_id WHERE il.invoice_id = i.id AND il.active AND ol.order_id = ${orderId}))) AS drafts,
+      -- über den Kopf oder (Sammelrechnung) nur über eine Position; als UNION, damit beide Teile die Indizes nutzen statt alle Rechnungen zu lesen
+      (SELECT string_agg('#' || d.id, ', ' ORDER BY d.id) FROM (
+        SELECT i.id FROM invoices i WHERE i.order_id = ${orderId} AND i.state = 'draft' AND i.active
+        UNION
+        SELECT i.id FROM sale_order_lines ol
+          JOIN invoice_lines il ON il.order_line_id = ol.id AND il.active
+          JOIN invoices i ON i.id = il.invoice_id AND i.state = 'draft' AND i.active
+        WHERE ol.order_id = ${orderId}) d) AS drafts,
       (SELECT string_agg(m.number, ', ' ORDER BY m.id) FROM measurements m WHERE m.order_id = ${orderId} AND m.state = 'approved') AS sheets`);
   const { drafts, sheets } = res.rows[0] as { drafts: string | null; sheets: string | null };
   const parts = [drafts && `Rechnungsentwürfe ${drafts} (buchen oder löschen)`, sheets && `freigegebene, nicht abgerechnete Aufmaße ${sheets} (abrechnen oder Freigabe zurücknehmen)`].filter(Boolean);
@@ -288,11 +293,15 @@ export const saleOrderModel = defineModel({
       confirm: 'Auftrag stornieren?',
       async run(record, _input, ctx) {
         // gebuchte Rechnungen zum Auftrag (auch nur Fremdkosten oder Abschläge), nicht nur der berechnete Auftragswert
-        const billed = (
-          await ctx.tx.execute(sql`SELECT 1 FROM invoices i WHERE i.state IN ('posted', 'paid') AND (i.order_id = ${record.id as number}
-                                   OR EXISTS (SELECT 1 FROM invoice_lines il JOIN sale_order_lines ol ON ol.id = il.order_line_id
-                                              WHERE il.invoice_id = i.id AND il.active AND ol.order_id = ${record.id as number})) LIMIT 1`)
-        ).rows.length;
+        // zwei EXISTS statt OR in einer Abfrage: so nutzt jede Hälfte ihren Index, statt alle gebuchten Rechnungen zu lesen
+        const id = record.id as number;
+        const [{ billed }] = (
+          await ctx.tx.execute(sql`SELECT EXISTS (SELECT 1 FROM invoices i WHERE i.order_id = ${id} AND i.state IN ('posted', 'paid'))
+                                   OR EXISTS (SELECT 1 FROM sale_order_lines ol
+                                              JOIN invoice_lines il ON il.order_line_id = ol.id AND il.active
+                                              JOIN invoices i ON i.id = il.invoice_id AND i.state IN ('posted', 'paid')
+                                              WHERE ol.order_id = ${id}) AS billed`)
+        ).rows as { billed: boolean }[];
         if (billed || Number(record.amountInvoiced) !== 0) throw new UserError('Der Auftrag ist bereits (teilweise) berechnet und kann nicht storniert werden', 409);
         await openWorkOf(ctx, record.id as number, 'stornieren');
         await ctx.set({ state: 'cancel' });
