@@ -20,7 +20,19 @@ type Row = Record<string, string | number | boolean | null>;
 const BATCH = 12;
 const has = (u: UserContext, p: string) => u.permissions.has('*') || u.permissions.has(p);
 const GEOCODE = z.object({ retryFailed: z.boolean().nullish() });
-let lastCall = 0;
+/** nächster freier Zeitpunkt für eine Anfrage an den Adressdienst (höchstens eine je 1,1 s, auch bei parallelen Anfragen) */
+let nextSlot = 0;
+
+/**
+ * Reserviert den nächsten freien Zeitpunkt und wartet bis dahin. Die Reservierung geschieht ohne `await` dazwischen –
+ * so bekommen zwei gleichzeitige Anfragen verschiedene Zeitpunkte (vorher konnten beide denselben alten Stand lesen
+ * und zusammen losgehen, was Nominatim mit einer Sperre beantwortet).
+ */
+export function geocoderSlot(now = Date.now()): number {
+  const slot = Math.max(now, nextSlot);
+  nextSlot = slot + 1100;
+  return slot - now;
+}
 
 export const mapConfig = () => ({
   tileUrl: process.env.MAP_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -31,9 +43,8 @@ export const mapConfig = () => ({
 export async function lookup(query: string): Promise<{ lat: number; lng: number } | null> {
   const [hit] = (await db.execute(sql`SELECT found, lat::float AS lat, lng::float AS lng FROM geocode_cache WHERE query = ${query}`)).rows as Row[];
   if (hit) return hit.found ? { lat: Number(hit.lat), lng: Number(hit.lng) } : null;
-  const wait = lastCall + 1100 - Date.now();
+  const wait = geocoderSlot();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastCall = Date.now();
   const base = process.env.MAP_GEOCODER_URL || 'https://nominatim.openstreetmap.org/search';
   // Nominatim verlangt eine Kontaktangabe; ohne droht die Sperre des Servers
   if (!process.env.MAP_GEOCODER_URL && !process.env.MAP_GEOCODER_CONTACT)

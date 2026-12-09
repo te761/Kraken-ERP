@@ -453,6 +453,31 @@ describe('Export, Massenaktionen, PDF', () => {
     assert.equal((await admin.post('/models/partner/bulk', { ids: [], action: 'archive' })).status, 400);
   });
 
+  test('Massenaktionen in einer Transaktion: Fehler vorn nimmt nur diesen Datensatz zurück, Verlauf stimmt (Audit P6)', async () => {
+    const { data: used } = await admin.post('/models/partner', { name: 'Bulk Vorn' });
+    await admin.post('/models/partner', { name: 'Bulk Vorn Kontakt', parentId: used.id });
+    const { data: free } = await admin.post('/models/partner', { name: 'Bulk Hinten' });
+    const r = await admin.post('/models/partner/bulk', { ids: [used.id, free.id, 999999], action: 'delete' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.done, 1);
+    assert.deepEqual(r.data.errors.map((e) => e.id), [used.id, 999999]);
+    assert.equal(r.data.errors[0].message, 'Wird noch verwendet');
+    assert.equal((await admin.get(`/models/partner/${used.id}`)).status, 200, 'bleibt');
+    assert.equal((await admin.get(`/models/partner/${free.id}`)).status, 404, 'gelöscht');
+    const c = new pg.Client(DB);
+    await c.connect();
+    const log = (await c.query(`SELECT record_id, action FROM audit_log WHERE model = 'partner' AND action = 'delete' AND record_id = ANY($1)`, [[used.id, free.id]])).rows;
+    await c.end();
+    assert.deepEqual(log.map((x) => x.record_id), [free.id], 'Verlauf nur für den gelöschten');
+  });
+
+  test('Gesamtzahl der Liste stimmt auf jeder Seite, auch ohne eigene Zählung (Audit P6)', async () => {
+    for (const n of [1, 2, 3]) await admin.post('/models/partner', { name: `Seitenzahl ${n}` });
+    const page = async (q) => (await admin.get(`/models/partner?q=Seitenzahl&sort=name${q}`)).data;
+    assert.deepEqual([await page('&limit=2&offset=0'), await page('&limit=2&offset=2'), await page('&limit=2&offset=4'), await page('&limit=10')].map((d) => [d.items.length, d.total]), [[2, 3], [1, 3], [0, 3], [3, 3]]);
+    assert.deepEqual([(await page('&limit=3')).total, (await admin.get('/models/partner?q=GibtEsNicht')).data.total], [3, 0]);
+  });
+
   test('PDF-Stammdatenblatt', async () => {
     await admin.patch('/models/company/1', { street: 'Musterstraße 1', zip: '45127', city: 'Essen', iban: 'DE89 3704 0044 0532 0130 00' });
     const { data } = await admin.get('/models/partner?q=Export');
@@ -8255,7 +8280,7 @@ describe('Karte: Standorte aus der Adresse, Projekte und Aufträge', () => {
     geoCalls = [];
     geo = httpModule.createServer((req, res) => {
       const q = new URL(req.url, 'http://x').searchParams.get('q') ?? '';
-      geoCalls.push({ q, ua: req.headers['user-agent'] });
+      geoCalls.push({ q, ua: req.headers['user-agent'], at: Date.now() });
       res.setHeader('content-type', 'application/json');
       if (/Nirgendwo/.test(q)) return res.end('[]');
       if (/Fehlerstadt/.test(q)) {
@@ -8316,6 +8341,18 @@ describe('Karte: Standorte aus der Adresse, Projekte und Aufträge', () => {
     g = (await planner.post('/map/geocode', {})).data;
     assert.equal(g.ok + g.failed, 0);
     assert.equal(geoCalls.length, before);
+  });
+
+  test('Parallele Abgleiche fragen den Adressdienst trotzdem höchstens einmal je Sekunde an (Audit P6)', async () => {
+    const pasted = await planner.post('/performance/orders/paste', { projectId: project.id, unitTypeId: unit.id, text: 'P-1;Gleichzeitig 1;10115;Berlin\nP-2;Gleichzeitig 2;10115;Berlin\nP-3;Gleichzeitig 3;10115;Berlin' });
+    assert.equal(pasted.data.created, 3, JSON.stringify(pasted.data));
+    const from = geoCalls.length;
+    const results = await Promise.all([planner.post('/map/geocode', {}), planner.post('/map/geocode', {})]);
+    for (const r of results) assert.equal(r.status, 200, JSON.stringify(r.data));
+    const calls = geoCalls.slice(from);
+    assert.ok(calls.length >= 3, `${calls.length} Anfragen`);
+    const gaps = calls.slice(1).map((c, i) => c.at - calls[i].at);
+    assert.ok(gaps.every((g) => g >= 1050), `Abstände ${gaps.join(', ')} ms`);
   });
 
   test('Von Hand gesetzte Koordinaten bleiben, Adressänderung verwirft sie; „nicht gefunden“ lässt sich erneut versuchen', async () => {

@@ -108,8 +108,6 @@ export class RecordsService {
     const cols = columns(def);
     const where = this.conditions(def, user, p);
     const cond = where.length ? and(...where) : undefined;
-    const total = await db.$count(def.table, cond);
-
     const rows = await db
       .select(this.selection(def, user))
       .from(def.table as any)
@@ -117,6 +115,10 @@ export class RecordsService {
       .orderBy(...this.ordering(def, p.sort, user))
       .limit(p.limit)
       .offset(p.offset);
+
+    // Gesamtzahl nur zählen, wenn sie sich nicht aus der Seite ergibt (die letzte Seite – oft die einzige – braucht keine
+    // zweite Abfrage; bei unscharfer Suche über große Tabellen ist count(*) so teuer wie die Suche selbst)
+    const total = rows.length < p.limit && (rows.length > 0 || p.offset === 0) ? p.offset + rows.length : await db.$count(def.table, cond);
 
     await this.attachDisplay(def, rows, user);
     for (const key of p.include ?? []) {
@@ -130,8 +132,14 @@ export class RecordsService {
       const names = new Map(
         (await this.displayNames(db, getModel(f.relation!)!, [...new Set(links.map((l) => l.target as number))], user)).map((d) => [d.id, d.name]),
       );
+      const byOwner = new Map<number, number[]>();
+      for (const l of links) {
+        const list = byOwner.get(l.owner as number);
+        if (list) list.push(l.target as number);
+        else byOwner.set(l.owner as number, [l.target as number]);
+      }
       for (const r of rows as Row[]) {
-        const mine = links.filter((l) => l.owner === r.id).map((l) => l.target as number);
+        const mine = byOwner.get(r.id as number) ?? [];
         r[key] = mine;
         r._display ??= {};
         r._display[key] = mine.map((id) => ({ id, name: names.get(id) ?? `#${id}` }));
@@ -143,14 +151,23 @@ export class RecordsService {
   async read(def: ModelDef, user: UserContext, id: number, tx: Tx = db) {
     const row = await this.fetchRow(tx, def, user, id);
     await this.attachDisplay(def, [row], user, tx);
-    for (const [key, f] of Object.entries(def.fields)) {
-      if (f.type !== 'many2many') continue;
-      const ids = await this.m2mIds(tx, f, id);
+    const m2m = await this.m2mAll(tx, def, id);
+    // Namen je Zielmodell nur einmal nachschlagen (z. B. mehrere Felder mit Benutzern)
+    const wanted = new Map<string, Set<number>>();
+    for (const [key, ids] of m2m) {
+      const target = def.fields[key].relation!;
+      if (!wanted.has(target)) wanted.set(target, new Set());
+      for (const x of ids) wanted.get(target)!.add(x);
+    }
+    const names = new Map<string, Map<number, string>>();
+    for (const [target, ids] of wanted) {
+      names.set(target, new Map((await this.displayNames(tx, getModel(target)!, [...ids], user)).map((d) => [d.id, d.name])));
+    }
+    for (const [key, ids] of m2m) {
       row[key] = ids;
-      const target = getModel(f.relation!)!;
       row._display ??= {};
-      const names = new Map((await this.displayNames(tx, target, ids, user)).map((d) => [d.id, d.name]));
-      row._display[key] = ids.map((x) => ({ id: x, name: names.get(x) ?? `#${x}` }));
+      const n = names.get(def.fields[key].relation!)!;
+      row._display[key] = ids.map((x) => ({ id: x, name: n.get(x) ?? `#${x}` }));
     }
     return row;
   }
@@ -363,78 +380,103 @@ export class RecordsService {
   async update(def: ModelDef, user: UserContext, id: number, input: unknown, opts: WriteOptions = {}) {
     const data: Row = updateSchema(def).parse(input ?? {});
     this.checkRestrictedWrite(def, user, data);
-    let changed = false;
-    await db.transaction(async (tx) => {
-      const old = await this.fetchRow(tx, def, user, id, true);
-      if (opts.baseUpdatedAt && old.updatedAt) {
-        const base = Date.parse(opts.baseUpdatedAt);
-        if (Number.isFinite(base) && new Date(old.updatedAt as string | Date).getTime() !== base)
-          throw new UserError('Inzwischen auf einem anderen Gerät oder von jemand anderem geändert – bitte neu laden, prüfen und die Änderung noch einmal eintragen', 409);
-      }
-      for (const [key, f] of Object.entries(def.fields)) {
-        if (f.type === 'many2many') old[key] = await this.m2mIds(tx, f, id);
-      }
-      this.checkCompany(def, user, data);
-      await this.checkReferences(tx, def.fields, data, user, old);
-      await def.hooks?.beforeWrite?.(data, old, this.hookContext(tx, user));
-
-      const changes: Record<string, [unknown, unknown]> = {};
-      for (const [key, value] of Object.entries(data)) {
-        const f = def.fields[key];
-        if (f?.type === 'password' || f?.type === 'secret') changes[key] = ['***', '***'];
-        else if (f?.type === 'many2many') {
-          // Reihenfolge spielt bei Mehrfachverknüpfungen keine Rolle
-          const sorted = [...new Set((value as number[] | null) ?? [])].sort((a, b) => a - b);
-          if (!same(old[key], sorted)) changes[key] = [old[key] ?? [], sorted];
-        } else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
-      }
-      // Systemwerte (z. B. Status beim Import) nur übernehmen, wenn sie sich unterscheiden
-      const system: Row = {};
-      for (const [key, value] of Object.entries(opts.system ?? {})) {
-        if (!same(old[key], value)) {
-          system[key] = value;
-          changes[key] = [old[key] ?? null, value];
-        }
-      }
-      if (!Object.keys(changes).length) return;
-      // gesperrte Datensätze (readonlyIf): nur noch archivieren; Aktionen schreiben am Sperrcheck vorbei
-      if (Object.keys(changes).some((k) => k !== 'active')) this.assertNotLocked(def, old);
-      changed = true;
-
-      const { values, m2m } = await this.split(def, data, 'update');
-      Object.assign(values, system);
-      const cols = columns(def);
-      if (Object.keys(values).length) {
-        await tx
-          .update(def.table)
-          .set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any)
-          .where(eq(cols.id, id));
-      } else {
-        await tx
-          .update(def.table)
-          .set({ updatedBy: user.id, updatedAt: new Date() } as any)
-          .where(eq(cols.id, id));
-      }
-      for (const [key, ids] of Object.entries(m2m)) await this.writeM2m(tx, def.fields[key], id, ids);
-
-      const action = Object.keys(changes).length === 1 && 'active' in changes
-        ? (data.active ? 'unarchive' : 'archive')
-        : 'write';
-      await this.audit(tx, def, id, action, user, changes);
-      await def.hooks?.afterWrite?.({ ...old, ...data, id }, this.hookContext(tx, user));
-    });
+    const changed = await db.transaction((tx) => this.updateIn(tx, def, user, id, data, opts));
     opts.onResult?.(changed);
     return this.read(def, user, id);
   }
 
+  /** Ändern innerhalb einer Transaktion; true, wenn sich etwas geändert hat. */
+  private async updateIn(tx: Tx, def: ModelDef, user: UserContext, id: number, data: Row, opts: WriteOptions): Promise<boolean> {
+    const old = await this.fetchRow(tx, def, user, id, true);
+    if (opts.baseUpdatedAt && old.updatedAt) {
+      const base = Date.parse(opts.baseUpdatedAt);
+      if (Number.isFinite(base) && new Date(old.updatedAt as string | Date).getTime() !== base)
+        throw new UserError('Inzwischen auf einem anderen Gerät oder von jemand anderem geändert – bitte neu laden, prüfen und die Änderung noch einmal eintragen', 409);
+    }
+    for (const [key, ids] of await this.m2mAll(tx, def, id)) old[key] = ids;
+    this.checkCompany(def, user, data);
+    await this.checkReferences(tx, def.fields, data, user, old);
+    await def.hooks?.beforeWrite?.(data, old, this.hookContext(tx, user));
+
+    const changes: Record<string, [unknown, unknown]> = {};
+    for (const [key, value] of Object.entries(data)) {
+      const f = def.fields[key];
+      if (f?.type === 'password' || f?.type === 'secret') changes[key] = ['***', '***'];
+      else if (f?.type === 'many2many') {
+        // Reihenfolge spielt bei Mehrfachverknüpfungen keine Rolle
+        const sorted = [...new Set((value as number[] | null) ?? [])].sort((a, b) => a - b);
+        if (!same(old[key], sorted)) changes[key] = [old[key] ?? [], sorted];
+      } else if (!same(old[key], value)) changes[key] = [old[key] ?? null, value];
+    }
+    // Systemwerte (z. B. Status beim Import) nur übernehmen, wenn sie sich unterscheiden
+    const system: Row = {};
+    for (const [key, value] of Object.entries(opts.system ?? {})) {
+      if (!same(old[key], value)) {
+        system[key] = value;
+        changes[key] = [old[key] ?? null, value];
+      }
+    }
+    if (!Object.keys(changes).length) return false;
+    // gesperrte Datensätze (readonlyIf): nur noch archivieren; Aktionen schreiben am Sperrcheck vorbei
+    if (Object.keys(changes).some((k) => k !== 'active')) this.assertNotLocked(def, old);
+
+    const { values, m2m } = await this.split(def, data, 'update');
+    Object.assign(values, system);
+    const cols = columns(def);
+    if (Object.keys(values).length) {
+      await tx
+        .update(def.table)
+        .set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any)
+        .where(eq(cols.id, id));
+    } else {
+      await tx
+        .update(def.table)
+        .set({ updatedBy: user.id, updatedAt: new Date() } as any)
+        .where(eq(cols.id, id));
+    }
+    for (const [key, ids] of Object.entries(m2m)) await this.writeM2m(tx, def.fields[key], id, ids);
+
+    const action = Object.keys(changes).length === 1 && 'active' in changes
+      ? (data.active ? 'unarchive' : 'archive')
+      : 'write';
+    await this.audit(tx, def, id, action, user, changes);
+    await def.hooks?.afterWrite?.({ ...old, ...data, id }, this.hookContext(tx, user));
+    return true;
+  }
+
   async remove(def: ModelDef, user: UserContext, id: number) {
+    await db.transaction((tx) => this.removeIn(tx, def, user, id));
+  }
+
+  private async removeIn(tx: Tx, def: ModelDef, user: UserContext, id: number) {
+    const old = await this.fetchRow(tx, def, user, id, true);
+    this.assertNotLocked(def, old);
+    await tx.delete(def.table).where(eq(columns(def).id, id));
+    await this.audit(tx, def, id, 'delete', user, this.loggable(def, old));
+    await def.hooks?.afterDelete?.(old, this.hookContext(tx, user));
+  }
+
+  /**
+   * Mehrere Datensätze archivieren, wiederherstellen oder löschen: eine Transaktion mit einem Sicherungspunkt je
+   * Datensatz (statt bis zu 1000 einzelner Transaktionen). Was scheitert, wird nur für diesen Datensatz
+   * zurückgenommen und gemeldet; der Rest bleibt.
+   */
+  async bulk(def: ModelDef, user: UserContext, ids: number[], action: 'archive' | 'unarchive' | 'delete') {
+    const data: Row = action === 'delete' ? {} : updateSchema(def).parse({ active: action === 'unarchive' });
+    if (action !== 'delete') this.checkRestrictedWrite(def, user, data);
+    const failed: { id: number; error: unknown }[] = [];
+    let done = 0;
     await db.transaction(async (tx) => {
-      const old = await this.fetchRow(tx, def, user, id, true);
-      this.assertNotLocked(def, old);
-      await tx.delete(def.table).where(eq(columns(def).id, id));
-      await this.audit(tx, def, id, 'delete', user, this.loggable(def, old));
-      await def.hooks?.afterDelete?.(old, this.hookContext(tx, user));
+      for (const id of ids) {
+        try {
+          await tx.transaction((sp) => (action === 'delete' ? this.removeIn(sp, def, user, id) : this.updateIn(sp, def, user, id, data, {}).then(() => undefined)));
+          done++;
+        } catch (error) {
+          failed.push({ id, error });
+        }
+      }
     });
+    return { done, failed };
   }
 
   /* ───────────── Hilfsfunktionen ───────────── */
@@ -587,13 +629,19 @@ export class RecordsService {
     return rows as { id: number; name: string }[];
   }
 
-  private async m2mIds(tx: Tx, f: ModelDef['fields'][string], id: number): Promise<number[]> {
-    const t = columns({ table: f.through!.table } as ModelDef);
-    const rows = await tx
-      .select({ v: t[f.through!.to] })
-      .from(f.through!.table as any)
-      .where(eq(t[f.through!.from], id));
-    return rows.map((r) => r.v as number).sort((a, b) => a - b);
+  /** Alle many2many-Felder eines Datensatzes mit einer Abfrage (UNION ALL über die Verknüpfungstabellen), sortiert. */
+  private async m2mAll(tx: Tx, def: ModelDef, id: number): Promise<Map<string, number[]>> {
+    const keys = Object.entries(def.fields).filter(([, f]) => f.type === 'many2many');
+    const out = new Map<string, number[]>(keys.map(([k]) => [k, []]));
+    if (!keys.length) return out;
+    const parts = keys.map(([key, f]) => {
+      const t = columns({ table: f.through!.table } as ModelDef);
+      return sql`(SELECT ${key}::text AS k, ${t[f.through!.to]}::int AS v FROM ${f.through!.table} WHERE ${t[f.through!.from]} = ${id})`;
+    });
+    const res = await tx.execute<{ k: string; v: number }>(sql.join(parts, sql` UNION ALL `));
+    for (const r of res.rows) out.get(r.k)!.push(Number(r.v));
+    for (const ids of out.values()) ids.sort((a, b) => a - b);
+    return out;
   }
 
   private async writeM2m(tx: Tx, f: ModelDef['fields'][string], id: number, ids: number[]) {
