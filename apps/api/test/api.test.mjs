@@ -3790,6 +3790,41 @@ ${entries.lines.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>
     assert.ok(counts.matched.n >= 4 && counts.ignored.n === 1);
   });
 
+  test('Zuordnen: Rechnung oder Eingangsrechnung eines fremden Unternehmens gilt als nicht gefunden', async () => {
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    await admin.post('/models/user', { name: 'Bianca Bank', login: 'bianca@example.com', password: 'bank-abgleich-1', companyId: 1, roleIds: [roles.find((r) => r.name === 'Faktura').id] });
+    const bianca = await login('bianca@example.com', 'bank-abgleich-1');
+    const c2 = (await admin.post('/models/company', { name: 'Fremdbank GmbH' })).data.id;
+    const in2 = async (url, body) => {
+      const res = await fetch(BASE + url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-kraken-company': String(c2), 'x-kraken-companies': String(c2) }, body: JSON.stringify(body) });
+      return res.json();
+    };
+    const p2 = await in2('/models/partner', { name: 'Kunde und Lieferant der Fremdbank', isCustomer: true, isSupplier: true });
+    assert.equal(p2.companyId, c2, JSON.stringify(p2));
+    const o2 = await in2('/models/sale_order', { partnerId: p2.id, billingMethod: 'ordered' });
+    await in2('/models/sale_order_line', { orderId: o2.id, description: 'Pauschale', quantity: '1', unitPrice: '10' });
+    await in2(`/models/sale_order/${o2.id}/actions/confirm`, {});
+    const inv2 = (await in2(`/models/sale_order/${o2.id}/actions/invoice`, { invoiceType: 'standard', basis: 'ordered' })).open.id;
+    const bill2 = await in2('/models/vendor_bill', { partnerId: p2.id, vendorRef: 'FREMD-1', invoiceDate: TODAY });
+    assert.equal(bill2.companyId, c2, JSON.stringify(bill2));
+    const r = await upload(camt({ id: 'FREMD', lines: [{ amount: '12.34', name: 'Irgendwer', text: 'ohne Bezug' }] }));
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const line = (await admin.get('/bank/lines?state=open')).data.items.find((l) => l.statementId === r.data.statements[0].id);
+    const assign = (who, model, id) => who.post(`/bank/lines/${line.id}/assign`, { items: [{ model, id }] });
+    // fremdes Unternehmen und unbekannte Nummer: dieselbe Antwort
+    for (const [model, id, text] of [['invoice', inv2, 'Rechnung nicht gefunden'], ['vendor_bill', bill2.id, 'Eingangsrechnung nicht gefunden']]) {
+      const foreign = await assign(bianca, model, id);
+      const missing = await assign(bianca, model, 99_999_999);
+      assert.deepEqual([foreign.status, foreign.data.message], [404, text], JSON.stringify(foreign.data));
+      assert.deepEqual([missing.status, missing.data.message], [404, text], JSON.stringify(missing.data));
+    }
+    // wer beide Unternehmen sieht, bekommt weiterhin den genauen Grund
+    const both = await assign(admin, 'vendor_bill', bill2.id);
+    assert.equal(both.status, 409, JSON.stringify(both.data));
+    assert.match(both.data.message, /verschiedenen Unternehmen/);
+    assert.ok((await admin.get('/bank/lines?state=open')).data.items.some((l) => l.id === line.id), 'nichts zugeordnet');
+  });
+
   test('Kontoauszug (Issue #20): gleiche Buchungen ohne Bankreferenz bleiben beide, Fremdwährung nie automatisch', async () => {
     const own = String((await admin.get('/models/company/1')).data.iban).replace(/\s/g, '');
     const xmlOf = (id, entries) => `<?xml version="1.0" encoding="UTF-8"?>

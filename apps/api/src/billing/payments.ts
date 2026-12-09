@@ -7,7 +7,7 @@
  * Was gezahlt ist und was offen bleibt, rechnet die Datenbank (drizzle/0038_billing_completion_logic.sql).
  */
 import { createHash } from 'node:crypto';
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { XMLParser } from 'fast-xml-parser';
 import type { Tx } from '../db/client';
 import { bankStatementLines, bankStatements, companies, invoicePayments, invoices, messages, partnerBanks, partners, vendorBillPayments, vendorBills } from '../db/schema';
@@ -737,7 +737,8 @@ export async function assignLine(
   let done = 0;
   for (const it of items) {
     if (it.model === 'vendor_bill') {
-      const [b] = await tx.select().from(vendorBills).where(eq(vendorBills.id, it.id));
+      // Belege fremder Unternehmen gelten wie in den Listen als nicht vorhanden (dieselbe Antwort wie für eine unbekannte Nummer)
+      const [b] = await tx.select().from(vendorBills).where(and(eq(vendorBills.id, it.id), or(isNull(vendorBills.companyId), inArray(vendorBills.companyId, user.companyIds))));
       if (!b) throw new UserError('Eingangsrechnung nicht gefunden', 404);
       if (line.companyId != null && b.companyId !== line.companyId) throw new UserError('Kontoumsatz und Eingangsrechnung gehören zu verschiedenen Unternehmen', 409);
       const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
@@ -751,7 +752,7 @@ export async function assignLine(
       done++;
       continue;
     }
-    const [inv] = await tx.select().from(invoices).where(eq(invoices.id, it.id));
+    const [inv] = await tx.select().from(invoices).where(and(eq(invoices.id, it.id), or(isNull(invoices.companyId), inArray(invoices.companyId, user.companyIds))));
     if (!inv) throw new UserError('Rechnung nicht gefunden', 404);
     const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
     const free = r2(Math.abs(num(line.amount)) - num(cur.matched));
