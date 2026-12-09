@@ -118,3 +118,14 @@ test('Start der Anmeldung über einen Verzeichnisdienst (öffentlich) ist je Adr
   assert.match(conf, /limit_req_zone \$binary_remote_addr zone=kraken_sso_start:\w+ rate=\d+r\/m/);
   assert.ok(!/limit_req /.test(locations.find((l) => l.name === '/api/').body), 'übrige API unbegrenzt');
 });
+
+test('Weboberfläche: Antworten werden komprimiert – API-JSON, Skripte, Stile; nirgends abgeschaltet (Audit P4)', () => {
+  assert.match(serverBody, /^\s*gzip on;/m, 'gzip im server-Block (wird an alle location-Blöcke vererbt)');
+  assert.match(serverBody, /^\s*gzip_proxied any;/m, 'auch hinter einem vorgeschalteten Proxy');
+  assert.match(serverBody, /^\s*gzip_vary on;/m);
+  const types = (/^\s*gzip_types\s+([^;]+);/m.exec(serverBody)?.[1] ?? '').split(/\s+/);
+  for (const t of ['application/json', 'application/javascript', 'text/css', 'image/svg+xml', 'text/csv']) assert.ok(types.includes(t), `gzip_types ohne ${t}`);
+  // bereits komprimierte Formate nicht noch einmal
+  for (const t of types) assert.ok(!/^(image\/(png|jpeg|webp|gif)|application\/(pdf|zip|octet-stream))$/.test(t), `${t} ist schon komprimiert`);
+  for (const l of locations) assert.doesNotMatch(l.body, /gzip\s+off/, `location ${l.name} schaltet gzip ab`);
+});

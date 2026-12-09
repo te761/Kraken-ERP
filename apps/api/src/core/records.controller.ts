@@ -150,22 +150,12 @@ export class RecordsController {
   async bulk(@CurrentUser() user: UserContext, @Param('model') model: string, @Body() body: unknown) {
     const { ids, action } = bulkSchema.parse(body);
     const def = this.model(model, user, action === 'delete' ? 'delete' : 'write');
-    const errors: { id: number; message: string }[] = [];
-    let done = 0;
-    for (const id of ids) {
-      try {
-        if (action === 'delete') await this.records.remove(def, user, id);
-        else await this.records.update(def, user, id, { active: action === 'unarchive' });
-        done++;
-      } catch (err) {
-        const r = (err as { getResponse?: () => { message?: string } }).getResponse?.();
-        const pgCode = (err as { cause?: { code?: string } }).cause?.code;
-        errors.push({
-          id,
-          message: r?.message ?? (pgCode === '23503' ? 'Wird noch verwendet' : 'Fehler'),
-        });
-      }
-    }
+    const { done, failed } = await this.records.bulk(def, user, ids, action);
+    const errors = failed.map(({ id, error: err }) => {
+      const r = (err as { getResponse?: () => { message?: string } }).getResponse?.();
+      const pgCode = (err as { cause?: { code?: string } }).cause?.code;
+      return { id, message: r?.message ?? (pgCode === '23503' ? 'Wird noch verwendet' : 'Fehler') };
+    });
     return { done, errors };
   }
 

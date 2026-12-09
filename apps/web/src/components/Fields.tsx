@@ -1,12 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
-import { RichText, RichView } from './RichText';
-import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { KeyboardEvent, lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { RichView } from './RichView';
 import { Link } from 'react-router-dom';
 import { api, FieldMeta, ListResult } from '../api';
 import { formatMinutes, formatValue, fromLocalInput, stateTone, toLocalInput } from '../format';
 import { SignatureInput } from './Signature';
 import { useModel } from '../session';
 import { useCameraScanner } from '../scanner';
+
+// Editor für formatierten Text (TipTap) erst laden, wenn ein solches Feld bearbeitet wird
+const RichText = lazy(() => import('./RichText').then((m) => ({ default: m.RichText })));
 
 export interface FieldProps {
   field: FieldMeta;
@@ -55,7 +58,11 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
     case 'text':
       return <textarea id={id} rows={4} value={str} onChange={(e) => onChange(e.target.value)} />;
     case 'html':
-      return <RichText id={id} value={str} onChange={onChange} />;
+      return (
+        <Suspense fallback={<div className="rich-body ro-rich muted">Editor wird geladen …</div>}>
+          <RichText id={id} value={str} onChange={onChange} />
+        </Suspense>
+      );
     case 'int':
       return <input id={id} type="number" step={1} value={str} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
     case 'money':

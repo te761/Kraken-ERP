@@ -453,6 +453,31 @@ describe('Export, Massenaktionen, PDF', () => {
     assert.equal((await admin.post('/models/partner/bulk', { ids: [], action: 'archive' })).status, 400);
   });
 
+  test('Massenaktionen in einer Transaktion: Fehler vorn nimmt nur diesen Datensatz zurück, Verlauf stimmt (Audit P6)', async () => {
+    const { data: used } = await admin.post('/models/partner', { name: 'Bulk Vorn' });
+    await admin.post('/models/partner', { name: 'Bulk Vorn Kontakt', parentId: used.id });
+    const { data: free } = await admin.post('/models/partner', { name: 'Bulk Hinten' });
+    const r = await admin.post('/models/partner/bulk', { ids: [used.id, free.id, 999999], action: 'delete' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.done, 1);
+    assert.deepEqual(r.data.errors.map((e) => e.id), [used.id, 999999]);
+    assert.equal(r.data.errors[0].message, 'Wird noch verwendet');
+    assert.equal((await admin.get(`/models/partner/${used.id}`)).status, 200, 'bleibt');
+    assert.equal((await admin.get(`/models/partner/${free.id}`)).status, 404, 'gelöscht');
+    const c = new pg.Client(DB);
+    await c.connect();
+    const log = (await c.query(`SELECT record_id, action FROM audit_log WHERE model = 'partner' AND action = 'delete' AND record_id = ANY($1)`, [[used.id, free.id]])).rows;
+    await c.end();
+    assert.deepEqual(log.map((x) => x.record_id), [free.id], 'Verlauf nur für den gelöschten');
+  });
+
+  test('Gesamtzahl der Liste stimmt auf jeder Seite, auch ohne eigene Zählung (Audit P6)', async () => {
+    for (const n of [1, 2, 3]) await admin.post('/models/partner', { name: `Seitenzahl ${n}` });
+    const page = async (q) => (await admin.get(`/models/partner?q=Seitenzahl&sort=name${q}`)).data;
+    assert.deepEqual([await page('&limit=2&offset=0'), await page('&limit=2&offset=2'), await page('&limit=2&offset=4'), await page('&limit=10')].map((d) => [d.items.length, d.total]), [[2, 3], [1, 3], [0, 3], [3, 3]]);
+    assert.deepEqual([(await page('&limit=3')).total, (await admin.get('/models/partner?q=GibtEsNicht')).data.total], [3, 0]);
+  });
+
   test('PDF-Stammdatenblatt', async () => {
     await admin.patch('/models/company/1', { street: 'Musterstraße 1', zip: '45127', city: 'Essen', iban: 'DE89 3704 0044 0532 0130 00' });
     const { data } = await admin.get('/models/partner?q=Export');
@@ -1803,6 +1828,50 @@ describe('Mehrere Unternehmen', () => {
     const cross = await in1('POST', '/models/task', { name: 'Quer', priority: '0', partnerId: secret.id });
     assert.equal(cross.status, 201, JSON.stringify(cross.data));
     assert.equal(cross.data._display.partnerId, 'Geheimkunde Zwei');
+  });
+
+  test('Ereignisse: nur zu Datensätzen, die man auch in der Liste sähe (Audit S5)', async () => {
+    const start = (await admin.get('/events')).data.cursor;
+    // Fassung eines QM-Dokuments des zweiten Unternehmens (Ereignis ohne eigenes Unternehmen, Unternehmen über das Dokument)
+    const type = (await admin.get('/models/qm_doc_type?limit=1')).data.items[0];
+    const doc = (await in2('POST', '/models/qm_document', { title: 'Geheimes Verfahren', typeId: type.id })).data;
+    assert.ok(doc.id, JSON.stringify(doc));
+    // Ticket in einem Team, dem der Leser nicht angehört, und eines ohne Team – danach das Team-Ticket gelöscht
+    const team = (await admin.post('/models/ticket_team', { name: 'Geschlossenes Team (S5)', internal: true })).data;
+    assert.ok(team.id, JSON.stringify(team));
+    const hidden = (await admin.post('/models/ticket', { name: 'Team-Ticket S5', teamId: team.id, requesterId: 1, priority: '1', channel: 'phone' })).data;
+    const open = (await admin.post('/models/ticket', { name: 'Offenes Ticket S5', requesterId: 1, priority: '1', channel: 'phone' })).data;
+    assert.ok(hidden.id && open.id, JSON.stringify([hidden, open]));
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query('DELETE FROM tickets WHERE id = $1', [hidden.id]);
+    await c.end();
+
+    const role = (await admin.post('/models/role', { name: 'Ereignisse lesen (S5)', permissions: ['ticket.read', 'qm_doc_version.read', 'qm_doc_version.write', 'qm_document.read'] })).data;
+    assert.equal((await admin.post('/models/user', { name: 'Ereignis Eins', login: 'ereignis.eins@example.com', password: 'ereignis-eins-1234', companyId: 1, roleIds: [role.id] })).status, 201);
+    const one = await login('ereignis.eins@example.com', 'ereignis-eins-1234');
+    const feed = async (who, models) => {
+      const r = await who.get(`/events?after=${start}&models=${models}&limit=500`);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      return r.data.events;
+    };
+
+    const tickets = await feed(one, 'ticket');
+    assert.ok(tickets.some((e) => e.recordId === open.id), 'Ticket ohne Team sichtbar');
+    assert.ok(!tickets.some((e) => e.recordId === hidden.id), 'Ticket eines fremden Teams – auch das Löschen – unsichtbar');
+    assert.deepEqual((await feed(admin, 'ticket')).filter((e) => e.recordId === hidden.id).map((e) => e.op), ['created', 'deleted']);
+
+    assert.ok(!(await feed(one, 'qm_doc_version')).some((e) => e.data.documentId === doc.id), 'Fassung eines fremden Unternehmens');
+    const own = await callAs('GET', `/events?after=${start}&models=qm_doc_version&limit=500`, null, { 'x-kraken-company': String(c2), 'x-kraken-companies': String(c2) });
+    assert.ok(own.data.events.some((e) => e.data.documentId === doc.id), 'im eigenen Unternehmen sichtbar');
+    const narrowed = await callAs('GET', `/events?after=${start}&models=qm_doc_version&limit=500`, null, { 'x-kraken-company': '1', 'x-kraken-companies': '1' });
+    assert.ok(!narrowed.data.events.some((e) => e.data.documentId === doc.id), 'Auswahl der Unternehmen gilt auch hier');
+    // aufräumen: spätere Tests zählen Teams und Tickets
+    const db = new pg.Client(DB);
+    await db.connect();
+    await db.query('DELETE FROM tickets WHERE id = $1', [open.id]);
+    await db.query('DELETE FROM ticket_teams WHERE id = $1', [team.id]);
+    await db.end();
   });
 });
 
@@ -5024,6 +5093,31 @@ describe('Suche über alles und Dubletten-Hinweis', () => {
     assert.ok(!r.data.some((g) => g.model === 'partner'));
   });
 
+  test('Suche über alles belegt eine Datenbankverbindung, nicht eine je Bereich (Audit P2)', async () => {
+    // Die Tabellen der Bereiche sperren: jede Verbindung, die die Suche gleichzeitig benutzt, wartet dann sichtbar auf die Sperre.
+    // Früher lief je Bereich eine eigene Transaktion parallel – mehr als der Pool (10) hat, alle anderen Anfragen warteten.
+    const tables = ['partners', 'tasks', 'projects', 'employees', 'products', 'invoices', 'sale_orders', 'leads'];
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query('BEGIN');
+    await c.query(`LOCK TABLE ${tables.join(', ')} IN ACCESS EXCLUSIVE MODE`);
+    const pending = admin.get('/search?q=Bäckerei');
+    let waiting = 0;
+    for (let i = 0; i < 20 && waiting === 0; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const { rows } = await c.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`);
+      waiting = rows[0].n;
+    }
+    await new Promise((r) => setTimeout(r, 300)); // weitere Verbindungen hätten jetzt ebenfalls zu warten begonnen
+    const { rows } = await c.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`);
+    await c.query('ROLLBACK');
+    await c.end();
+    const r = await pending;
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.some((g) => g.model === 'partner'), 'Suche liefert nach dem Warten Treffer');
+    assert.equal(rows[0].n, 1, `gleichzeitig belegte Verbindungen: ${rows[0].n}`);
+  });
+
   test('Suchfeld der Listen ist ebenso tolerant', async () => {
     const r = (await admin.get('/models/partner?q=Mueller%20Dortmund')).data;
     assert.ok(r.items.some((i) => i.id === baecker.id));
@@ -5232,6 +5326,10 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
     assert.ok(s.tables.find((t) => t.name === 'debit_run_lines').columns.some((c) => c.name === 'amount'));
     const users = s.tables.find((t) => t.name === 'users');
     assert.ok(!users.columns.some((c) => c.name === 'password_hash'));
+    // Felder mit Feldrecht employee.private (Audit S4)
+    const emps = s.tables.find((t) => t.name === 'employees');
+    for (const col of ['overtime_minutes', 'wage_type', 'vacation_days', 'vacation_days_left', 'birthday']) assert.ok(!emps.columns.some((c) => c.name === col), col);
+    assert.ok(emps.columns.some((c) => c.name === 'last_name'));
     const inv = s.tables.find((t) => t.name === 'invoices');
     assert.equal(inv.label, 'Rechnungen');
     assert.equal(inv.app, 'Faktura');
@@ -6711,6 +6809,46 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.ok(course.id && emp.id);
   });
 
+  test('Upload: ohne Recht wird nichts eingelesen, höchstens ein Paket gleichzeitig (Audit S3)', async () => {
+    // Upload mit großer angekündigter Länge, von dem nur der Anfang gesendet wird: kommt die Antwort trotzdem,
+    // hat der Server den Rest gar nicht erst gelesen
+    const partial = (token, total = 200 * 1024 * 1024) => {
+      const req = httpModule.request({
+        host: 'localhost', port: PORT, method: 'POST', path: `/api/lms/courses/${course.id}/scorm`,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/zip', 'content-length': total },
+      });
+      req.on('error', () => {});
+      const response = new Promise((resolve) => req.on('response', (res) => {
+        let body = '';
+        res.on('data', (d) => (body += d));
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      }));
+      req.write(Buffer.alloc(64 * 1024));
+      return { req, response };
+    };
+    const soon = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('keine Antwort – die Anfrage wird eingelesen')), 5000))]);
+    const pause = () => new Promise((r) => setTimeout(r, 300));
+
+    // ohne lms_course.write: sofort 403, nach 64 KB von angekündigten 200 MB
+    const denied = partial(learnerTok);
+    assert.equal((await soon(denied.response)).status, 403);
+    denied.req.destroy();
+
+    // ein Upload wird noch übertragen: ein zweiter wird sofort abgewiesen, ohne eingelesen zu werden
+    const first = partial(trainerTok);
+    await pause();
+    const second = partial(trainerTok);
+    assert.equal((await soon(second.response)).status, 429);
+    second.req.destroy();
+    first.req.destroy();
+    // nach dem Abbruch ist der Platz wieder frei
+    await pause();
+    assert.equal((await raw(trainerTok, `/lms/courses/${course.id}/scorm`, Buffer.from('kein zip'))).status, 400);
+    // fehlerhaft kodierter Dateiname: 400 (kein ZIP) statt Absturz
+    const res = await fetch(`${BASE}/lms/courses/${course.id}/scorm`, { method: 'POST', headers: { authorization: `Bearer ${trainerTok}`, 'content-type': 'application/zip', 'x-file-name': '%E0%A4%A' }, body: Buffer.from('kein zip') });
+    assert.equal(res.status, 400);
+  });
+
   test('Paket prüfen: nur ZIP mit Manifest, keine Pfade nach außen, nur Schulungsverwaltung, nur SCORM-Kurse', async () => {
     assert.equal((await raw(learnerTok, `/lms/courses/${course.id}/scorm`, zip(fixture()))).status, 403);
     assert.equal((await raw(trainerTok, `/lms/courses/${course.id}/scorm`, Buffer.from('kein zip'))).status, 400);
@@ -6727,6 +6865,21 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.match((await raw(trainerTok, `/lms/courses/${online.id}/scorm`, zip(fixture()))).data.message, /SCORM-Paket/);
     // ohne Paket lässt sich der Kurs nicht starten
     assert.match((await learner.post('/lms/attempts', { courseId: course.id })).data.message, /kein SCORM-Paket/);
+  });
+
+  test('Kurs eines anderen Unternehmens: weder hochladen noch Vorschau (Audit S6)', async () => {
+    const other = (await admin.get('/models/company?q=Zweite')).data.items[0];
+    assert.ok(other, 'zweites Unternehmen aus „Mehrere Unternehmen“');
+    const foreign = await admin.post('/models/lms_course', { title: 'Fremder SCORM-Kurs', kind: 'scorm', companyId: other.id });
+    assert.equal(foreign.status, 201, JSON.stringify(foreign.data));
+    assert.equal(foreign.data.companyId, other.id);
+    assert.equal((await trainer.get(`/lms/courses/${foreign.data.id}/scorm`)).status, 404);
+    assert.equal((await raw(trainerTok, `/lms/courses/${foreign.data.id}/scorm`, zip(fixture()))).status, 404);
+    const c = new pg.Client(DB);
+    await c.connect();
+    const n = (await c.query('SELECT count(*)::int AS n FROM lms_scorm_packages WHERE course_id = $1', [foreign.data.id])).rows[0].n;
+    await c.end();
+    assert.equal(n, 0, 'nichts eingelesen');
   });
 
   test('Zip-Bombe (winziges Archiv, riesiger Inhalt) wird abgelehnt, ohne den Server zu blockieren', async () => {
@@ -8481,7 +8634,7 @@ describe('Karte: Standorte aus der Adresse, Projekte und Aufträge', () => {
     geoCalls = [];
     geo = httpModule.createServer((req, res) => {
       const q = new URL(req.url, 'http://x').searchParams.get('q') ?? '';
-      geoCalls.push({ q, ua: req.headers['user-agent'] });
+      geoCalls.push({ q, ua: req.headers['user-agent'], at: Date.now() });
       res.setHeader('content-type', 'application/json');
       if (/Nirgendwo/.test(q)) return res.end('[]');
       if (/Fehlerstadt/.test(q)) {
@@ -8542,6 +8695,18 @@ describe('Karte: Standorte aus der Adresse, Projekte und Aufträge', () => {
     g = (await planner.post('/map/geocode', {})).data;
     assert.equal(g.ok + g.failed, 0);
     assert.equal(geoCalls.length, before);
+  });
+
+  test('Parallele Abgleiche fragen den Adressdienst trotzdem höchstens einmal je Sekunde an (Audit P6)', async () => {
+    const pasted = await planner.post('/performance/orders/paste', { projectId: project.id, unitTypeId: unit.id, text: 'P-1;Gleichzeitig 1;10115;Berlin\nP-2;Gleichzeitig 2;10115;Berlin\nP-3;Gleichzeitig 3;10115;Berlin' });
+    assert.equal(pasted.data.created, 3, JSON.stringify(pasted.data));
+    const from = geoCalls.length;
+    const results = await Promise.all([planner.post('/map/geocode', {}), planner.post('/map/geocode', {})]);
+    for (const r of results) assert.equal(r.status, 200, JSON.stringify(r.data));
+    const calls = geoCalls.slice(from);
+    assert.ok(calls.length >= 3, `${calls.length} Anfragen`);
+    const gaps = calls.slice(1).map((c, i) => c.at - calls[i].at);
+    assert.ok(gaps.every((g) => g >= 1050), `Abstände ${gaps.join(', ')} ms`);
   });
 
   test('Von Hand gesetzte Koordinaten bleiben, Adressänderung verwirft sie; „nicht gefunden“ lässt sich erneut versuchen', async () => {
@@ -10037,6 +10202,104 @@ describe('Kleinere Punkte (Issue #7): Kreise in Hierarchien, Versionsprüfung, V
     assert.ok(map);
     assert.match(map.description, /Datenschutz/);
     assert.match(map.description, /OpenStreetMap/);
+  });
+});
+
+describe('Datenbank: Indizes (Audit P1)', () => {
+  test('jeder Verweis auf Geschäftsdaten hat einen Index (Reiter, Filter, Auslöser, Löschprüfung)', async () => {
+    const require = createRequire(import.meta.url);
+    const { registerAllModels } = require('../dist/models');
+    const { allModels, tableOf } = require('../dist/core/registry');
+    registerAllModels();
+    // ohne Index: Unternehmen, kleine gemeinsame Auswahllisten (Modelle ohne Unternehmen), Lohn-Exporte (nur Nachschlagen beim Löschen);
+    // Verweise auf Benutzer nur, wenn sie „gehört zu“ bedeuten (user_id), nicht Bearbeiter/Genehmiger
+    const skip = new Set(['companies', 'work_unit_types', 'payroll_exports', 'payroll_master_exports', ...allModels().filter((d) => !d.companyField && !d.companyVia).map(tableOf)]);
+    const c = new pg.Client(DB);
+    await c.connect();
+    const { rows } = await c.query(`
+      SELECT c.conrelid::regclass::text AS t, a.attname AS col, c.confrelid::regclass::text AS ref
+      FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+      WHERE c.contype = 'f' AND array_length(c.conkey, 1) = 1
+        AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indkey[0] = c.conkey[1])`);
+    await c.end();
+    const missing = rows.filter((r) => !skip.has(r.ref) && (r.ref !== 'users' || r.col === 'user_id')).map((r) => `${r.t}.${r.col} → ${r.ref}`);
+    assert.deepEqual(missing.sort(), [], 'Index anlegen (Migration und index() in src/db/schema.ts)');
+  });
+});
+
+describe('Anmeldung aus dem Zwischenspeicher (Audit P3)', () => {
+  let role, user, tok, key, c;
+  const version = async () => Number((await c.query('SELECT v FROM auth_version')).rows[0].v);
+  const status = async (t, url = '/models/uom?limit=1') => (await call(t, 'GET', url)).status;
+
+  before(async () => {
+    c = new pg.Client(DB);
+    await c.connect();
+    role = (await admin.post('/models/role', { name: 'Einheiten lesen (Cache)', permissions: ['uom.read'] })).data;
+    user = (await admin.post('/models/user', { name: 'Cora Cache', login: 'cora@cache.example', password: 'cache-test-1', companyId: 1, roleIds: [role.id] })).data;
+    tok = (await call(null, 'POST', '/auth/login', { login: 'cora@cache.example', password: 'cache-test-1' })).data.token;
+    key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${user.id}/actions/apiKey`, { name: 'Cache-Test' })).data.message)[1];
+  });
+  after(() => c.end());
+
+  test('wiederholte Anfragen lesen Benutzer, Rollen, Unternehmen und Sitzungen nicht neu', async () => {
+    assert.equal(await status(tok), 200); // füllt den Zwischenspeicher
+    assert.equal(await status(key), 200);
+    const lock = new pg.Client(DB);
+    await lock.connect();
+    await lock.query('BEGIN');
+    await lock.query('LOCK TABLE users, roles, user_roles, user_companies, revoked_tokens, api_keys IN ACCESS EXCLUSIVE MODE');
+    try {
+      const soon = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r('wartet auf gesperrte Tabelle'), 3000))]);
+      assert.equal(await soon(status(tok)), 200, 'Anmeldetoken');
+      assert.equal(await soon(status(key)), 200, 'API-Schlüssel');
+    } finally {
+      await lock.query('ROLLBACK');
+      await lock.end();
+    }
+  });
+
+  test('Änderungen an Rechten, Schlüsseln und Sitzungen wirken bei der nächsten Anfrage', async () => {
+    assert.equal(await status(tok), 200);
+    // Recht aus der Rolle nehmen und zurückgeben
+    await admin.patch(`/models/role/${role.id}`, { permissions: ['task.read'] });
+    assert.equal(await status(tok), 403);
+    assert.equal(await status(key), 403);
+    await admin.patch(`/models/role/${role.id}`, { permissions: ['uom.read'] });
+    assert.equal(await status(tok), 200);
+    // Rolle abnehmen
+    await admin.patch(`/models/user/${user.id}`, { roleIds: [] });
+    assert.equal(await status(tok), 403);
+    await admin.patch(`/models/user/${user.id}`, { roleIds: [role.id] });
+    assert.equal(await status(tok), 200);
+    // Unternehmen: nur freigeschaltete lassen sich anzeigen
+    const c2 = (await admin.post('/models/company', { name: 'Cache Zwei GmbH' })).data.id;
+    const shown = async () => (await (await fetch(`${BASE}/auth/me`, { headers: { authorization: `Bearer ${tok}` } })).json()).companies.map((x) => x.id);
+    assert.ok(!(await shown()).includes(c2));
+    await admin.patch(`/models/user/${user.id}`, { companyIds: [c2] });
+    assert.ok((await shown()).includes(c2));
+    // API-Schlüssel sperren
+    const [k] = (await c.query('SELECT id FROM api_keys WHERE user_id = $1', [user.id])).rows;
+    await c.query('UPDATE api_keys SET active = false WHERE id = $1', [k.id]);
+    assert.equal(await status(key), 401);
+    // abmelden und archivieren
+    const second = (await call(null, 'POST', '/auth/login', { login: 'cora@cache.example', password: 'cache-test-1' })).data.token;
+    await call(tok, 'POST', '/auth/logout', {});
+    assert.equal(await status(tok), 401);
+    assert.equal(await status(second), 200);
+    await admin.patch(`/models/user/${user.id}`, { active: false });
+    assert.equal(await status(second), 401);
+  });
+
+  test('Anmelden und „zuletzt benutzt“ verwerfen den Zwischenspeicher nicht', async () => {
+    const u = (await admin.post('/models/user', { name: 'Leo Login', login: 'leo@cache.example', password: 'cache-test-2', companyId: 1, roleIds: [role.id] })).data;
+    const before = await version();
+    const t = (await call(null, 'POST', '/auth/login', { login: 'leo@cache.example', password: 'cache-test-2' })).data.token;
+    assert.ok(t);
+    await c.query('UPDATE api_keys SET last_used_at = now()');
+    assert.equal(await version(), before, 'letzte Anmeldung und Schlüssel-Nutzung sind keine Rechteänderung');
+    await admin.patch(`/models/user/${u.id}`, { name: 'Leo L.' });
+    assert.ok((await version()) > before, 'echte Änderung am Benutzer');
   });
 });
 

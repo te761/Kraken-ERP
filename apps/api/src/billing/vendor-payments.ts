@@ -1,7 +1,7 @@
 /**
  * Zahlungen an Lieferanten (auch Teilzahlungen) – wie Zahlungen von Kunden (payments.ts).
  * Was gezahlt und offen ist, ob die Eingangsrechnung „bezahlt“ ist und wann, rechnet die Datenbank
- * (drizzle/0151_vendor_bill_payments.sql). Vorzeichen: wie die Eingangsrechnung (Gutschrift des Lieferanten negativ);
+ * (drizzle/0153_vendor_bill_payments.sql). Vorzeichen: wie die Eingangsrechnung (Gutschrift des Lieferanten negativ);
  * Eingaben in der Oberfläche sind immer positiv und werden hier umgerechnet.
  */
 import { eq, sql } from 'drizzle-orm';

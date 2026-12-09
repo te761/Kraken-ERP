@@ -1,11 +1,17 @@
 /**
  * SCORM-Kurse.
- *  - POST /api/lms/courses/:id/scorm            Paket hochladen (ZIP als Rohdaten, Name in X-File-Name; lms_course.write)
+ *  - POST /api/lms/courses/:id/scorm            Paket hochladen (ZIP als Rohdaten, Name in X-File-Name; lms_course.write;
+ *                                               wird in eine temporäre Datei geschrieben und Datei für Datei eingelesen)
  *  - GET  /api/lms/courses/:id/scorm            gültiges Paket mit Vorschau-Adressen (lms_course.read)
  *  - GET  /api/lms/attempts/:id/scorm           Lerneinheiten des eigenen Durchgangs mit Startdaten
  *  - POST /api/lms/attempts/:id/scorm/:sco/commit  Stand speichern (scorm-again, ?final=true beim Beenden)
  *  - GET  /api/lms/run/:token/…                 Dateien des Pakets, abgeschottet (ohne Anmeldung, signiertes Zeichen)
  */
+import { createHash } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, open, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { Body, Controller, ForbiddenException, Get, Headers, NotFoundException, Param, ParseIntPipe, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { and, eq, sql } from 'drizzle-orm';
@@ -13,10 +19,13 @@ import { CurrentUser, Public } from '../auth/auth';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { isModuleOn } from '../core/modules';
+import { RecordsService } from '../core/records.service';
+import { getModel } from '../core/registry';
 import { db } from '../db/client';
 import { lmsScormFiles } from '../db/schema';
 import { employeeOf } from './lms';
-import { cleanPath, importPackage, injectBridge, readRunToken, runFile, SANDBOX_CSP, scormCommit, scormPreview, scormSession } from './scorm';
+import { checkCourse, cleanPath, importPackage, injectBridge, readRunToken, runFile, SANDBOX_CSP, scormCommit, scormPreview, scormSession } from './scorm';
+import { scormUploadAllowed } from './uploadGuard';
 
 const may = (user: UserContext, perm: string) => user.permissions.has('*') || user.permissions.has(perm);
 function need(user: UserContext, perm: string) {
@@ -24,19 +33,111 @@ function need(user: UserContext, perm: string) {
   if (!may(user, perm)) throw new ForbiddenException('Keine Berechtigung');
 }
 
+/** höchstens so groß darf ein hochgeladenes Paket sein (nginx: client_max_body_size 1g) */
+const MAX_UPLOAD = 1024 ** 3;
+const ZIP_TYPES = new Set(['application/zip', 'application/x-zip-compressed']);
+
+/**
+ * Schreibt den Upload in eine temporäre Datei (statt ihn im Speicher zu sammeln) und rechnet dabei SHA-256.
+ * Zu groß: 413 und Verbindung schließen, damit der Rest nicht mehr gelesen wird.
+ */
+async function receive(req: Request, res: Response) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'kraken-scorm-'));
+  const file = path.join(dir, 'paket.zip');
+  const hash = createHash('sha256');
+  let size = 0;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const out = createWriteStream(file, { flags: 'wx', mode: 0o600 });
+      const fail = (err: Error) => {
+        req.unpipe(out);
+        out.destroy();
+        reject(err);
+      };
+      req.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_UPLOAD) {
+          res.setHeader('Connection', 'close');
+          fail(new UserError('Das Paket ist zu groß (höchstens 1 GB)', 413));
+          req.pause();
+          return;
+        }
+        hash.update(chunk);
+      });
+      req.on('aborted', () => fail(new UserError('Upload abgebrochen', 400)));
+      req.on('error', fail);
+      out.on('error', fail);
+      out.on('finish', () => resolve());
+      req.pipe(out);
+    });
+    return { dir, zip: { path: file, size, sha256: hash.digest('hex') } };
+  } catch (err) {
+    await rm(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+async function isZip(file: string, size: number) {
+  if (size < 22) return false;
+  const fh = await open(file, 'r');
+  try {
+    const head = Buffer.alloc(4);
+    await fh.read(head, 0, 4, 0);
+    return head.readUInt32LE(0) === 0x04034b50;
+  } finally {
+    await fh.close();
+  }
+}
+
 @Controller('lms')
 export class ScormController {
+  constructor(private readonly records: RecordsService) {}
+
+  /** Kurs nur, wenn er im gewählten Unternehmen sichtbar ist (sonst 404 wie in der Liste) */
+  private course(user: UserContext, id: number) {
+    return this.records.fetchRow(db as any, getModel('lms_course')!, user, id);
+  }
+
   @Post('courses/:id/scorm')
-  async upload(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown, @Headers('x-file-name') name: string | undefined) {
-    need(user, 'lms_course.write');
-    if (!Buffer.isBuffer(body) || !body.length) throw new UserError('Bitte die ZIP-Datei des SCORM-Pakets senden', 400);
-    const fileName = name ? decodeURIComponent(name) : 'paket.zip';
-    return db.transaction((tx) => importPackage(tx, user, id, body, fileName));
+  async upload(
+    @CurrentUser() user: UserContext,
+    @Param('id', ParseIntPipe) id: number,
+    @Headers('x-file-name') name: string | undefined,
+    @Headers('content-type') contentType: string | undefined,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    try {
+      need(user, 'lms_course.write');
+      // guardScormUpload hat Recht und „nur einer gleichzeitig“ geprüft – ohne das wird nichts eingelesen
+      if (!scormUploadAllowed(req) || !ZIP_TYPES.has(String(contentType ?? '').split(';')[0].trim())) {
+        throw new UserError('Bitte die ZIP-Datei des SCORM-Pakets senden', 400);
+      }
+      checkCourse((await this.course(user, id)) as { kind: string });
+    } catch (err) {
+      res.setHeader('Connection', 'close'); // Paket nicht mehr lesen
+      throw err;
+    }
+    let fileName = 'paket.zip';
+    try {
+      if (name) fileName = decodeURIComponent(name);
+    } catch {
+      fileName = name ?? fileName; // fehlerhaft kodiert (z. B. „%E0“): Name wie gesendet statt Absturz
+    }
+    const { dir, zip } = await receive(req, res);
+    try {
+      if (!zip.size) throw new UserError('Bitte die ZIP-Datei des SCORM-Pakets senden', 400);
+      if (!(await isZip(zip.path, zip.size))) throw new UserError('Die Datei ist kein ZIP-Archiv', 400);
+      return await db.transaction((tx) => importPackage(tx, user, id, zip, fileName));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   @Get('courses/:id/scorm')
   async preview(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
     need(user, 'lms_course.read');
+    await this.course(user, id);
     return { package: await scormPreview(db, id) };
   }
 

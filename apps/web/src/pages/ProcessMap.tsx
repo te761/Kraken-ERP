@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { BadgeCheck, BookOpen, ChevronRight, FileText, Send, GraduationCap, Pencil, ShieldAlert, Workflow } from 'lucide-react';
 import { api, openPdf } from '../api';
 import { PageHead } from '../components/PageHead';
-import { RichView } from '../components/RichText';
+import { RichView } from '../components/RichView';
 
 const BpmnPreview = lazy(() => import('./ProcessDiagram').then((m) => ({ default: m.BpmnPreview })));
 
