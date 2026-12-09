@@ -21,6 +21,7 @@ import {
   pgTable,
   primaryKey,
   serial,
+  smallint,
   text,
   timestamp,
   unique,
@@ -79,6 +80,10 @@ export const companies = pgTable('companies', {
   datevConsultantNumber: varchar('datev_consultant_number', { length: 10 }),
   datevClientNumber: varchar('datev_client_number', { length: 10 }),
   datevChart: varchar('datev_chart', { length: 2 }).notNull().default('03'),
+  /** erster Monat des Wirtschaftsjahres (1 = Januar) – DATEV-Kopf; ein Export geht nie über zwei Wirtschaftsjahre */
+  fiscalYearStart: smallint('fiscal_year_start').notNull().default(1),
+  /** Ausgangsrechnungen sind bis zu diesem Rechnungsdatum an DATEV übergeben (Hinweis beim Buchen älterer Rechnungen) */
+  datevInvoicesUntil: date('datev_invoices_until'),
   /** Materialanforderungen und Bestellungen ab diesem Betrag (netto) brauchen eine Freigabe */
   purchaseApprovalThreshold: numeric('purchase_approval_threshold', { precision: 14, scale: 2 }).notNull().default('500'),
     /** E-Mail-Adresse, an die Lieferanten Rechnungen schicken (Posteingang über SMTP) */
@@ -393,6 +398,8 @@ export const employees = pgTable(
     weeklyHours: numeric('weekly_hours', { precision: 5, scale: 2 }),
     /** Arbeitstage als Ziffern 1 = Montag … 7 = Sonntag, z. B. „12345“ */
     workDays: varchar('work_days', { length: 7 }).notNull().default('12345'),
+    /** Bundesland des Arbeitsorts für die Feiertage; leer = das des Unternehmens */
+    holidayState: varchar('holiday_state', { length: 2 }),
     /** Überstunden-Saldo in Minuten (aus der Tagesübersicht, von der Datenbank gepflegt) */
     overtimeMinutes: integer('overtime_minutes').notNull().default(0),
     /** erhält Zuschläge (Nacht, Sonn-/Feiertag); abwählen z. B. für Leitende */
@@ -1705,6 +1712,8 @@ export const vendorBills = pgTable(
     approvedBy: integer('approved_by').references(() => users.id),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     paidAt: date('paid_at'),
+    /** beim Bezahlen abgezogenes Skonto (oder anderer Abzug) – gezahlt wurde amount_total − discount */
+    discount: numeric('discount', { precision: 14, scale: 2 }).notNull().default('0'),
     /** bezahlt laut Kontoauszug */
     bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
     projectId: integer('project_id').references(() => projects.id),
@@ -1739,7 +1748,7 @@ export const vendorBillLines = pgTable(
     /** Zuschlag in %, leer = Vorgabe des Unternehmens */
     rebillMarkup: numeric('rebill_markup', { precision: 6, scale: 2 }),
     /** Ausgangsrechnung, in der die Kosten weiterberechnet sind (von der Datenbank gepflegt; Storno gibt sie frei) */
-    rebillInvoiceId: integer('rebill_invoice_id').references((): AnyPgColumn => invoices.id),
+    rebillInvoiceId: integer('rebill_invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
     ...custom,

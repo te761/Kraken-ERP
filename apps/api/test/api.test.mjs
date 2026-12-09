@@ -2095,6 +2095,12 @@ describe('Eingangsrechnungen', () => {
     assert.ok(body.some((l) => l.startsWith(`277,27;"H";"EUR";;;;${cred};3400;`)), "Rohr und Fracht (233 €) auf Wareneingang 19 %");
     assert.ok(body.some((l) => l.startsWith(`400,00;"H";"EUR";;;;${sub.creditorNumber};3120;`)), '§ 13b auf Bauleistungen');
     assert.ok(!body.some((l) => l.includes('AW-STORNO')), 'Entwürfe und Stornos nicht exportiert');
+    // Logikprüfung 6: nach der Übergabe nicht mehr zurück in die Prüfung (sonst hätte das Steuerbüro die alten Beträge)
+    const back = await act(petra, 'vendor_bill', rc.id, 'reset');
+    assert.equal(back.status, 409, JSON.stringify(back.data));
+    assert.match(back.data.message, /an DATEV übergeben.*Gutschrift des Lieferanten/);
+    const raw2 = await admin.post(`/models/vendor_bill/${rc.id}/actions/reset`, {});
+    assert.equal(raw2.status, 409);
   });
 });
 
@@ -2397,6 +2403,25 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     assert.equal(inv.status, 200, JSON.stringify(inv.data));
     lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}`)).data.items;
     assert.equal(lines.find((l) => l.vendorBillLineId === line.id).unitPrice, '38.00');
+    // Logikprüfung 10: Handlingsfee nur auf die eigenen Positionen, nicht auf die weiterberechneten Kosten (Zuschlag auf den Zuschlag)
+    // Entwurf mit weiterberechneten Kosten lässt sich löschen, die Kosten werden wieder frei
+    assert.ok((await admin.del(`/models/invoice/${inv.data.open.id}`)).status < 300);
+    assert.equal((await admin.get(`/models/vendor_bill_line/${line.id}`)).data.rebillInvoiceId, null);
+    assert.equal((await admin.patch(`/models/sale_order/${order.id}`, { handlingFeePercent: '10' })).status, 200);
+    inv = await act(admin, 'sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}`)).data.items;
+    const own = lines.filter((l) => l.orderLineId).reduce((s, l) => s + Number(l.subtotal), 0);
+    const feeLine = lines.find((l) => /Handlingsfee/.test(l.description));
+    assert.ok(feeLine && own > 0, JSON.stringify(lines));
+    assert.equal(Number(feeLine.unitPrice), Math.round(own * 10) / 100, 'nur auf die Auftragspositionen');
+    // Logikprüfung 11: „berechnet“ am Auftrag zählt nur die Auftragspositionen, nicht Fremdkosten und Handlingsfee
+    assert.equal((await act(admin, 'invoice', inv.data.open.id, 'post')).status, 200);
+    const o = (await admin.get(`/models/sale_order/${order.id}`)).data;
+    assert.equal(Number(o.amountInvoiced), Math.round(own * 100) / 100);
+    assert.equal((await act(admin, 'sale_order', order.id, 'cancel')).status, 409, 'berechnet → nicht stornierbar');
+    await act(admin, 'invoice', inv.data.open.id, 'reverse');
+    await admin.patch(`/models/sale_order/${order.id}`, { handlingFeePercent: '0' });
   });
 });
 
@@ -5292,6 +5317,10 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.match(r.data.message, /^2 Rechnungen übernommen/);
     const lines = (await admin.get(`/models/debit_run_line?f.runId=${run.id}`)).data.items;
     assert.equal(lines.length, 2);
+    // Logikprüfung 18: im offenen Lauf nicht mahnen
+    const dun = await act('invoice', lines[1].invoiceId, 'dun');
+    assert.equal(dun.status, 409, JSON.stringify(dun.data));
+    assert.match(dun.data.message, new RegExp(`Lastschrift-Lauf ${run.number}`));
     assert.equal(lines[0].mandateRef, 'K-100042');
     assert.equal(lines[0].iban, 'DE89370400440532013000');
     assert.ok(!lines.some((l) => l.invoiceId === spaeter.id), 'noch nicht fällig → nicht dabei');
@@ -7086,7 +7115,8 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     const short = await meal(worker, ago(30), { trip: 'day', timeFrom: '07:00', timeTo: '15:00' });
     assert.equal(short.status, 400);
     assert.match(short.data.message, /höchstens 8 Stunden/);
-    assert.equal((await meal(worker, ago(30), { trip: 'day', timeFrom: '15:00', timeTo: '07:00' })).status, 400);
+    // über Mitternacht ist erlaubt (Logikprüfung 17), 24 Stunden und mehr sind keine eintägige Reise
+    assert.equal((await meal(worker, ago(30), { trip: 'day', timeFrom: '07:00', timeTo: '07:00' })).status, 400);
     assert.equal((await meal(worker, ago(30), { trip: 'day', timeFrom: '7:00', timeTo: '17:00' })).status, 400, 'HH:MM');
     assert.equal((await meal(worker, ago(30), { trip: 'day', timeFrom: '07:00' })).status, 400);
     const future = await meal(worker, berlin(new Date(Date.now() + 3 * 86_400_000)), { trip: 'full' });
@@ -7314,6 +7344,13 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     assert.equal((await mk({ name: 'x', startDay: ago(5), endDay: berlin(new Date(Date.now() + 3 * 86_400_000)) })).status, 400);
     assert.equal((await mk({ name: 'x', startDay: ago(160), endDay: ago(160), timeFrom: '08:00', timeTo: '12:00' })).status, 400);
     assert.equal((await mk({ name: 'Tagesfahrt', startDay: ago(160), endDay: ago(160), timeFrom: '06:00', timeTo: '17:30' })).data.amount, 14);
+    // Logikprüfung 17: über Mitternacht ohne Übernachtung = eine Pauschale (nicht An- und Abreise), Zeiten zählen zusammen
+    assert.equal((await mk({ name: 'x', startDay: ago(163), endDay: ago(162) })).status, 400, 'ohne Hotel braucht es die Uhrzeiten');
+    const night = await mk({ name: 'Nachtbaustelle', startDay: ago(163), endDay: ago(162), timeFrom: '18:00', timeTo: '03:30' });
+    assert.equal(night.status, 201, JSON.stringify(night.data));
+    assert.deepEqual([night.data.entries, night.data.amount], [1, 14]);
+    assert.equal((await pgc.query(`SELECT hours::float AS h FROM expenses WHERE trip_id = $1`, [night.data.id])).rows[0].h, 9.5);
+    assert.equal((await mk({ name: 'x', startDay: ago(165), endDay: ago(164), timeFrom: '20:00', timeTo: '03:00' })).status, 400, '7 Stunden reichen nicht');
     assert.equal((await mk({ name: 'x', startDay: ago(161), endDay: ago(161), timeFrom: '06:00', timeTo: '17:30', lodging: { mode: 'flat' } })).status, 400);
     // nichts bleibt halb angelegt liegen
     assert.equal((await pgc.query(`SELECT 1 FROM expense_trips WHERE name = 'x'`)).rowCount, 0);
@@ -7965,6 +8002,43 @@ describe('Zahlungen an DATEV: Bankbuchungen, Skonto, Lieferanten, nur einmal', (
     await admin.post('/models/user', { name: 'Zahl Monteur', login: 'zahl.monteur@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((x) => x.name === 'Monteur').id] });
     const m = await login('zahl.monteur@example.com', 'geheim-1234');
     assert.equal((await m.post('/models/datev_payment_export/list-actions/payments', { from: '2024-05-01', to: '2024-05-31' })).status, 403);
+  });
+
+  test('Logikprüfung 7 und 13: Lieferant mit Skonto bezahlt – Bank zahlt weniger, Skonto auf „Erhaltene Skonti“; kein Export über zwei Wirtschaftsjahre', async () => {
+    const b = (await admin.post('/models/vendor_bill', { partnerId: lieferant.id, vendorRef: 'DATEV-SKONTO-1', invoiceDate: '2024-03-04' })).data;
+    await admin.post('/models/vendor_bill_line', { billId: b.id, description: 'Material', quantity: '1', unitPrice: '200', taxRate: '19' });
+    assert.equal((await act('vendor_bill', b.id, 'approve', {})).status, 200);
+    assert.equal((await act('vendor_bill', b.id, 'pay', { paidAt: '2024-03-11', discount: '238' })).status, 400, 'Skonto nicht so hoch wie die Rechnung');
+    const paid = await act('vendor_bill', b.id, 'pay', { paidAt: '2024-03-11', discount: '4.76' });
+    assert.equal(paid.status, 200, JSON.stringify(paid.data));
+    assert.match(paid.data.message, /gezahlt 233,24\s€, Skonto 4,76\s€/);
+    const r = await out('2024-03-01', '2024-03-31');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const l = rows(textOf(r));
+    const K = lieferant.creditorNumber;
+    assert.ok(l.some((x) => x.startsWith(`233,24;"S";"EUR";;;;${K};1200;;1103;"DATEV-SKONTO-1";`)), l.join('\n'));
+    assert.ok(l.some((x) => x.startsWith(`4,76;"S";"EUR";;;;${K};3736;;1103;"DATEV-SKONTO-1";`)), l.join('\n'));
+    // zurück auf offen geht nach der Übergabe nicht; vorher setzt „zurücknehmen“ das Skonto zurück (Datenbank)
+    const b2 = (await admin.post('/models/vendor_bill', { partnerId: lieferant.id, vendorRef: 'DATEV-SKONTO-2', invoiceDate: '2024-03-05' })).data;
+    await admin.post('/models/vendor_bill_line', { billId: b2.id, description: 'Material', quantity: '1', unitPrice: '100', taxRate: '19' });
+    await act('vendor_bill', b2.id, 'approve', {});
+    await act('vendor_bill', b2.id, 'pay', { paidAt: '2024-03-12', discount: '2.38' });
+    assert.equal((await act('vendor_bill', b2.id, 'unpay')).data.record.discount, '0.00');
+    // Wirtschaftsjahr ab Juli: Juni und Juli gehören zu verschiedenen Jahren
+    assert.equal((await admin.patch('/models/company/1', { fiscalYearStart: 7 })).status, 200);
+    try {
+      const split = await out('2024-06-15', '2024-07-15');
+      assert.equal(split.status, 400);
+      assert.match(split.data.message, /zwei Wirtschaftsjahre.*bis 30\.06\.2024 und ab 01\.07\.2024/);
+      const inv8 = await invoice(kunde.id, [[100, 19]], '2024-09-01');
+      await act('invoice', inv8.id, 'pay', { date: '2024-09-02', amount: '119', rest: 'open' });
+      const fy = await out('2024-09-01', '2024-09-02');
+      assert.equal(fy.status, 200, JSON.stringify(fy.data));
+      assert.match(textOf(fy).split('\r\n')[0], /;20240701;4;20240901;20240902;/, 'Beginn des Wirtschaftsjahres im Kopf');
+    } finally {
+      await admin.patch('/models/company/1', { fiscalYearStart: 1 });
+    }
+    assert.equal((await admin.patch('/models/company/1', { fiscalYearStart: 13 })).status, 400);
   });
 });
 
@@ -9116,9 +9190,18 @@ describe('Einkauf und Vertrieb (Issue #21): Freitextpositionen, DATEV-Übergabe,
     const posted = (await act('invoice', late, 'post')).data.record;
     r = await exp({});
     assert.match(r.data.message, /ältere Belege wurden noch nie übergeben/);
-    // Alles bis gestern übergeben → Hinweis weg
+    // ein Export darf nicht über zwei Wirtschaftsjahre gehen
     r = await admin.post('/models/invoice/list-actions/datev', { from: '2000-01-01', to: addDays(today, -1) });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /zwei Wirtschaftsjahre/);
+    // Alles bis gestern übergeben (Jahr für Jahr) → Hinweis weg
+    const first = (await pgc.query(`SELECT extract(year FROM min(invoice_date))::int AS y FROM invoices WHERE state <> 'draft'`)).rows[0].y;
+    const yesterday = addDays(today, -1);
+    for (let y = first; y <= Number(yesterday.slice(0, 4)); y++) {
+      const to = `${y}-12-31` < yesterday ? `${y}-12-31` : yesterday;
+      r = await admin.post('/models/invoice/list-actions/datev', { from: `${y}-01-01`, to });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+    }
     r = await exp({});
     assert.doesNotMatch(r.data.message, /noch nie übergeben/);
     assert.ok(posted.number);
@@ -9862,5 +9945,69 @@ describe('Kleinere Punkte (Issue #7): Kreise in Hierarchien, Versionsprüfung, V
     assert.ok(map);
     assert.match(map.description, /Datenschutz/);
     assert.match(map.description, /OpenStreetMap/);
+  });
+});
+
+describe('Logikprüfung (Rest): Feiertage am Arbeitsort, halbe Tage, Buchen in übergebenen Zeitraum', () => {
+  let pgc;
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+  });
+  after(() => pgc.end());
+
+  test('14: Feiertage nach dem Bundesland am Mitarbeiter (sonst Unternehmen)', async () => {
+    // Fronleichnam 27.05.2027 (Donnerstag): Feiertag in NW, nicht in Niedersachsen
+    const e = (await admin.post('/models/employee', { firstName: 'Nora', lastName: 'Niedersachsen', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    const types = Object.fromEntries((await admin.get('/models/leave_type?limit=50')).data.items.map((t) => [t.kind, t.id]));
+    const days = async () => Number((await pgc.query(`SELECT sum(fraction) AS d FROM leave_days_of($1, '2027-05-24', '2027-05-28', 'full')`, [e.id])).rows[0].d);
+    assert.equal(await days(), 4, 'Unternehmen in NW: Fronleichnam frei');
+    assert.equal((await admin.patch(`/models/employee/${e.id}`, { holidayState: 'NI' })).status, 200);
+    assert.equal(await days(), 5, 'Arbeitsort Niedersachsen: Fronleichnam ist Arbeitstag');
+    const v = await admin.post('/models/leave', { employeeId: e.id, typeId: types.vacation, dateFrom: '2027-05-24', dateTo: '2027-05-28' });
+    assert.equal(Number(v.data.days), 5);
+    assert.equal((await admin.patch(`/models/employee/${e.id}`, { holidayState: 'XX' })).status, 400);
+  });
+
+  test('15: vormittags Urlaub und nachmittags krank am selben Tag; ganzer Tag bleibt eine Überschneidung', async () => {
+    const e = (await admin.post('/models/employee', { firstName: 'Hanna', lastName: 'Halbtag', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    const types = Object.fromEntries((await admin.get('/models/leave_type?limit=50')).data.items.map((t) => [t.kind, t.id]));
+    const day = '2026-09-08'; // Dienstag, vergangen
+    const v = (await admin.post('/models/leave', { employeeId: e.id, typeId: types.vacation, dateFrom: day, dateTo: day, dayPart: 'am' })).data;
+    assert.equal((await act('leave', v.id, 'approve')).status, 200);
+    const s = await admin.post('/models/leave', { employeeId: e.id, typeId: types.sick, dateFrom: day, dateTo: day, dayPart: 'pm' });
+    assert.equal(s.status, 201, JSON.stringify(s.data));
+    assert.equal((await admin.get(`/models/leave/${v.id}`)).data.state, 'approved', 'Urlaub am Vormittag bleibt');
+    assert.equal(Number((await pgc.query('SELECT * FROM leave_vacation_balance($1, 2026)', [e.id])).rows[0].taken), 0.5);
+    const again = await admin.post('/models/leave', { employeeId: e.id, typeId: types.special, dateFrom: day, dateTo: day, dayPart: 'am' });
+    assert.equal(again.status, 409, 'Vormittag ist schon belegt');
+    assert.equal((await admin.post('/models/leave', { employeeId: e.id, typeId: types.special, dateFrom: day, dateTo: day })).status, 409);
+    // Tagesübersicht: beide Hälften zählen (Urlaub + Krankheit = ganzer Tag gutgeschrieben, kein „fehlt“)
+    const d = (await pgc.query(`SELECT target_minutes, leave_minutes, leave_name, flags FROM attendance_days WHERE employee_id = $1 AND day = $2`, [e.id, day])).rows[0];
+    assert.ok(d, 'vergangener Arbeitstag hat eine Zeile');
+    assert.deepEqual([d.target_minutes, d.leave_minutes], [480, 480]);
+    assert.match(d.leave_name, /\(vormittags\) \+ .*\(nachmittags\)/);
+    assert.ok(!d.flags.includes('missing'), JSON.stringify(d.flags));
+  });
+
+  test('16: Rechnung mit Datum vor dem DATEV-Stand – Hinweis gleich beim Buchen', async () => {
+    const today = berlin(new Date());
+    const partner = (await admin.post('/models/partner', { name: 'Kunde Datev-Stand', isCustomer: true, street: 'Weg 1', zip: '44137', city: 'Dortmund', email: 'ds@example.com' })).data;
+    const mk = async (invoiceDate) => {
+      const inv = (await admin.post('/models/invoice', { partnerId: partner.id, invoiceDate })).data;
+      await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Pauschale', quantity: '1', unitPrice: '100', taxRate: '19' });
+      return inv;
+    };
+    await pgc.query(`UPDATE companies SET datev_invoices_until = $1::date - 10 WHERE id = 1`, [today]);
+    const until = (await admin.get('/models/company/1')).data.datevInvoicesUntil;
+    const old = await mk(until);
+    let r = await act('invoice', old.id, 'post');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /schon an DATEV übergeben – diese Rechnung liegt davor/);
+    const fresh = await mk(today);
+    r = await act('invoice', fresh.id, 'post');
+    assert.doesNotMatch(r.data.message, /DATEV/);
   });
 });

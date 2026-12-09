@@ -287,7 +287,13 @@ export const saleOrderModel = defineModel({
       visibleIf: { state: ['draft', 'sent', 'confirmed'] },
       confirm: 'Auftrag stornieren?',
       async run(record, _input, ctx) {
-        if (Number(record.amountInvoiced) !== 0) throw new UserError('Der Auftrag ist bereits (teilweise) berechnet und kann nicht storniert werden', 409);
+        // gebuchte Rechnungen zum Auftrag (auch nur Fremdkosten oder Abschläge), nicht nur der berechnete Auftragswert
+        const billed = (
+          await ctx.tx.execute(sql`SELECT 1 FROM invoices i WHERE i.state IN ('posted', 'paid') AND (i.order_id = ${record.id as number}
+                                   OR EXISTS (SELECT 1 FROM invoice_lines il JOIN sale_order_lines ol ON ol.id = il.order_line_id
+                                              WHERE il.invoice_id = i.id AND il.active AND ol.order_id = ${record.id as number})) LIMIT 1`)
+        ).rows.length;
+        if (billed || Number(record.amountInvoiced) !== 0) throw new UserError('Der Auftrag ist bereits (teilweise) berechnet und kann nicht storniert werden', 409);
         await openWorkOf(ctx, record.id as number, 'stornieren');
         await ctx.set({ state: 'cancel' });
         return 'Auftrag storniert';
@@ -652,9 +658,18 @@ export const invoiceModel = defineModel({
         if (check.errors.length) throw new UserError(`Noch nicht buchbar: ${check.errors.join('; ')}`, 409);
         await ctx.set({ state: 'posted' });
         const warnings = [...check.hints, ...(await archiveInvoice(ctx.tx, record.id as number, ctx.user)).filter((w) => !/fehlt|unvollständig/.test(w))];
+        // Rechnungsdatum in einem schon an DATEV übergebenen Zeitraum: gleich sagen, nicht erst beim nächsten Export
+        const late = (
+          await ctx.tx.execute(sql`SELECT to_char(c.datev_invoices_until, 'DD.MM.YYYY') AS until FROM invoices i JOIN companies c ON c.id = i.company_id
+                                   WHERE i.id = ${record.id as number} AND i.invoice_date <= c.datev_invoices_until`)
+        ).rows[0] as { until: string } | undefined;
+        const datevHint = late
+          ? `Achtung: Ausgangsrechnungen sind bis ${late.until} schon an DATEV übergeben – diese Rechnung liegt davor. Sie kommt nur mit, wenn der nächste Export ihr Datum einschließt; bitte das Steuerbüro informieren.`
+          : null;
+        if (datevHint) await ctx.note(datevHint);
         const [inv] = await ctx.tx.select({ number: invoices.number }).from(invoices).where(eq(invoices.id, record.id as number));
         await ctx.note(`Gebucht als ${inv.number}. PDF und XRechnung archiviert.${warnings.length ? `\nHinweise: ${warnings.join('; ')}` : ''}`);
-        return `Gebucht als ${inv.number}${warnings.length ? ` – ${warnings.length} Hinweis${warnings.length > 1 ? 'e' : ''} im Verlauf` : ''}`;
+        return `Gebucht als ${inv.number}${warnings.length ? ` – ${warnings.length} Hinweis${warnings.length > 1 ? 'e' : ''} im Verlauf` : ''}${datevHint ? ` – ${datevHint}` : ''}`;
       },
     },
     {
@@ -746,6 +761,11 @@ export const invoiceModel = defineModel({
         const next = (level + 1) as 1 | 2 | 3;
         const tooSoon = level > 0 ? dunningTooSoon(record.dunnedAt as string | null, today()) : null;
         if (tooSoon) throw new UserError(tooSoon, 409);
+        // Lastschrift schon in einem Lauf (noch nicht ausgeführt): erst einziehen lassen bzw. herausnehmen, nicht mahnen
+        const pending = (
+          await ctx.tx.execute(sql`SELECT r.number FROM debit_run_lines l JOIN debit_runs r ON r.id = l.run_id WHERE l.invoice_id = ${record.id as number} AND r.state = 'draft' LIMIT 1`)
+        ).rows[0] as { number: string } | undefined;
+        if (pending) throw new UserError(`Die Rechnung steht im Lastschrift-Lauf ${pending.number}, der noch nicht ausgeführt ist – erst einziehen oder aus dem Lauf nehmen, dann mahnen`, 409);
         const letter = await dunningLetter(ctx.tx, record.id as number, next);
         const id = await ctx.attach({ name: letter.fileName, mimeType: 'application/pdf', data: letter.pdf, purpose: 'dunning' });
         await ctx.set({ dunningLevel: next, dunnedAt: today(), dunningFees: (Number(record.dunningFees ?? 0) + letter.fee).toFixed(2) });

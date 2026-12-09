@@ -560,12 +560,27 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
 
   // Abbuchung: Eingangsrechnungen (freigegeben, nicht bezahlt) oder Erstattung einer Gutschrift
   const bills = await tx
-    .select({ b: vendorBills, partnerName: partners.name })
+    .select({ b: vendorBills, partnerName: partners.name, skonto: partners.skontoPercent })
     .from(vendorBills)
     .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
     .where(and(line.companyId == null ? sql`true` : eq(vendorBills.companyId, line.companyId), eq(vendorBills.state, 'approved')));
-  for (const { b, partnerName } of bills) {
+  for (const { b, partnerName, skonto } of bills) {
     const amountOk = Math.abs(num(b.amountTotal) - free) < 0.011;
+    // mit dem Skonto des Lieferanten gezahlt (z. B. 2 %): Rest als Skonto vorschlagen
+    const pct = num(skonto);
+    const withSkonto = !amountOk && pct > 0 && num(b.amountTotal) > 0 && Math.abs(r2(num(b.amountTotal) * (1 - pct / 100)) - free) < 0.011;
+    if (withSkonto) {
+      items.push({
+        model: 'vendor_bill',
+        id: b.id,
+        label: `${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''} · ${eur(num(b.amountTotal))}`,
+        amount: free,
+        writeoff: r2(num(b.amountTotal) - free),
+        reason: `Betrag mit ${pct.toLocaleString('de-DE')} % Skonto passt`,
+        sure: false,
+      });
+      continue;
+    }
     const refOk = (b.vendorRef && norm(b.vendorRef).length >= 4 && text.includes(norm(b.vendorRef))) || (b.number && text.includes(norm(b.number)));
     const partnerOk = partnerId != null && b.partnerId === partnerId;
     if (!amountOk && !refOk) continue;
@@ -725,8 +740,15 @@ export async function assignLine(
     if (it.model === 'vendor_bill') {
       const [b] = await tx.select().from(vendorBills).where(eq(vendorBills.id, it.id));
       if (!b) throw new UserError('Eingangsrechnung nicht gefunden', 404);
-      await tx.update(vendorBills).set({ bankLineId: lineId, updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBills.id, it.id));
-      await tx.insert(messages).values({ model: 'vendor_bill', recordId: it.id, body: `Bezahlt laut Kontoauszug vom ${line.bookingDate.split('-').reverse().join('.')} (${eur(Math.abs(num(line.amount)))}).`, createdBy: user.id });
+      // Skonto/Abzug: weniger als der Rechnungsbetrag abgebucht (prüft die Datenbank: kleiner als der Betrag, Abbuchung reicht)
+      const discount = r2(Math.max(0, it.writeoff ?? 0));
+      await tx.update(vendorBills).set({ bankLineId: lineId, discount: discount.toFixed(2), updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBills.id, it.id));
+      await tx.insert(messages).values({
+        model: 'vendor_bill',
+        recordId: it.id,
+        body: `Bezahlt laut Kontoauszug vom ${line.bookingDate.split('-').reverse().join('.')} (${eur(Math.abs(num(line.amount)))})${discount ? `, Skonto ${eur(discount)}` : ''}.`,
+        createdBy: user.id,
+      });
       done++;
       continue;
     }

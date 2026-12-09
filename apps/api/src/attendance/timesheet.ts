@@ -47,7 +47,7 @@ async function loadSheet(tx: Tx, employeeId: number, month: string): Promise<She
   const q = async (s: ReturnType<typeof sql>) => (await tx.execute(s)).rows as Row[];
   const [emp] = await q(sql`
     SELECT e.id, e.full_name AS name, e.personnel_number AS pnr, e.weekly_hours::float AS weekly, e.work_days, e.job_title,
-           d.name AS department, e.company_id, e.wage_type
+           d.name AS department, e.company_id, e.wage_type, e.holiday_state
     FROM employees e LEFT JOIN departments d ON d.id = e.department_id WHERE e.id = ${employeeId}`);
   if (!emp) return null;
   const [company] = await q(sql`SELECT name, street, zip, city, holiday_state FROM companies WHERE id = coalesce(${emp.company_id}::int, (SELECT min(id) FROM companies))`);
@@ -55,7 +55,7 @@ async function loadSheet(tx: Tx, employeeId: number, month: string): Promise<She
     SELECT g::date::text AS day, extract(isodow FROM g)::int AS dow,
            ad.worked_minutes, ad.break_minutes, ad.deducted_minutes, ad.net_minutes, ad.target_minutes, ad.balance_minutes,
            ad.leave_minutes, ad.flags, ad.reviewed,
-           coalesce(ad.holiday, kraken_holiday(g::date, ${company.holiday_state})) AS holiday,
+           coalesce(ad.holiday, kraken_holiday(g::date, ${emp.holiday_state ?? company.holiday_state})) AS holiday,
            coalesce(ad.leave_name, (
              SELECT t.name || CASE l.day_part WHEN 'am' THEN ' (vorm.)' WHEN 'pm' THEN ' (nachm.)' ELSE '' END
              FROM leaves l JOIN leave_types t ON t.id = l.type_id

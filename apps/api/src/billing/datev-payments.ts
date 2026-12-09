@@ -16,7 +16,7 @@ import { eq, sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import type { Tx } from '../db/client';
 import { companies } from '../db/schema';
-import { extfFile, q } from './invoicing';
+import { checkFiscalYear, extfFile, q } from './invoicing';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const dec = (n: number) => n.toFixed(2).replace('.', ',');
@@ -27,6 +27,11 @@ const de = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(
 const SKONTO: Record<string, Record<string, string>> = {
   '03': { '19': '8736', '7': '8731', '0': '8730' },
   '04': { '19': '4736', '7': '4731', '0': '4730' },
+};
+/** Konto „Erhaltene Skonti“ je Steuersatz (Vorsteuer-Automatik, Standardkontenrahmen) – Skonto bei Lieferantenzahlungen */
+const SKONTO_RECEIVED: Record<string, Record<string, string>> = {
+  '03': { '19': '3736', '7': '3731', '0': '3730' },
+  '04': { '19': '5736', '7': '5731', '0': '5730' },
 };
 const DEFAULT_BANK: Record<string, string> = { '03': '1200', '04': '1800' };
 /** Erhaltene Mahngebühren: sonstige betriebliche Erträge ohne Umsatzsteuer */
@@ -54,6 +59,7 @@ type Row = Record<string, string | number | boolean | null>;
 
 export async function buildDatevPayments(tx: Tx, companyId: number, from: string, to: string): Promise<PaymentsResult> {
   const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
+  checkFiscalYear(company, from, to);
   const chart = company.datevChart ?? '03';
   const bank = company.datevBankAccount || DEFAULT_BANK[chart] || '1200';
   const skontoAcc = SKONTO[chart] ?? SKONTO['03'];
@@ -70,7 +76,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
       AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'invoice_payment' AND x.ref_id = p.id)
     ORDER BY p.date, p.id`)).rows as Row[];
   const bills = (await tx.execute(sql`
-    SELECT b.id, b.paid_at::text AS date, b.amount_total::float8 AS total, b.number, b.vendor_ref, pa.name AS partner, pa.creditor_number AS creditor
+    SELECT b.id, b.paid_at::text AS date, b.amount_total::float8 AS total, b.discount::float8 AS discount, b.reverse_charge, b.number, b.vendor_ref, pa.name AS partner, pa.creditor_number AS creditor
     FROM vendor_bills b JOIN partners pa ON pa.id = b.partner_id
     WHERE b.company_id = ${companyId} AND b.active AND b.state = 'paid' AND b.paid_at BETWEEN ${from} AND ${to}
       AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'vendor_bill' AND x.ref_id = b.id)
@@ -137,12 +143,30 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
       }
     }
   }
+  const vSkontoAcc = SKONTO_RECEIVED[chart] ?? SKONTO_RECEIVED['03'];
   for (const b of bills) {
     const total = Number(b.total);
     if (!total) continue;
-    lines.push(row(Math.abs(total), total < 0 ? 'H' : 'S', String(b.creditor), bank, String(b.date), String(b.vendor_ref || b.number), `Zahlung ${b.partner}`));
-    if (total > 0) amountOut = r2(amountOut + total);
-    else amountIn = r2(amountIn + Math.abs(total));
+    // gezahlt = Rechnungsbetrag abzüglich Skonto/Abzug (Logikprüfung 7)
+    const discount = total > 0 ? Number(b.discount ?? 0) : 0;
+    const paid = r2(total - discount);
+    const ref = String(b.vendor_ref || b.number);
+    lines.push(row(Math.abs(paid), paid < 0 ? 'H' : 'S', String(b.creditor), bank, String(b.date), ref, `Zahlung ${b.partner}`));
+    if (paid > 0) amountOut = r2(amountOut + paid);
+    else amountIn = r2(amountIn + Math.abs(paid));
+    if (discount > 0) {
+      // Skonto anteilig auf die Steuersätze der Rechnung (brutto), Rest auf den größten Anteil; Kreditor an „Erhaltene Skonti“
+      const groups = (await tx.execute(sql`SELECT tax_rate::text AS rate, sum(subtotal)::float8 AS net FROM vendor_bill_lines WHERE bill_id = ${Number(b.id)} AND active GROUP BY tax_rate`)).rows as Row[];
+      const parts = groups.map((g) => ({ rate: b.reverse_charge ? '0' : String(Number(g.rate)), gross: b.reverse_charge ? Number(g.net) : Number(g.net) * (1 + Number(g.rate) / 100) })).filter((g) => g.gross > 0);
+      const sum = parts.reduce((a, g) => a + g.gross, 0);
+      const split = parts.length && sum > 0 ? parts.map((g) => ({ rate: g.rate, amount: r2((discount * g.gross) / sum) })) : [{ rate: '19', amount: discount }];
+      const diff = r2(discount - split.reduce((a, g) => a + g.amount, 0));
+      split.sort((a, c) => c.amount - a.amount)[0].amount = r2(split[0].amount + diff);
+      for (const s of split) {
+        if (s.amount > 0) lines.push(row(s.amount, 'S', String(b.creditor), vSkontoAcc[s.rate] ?? vSkontoAcc['19'], String(b.date), ref, `Skonto ${b.partner}`));
+      }
+      if (b.reverse_charge) warnings.push(`${b.number} (${b.partner}): Skonto bei § 13b – Vorsteuer und Umsatzsteuer bitte im Steuerbüro mindern lassen.`);
+    }
   }
   if (!lines.length && !warnings.length) throw new UserError(`Im Zeitraum ${de(from)}–${de(to)} gibt es keine neuen Zahlungen zu übergeben`, 400);
   if (feeTotal) warnings.push(`Mahngebühren ${dec(feeTotal)} EUR auf Konto ${feeAcc} (sonstige betriebliche Erträge, ohne Umsatzsteuer) – das Steuerbüro kann sie umbuchen.`);
