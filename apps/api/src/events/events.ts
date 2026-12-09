@@ -104,7 +104,8 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       const table = sql.identifier(getTableName(def.table as any));
-      scoped.push(sql`(model = ${name} and exists (select 1 from jsonb_populate_record(null::${table}, data) as ${table} where ${sql.join(filter, sql` and `)}))`);
+      // kraken_event_row (Migration 0154): wie jsonb_populate_record, aber Daten, die nicht mehr zum Spaltentyp passen, ergeben keine Zeile
+      scoped.push(sql`(model = ${name} and exists (select 1 from kraken_event_row(null::${table}, data) as ${table} where ${sql.join(filter, sql` and `)}))`);
     }
     const parts = [sql`model in (select jsonb_array_elements_text(${JSON.stringify(free)}::jsonb))`, ...scoped];
     return sql`(${sql.join(parts, sql` or `)})`;

@@ -1079,6 +1079,13 @@
       "when": 1796742901795,
       "tag": "0153_vendor_bill_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1796742902795,
+      "tag": "0154_event_row",
+      "breakpoints": true
     }
   ]
 }
