@@ -6913,6 +6913,23 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.equal((await trainer.get(`/lms/courses/${course.id}/scorm`)).status, 200);
   });
 
+  test('Zu große Einzeldatei wird vor dem Entpacken abgelehnt (Angabe aus dem Inhaltsverzeichnis)', async () => {
+    const z = zip({ ...fixture(), 'video.mp4': [strToU8('kein echtes Video'), { level: 0 }] });
+    // nur das Inhaltsverzeichnis behauptet 300 MB – gelesen wird die Datei gar nicht erst
+    const sig = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+    let found = 0;
+    for (let p = z.indexOf(sig); p >= 0; p = z.indexOf(sig, p + 4)) {
+      if (z.toString('latin1', p + 46, p + 46 + z.readUInt16LE(p + 28)) !== 'video.mp4') continue;
+      z.writeUInt32LE(300 * 1024 * 1024, p + 20);
+      z.writeUInt32LE(300 * 1024 * 1024, p + 24);
+      found++;
+    }
+    assert.equal(found, 1);
+    const r = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, z);
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /video\.mp4 ist zu groß \(höchstens 256 MB je Datei\)/);
+  });
+
   test('SCORM 1.2 hochladen (Ordner im ZIP), Startdaten mit Name und Bestehensgrenze', async () => {
     const r = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, zip(fixture('Leiter-Kurs/')), 'leiter.zip');
     assert.equal(r.status, 201, JSON.stringify(r.data));

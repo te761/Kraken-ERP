@@ -33,6 +33,8 @@ type Flat = Record<string, string>;
 
 const MAX_UNPACKED = 2 * 1024 ** 3;
 const MAX_FILES = 20_000;
+/** größte einzelne Datei: wird beim Einlesen ganz im Speicher gehalten (gepackt und entpackt) und als ein Wert gespeichert */
+const MAX_FILE = 256 * 1024 ** 2;
 /** Zip-Bomben: winziges Archiv, riesiger Inhalt. Videos und Bilder sind kaum komprimierbar (Faktor ≈ 1), Texte etwa 5–20. */
 const MAX_RATIO = 50;
 /** erst ab dieser Größe wird das Verhältnis geprüft (kleine Dateien sind harmlos) */
@@ -228,6 +230,7 @@ async function importFrom(tx: Tx, user: UserContext, courseId: number, archive: 
   let total = 0;
   for (const f of archive.entries) {
     if (f.name.endsWith('/') || f.name.startsWith('__MACOSX/')) continue;
+    if (Math.max(f.size, f.originalSize) > MAX_FILE) throw new UserError(`Die Datei ${f.name} ist zu groß (höchstens ${MAX_FILE / 1024 ** 2} MB je Datei)`, 400);
     if (!byName.has(f.name)) total += f.originalSize;
     else total += f.originalSize - byName.get(f.name)!.originalSize;
     byName.set(f.name, f); // doppelte Namen: der letzte gilt
