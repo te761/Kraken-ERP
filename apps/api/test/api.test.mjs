@@ -2171,6 +2171,25 @@ describe('Eingangsrechnungen', () => {
     const raw2 = await admin.post(`/models/vendor_bill/${rc.id}/actions/reset`, {});
     assert.equal(raw2.status, 409);
   });
+
+  test('DATEV-Export: Zeilenumbrüche und Steuerzeichen in Texten teilen keine Buchungszeile', async () => {
+    const odd = (await admin.post('/models/partner', { name: 'Umbruch\r\nHandel\tGmbH', isCompany: true, isSupplier: true })).data;
+    assert.ok(odd.id, JSON.stringify(odd));
+    const ref = 'UB-1\r\n9999,00;"S";"EUR";;;;1600;3400';
+    const b = (await felix.post('/models/vendor_bill', { partnerId: odd.id, vendorRef: ref, invoiceDate: '2026-12-02' })).data;
+    assert.equal(b.vendorRef, ref, 'Text bleibt in Kraken unverändert');
+    await felix.post('/models/vendor_bill_line', { billId: b.id, description: 'Kleinteile', quantity: '1', unitPrice: '50' });
+    assert.equal((await act(petra, 'vendor_bill', b.id, 'approve', {})).status, 200);
+    const res = await felix.post('/models/vendor_bill/list-actions/datev', { from: '2026-12-01', to: '2026-12-31' });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    const csv = Buffer.from(res.data.file.base64, 'base64').toString('latin1');
+    assert.doesNotMatch(csv, /\r(?!\n)|(?<!\r)\n|[\x00-\x09\x0b\x0c\x0e-\x1f]/, 'nur CRLF als Zeilenende, sonst keine Steuerzeichen');
+    const body = csv.split('\r\n').slice(2).filter(Boolean);
+    assert.equal(body.length, 1, body.join('\n'));
+    assert.ok(body[0].startsWith(`59,50;"H";"EUR";;;;${odd.creditorNumber};`), body[0]);
+    assert.ok(body[0].includes(';"UB-1 9999,00;""S"";""EUR"";;;;1600;3400";'), 'Belegfeld 1 in einer Zeile');
+    assert.match(body[0], / Umbruch Handel GmbH"$/, 'Buchungstext in einer Zeile');
+  });
 });
 
 /** Text eines PDFs (PDFium, wie in der API) */
@@ -6894,6 +6913,23 @@ describe('SCORM 1.2/2004: Paket einlesen, abgeschottet ausliefern, Stand speiche
     assert.equal((await trainer.get(`/lms/courses/${course.id}/scorm`)).status, 200);
   });
 
+  test('Zu große Einzeldatei wird vor dem Entpacken abgelehnt (Angabe aus dem Inhaltsverzeichnis)', async () => {
+    const z = zip({ ...fixture(), 'video.mp4': [strToU8('kein echtes Video'), { level: 0 }] });
+    // nur das Inhaltsverzeichnis behauptet 300 MB – gelesen wird die Datei gar nicht erst
+    const sig = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+    let found = 0;
+    for (let p = z.indexOf(sig); p >= 0; p = z.indexOf(sig, p + 4)) {
+      if (z.toString('latin1', p + 46, p + 46 + z.readUInt16LE(p + 28)) !== 'video.mp4') continue;
+      z.writeUInt32LE(300 * 1024 * 1024, p + 20);
+      z.writeUInt32LE(300 * 1024 * 1024, p + 24);
+      found++;
+    }
+    assert.equal(found, 1);
+    const r = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, z);
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /video\.mp4 ist zu groß \(höchstens 256 MB je Datei\)/);
+  });
+
   test('SCORM 1.2 hochladen (Ordner im ZIP), Startdaten mit Name und Bestehensgrenze', async () => {
     const r = await raw(trainerTok, `/lms/courses/${course.id}/scorm`, zip(fixture('Leiter-Kurs/')), 'leiter.zip');
     assert.equal(r.status, 201, JSON.stringify(r.data));
@@ -9389,6 +9425,34 @@ describe('Einkauf und Vertrieb (Issue #21): Freitextpositionen, DATEV-Übergabe,
     await admin.post('/models/sale_order_line', { orderId: o.id, description: 'Leistung', quantity: '1', unitPrice: '100' });
     return o;
   };
+
+  test('Sammelrechnung: Entwurf und gebuchte Rechnung sperren beide Aufträge, auch den nur über Positionen verknüpften', async () => {
+    const [a, b] = [await order(), await order()];
+    for (const o of [a, b]) assert.equal((await act('sale_order', o.id, 'confirm')).status, 200);
+    let r = await act('sale_order', a.id, 'invoice', { invoiceType: 'standard', basis: 'ordered', extraOrderIds: [b.id] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const inv = r.data.open.id;
+    assert.equal((await admin.get(`/models/invoice/${inv}`)).data.orderId, a.id, 'Auftrag B hängt nur über die Positionen an der Rechnung');
+    for (const o of [a, b]) {
+      for (const key of ['cancel', 'done']) {
+        r = await act('sale_order', o.id, key);
+        assert.equal(r.status, 409, `${key} ${o.id}: ${JSON.stringify(r.data)}`);
+        assert.match(r.data.message, new RegExp(`Rechnungsentwürfe #${inv}\\b`));
+      }
+    }
+    assert.equal((await act('invoice', inv, 'post')).status, 200);
+    // berechneter Betrag am Programm vorbei auf 0: dann sperrt allein die Abfrage nach gebuchten Rechnungen
+    await pgc.query(`UPDATE sale_orders SET amount_invoiced = 0 WHERE id = ANY($1)`, [[a.id, b.id]]);
+    for (const o of [a, b]) {
+      r = await act('sale_order', o.id, 'cancel');
+      assert.equal(r.status, 409, JSON.stringify(r.data));
+      assert.match(r.data.message, /bereits \(teilweise\) berechnet/);
+    }
+    // ohne Rechnung: Stornieren geht
+    const c = await order();
+    assert.equal((await act('sale_order', c.id, 'confirm')).status, 200);
+    assert.equal((await act('sale_order', c.id, 'cancel')).status, 200);
+  });
 
   test('Auftrag mit Rechnungsentwurf lässt sich weder abschließen noch stornieren; Entwurf zu storniertem Auftrag nicht buchbar', async () => {
     const o = await order();

@@ -1008,7 +1008,9 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
   return { ...file, documents: rows.length, skipped: all.length - rows.length, earlier: await notExportedBefore(tx, 'invoice', companyId, from) };
 }
 
-export const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
+/** Textfeld für DATEV (EXTF): Anführungszeichen verdoppelt; Zeilenumbrüche und andere Steuerzeichen werden zu einem Leerzeichen,
+ *  denn DATEV erlaubt sie in keinem Feld (ein Umbruch würde die Buchungszeile teilen) */
+export const q = (v: string) => `"${v.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/"/g, '""')}"`;
 
 /** DATEV-Buchungsstapel (EXTF, Version 700, Formatversion 13) aus fertigen Buchungszeilen. */
 /** Beginn des Wirtschaftsjahres, in dem der Tag liegt (Monat am Unternehmen, Standard Januar) */
