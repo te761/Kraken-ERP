@@ -10,7 +10,9 @@ import { billFromDocument, queueMessage } from '../inbox/intake';
 import { isImage, isPdf, isXml } from '../inbox/reader';
 import { UserError } from '../core/errors';
 import { defineModel, HookContext, Options } from '../core/model';
-import { attachments, inboxMessages, purchaseOrderLines, purchaseOrders, vendorBillLines, vendorBills } from '../db/schema';
+import { attachments, inboxMessages, purchaseOrderLines, purchaseOrders, vendorBillLines, vendorBillPayments, vendorBills } from '../db/schema';
+import { addVendorPayment, removeVendorPayment, undoVendorPayment, vendorPaymentExported } from '../billing/vendor-payments';
+import { today } from '../billing/payments';
 
 const APP = 'Einkauf';
 
@@ -81,6 +83,7 @@ export const vendorBillModel = defineModel({
     { key: 'main', label: 'Rechnung' },
     { key: 'lines', label: 'Positionen' },
     { key: 'check', label: 'Prüfung und Freigabe' },
+    { key: 'payments', label: 'Zahlungen' },
   ],
   fields: {
     number: { label: 'Beleg', type: 'char', readonly: true, list: true, search: true, group: 'main' },
@@ -118,9 +121,11 @@ export const vendorBillModel = defineModel({
     deviationNote: { label: 'Begründung der Abweichung', type: 'char', maxLength: 500, group: 'check', showIf: { matchState: 'deviation' } },
     approvedBy: { label: 'Freigegeben von', type: 'many2one', relation: 'user', readonly: true, group: 'check' },
     approvedAt: { label: 'Freigegeben am', type: 'datetime', readonly: true, group: 'check' },
-    paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'check' },
-    discount: { label: 'Skonto/Abzug', type: 'money', readonly: true, group: 'check', help: 'Beim Bezahlen abgezogen – gezahlt wurde Brutto minus Skonto; DATEV bucht es auf „Erhaltene Skonti“' },
-    bankLineId: { label: 'Bezahlt laut Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, group: 'check' },
+    amountPaid: { label: 'Gezahlt', type: 'money', readonly: true, group: 'payments' },
+    discount: { label: 'Skonto/Abzug', type: 'money', readonly: true, group: 'payments', help: 'Beim Bezahlen abgezogen – DATEV bucht es auf „Erhaltene Skonti“' },
+    amountResidual: { label: 'Offen', type: 'money', readonly: true, list: true, group: 'payments' },
+    paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'payments', help: 'Tag der letzten Zahlung, sobald nichts mehr offen ist' },
+    paymentIds: { label: 'Zahlungen', type: 'one2many', relation: 'vendor_bill_payment', inverse: 'billId', group: 'payments' },
     notes: { label: 'Notizen', type: 'text', group: 'check' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
@@ -186,34 +191,47 @@ export const vendorBillModel = defineModel({
     },
     {
       key: 'pay',
-      label: 'Als bezahlt markieren',
+      label: 'Zahlung erfassen',
       primary: true,
       visibleIf: { state: 'approved' },
       input: {
         paidAt: { label: 'Bezahlt am', type: 'date', required: true },
-        discount: { label: 'Skonto/Abzug', type: 'money', help: 'Nur wenn weniger als der Rechnungsbetrag gezahlt wurde (z. B. 2 % Skonto)' },
+        amount: { label: 'Gezahlt', type: 'money', help: 'Leer = alles, was noch offen ist (abzüglich Skonto). Weniger eintragen für eine Teilzahlung – der Rest bleibt offen.' },
+        discount: { label: 'Skonto/Abzug', type: 'money', help: 'Nur wenn der Lieferant weniger bekommt und der Rest damit ausgeglichen ist (z. B. 2 % Skonto)' },
       },
-      defaults: () => ({ paidAt: new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }), discount: '0' }),
+      defaults: (record) => ({ paidAt: new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }), amount: Math.abs(Number(record.amountResidual ?? 0)).toFixed(2), discount: '0' }),
       async run(record, input, ctx) {
-        const discount = Number(String(input.discount ?? '0').replace(',', '.')) || 0;
-        if (discount < 0) throw new UserError('Skonto/Abzug kann nicht negativ sein', 400, { discount: 'Negativ' });
-        // die Datenbank prüft: kleiner als der Rechnungsbetrag, nur bei Rechnungen (nicht bei Gutschriften)
-        await ctx.set({ state: 'paid', paidAt: input.paidAt, discount: discount.toFixed(2) });
-        if (!discount) return 'Als bezahlt markiert';
-        const paid = Number(record.amountTotal) - discount;
-        await ctx.note(`Bezahlt mit ${eur(discount.toFixed(2))} Skonto/Abzug (gezahlt ${eur(paid.toFixed(2))}).`);
-        return `Als bezahlt markiert – gezahlt ${eur(paid.toFixed(2))}, Skonto ${eur(discount.toFixed(2))}`;
+        const money = (v: unknown) => (v === null || v === undefined || String(v).trim() === '' ? null : Number(String(v).replace(',', '.')));
+        const discount = money(input.discount) ?? 0;
+        if (!Number.isFinite(discount)) throw new UserError('Skonto/Abzug ist keine Zahl', 400, { discount: 'Keine Zahl' });
+        const open = Math.abs(Number(record.amountResidual ?? 0));
+        const amount = money(input.amount) ?? Math.round((open - discount) * 100) / 100;
+        if (!Number.isFinite(amount)) throw new UserError('Der Betrag ist keine Zahl', 400, { amount: 'Keine Zahl' });
+        // Grenzen (höchstens offen, Skonto kleiner als die Rechnung, nicht bei Gutschriften) prüft die Datenbank
+        const { bill } = await addVendorPayment(ctx.tx, ctx.user, record.id as number, { date: String(input.paidAt), amount, discount });
+        const credit = Number(bill.amountTotal) < 0;
+        if (bill.state !== 'paid') return `Teilzahlung über ${eur(amount.toFixed(2))} erfasst – offen noch ${eur(Math.abs(Number(bill.amountResidual)).toFixed(2))}`;
+        if (credit) return `Erstattung über ${eur(amount.toFixed(2))} erfasst – ausgeglichen`;
+        return discount ? `Als bezahlt markiert – gezahlt ${eur(amount.toFixed(2))}, Skonto ${eur(discount.toFixed(2))}` : 'Als bezahlt markiert';
       },
     },
     {
       key: 'unpay',
-      label: 'Zahlung zurücknehmen',
+      label: 'Zahlungen zurücknehmen',
       visibleIf: { state: 'paid' },
-      confirm: 'Die Zahlung zurücknehmen? Die Rechnung ist dann wieder offen.',
-      async run(_record, _input, ctx) {
-        await ctx.set({ state: 'approved', bankLineId: null });
-        await ctx.note('Zahlung zurückgenommen.');
-        return 'Wieder offen';
+      confirm: 'Alle Zahlungen zurücknehmen? Die Rechnung ist dann wieder offen. Schon an DATEV übergebene Zahlungen bitte einzeln an der Zahlung zurücknehmen (Rückbuchung).',
+      async run(record, _input, ctx) {
+        const pays = await ctx.tx.select().from(vendorBillPayments).where(eq(vendorBillPayments.billId, record.id as number)).orderBy(desc(vendorBillPayments.id));
+        for (const p of pays) {
+          if (await vendorPaymentExported(ctx.tx, p.id)) {
+            throw new UserError(
+              `Die Zahlung vom ${p.date.split('-').reverse().join('.')} wurde schon an DATEV übergeben – bitte unter „Zahlungen“ an der Zahlung „Zahlung zurücknehmen“ (Rückbuchung zum gewählten Tag)`,
+              409,
+            );
+          }
+        }
+        for (const p of pays) await removeVendorPayment(ctx.tx, ctx.user, p.id);
+        return pays.length === 1 ? 'Zahlung zurückgenommen – wieder offen' : `${pays.length} Zahlungen zurückgenommen – wieder offen`;
       },
     },
     {
@@ -302,6 +320,47 @@ export const vendorBillModel = defineModel({
       if (data.state !== undefined && data.state !== old.state) throw new UserError('Der Status ändert sich über die Knöpfe', 400);
     },
   },
+});
+
+/** Zahlung an einen Lieferanten (auch Teilzahlung) – erfasst über „Zahlung erfassen“ an der Eingangsrechnung oder den Bankabgleich */
+export const vendorBillPaymentModel = defineModel({
+  name: 'vendor_bill_payment',
+  label: 'Zahlung an Lieferanten',
+  labelPlural: 'Zahlungen an Lieferanten',
+  app: APP,
+  icon: 'receipt',
+  table: vendorBillPayments,
+  displayField: 'date',
+  order: '-date',
+  companyField: 'companyId',
+  hideInMenu: true,
+  fields: {
+    billId: { label: 'Eingangsrechnung', type: 'many2one', relation: 'vendor_bill', required: true, list: true, search: true },
+    date: { label: 'Datum', type: 'date', required: true, list: true },
+    amount: { label: 'Betrag', type: 'money', required: true, list: true, help: 'Bei Gutschriften des Lieferanten negativ (Erstattung)' },
+    discount: { label: 'Skonto/Abzug', type: 'money', list: true },
+    bankLineId: { label: 'Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, list: true },
+    note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
+    reversalOfId: { label: 'Rückbuchung zu', type: 'many2one', relation: 'vendor_bill_payment', readonly: true, list: true, help: 'Hebt diese Zahlung auf (nach der DATEV-Übergabe)' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
+  },
+  actions: [
+    {
+      key: 'remove',
+      label: 'Zahlung zurücknehmen',
+      permission: 'delete',
+      confirm: 'Die Zahlung zurücknehmen? Die Eingangsrechnung ist danach wieder (teilweise) offen, ein zugeordneter Kontoumsatz wieder frei. War die Zahlung schon an DATEV übergeben, bleibt sie stehen und wird zum angegebenen Tag rückgebucht.',
+      input: {
+        date: { label: 'Rückbuchung am', type: 'date', help: 'Nur für Zahlungen, die schon an DATEV übergeben sind; sonst wird die Zahlung einfach gelöscht' },
+      },
+      defaults: () => ({ date: today() }),
+      async run(record, input, ctx) {
+        const date = typeof input.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : today();
+        const r = await undoVendorPayment(ctx.tx, ctx.user, record.id as number, { date, note: 'Zahlung zurückgenommen' });
+        return { message: r.mode === 'reversed' ? 'Zahlung rückgebucht – Gegenbuchung im nächsten DATEV-Zahlungsexport' : 'Zahlung zurückgenommen', open: { model: 'vendor_bill', id: r.payment.billId } };
+      },
+    },
+  ],
 });
 
 export const vendorBillLineModel = defineModel({

@@ -75,7 +75,7 @@ export const datevPaymentExportModel = defineModel({
           .returning({ id: datevPaymentExports.id });
         const items = [
           ...res.invoicePaymentIds.map((refId) => ({ exportId: rec.id, kind: 'invoice_payment', refId })),
-          ...res.vendorBillIds.map((refId) => ({ exportId: rec.id, kind: 'vendor_bill', refId })),
+          ...res.vendorPaymentIds.map((refId) => ({ exportId: rec.id, kind: 'vendor_payment', refId })),
         ];
         if (items.length) await ctx.tx.insert(datevPaymentItems).values(items);
         await ctx.tx.insert(attachments).values({ model: 'datev_payment_export', recordId: rec.id, name: res.fileName, mimeType: 'text/csv', size: res.data.length, data: res.data, createdBy: ctx.user.id });

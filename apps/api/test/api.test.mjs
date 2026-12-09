@@ -8040,6 +8040,98 @@ describe('Zahlungen an DATEV: Bankbuchungen, Skonto, Lieferanten, nur einmal', (
     }
     assert.equal((await admin.patch('/models/company/1', { fiscalYearStart: 13 })).status, 400);
   });
+
+  test('Teilzahlungen an Lieferanten: Rest bleibt offen, Skonto auf die letzte Zahlung, DATEV je Zahlung, Rückbuchung, Bankabgleich, Erstattung', async () => {
+    const K = lieferant.creditorNumber;
+    const b = (await admin.post('/models/vendor_bill', { partnerId: lieferant.id, vendorRef: 'TEIL-RG-1', invoiceDate: '2024-10-01' })).data;
+    await admin.post('/models/vendor_bill_line', { billId: b.id, description: 'Material', quantity: '1', unitPrice: '400', taxRate: '19' });
+    assert.equal((await act('vendor_bill', b.id, 'approve', {})).status, 200);
+    // erste Teilzahlung: Rechnung bleibt freigegeben, Rest offen
+    let r = await act('vendor_bill', b.id, 'pay', { paidAt: '2024-10-10', amount: '200' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Teilzahlung über 200,00\s€ erfasst – offen noch 276,00\s€/);
+    assert.deepEqual([r.data.record.state, r.data.record.amountPaid, r.data.record.amountResidual, r.data.record.paidAt], ['approved', '200.00', '276.00', null]);
+    // mehr als offen geht nicht; „bezahlt“ von Hand auch nicht
+    assert.equal((await act('vendor_bill', b.id, 'pay', { paidAt: '2024-10-11', amount: '300' })).status, 409);
+    assert.equal((await admin.patch(`/models/vendor_bill/${b.id}`, { state: 'paid' })).status >= 400, true);
+    // Rest mit 2 % Skonto (auf die ganze Rechnung)
+    r = await act('vendor_bill', b.id, 'pay', { paidAt: '2024-10-15', amount: '266.48', discount: '9.52' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([r.data.record.state, r.data.record.amountPaid, r.data.record.discount, r.data.record.amountResidual, r.data.record.paidAt], ['paid', '466.48', '9.52', '0.00', '2024-10-15']);
+    const pays = (await admin.get(`/models/vendor_bill_payment?f.billId=${b.id}&order=id`)).data.items;
+    assert.deepEqual(pays.map((p) => [p.date, p.amount, p.discount]).sort(), [['2024-10-10', '200.00', '0.00'], ['2024-10-15', '266.48', '9.52']]);
+    // zurück in die Prüfung erst ohne Zahlungen
+    assert.equal((await act('vendor_bill', b.id, 'reset')).status, 409);
+    // DATEV: jede Zahlung eine Bankbuchung, Skonto mit der letzten
+    r = await out('2024-10-01', '2024-10-31');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let l = rows(textOf(r));
+    const has = (s) => assert.ok(l.some((x) => x.startsWith(s)), `${s}\n${l.join('\n')}`);
+    has(`200,00;"S";"EUR";;;;${K};1200;;1010;"TEIL-RG-1";`);
+    has(`266,48;"S";"EUR";;;;${K};1200;;1510;"TEIL-RG-1";`);
+    has(`9,52;"S";"EUR";;;;${K};3736;;1510;"TEIL-RG-1";`);
+    assert.equal((await admin.get('/models/datev_payment_export?limit=1')).data.items[0].vendorPayments, 2);
+    // übergeben: nicht löschen, nicht alle auf einmal zurücknehmen – an der Zahlung rückbuchen
+    const first = pays.find((p) => p.date === '2024-10-10');
+    assert.equal((await admin.del(`/models/vendor_bill_payment/${first.id}`)).status, 409);
+    const unpay = await act('vendor_bill', b.id, 'unpay');
+    assert.equal(unpay.status, 409);
+    assert.match(unpay.data.message, /schon an DATEV übergeben/);
+    r = await act('vendor_bill_payment', first.id, 'remove', { date: '2024-10-20' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /rückgebucht/);
+    const after = (await admin.get(`/models/vendor_bill/${b.id}`)).data;
+    assert.deepEqual([after.state, after.amountResidual, after.paidAt], ['approved', '200.00', null]);
+    assert.equal((await act('vendor_bill_payment', first.id, 'remove', { date: '2024-10-21' })).status, 409, 'nur einmal');
+    const back = await act('vendor_bill', b.id, 'reset');
+    assert.equal(back.status, 409, 'freigegeben, aber mit Zahlungen');
+    assert.match(back.data.message, /Zahlungen|DATEV/);
+    r = await out('2024-10-01', '2024-10-31');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    l = rows(textOf(r));
+    has(`200,00;"H";"EUR";;;;${K};1200;;2010;"TEIL-RG-1";`);
+    assert.match(r.data.message, /1 Rückbuchung/);
+    // Bankabgleich: Abbuchung mit der Rechnungsnummer, kleiner als offen → Teilzahlung
+    const own = String((await admin.get('/models/company/1')).data.iban).replace(/\s/g, '');
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>TZ1</MsgId><CreDtTm>2024-11-05T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>DATEV-TEIL-1</Id><ElctrncSeqNb>1</ElctrncSeqNb><Acct><Id><IBAN>${own}</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2024-11-05</Dt></Dt></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">880.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2024-11-05</Dt></Dt></Bal>
+<Ntry><Amt Ccy="EUR">120.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2024-11-05</Dt></BookgDt><ValDt><Dt>2024-11-05</Dt></ValDt><AcctSvcrRef>DATEV-TZ-1</AcctSvcrRef>
+<NtryDtls><TxDtls><RltdPties><Cdtr><Pty><Nm>Zahlung DATEV Lieferant</Nm></Pty></Cdtr></RltdPties>
+<RmtInf><Ustrd>TEILZAHLUNG RE TEIL-RG-1</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>
+</Stmt></BkToCstmrStmt></Document>`;
+    const up = await admin.post('/bank/statements', { name: 'datev-teil.xml', data: Buffer.from(xml).toString('base64') });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const line = (await admin.get('/bank/lines?state=open')).data.items.find((x) => x.bankRef === 'DATEV-TZ-1');
+    assert.ok(line, 'Teilzahlung wird nicht automatisch zugeordnet');
+    const sug = line.suggestions.find((x) => x.model === 'vendor_bill' && x.id === b.id);
+    assert.ok(sug, JSON.stringify(line.suggestions));
+    assert.equal(sug.amount, 120);
+    assert.match(sug.reason, /Teilzahlung/);
+    const m = await admin.post(`/bank/lines/${line.id}/assign`, { items: [{ model: 'vendor_bill', id: b.id }] });
+    assert.equal(m.status, 200, JSON.stringify(m.data));
+    assert.equal(m.data.state, 'matched');
+    assert.deepEqual(['approved', '80.00'], ((x) => [x.state, x.amountResidual])((await admin.get(`/models/vendor_bill/${b.id}`)).data));
+    const done = (await admin.get('/bank/lines?state=done')).data.items.find((x) => x.id === line.id);
+    assert.deepEqual(done.assigned.map((a) => [a.model, a.id, a.amount]), [['vendor_bill', b.id, 120]]);
+    assert.equal((await admin.post(`/bank/lines/${line.id}/unassign`)).data.removed, 1);
+    assert.equal((await admin.get(`/models/vendor_bill/${b.id}`)).data.amountResidual, '200.00');
+    // Gutschrift des Lieferanten: Erstattung wird negativ gespeichert, DATEV Bank an Kreditor
+    const c = (await admin.post('/models/vendor_bill', { partnerId: lieferant.id, vendorRef: 'TEIL-GS-1', invoiceDate: '2024-12-02' })).data;
+    await admin.post('/models/vendor_bill_line', { billId: c.id, description: 'Rücksendung', quantity: '1', unitPrice: '-100', taxRate: '19' });
+    assert.equal((await act('vendor_bill', c.id, 'approve', {})).status, 200);
+    assert.equal((await act('vendor_bill', c.id, 'pay', { paidAt: '2024-12-09', discount: '1' })).status, 400, 'kein Skonto auf Gutschriften');
+    r = await act('vendor_bill', c.id, 'pay', { paidAt: '2024-12-09' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Erstattung über 119,00\s€/);
+    assert.deepEqual([r.data.record.state, r.data.record.amountPaid], ['paid', '-119.00']);
+    r = await out('2024-12-01', '2024-12-31');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    l = rows(textOf(r));
+    has(`119,00;"H";"EUR";;;;${K};1200;;0912;"TEIL-GS-1";`);
+  });
 });
 
 describe('Leistungsvorgaben: Kontingent, Tagesvorgabe, Tagesleistung, Bonus, Freigabe, Lohnexport', () => {

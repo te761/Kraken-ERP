@@ -5,7 +5,9 @@
  *   Erstattung         Bank (H) an Debitor            (Zahlung auf eine Gutschrift)
  *   Skonto (Kunde)     Debitor (H) an „Gewährte Skonti“ – Automatikkonto je Steuersatz, bei gemischten Sätzen anteilig
  *   Mahngebühren       Bank (S) an „Sonstige betriebliche Erträge“ (nicht umsatzsteuerbar, Schadensersatz), mit der Zahlung
- *   Lieferantenzahlung Kreditor (S) an Bank           (bezahlte Eingangsrechnung, Datum = „bezahlt am“)
+ *   Lieferantenzahlung Kreditor (S) an Bank           je Zahlung (auch Teilzahlung), Belegfeld 1 = Rechnungsnummer des Lieferanten
+ *   Skonto (Lieferant) Kreditor (S) an „Erhaltene Skonti“ – je Steuersatz der Eingangsrechnung anteilig
+ *   Erstattung         Bank (S) an Kreditor           (Zahlung des Lieferanten auf eine Gutschrift)
  *   Rückbuchung        dieselben Zeilen mit vertauschtem Soll/Haben (Rücklastschrift oder storniertes Einzug nach der
  *                      Übergabe; die ursprüngliche Zahlung bleibt in DATEV stehen)
  *
@@ -50,7 +52,7 @@ export interface PaymentsResult {
   amountOut: number;
   skontoAmount: number;
   invoicePaymentIds: number[];
-  vendorBillIds: number[];
+  vendorPaymentIds: number[];
   warnings: string[];
   missingConsultant: boolean;
 }
@@ -76,11 +78,14 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
       AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'invoice_payment' AND x.ref_id = p.id)
     ORDER BY p.date, p.id`)).rows as Row[];
   const bills = (await tx.execute(sql`
-    SELECT b.id, b.paid_at::text AS date, b.amount_total::float8 AS total, b.discount::float8 AS discount, b.reverse_charge, b.number, b.vendor_ref, pa.name AS partner, pa.creditor_number AS creditor
-    FROM vendor_bills b JOIN partners pa ON pa.id = b.partner_id
-    WHERE b.company_id = ${companyId} AND b.active AND b.state = 'paid' AND b.paid_at BETWEEN ${from} AND ${to}
-      AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'vendor_bill' AND x.ref_id = b.id)
-    ORDER BY b.paid_at, b.id`)).rows as Row[];
+    SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.discount::float8 AS discount, p.reversal_of_id IS NOT NULL AS reversal,
+           b.id AS bill_id, b.reverse_charge, b.number, b.vendor_ref, pa.name AS partner, pa.creditor_number AS creditor
+    FROM vendor_bill_payments p
+    JOIN vendor_bills b ON b.id = p.bill_id
+    JOIN partners pa ON pa.id = b.partner_id
+    WHERE p.company_id = ${companyId} AND p.date BETWEEN ${from} AND ${to}
+      AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'vendor_payment' AND x.ref_id = p.id)
+    ORDER BY p.date, p.id`)).rows as Row[];
 
   const noDeb = [...new Set(pays.filter((p) => !p.debitor).map((p) => String(p.partner)))];
   if (noDeb.length) throw new UserError(`Ohne Debitorennummer: ${noDeb.join(', ')} – bitte beim Kontakt „Ist Kunde“ setzen`, 400);
@@ -145,27 +150,31 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
   }
   const vSkontoAcc = SKONTO_RECEIVED[chart] ?? SKONTO_RECEIVED['03'];
   for (const b of bills) {
-    const total = Number(b.total);
-    if (!total) continue;
-    // gezahlt = Rechnungsbetrag abzüglich Skonto/Abzug (Logikprüfung 7)
-    const discount = total > 0 ? Number(b.discount ?? 0) : 0;
-    const paid = r2(total - discount);
+    // je Zahlung; Vorzeichen wie gespeichert: positiv = an den Lieferanten gezahlt, negativ = Erstattung oder Rückbuchung
+    const rev = b.reversal === true;
+    if (rev) reversals++;
+    const amount = Number(b.amount);
+    const discount = Number(b.discount ?? 0);
     const ref = String(b.vendor_ref || b.number);
-    lines.push(row(Math.abs(paid), paid < 0 ? 'H' : 'S', String(b.creditor), bank, String(b.date), ref, `Zahlung ${b.partner}`));
-    if (paid > 0) amountOut = r2(amountOut + paid);
-    else amountIn = r2(amountIn + Math.abs(paid));
-    if (discount > 0) {
+    if (amount) {
+      const what = rev ? 'Rückbuchung Zahlung' : amount < 0 ? 'Erstattung' : 'Zahlung';
+      lines.push(row(Math.abs(amount), amount < 0 ? 'H' : 'S', String(b.creditor), bank, String(b.date), ref, `${what} ${b.partner}`));
+      if (amount > 0) amountOut = r2(amountOut + amount);
+      else amountIn = r2(amountIn + Math.abs(amount));
+    }
+    if (discount) {
       // Skonto anteilig auf die Steuersätze der Rechnung (brutto), Rest auf den größten Anteil; Kreditor an „Erhaltene Skonti“
-      const groups = (await tx.execute(sql`SELECT tax_rate::text AS rate, sum(subtotal)::float8 AS net FROM vendor_bill_lines WHERE bill_id = ${Number(b.id)} AND active GROUP BY tax_rate`)).rows as Row[];
+      const d = Math.abs(discount);
+      const groups = (await tx.execute(sql`SELECT tax_rate::text AS rate, sum(subtotal)::float8 AS net FROM vendor_bill_lines WHERE bill_id = ${Number(b.bill_id)} AND active GROUP BY tax_rate`)).rows as Row[];
       const parts = groups.map((g) => ({ rate: b.reverse_charge ? '0' : String(Number(g.rate)), gross: b.reverse_charge ? Number(g.net) : Number(g.net) * (1 + Number(g.rate) / 100) })).filter((g) => g.gross > 0);
       const sum = parts.reduce((a, g) => a + g.gross, 0);
-      const split = parts.length && sum > 0 ? parts.map((g) => ({ rate: g.rate, amount: r2((discount * g.gross) / sum) })) : [{ rate: '19', amount: discount }];
-      const diff = r2(discount - split.reduce((a, g) => a + g.amount, 0));
+      const split = parts.length && sum > 0 ? parts.map((g) => ({ rate: g.rate, amount: r2((d * g.gross) / sum) })) : [{ rate: '19', amount: d }];
+      const diff = r2(d - split.reduce((a, g) => a + g.amount, 0));
       split.sort((a, c) => c.amount - a.amount)[0].amount = r2(split[0].amount + diff);
       for (const s of split) {
-        if (s.amount > 0) lines.push(row(s.amount, 'S', String(b.creditor), vSkontoAcc[s.rate] ?? vSkontoAcc['19'], String(b.date), ref, `Skonto ${b.partner}`));
+        if (s.amount > 0) lines.push(row(s.amount, discount < 0 ? 'H' : 'S', String(b.creditor), vSkontoAcc[s.rate] ?? vSkontoAcc['19'], String(b.date), ref, `${rev ? 'Storno Skonto' : 'Skonto'} ${b.partner}`));
       }
-      if (b.reverse_charge) warnings.push(`${b.number} (${b.partner}): Skonto bei § 13b – Vorsteuer und Umsatzsteuer bitte im Steuerbüro mindern lassen.`);
+      if (b.reverse_charge) warnings.push(`${b.number} (${b.partner}): Skonto bei § 13b – Vorsteuer und Umsatzsteuer bitte im Steuerbüro ${rev ? 'wieder erhöhen' : 'mindern'} lassen.`);
     }
   }
   if (!lines.length && !warnings.length) throw new UserError(`Im Zeitraum ${de(from)}–${de(to)} gibt es keine neuen Zahlungen zu übergeben`, 400);
@@ -181,12 +190,12 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
     lines: lines.length,
     customerPayments: pays.filter((p) => Number(p.amount) + Number(p.fee ?? 0) > 0).length,
     reversals,
-    vendorPayments: bills.length,
+    vendorPayments: bills.filter((b) => b.reversal !== true).length,
     amountIn,
     amountOut,
     skontoAmount: skontoTotal,
     invoicePaymentIds: pays.map((p) => Number(p.id)),
-    vendorBillIds: bills.map((b) => Number(b.id)),
+    vendorPaymentIds: bills.map((b) => Number(b.id)),
     warnings,
     missingConsultant: !company.datevConsultantNumber || !company.datevClientNumber,
   };
