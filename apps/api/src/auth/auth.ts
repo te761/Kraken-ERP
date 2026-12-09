@@ -19,7 +19,7 @@ import { Reflector } from '@nestjs/core';
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { apiKeys, companies, employees, revokedTokens, roles, userCompanies, userRoles, users } from '../db/schema';
+import { apiKeys, authVersion, companies, employees, revokedTokens, roles, userCompanies, userRoles, users } from '../db/schema';
 import { createHash } from 'node:crypto';
 import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
@@ -38,11 +38,51 @@ export const CurrentUser = createParamDecorator((_: unknown, ctx: ExecutionConte
   return ctx.switchToHttp().getRequest().user;
 });
 
-/**
- * Lädt Benutzer, Unternehmen und Rechte frisch aus der Datenbank – Rechteänderungen wirken sofort.
- * Mit `session` (Anmeldetoken): abgelehnt, wenn die Sitzung vor „Sitzungen gültig ab“ begann oder abgemeldet wurde.
+/* ───────────── Zwischenspeicher für Anmeldung und Rechte ─────────────
+ * Früher las jede Anfrage Benutzer, gesperrte Sitzungen, Unternehmen und Rollen (4 Abfragen, mit API-Schlüssel 5).
+ * Jetzt nur noch den Zähler auth_version (Migration 0152): Auslöser erhöhen ihn in derselben Transaktion wie jede Änderung an
+ * Benutzern, Rollen, Zuordnungen, gesperrten Sitzungen und API-Schlüsseln. Weicht er vom gespeicherten Stand ab, wird neu geladen –
+ * Rechteänderungen, Abmelden und Archivieren wirken weiterhin bei der nächsten Anfrage, auch über mehrere API-Prozesse hinweg.
+ * Den Zähler VOR den Daten lesen: Ändert sich dazwischen etwas, ist der gespeicherte Stand älter als der Zähler und wird beim
+ * nächsten Mal verworfen (umgekehrt könnten alte Daten mit neuem Zähler hängen bleiben).
  */
-export async function loadUserContext(userId: number, session?: TokenClaims): Promise<UserContext | null> {
+const MAX_CACHED = 10_000;
+const contexts = new Map<string, { v: number; ctx: UserContext | null }>();
+const keyOwners = new Map<string, { v: number; id: number; userId: number }>();
+
+/** aktueller Stand von Anmeldung und Rechten (eine Zeile, Primärschlüssel) */
+export async function authVersionNow(): Promise<number> {
+  const [r] = await db.select({ v: authVersion.v }).from(authVersion).where(eq(authVersion.id, 1));
+  return r ? Number(r.v) : NaN; // NaN ist mit nichts gleich: ohne Zähler wird nichts aus dem Speicher genommen
+}
+
+const remember = <T>(map: Map<string, T>, key: string, value: T) => {
+  if (map.size >= MAX_CACHED) map.clear();
+  map.set(key, value);
+};
+
+/** Kopie: der AuthGuard passt Unternehmen und Herkunft je Anfrage an */
+const copyContext = (c: UserContext): UserContext => ({ ...c, companyIds: [...c.companyIds], permissions: new Set(c.permissions) });
+
+/**
+ * Benutzer, Unternehmen und Rechte – Rechteänderungen wirken sofort (siehe Zwischenspeicher oben).
+ * Mit `session` (Anmeldetoken): abgelehnt, wenn die Sitzung vor „Sitzungen gültig ab“ begann oder abgemeldet wurde.
+ * `version`: bereits gelesener Stand von auth_version (spart die Abfrage, wenn der Aufrufer ihn schon hat).
+ */
+export async function loadUserContext(userId: number, session?: TokenClaims, version?: number): Promise<UserContext | null> {
+  const v = version ?? (await authVersionNow());
+  const key = `${userId}|${session ? (session.jti ?? `ims:${session.ims}`) : '-'}`;
+  const hit = contexts.get(key);
+  let ctx: UserContext | null;
+  if (hit && hit.v === v) ctx = hit.ctx;
+  else {
+    ctx = await queryUserContext(userId, session);
+    if (Number.isFinite(v)) remember(contexts, key, { v, ctx });
+  }
+  return ctx && copyContext(ctx);
+}
+
+async function queryUserContext(userId: number, session?: TokenClaims): Promise<UserContext | null> {
   const [u] = await db.select().from(users).where(and(eq(users.id, userId), eq(users.active, true)));
   if (!u) return null;
   if (session) {
@@ -104,11 +144,19 @@ export const API_KEY_PREFIX = 'kr_';
 export const hashApiKey = (key: string) => createHash('sha256').update(key).digest('hex');
 const lastUse = new Map<number, number>();
 
-export async function userOfApiKey(key: string): Promise<number | null> {
-  const [k] = await db
-    .select({ id: apiKeys.id, userId: apiKeys.userId })
-    .from(apiKeys)
-    .where(and(eq(apiKeys.keyHash, hashApiKey(key)), eq(apiKeys.active, true)));
+export async function userOfApiKey(key: string, version?: number): Promise<number | null> {
+  const v = version ?? (await authVersionNow());
+  const hash = hashApiKey(key);
+  const hit = keyOwners.get(hash);
+  let k: { id: number; userId: number } | undefined = hit && hit.v === v ? hit : undefined;
+  if (!k) {
+    [k] = await db
+      .select({ id: apiKeys.id, userId: apiKeys.userId })
+      .from(apiKeys)
+      .where(and(eq(apiKeys.keyHash, hash), eq(apiKeys.active, true)));
+    // nur gültige Schlüssel merken – sonst füllten erfundene Schlüssel den Speicher
+    if (k && Number.isFinite(v)) remember(keyOwners, hash, { v, id: k.id, userId: k.userId });
+  }
   if (!k) return null;
   // „Zuletzt benutzt“ höchstens alle fünf Minuten schreiben
   if ((lastUse.get(k.id) ?? 0) < Date.now() - 5 * 60_000) {
@@ -129,14 +177,16 @@ export class AuthGuard implements CanActivate {
     const header: string = req.headers.authorization ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
     let user: UserContext | null = null;
+    // eine Abfrage je Anfrage (Stand von Anmeldung und Rechten), der Rest kommt aus dem Zwischenspeicher
+    const version = token ? await authVersionNow() : NaN;
     if (token.startsWith(API_KEY_PREFIX)) {
-      const userId = await userOfApiKey(token);
-      user = userId ? await loadUserContext(userId) : null;
+      const userId = await userOfApiKey(token, version);
+      user = userId ? await loadUserContext(userId, undefined, version) : null;
       // Herkunft (Node-RED-Ablauf) nur bei Dienstzugängen übernehmen – angemeldete Personen sind selbst die Herkunft
       if (user) user.source = sourceHeader(req.headers['x-kraken-source']);
     } else if (token) {
       const claims = verifyClaims(token);
-      user = claims ? await loadUserContext(claims.sub, claims) : null;
+      user = claims ? await loadUserContext(claims.sub, claims, version) : null;
       if (user) req.session = claims;
     }
     if (!user) throw new UnauthorizedException({ message: 'Bitte anmelden' });

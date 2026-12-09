@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { CheckCircle2, Download, FileText } from 'lucide-react';
 import { api, download, openPdf } from '../api';
 import { PageHead } from '../components/PageHead';
-import { RichView } from '../components/RichText';
+import { RichView } from '../components/RichView';
 import { formatDate } from '../format';
 
 /**

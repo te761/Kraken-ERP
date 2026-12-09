@@ -6,10 +6,10 @@
  *  - mit `wait`: wartet bis zu so viele Sekunden auf neue Ereignisse (Long-Polling, geweckt per LISTEN/NOTIFY)
  * Der Cursor besteht aus Transaktions-ID und Ereignisnummer. Ausgeliefert wird nur, was vor der ältesten noch
  * laufenden Transaktion liegt – damit erscheint kein Ereignis „hinter“ dem Cursor, auch bei parallelen Buchungen.
- * Jeder sieht nur Modelle, die er lesen darf, und nur Ereignisse seiner Unternehmen.
+ * Jeder sieht nur Modelle, die er lesen darf, und nur Ereignisse zu Datensätzen, die er auch in der Liste sähe.
  */
 import { Controller, Get, Injectable, Logger, OnModuleDestroy, OnModuleInit, Query, Req } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { getTableName, sql, type SQL } from 'drizzle-orm';
 import type { Request } from 'express';
 import { Client } from 'pg';
 import { z } from 'zod';
@@ -19,6 +19,7 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { resolveOptions } from '../core/model';
 import { allModels, canSeeField, getModel, hasPermission } from '../core/registry';
+import { RecordsService } from '../core/records.service';
 import { db } from '../db/client';
 import { errText } from '../core/logsafe';
 
@@ -32,6 +33,8 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
   private waiters = new Set<() => void>();
   private timers: NodeJS.Timeout[] = [];
   private stopped = false;
+
+  constructor(private readonly records: RecordsService) {}
 
   async onModuleInit() {
     await this.listen();
@@ -86,6 +89,27 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * Welche Ereignisse der Benutzer sehen darf: dieselbe Zeilen-Sichtbarkeit wie in der Liste (Unternehmen, Positionen
+   * über den Kopf, Zeilenrechte wie Ticket-Teams). Geprüft wird der Stand im Ereignis – so auch bei gelöschten Zeilen.
+   */
+  private visibility(user: UserContext, models: string[]): SQL {
+    const free: string[] = [];
+    const scoped: SQL[] = [];
+    for (const name of models) {
+      const def = getModel(name);
+      const filter = def ? this.records.accessFilter(def, user) : [];
+      if (!def || !filter.length) {
+        free.push(name);
+        continue;
+      }
+      const table = sql.identifier(getTableName(def.table as any));
+      scoped.push(sql`(model = ${name} and exists (select 1 from jsonb_populate_record(null::${table}, data) as ${table} where ${sql.join(filter, sql` and `)}))`);
+    }
+    const parts = [sql`model in (select jsonb_array_elements_text(${JSON.stringify(free)}::jsonb))`, ...scoped];
+    return sql`(${sql.join(parts, sql` or `)})`;
+  }
+
   /** Ein Abruf in einem einzigen Snapshot: passende Ereignisse und der weiteste sicher gelesene Stand. */
   async fetch(user: UserContext, cursor: [string, number], models: string[], limit: number) {
     const res = await db.execute(sql`
@@ -97,7 +121,7 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
       hit as (
         select id, xact_id::text as x, model, record_id, op, changed, state_from, state_to, data, company_id, user_id, created_at
         from base
-        where model in (select jsonb_array_elements_text(${JSON.stringify(models)}::jsonb))
+        where ${this.visibility(user, models)}
           and (company_id is null or company_id in (select jsonb_array_elements_text(${JSON.stringify(user.companyIds)}::jsonb)::int))
         order by xact_id, id
         limit ${limit}
