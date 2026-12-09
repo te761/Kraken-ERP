@@ -1056,14 +1056,21 @@
       "idx": 150,
       "version": "7",
       "when": 1796742898795,
-      "tag": "0150_fk_indexes",
+      "tag": "0150_logic_audit_rest",
       "breakpoints": true
     },
     {
       "idx": 151,
       "version": "7",
       "when": 1796742899795,
-      "tag": "0151_auth_version",
+      "tag": "0151_fk_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1796742900795,
+      "tag": "0152_auth_version",
       "breakpoints": true
     }
   ]

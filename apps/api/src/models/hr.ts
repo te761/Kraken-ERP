@@ -2,6 +2,7 @@ import { departments, employeeFunctionLinks, employees } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
 import { recomputeAction } from './attendance';
+import { HOLIDAY_STATES } from './base';
 
 /** Privatdaten: nur mit dem Recht „employee.private“ – die eigene Zeile sieht die Person selbst */
 const PRIV = { perm: 'employee.private', self: 'userId' } as const;
@@ -112,6 +113,13 @@ export const employeeModel = defineModel({
       maxLength: 7,
       group: 'time',
       help: 'Ziffern 1 = Montag … 7 = Sonntag, z. B. 12345 für Montag bis Freitag',
+    },
+    holidayState: {
+      label: 'Bundesland (Feiertage)',
+      type: 'selection',
+      group: 'time',
+      options: HOLIDAY_STATES,
+      help: 'Arbeitsort, falls nicht im Bundesland des Unternehmens – leer = wie das Unternehmen. Danach „Zeiten neu berechnen“ für vergangene Tage.',
     },
     badge: { restricted: PRIV, label: 'RFID-Ausweis', type: 'char', maxLength: 64, group: 'time', help: 'Nummer wie vom Lesegerät gelesen (am Kiosk wird unbekannte Nummer angezeigt)' },
     overtimeMinutes: { restricted: PRIV, label: 'Überstunden-Saldo', type: 'minutes', readonly: true, list: true, group: 'time', help: 'Summe der abgeschlossenen Tage seit Eintritt' },

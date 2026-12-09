@@ -329,14 +329,16 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
           });
         }
       }
+      const ownEnd = lines.length;
       // Fremdkosten aus freigegebenen Eingangsrechnungen des Projekts, mit Zuschlag
       if (opts.rebill !== false && o.projectId) lines.push(...(await rebillLines(tx, o.projectId, o.companyId, prefix)));
       // Handlingsfee (Zuschlag in %) auf die Positionen dieses Auftrags.
       // Bewusst immer 19 % USt: Die Gebühr ist eine eigene sonstige Leistung (Abwicklung), keine Nebenleistung zum ermäßigten
       // Satz der Positionen (Entscheidung, siehe docs/betrieb.md). Wer das anders sieht, ändert den Satz im Entwurf vor dem Buchen.
+      // Nur auf die eigenen Positionen des Auftrags: Weiterberechnete Fremdkosten tragen schon den Zuschlag (kein Zuschlag auf den Zuschlag).
       const fee = num(o.handlingFeePercent);
-      if (fee > 0 && lines.length > before) {
-        const net = lines.slice(before).reduce((s, l) => s + r2(num(l.quantity) * num(l.unitPrice) * (1 - num(l.discount) / 100)), 0);
+      if (fee > 0 && ownEnd > before) {
+        const net = lines.slice(before, ownEnd).reduce((s, l) => s + r2(num(l.quantity) * num(l.unitPrice) * (1 - num(l.discount) / 100)), 0);
         lines.push({ invoiceId: 0, description: `${prefix}Handlingsfee ${fee.toLocaleString('de-DE')} %`, quantity: '1', unitPrice: r2((net * fee) / 100).toFixed(2), taxRate: '19' });
       }
     }
@@ -943,6 +945,7 @@ const ACCOUNTS: Record<string, Record<string, string>> = {
 
 export async function datevExport(tx: Tx, companyId: number, from: string, to: string, opts: DatevDocOptions = {}) {
   const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
+  checkFiscalYear(company, from, to);
   const all = await tx
     .select({
       inv: invoices,
@@ -1000,19 +1003,40 @@ export async function datevExport(tx: Tx, companyId: number, from: string, to: s
   }
   const file = extfFile(company, from, to, 'Ausgangsrechnungen', 'EXTF_Buchungsstapel', lines, count);
   await markExported(tx, 'invoice', rows.map((r) => r.inv.id), companyId, file.fileName, opts.userId);
+  // bis hier ist übergeben: Wer danach eine Rechnung in diesen Zeitraum bucht, bekommt sofort einen Hinweis
+  await tx.update(companies).set({ datevInvoicesUntil: sql`greatest(${companies.datevInvoicesUntil}, ${to}::date)` }).where(eq(companies.id, companyId));
   return { ...file, documents: rows.length, skipped: all.length - rows.length, earlier: await notExportedBefore(tx, 'invoice', companyId, from) };
 }
 
 export const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
 
 /** DATEV-Buchungsstapel (EXTF, Version 700, Formatversion 13) aus fertigen Buchungszeilen. */
+/** Beginn des Wirtschaftsjahres, in dem der Tag liegt (Monat am Unternehmen, Standard Januar) */
+export function fiscalYearStart(company: Pick<typeof companies.$inferSelect, 'fiscalYearStart'>, day: string) {
+  const m = company.fiscalYearStart ?? 1;
+  const y = Number(day.slice(0, 4));
+  return `${Number(day.slice(5, 7)) >= m ? y : y - 1}-${String(m).padStart(2, '0')}-01`;
+}
+
+/** DATEV nimmt keinen Buchungsstapel über zwei Wirtschaftsjahre an */
+export function checkFiscalYear(company: Pick<typeof companies.$inferSelect, 'fiscalYearStart'>, from: string, to: string) {
+  const fy = fiscalYearStart(company, from);
+  if (fiscalYearStart(company, to) !== fy) {
+    const next = `${Number(fy.slice(0, 4)) + 1}${fy.slice(4)}`;
+    const end = new Date(Date.parse(`${next}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+    throw new UserError(`Der Zeitraum geht über zwei Wirtschaftsjahre – DATEV nimmt das nicht an. Bitte getrennt exportieren: bis ${formatDate(end)} und ab ${formatDate(next)}.`, 400, { to: 'Anderes Wirtschaftsjahr' });
+  }
+  return fy;
+}
+
 export function extfFile(company: typeof companies.$inferSelect, from: string, to: string, title: string, filePrefix: string, lines: string[], count: number) {
+  const fy = checkFiscalYear(company, from, to);
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:TZ.]/g, '').slice(0, 17);
   const header = [
     q('EXTF'), '700', '21', q('Buchungsstapel'), '13', stamp, '', q('RE'), q('Kraken'), q(''),
     company.datevConsultantNumber ?? '', company.datevClientNumber ?? '',
-    `${from.slice(0, 4)}0101`, '4', from.replace(/-/g, ''), to.replace(/-/g, ''),
+    fy.replace(/-/g, ''), '4', from.replace(/-/g, ''), to.replace(/-/g, ''),
     q(`${title} ${formatDate(from)}–${formatDate(to)}`), q(''), '1', '0', '0', q('EUR'), '', q(''), '', '', q(company.datevChart), '', '', q(''), q(''),
   ].join(';');
   const columns = ['Umsatz (ohne Soll/Haben-Kz)', 'Soll/Haben-Kennzeichen', 'WKZ Umsatz', 'Kurs', 'Basis-Umsatz', 'WKZ Basis-Umsatz', 'Konto', 'Gegenkonto (ohne BU-Schlüssel)', 'BU-Schlüssel', 'Belegdatum', 'Belegfeld 1', 'Belegfeld 2', 'Skonto', 'Buchungstext', 'Postensperre', 'Diverse Adressnummer', 'Geschäftspartnerbank', 'Sachverhalt', 'Zinssperre', 'Beleglink', 'Beleginfo - Art 1', 'Beleginfo - Inhalt 1', 'Beleginfo - Art 2', 'Beleginfo - Inhalt 2', 'Beleginfo - Art 3', 'Beleginfo - Inhalt 3', 'Beleginfo - Art 4', 'Beleginfo - Inhalt 4', 'Beleginfo - Art 5', 'Beleginfo - Inhalt 5', 'Beleginfo - Art 6', 'Beleginfo - Inhalt 6', 'Beleginfo - Art 7', 'Beleginfo - Inhalt 7', 'Beleginfo - Art 8', 'Beleginfo - Inhalt 8', 'KOST1 - Kostenstelle']
@@ -1056,6 +1080,7 @@ const EXPENSE: Record<string, Record<string, string>> = {
  */
 export async function datevExportBills(tx: Tx, companyId: number, from: string, to: string, opts: DatevDocOptions = {}) {
   const [company] = await tx.select().from(companies).where(eq(companies.id, companyId));
+  checkFiscalYear(company, from, to);
   const all = await tx
     .select({ bill: vendorBills, partner: partners })
     .from(vendorBills)
