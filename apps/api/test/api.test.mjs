@@ -1778,6 +1778,44 @@ describe('Mehrere Unternehmen', () => {
     assert.equal(cross.status, 201, JSON.stringify(cross.data));
     assert.equal(cross.data._display.partnerId, 'Geheimkunde Zwei');
   });
+
+  test('Ereignisse: nur zu Datensätzen, die man auch in der Liste sähe (Audit S5)', async () => {
+    const start = (await admin.get('/events')).data.cursor;
+    // Fassung eines QM-Dokuments des zweiten Unternehmens (Ereignis ohne eigenes Unternehmen, Unternehmen über das Dokument)
+    const type = (await admin.get('/models/qm_doc_type?limit=1')).data.items[0];
+    const doc = (await in2('POST', '/models/qm_document', { title: 'Geheimes Verfahren', typeId: type.id })).data;
+    assert.ok(doc.id, JSON.stringify(doc));
+    // Ticket in einem Team, dem der Leser nicht angehört, und eines ohne Team – danach das Team-Ticket gelöscht
+    const team = (await admin.post('/models/ticket_team', { name: 'Geschlossenes Team (S5)', internal: true })).data;
+    assert.ok(team.id, JSON.stringify(team));
+    const hidden = (await admin.post('/models/ticket', { name: 'Team-Ticket S5', teamId: team.id, requesterId: 1, priority: '1', channel: 'phone' })).data;
+    const open = (await admin.post('/models/ticket', { name: 'Offenes Ticket S5', requesterId: 1, priority: '1', channel: 'phone' })).data;
+    assert.ok(hidden.id && open.id, JSON.stringify([hidden, open]));
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query('DELETE FROM tickets WHERE id = $1', [hidden.id]);
+    await c.end();
+
+    const role = (await admin.post('/models/role', { name: 'Ereignisse lesen (S5)', permissions: ['ticket.read', 'qm_doc_version.read', 'qm_doc_version.write', 'qm_document.read'] })).data;
+    assert.equal((await admin.post('/models/user', { name: 'Ereignis Eins', login: 'ereignis.eins@example.com', password: 'ereignis-eins-1234', companyId: 1, roleIds: [role.id] })).status, 201);
+    const one = await login('ereignis.eins@example.com', 'ereignis-eins-1234');
+    const feed = async (who, models) => {
+      const r = await who.get(`/events?after=${start}&models=${models}&limit=500`);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      return r.data.events;
+    };
+
+    const tickets = await feed(one, 'ticket');
+    assert.ok(tickets.some((e) => e.recordId === open.id), 'Ticket ohne Team sichtbar');
+    assert.ok(!tickets.some((e) => e.recordId === hidden.id), 'Ticket eines fremden Teams – auch das Löschen – unsichtbar');
+    assert.deepEqual((await feed(admin, 'ticket')).filter((e) => e.recordId === hidden.id).map((e) => e.op), ['created', 'deleted']);
+
+    assert.ok(!(await feed(one, 'qm_doc_version')).some((e) => e.data.documentId === doc.id), 'Fassung eines fremden Unternehmens');
+    const own = await callAs('GET', `/events?after=${start}&models=qm_doc_version&limit=500`, null, { 'x-kraken-company': String(c2), 'x-kraken-companies': String(c2) });
+    assert.ok(own.data.events.some((e) => e.data.documentId === doc.id), 'im eigenen Unternehmen sichtbar');
+    const narrowed = await callAs('GET', `/events?after=${start}&models=qm_doc_version&limit=500`, null, { 'x-kraken-company': '1', 'x-kraken-companies': '1' });
+    assert.ok(!narrowed.data.events.some((e) => e.data.documentId === doc.id), 'Auswahl der Unternehmen gilt auch hier');
+  });
 });
 
 describe('Lagerplätze, Scannen und Inventur', () => {
