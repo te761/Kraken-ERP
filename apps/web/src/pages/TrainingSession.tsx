@@ -4,7 +4,7 @@ import { useParams } from 'react-router-dom';
 import { CheckCircle2, PenLine } from 'lucide-react';
 import { api } from '../api';
 import { PageHead } from '../components/PageHead';
-import { RichView } from '../components/RichText';
+import { RichView } from '../components/RichView';
 import { SignatureInput } from '../components/Signature';
 
 /**

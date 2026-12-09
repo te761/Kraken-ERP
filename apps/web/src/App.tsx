@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { type ComponentType, lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { FormView } from './pages/FormView';
@@ -7,38 +7,126 @@ import { Home } from './pages/Home';
 import { ListView } from './pages/ListView';
 import { Login } from './pages/Login';
 import { MyDay } from './pages/MyDay';
-import { MyLeave } from './pages/MyLeave';
-import { MyExpenses } from './pages/MyExpenses';
-import { MyFleet } from './pages/MyFleet';
-import { MyPerformance } from './pages/MyPerformance';
-import { MyOrders } from './pages/MyOrders';
-import { OrderPlanner } from './pages/OrderPlanner';
-import { PerformanceOverview } from './pages/PerformanceOverview';
-import { SystemStatus } from './pages/SystemStatus';
-import { PayrollPreview } from './pages/PayrollPreview';
-import { MyTicket, MyTickets } from './pages/MyTickets';
-import { QmDocumentView, QmLibrary } from './pages/QmLibrary';
-import { MyTrainings } from './pages/MyTrainings';
-import { CoursePlayer } from './pages/CoursePlayer';
-import { TrainingSession } from './pages/TrainingSession';
-import { TrainingMatrix } from './pages/TrainingMatrix';
-import { ScormPackage } from './pages/ScormPackage';
-import { ProcessMap, ProcessView } from './pages/ProcessMap';
-import { RiskOverview } from './pages/RiskOverview';
-import { Notifications } from './pages/Notifications';
-import { Scan } from './pages/Scan';
-import { BankReconcile } from './pages/BankReconcile';
-import { AreaReport } from './pages/AreaReport';
-import { LeadReport } from './pages/LeadReport';
-import { Packages } from './pages/Packages';
-import { Modules } from './pages/Modules';
-import { MeasurementSheets } from './pages/MeasurementSheets';
-import { DashboardView } from './pages/DashboardView';
-import { Dashboards, DataModel } from './pages/Dashboards';
 import { useSession } from './session';
 
-const MapView = lazy(() => import('./pages/MapView'));
-const ProcessDiagram = lazy(() => import('./pages/ProcessDiagram'));
+/*
+ * Seiten werden erst geladen, wenn man sie öffnet (vorher war alles – samt Diagrammen, Editoren, Schulungen und
+ * Verwaltung – im ersten Skript). Sofort da sind nur Anmeldung, Start, Liste, Formular, „Mein Tag“ und der Kiosk.
+ * Damit der Außendienst ohne Netz trotzdem alles hat, lädt die App die übrigen Seiten im Leerlauf nach
+ * (der Service Worker merkt sie sich, siehe public/sw.js).
+ */
+const pages = {
+  MyLeave: () => import('./pages/MyLeave'),
+  MyExpenses: () => import('./pages/MyExpenses'),
+  MyFleet: () => import('./pages/MyFleet'),
+  MyPerformance: () => import('./pages/MyPerformance'),
+  MyOrders: () => import('./pages/MyOrders'),
+  OrderPlanner: () => import('./pages/OrderPlanner'),
+  PerformanceOverview: () => import('./pages/PerformanceOverview'),
+  SystemStatus: () => import('./pages/SystemStatus'),
+  PayrollPreview: () => import('./pages/PayrollPreview'),
+  MyTickets: () => import('./pages/MyTickets'),
+  QmLibrary: () => import('./pages/QmLibrary'),
+  MyTrainings: () => import('./pages/MyTrainings'),
+  CoursePlayer: () => import('./pages/CoursePlayer'),
+  TrainingSession: () => import('./pages/TrainingSession'),
+  TrainingMatrix: () => import('./pages/TrainingMatrix'),
+  ScormPackage: () => import('./pages/ScormPackage'),
+  ProcessMap: () => import('./pages/ProcessMap'),
+  RiskOverview: () => import('./pages/RiskOverview'),
+  Notifications: () => import('./pages/Notifications'),
+  Scan: () => import('./pages/Scan'),
+  BankReconcile: () => import('./pages/BankReconcile'),
+  AreaReport: () => import('./pages/AreaReport'),
+  LeadReport: () => import('./pages/LeadReport'),
+  Packages: () => import('./pages/Packages'),
+  Modules: () => import('./pages/Modules'),
+  MeasurementSheets: () => import('./pages/MeasurementSheets'),
+  DashboardView: () => import('./pages/DashboardView'),
+  Dashboards: () => import('./pages/Dashboards'),
+  MapView: () => import('./pages/MapView'),
+  ProcessDiagram: () => import('./pages/ProcessDiagram'),
+  // Ansichten innerhalb der Liste (dort schon einzeln geladen)
+  PlanningView: () => import('./pages/PlanningView'),
+  CalendarView: () => import('./pages/CalendarView'),
+  OrgChartView: () => import('./pages/OrgChartView'),
+  RichText: () => import('./components/RichText'),
+};
+
+const fallback = (
+  <div className="page">
+    <p className="muted">Lädt …</p>
+  </div>
+);
+/** Seite aus einem nachgeladenen Modul, mit Ladeanzeige */
+function page<M, K extends keyof M>(load: () => Promise<M>, name: K) {
+  const C = lazy(() => load().then((m) => ({ default: m[name] as unknown as ComponentType })));
+  return function Page() {
+    return (
+      <Suspense fallback={fallback}>
+        <C />
+      </Suspense>
+    );
+  };
+}
+
+const MyLeave = page(pages.MyLeave, 'MyLeave');
+const MyExpenses = page(pages.MyExpenses, 'MyExpenses');
+const MyFleet = page(pages.MyFleet, 'MyFleet');
+const MyPerformance = page(pages.MyPerformance, 'MyPerformance');
+const MyOrders = page(pages.MyOrders, 'MyOrders');
+const OrderPlanner = page(pages.OrderPlanner, 'OrderPlanner');
+const PerformanceOverview = page(pages.PerformanceOverview, 'PerformanceOverview');
+const SystemStatus = page(pages.SystemStatus, 'SystemStatus');
+const PayrollPreview = page(pages.PayrollPreview, 'PayrollPreview');
+const MyTicket = page(pages.MyTickets, 'MyTicket');
+const MyTickets = page(pages.MyTickets, 'MyTickets');
+const QmDocumentView = page(pages.QmLibrary, 'QmDocumentView');
+const QmLibrary = page(pages.QmLibrary, 'QmLibrary');
+const MyTrainings = page(pages.MyTrainings, 'MyTrainings');
+const CoursePlayer = page(pages.CoursePlayer, 'CoursePlayer');
+const TrainingSession = page(pages.TrainingSession, 'TrainingSession');
+const TrainingMatrix = page(pages.TrainingMatrix, 'TrainingMatrix');
+const ScormPackage = page(pages.ScormPackage, 'ScormPackage');
+const ProcessMap = page(pages.ProcessMap, 'ProcessMap');
+const ProcessView = page(pages.ProcessMap, 'ProcessView');
+const RiskOverview = page(pages.RiskOverview, 'RiskOverview');
+const Notifications = page(pages.Notifications, 'Notifications');
+const Scan = page(pages.Scan, 'Scan');
+const BankReconcile = page(pages.BankReconcile, 'BankReconcile');
+const AreaReport = page(pages.AreaReport, 'AreaReport');
+const LeadReport = page(pages.LeadReport, 'LeadReport');
+const Packages = page(pages.Packages, 'Packages');
+const Modules = page(pages.Modules, 'Modules');
+const MeasurementSheets = page(pages.MeasurementSheets, 'MeasurementSheets');
+const DashboardView = page(pages.DashboardView, 'DashboardView');
+const Dashboards = page(pages.Dashboards, 'Dashboards');
+const DataModel = page(pages.Dashboards, 'DataModel');
+const MapView = page(pages.MapView, 'default');
+const ProcessDiagram = page(pages.ProcessDiagram, 'default');
+
+/** Übrige Seiten im Leerlauf nachladen – eine nach der anderen, nur mit Netz */
+function usePrefetchPages() {
+  useEffect(() => {
+    if (!navigator.onLine) return;
+    let stopped = false;
+    const idle = (fn: () => void) => {
+      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(() => fn(), { timeout: 5000 });
+      else window.setTimeout(fn, 2000);
+    };
+    const queue = Object.values(pages);
+    const next = () => {
+      const load = queue.shift();
+      if (!load || stopped) return;
+      load().then(() => idle(next), () => undefined);
+    };
+    const t = window.setTimeout(() => idle(next), 3000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(t);
+    };
+  }, []);
+}
 
 export function App() {
   const { me, loading } = useSession();
@@ -46,6 +134,11 @@ export function App() {
   if (useLocation().pathname === '/kiosk') return <Kiosk />;
   if (loading) return <div className="boot">Lädt …</div>;
   if (!me) return <Login />;
+  return <AppRoutes />;
+}
+
+function AppRoutes() {
+  usePrefetchPages();
   return (
     <Routes>
       <Route element={<Layout />}>
@@ -56,7 +149,7 @@ export function App() {
         <Route path="spesen/pruefen" element={<MyExpenses />} />
         <Route path="fuhrpark" element={<MyFleet />} />
         <Route path="leistung" element={<MyPerformance />} />
-        <Route path="karte" element={<Suspense fallback={<div className="page"><p className="muted">Karte wird geladen …</p></div>}><MapView /></Suspense>} />
+        <Route path="karte" element={<MapView />} />
         <Route path="auftraege" element={<OrderPlanner />} />
         <Route path="auftraege/meine" element={<MyOrders />} />
         <Route path="leistung/uebersicht" element={<PerformanceOverview />} />
@@ -66,7 +159,7 @@ export function App() {
         <Route path="qm" element={<QmLibrary />} />
         <Route path="qm/prozesse" element={<ProcessMap />} />
         <Route path="qm/prozesse/:id" element={<ProcessView />} />
-        <Route path="qm/prozesse/:id/ablauf" element={<Suspense fallback={<div className="page"><p className="muted">Editor wird geladen …</p></div>}><ProcessDiagram /></Suspense>} />
+        <Route path="qm/prozesse/:id/ablauf" element={<ProcessDiagram />} />
         <Route path="qm/risiken" element={<RiskOverview />} />
         <Route path="qm/:id" element={<QmDocumentView />} />
         <Route path="schulungen" element={<MyTrainings />} />

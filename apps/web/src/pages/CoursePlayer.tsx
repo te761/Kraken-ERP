@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { Award, CheckCircle2, ChevronLeft, ChevronRight, Circle, XCircle } from 'lucide-react';
 import { api, fileUrl, openPdf } from '../api';
 import { PageHead } from '../components/PageHead';
-import { RichView } from '../components/RichText';
+import { RichView } from '../components/RichView';
 import { ScormPlayer } from '../lms/ScormPlayer';
 
 /**

@@ -1,13 +1,12 @@
 /**
  * Formatierter Text (Feldtyp „html“): Editor TipTap (MIT) mit kleiner Werkzeugleiste – Überschriften, fett/kursiv,
- * Listen, Tabelle, Link. Gespeichert wird HTML; der Server bereinigt es. Anzeige ohne Editor über RichView.
+ * Listen, Tabelle, Link. Gespeichert wird HTML; der Server bereinigt es. Anzeige ohne Editor über RichView (eigene Datei).
  */
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
 import { Bold, Heading2, Heading3, Italic, List, ListOrdered, Minus, Quote, Redo2, Table as TableIcon, Undo2 } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
-import { sanitizeHtml } from './safeHtml';
+import { useEffect } from 'react';
 
 export function RichText({ id, value, onChange }: { id?: string; value: string; onChange: (html: string) => void }) {
   const editor = useEditor({
@@ -18,7 +17,9 @@ export function RichText({ id, value, onChange }: { id?: string; value: string; 
   });
   // Wert von außen (z. B. Verwerfen) übernehmen
   useEffect(() => {
-    if (editor && value !== editor.getHTML() && !(value === '' && editor.isEmpty)) editor.commands.setContent(value || '', { emitUpdate: false });
+    // nach dem Verstecken und Wiederzeigen (Suspense beim Nachladen) kann der Editor schon abgebaut sein
+    if (!editor || editor.isDestroyed) return;
+    if (value !== editor.getHTML() && !(value === '' && editor.isEmpty)) editor.commands.setContent(value || '', { emitUpdate: false });
   }, [editor, value]);
   if (!editor) return null;
   const btn = (label: string, Icon: typeof Bold, run: () => void, active = false) => (
@@ -46,12 +47,4 @@ export function RichText({ id, value, onChange }: { id?: string; value: string; 
       <EditorContent editor={editor} />
     </div>
   );
-}
-
-/** Anzeige (HTML kommt bereinigt vom Server) */
-export function RichView({ html }: { html: string | null | undefined }) {
-  // zweite Bereinigung beim Anzeigen (siehe safeHtml.ts)
-  const safe = useMemo(() => (html ? sanitizeHtml(html) : ''), [html]);
-  if (!html) return <span className="ro">—</span>;
-  return <div className="rich-body ro-rich" dangerouslySetInnerHTML={{ __html: safe }} />;
 }
