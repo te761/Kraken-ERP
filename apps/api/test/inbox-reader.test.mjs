@@ -154,6 +154,16 @@ test('ZUGFeRD-PDF und E-Rechnungen werden weiterhin gelesen (Suche im eigenen Th
   assert.equal((await readDocument({ name: 'x.xml', mimeType: 'text/xml', data: readFileSync(path.join(FIX, 'xrechnung-ubl.xml')) })).einvoice.number, 'HB-2026-0412');
 });
 
+test('E-Rechnung: Rechnungsnummer mit Zeilenumbrüchen oder Steuerzeichen wird einzeilig gelesen', async () => {
+  const read = async (file, from, to) => {
+    const xml = readFileSync(path.join(FIX, file), 'utf8');
+    assert.ok(xml.includes(from), file);
+    return (await readDocument({ name: file, mimeType: 'text/xml', data: Buffer.from(xml.replace(from, to)) })).einvoice.number;
+  };
+  assert.equal(await read('xrechnung-cii.xml', '<ram:ID>WRA-2026-4800<', '<ram:ID>WRA-1&#13;&#10;9999,00;"S"&#9;&#1;X<'), 'WRA-1 9999,00;"S" X');
+  assert.equal(await read('xrechnung-ubl.xml', '<cbc:ID>HB-2026-0412<', '<cbc:ID>HB-1&#10;&#10;2<'), 'HB-1 2');
+});
+
 test('Dekompressionsbombe als eingebettete Datei: abgelehnt, ohne Speicher und Ereignisschleife zu belasten', async () => {
   const doc = await PDFDocument.create();
   doc.addPage();

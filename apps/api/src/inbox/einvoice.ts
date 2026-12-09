@@ -126,6 +126,10 @@ function text(node: unknown, path?: string): string | null {
   const s = v === undefined || v === null ? '' : decode(String(v)).trim();
   return s || null;
 }
+/** Kennung wie die Rechnungsnummer: einzeilig – Zeilenumbrüche und Steuerzeichen werden zu einem Leerzeichen */
+function oneLine(node: unknown, path?: string): string | null {
+  return text(node, path)?.replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim() || null;
+}
 function attr(node: unknown, path: string, name: string): string | null {
   const n = at(node, path);
   return n && typeof n === 'object' ? ((n as Record<string, unknown>)[`@${name}`] as string) ?? null : null;
@@ -242,7 +246,7 @@ function cii(d: Record<string, unknown>): EInvoice {
     typeCode,
     details,
     isCreditNote: typeCode === '381',
-    number: text(d, 'ExchangedDocument.ID'),
+    number: oneLine(d, 'ExchangedDocument.ID'),
     issueDate: ciiDate(text(d, 'ExchangedDocument.IssueDateTime.DateTimeString')),
     dueDate: ciiDate(text(settlement, 'SpecifiedTradePaymentTerms.DueDateDateTime.DateTimeString')),
     currency,
@@ -336,7 +340,7 @@ function ubl(d: Record<string, unknown>, credit: boolean): EInvoice {
     typeCode: text(d, credit ? 'CreditNoteTypeCode' : 'InvoiceTypeCode'),
     details,
     isCreditNote: credit,
-    number: text(d, 'ID'),
+    number: oneLine(d, 'ID'),
     issueDate: isoDate(text(d, 'IssueDate')),
     dueDate: isoDate(text(d, 'DueDate')) ?? isoDate(text(d, 'PaymentMeans.PaymentDueDate')),
     currency: text(d, 'DocumentCurrencyCode'),

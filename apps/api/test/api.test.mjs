@@ -2171,6 +2171,25 @@ describe('Eingangsrechnungen', () => {
     const raw2 = await admin.post(`/models/vendor_bill/${rc.id}/actions/reset`, {});
     assert.equal(raw2.status, 409);
   });
+
+  test('DATEV-Export: Zeilenumbrüche und Steuerzeichen in Texten teilen keine Buchungszeile', async () => {
+    const odd = (await admin.post('/models/partner', { name: 'Umbruch\r\nHandel\tGmbH', isCompany: true, isSupplier: true })).data;
+    assert.ok(odd.id, JSON.stringify(odd));
+    const ref = 'UB-1\r\n9999,00;"S";"EUR";;;;1600;3400';
+    const b = (await felix.post('/models/vendor_bill', { partnerId: odd.id, vendorRef: ref, invoiceDate: '2026-12-02' })).data;
+    assert.equal(b.vendorRef, ref, 'Text bleibt in Kraken unverändert');
+    await felix.post('/models/vendor_bill_line', { billId: b.id, description: 'Kleinteile', quantity: '1', unitPrice: '50' });
+    assert.equal((await act(petra, 'vendor_bill', b.id, 'approve', {})).status, 200);
+    const res = await felix.post('/models/vendor_bill/list-actions/datev', { from: '2026-12-01', to: '2026-12-31' });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    const csv = Buffer.from(res.data.file.base64, 'base64').toString('latin1');
+    assert.doesNotMatch(csv, /\r(?!\n)|(?<!\r)\n|[\x00-\x09\x0b\x0c\x0e-\x1f]/, 'nur CRLF als Zeilenende, sonst keine Steuerzeichen');
+    const body = csv.split('\r\n').slice(2).filter(Boolean);
+    assert.equal(body.length, 1, body.join('\n'));
+    assert.ok(body[0].startsWith(`59,50;"H";"EUR";;;;${odd.creditorNumber};`), body[0]);
+    assert.ok(body[0].includes(';"UB-1 9999,00;""S"";""EUR"";;;;1600;3400";'), 'Belegfeld 1 in einer Zeile');
+    assert.match(body[0], / Umbruch Handel GmbH"$/, 'Buchungstext in einer Zeile');
+  });
 });
 
 /** Text eines PDFs (PDFium, wie in der API) */
