@@ -119,6 +119,7 @@ export const vendorBillModel = defineModel({
     approvedBy: { label: 'Freigegeben von', type: 'many2one', relation: 'user', readonly: true, group: 'check' },
     approvedAt: { label: 'Freigegeben am', type: 'datetime', readonly: true, group: 'check' },
     paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'check' },
+    discount: { label: 'Skonto/Abzug', type: 'money', readonly: true, group: 'check', help: 'Beim Bezahlen abgezogen – gezahlt wurde Brutto minus Skonto; DATEV bucht es auf „Erhaltene Skonti“' },
     bankLineId: { label: 'Bezahlt laut Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, group: 'check' },
     notes: { label: 'Notizen', type: 'text', group: 'check' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
@@ -188,11 +189,20 @@ export const vendorBillModel = defineModel({
       label: 'Als bezahlt markieren',
       primary: true,
       visibleIf: { state: 'approved' },
-      input: { paidAt: { label: 'Bezahlt am', type: 'date', required: true } },
-      defaults: () => ({ paidAt: new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }) }),
-      async run(_record, input, ctx) {
-        await ctx.set({ state: 'paid', paidAt: input.paidAt });
-        return 'Als bezahlt markiert';
+      input: {
+        paidAt: { label: 'Bezahlt am', type: 'date', required: true },
+        discount: { label: 'Skonto/Abzug', type: 'money', help: 'Nur wenn weniger als der Rechnungsbetrag gezahlt wurde (z. B. 2 % Skonto)' },
+      },
+      defaults: () => ({ paidAt: new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }), discount: '0' }),
+      async run(record, input, ctx) {
+        const discount = Number(String(input.discount ?? '0').replace(',', '.')) || 0;
+        if (discount < 0) throw new UserError('Skonto/Abzug kann nicht negativ sein', 400, { discount: 'Negativ' });
+        // die Datenbank prüft: kleiner als der Rechnungsbetrag, nur bei Rechnungen (nicht bei Gutschriften)
+        await ctx.set({ state: 'paid', paidAt: input.paidAt, discount: discount.toFixed(2) });
+        if (!discount) return 'Als bezahlt markiert';
+        const paid = Number(record.amountTotal) - discount;
+        await ctx.note(`Bezahlt mit ${eur(discount.toFixed(2))} Skonto/Abzug (gezahlt ${eur(paid.toFixed(2))}).`);
+        return `Als bezahlt markiert – gezahlt ${eur(paid.toFixed(2))}, Skonto ${eur(discount.toFixed(2))}`;
       },
     },
     {
@@ -212,13 +222,17 @@ export const vendorBillModel = defineModel({
       visibleIf: { state: 'approved' },
       confirm: 'Die Freigabe zurücknehmen? Die Rechnung geht zurück in die Prüfung.',
       async run(record, _input, ctx) {
+        // Nach der DATEV-Übergabe nicht mehr: Kraken und Steuerbüro hätten sonst verschiedene Beträge (die Datenbank prüft das ebenso)
         const sent = await datevExportedAt(ctx.tx, 'vendor_bill', record.id as number);
+        if (sent) {
+          throw new UserError(
+            `Schon am ${sent.at.toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })} an DATEV übergeben (${sent.file ?? 'Export'}) – Korrekturen bitte als Gutschrift des Lieferanten (negative Eingangsrechnung) oder als weitere Rechnung erfassen`,
+            409,
+          );
+        }
         await ctx.set({ state: 'draft' });
-        const hint = sent
-          ? `Achtung: schon am ${sent.at.toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })} an DATEV übergeben (${sent.file ?? 'Export'}) – dort ebenfalls korrigieren lassen`
-          : null;
-        await ctx.note(`Freigabe zurückgenommen von ${ctx.user.name}.${hint ? ` ${hint}.` : ''}`);
-        return hint ? `Zurück in Prüfung. ${hint}` : 'Zurück in Prüfung (noch nicht an DATEV übergeben)';
+        await ctx.note(`Freigabe zurückgenommen von ${ctx.user.name}.`);
+        return 'Zurück in Prüfung (noch nicht an DATEV übergeben)';
       },
     },
     {

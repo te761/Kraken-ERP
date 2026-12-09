@@ -263,7 +263,12 @@ export class ExpenseController {
     if (days < 1) throw new UserError('Das Ende liegt vor dem Beginn', 400, { endDay: 'Vor dem Beginn' });
     if (days > 60) throw new UserError('Eine Reise darf höchstens 60 Tage dauern', 400, { endDay: 'Zu lang' });
     if (t.endDay > today()) throw new UserError('Die Reise ist noch nicht zu Ende – bitte nach der Rückkehr erfassen', 400, { endDay: 'In der Zukunft' });
-    const nights = days - 1;
+    // zwei Kalendertage ohne Übernachtung (Rückkehr nach Mitternacht): eine Pauschale, Zeiten zählen zusammen (EStG § 9 Abs. 4a S. 3 Nr. 3)
+    const overnight = days === 2 && t.lodging.mode === 'none';
+    if (overnight && (!t.timeFrom || !t.timeTo)) {
+      throw new UserError('Ohne Übernachtung bitte Abfahrt und Rückkehr angeben (Rückkehr am Folgetag)', 400, { timeTo: 'Uhrzeit fehlt' });
+    }
+    const nights = overnight ? 0 : days - 1;
     if (t.lodging.mode !== 'none' && nights === 0) throw new UserError('Bei einer eintägigen Reise gibt es keine Übernachtung', 400, { lodging: 'Keine Nacht' });
     if (t.lodging.mode === 'receipt' && !t.lodging.amount) throw new UserError('Bitte den Betrag der Hotelrechnung angeben', 400, { lodging: 'Betrag fehlt' });
     const files = (t.files ?? []).map((f) => ({ name: f.name, mimeType: f.mimeType || 'application/octet-stream', data: Buffer.from(f.data, 'base64') }));
@@ -294,13 +299,13 @@ export class ExpenseController {
     };
     try {
       const addDays = (d: string, n: number) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
-      for (let i = 0; i < days; i++) {
+      for (let i = 0; i < (overnight ? 1 : days); i++) {
         const day = addDays(t.startDay, i);
         const given = t.provided.find((p) => p.day === day);
         // Frühstück im Hotelpreis: ab dem zweiten Tag gestellt
         const breakfast = !!given?.breakfast || (i > 0 && t.lodging.mode !== 'none' && !!t.lodging.breakfastIncluded);
         const base = { kind: 'meal', day, breakfast, lunch: !!given?.lunch, dinner: !!given?.dinner };
-        if (days === 1) await add({ ...base, trip: 'day', timeFrom: t.timeFrom, timeTo: t.timeTo });
+        if (days === 1 || overnight) await add({ ...base, trip: 'day', timeFrom: t.timeFrom, timeTo: t.timeTo });
         else await add({ ...base, trip: i === 0 ? 'arrival' : i === days - 1 ? 'departure' : 'full' });
       }
       if (t.lodging.mode === 'receipt') {

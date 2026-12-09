@@ -7,6 +7,13 @@ import { defineModel, Options } from '../core/model';
 import { permissionOptions } from '../core/registry';
 import { normalizeIban } from './iban';
 
+/** Bundesländer für die Feiertage (ISO 3166-2 ohne „DE-“) */
+export const HOLIDAY_STATES: Options = [
+  ['BW', 'Baden-Württemberg'], ['BY', 'Bayern'], ['BE', 'Berlin'], ['BB', 'Brandenburg'], ['HB', 'Bremen'], ['HH', 'Hamburg'],
+  ['HE', 'Hessen'], ['MV', 'Mecklenburg-Vorpommern'], ['NI', 'Niedersachsen'], ['NW', 'Nordrhein-Westfalen'], ['RP', 'Rheinland-Pfalz'],
+  ['SL', 'Saarland'], ['SN', 'Sachsen'], ['ST', 'Sachsen-Anhalt'], ['SH', 'Schleswig-Holstein'], ['TH', 'Thüringen'],
+];
+
 export const COUNTRIES: Options = [
   ['DE', 'Deutschland'],
   ['AT', 'Österreich'],
@@ -94,6 +101,13 @@ export const companyModel = defineModel({
       group: 'legal',
     },
     datevBankAccount: { label: 'DATEV-Bankkonto', type: 'char', maxLength: 9, group: 'legal', help: 'Sachkonto der Bank im Zahlungs-Buchungsstapel; leer = 1200 (SKR 03) bzw. 1800 (SKR 04)' },
+    fiscalYearStart: {
+      label: 'Wirtschaftsjahr beginnt im Monat',
+      type: 'int',
+      group: 'legal',
+      help: '1 = Januar (Kalenderjahr); bei abweichendem Wirtschaftsjahr z. B. 7 für Juli. DATEV-Exporte gehen nie über zwei Wirtschaftsjahre.',
+    },
+    datevInvoicesUntil: { label: 'Ausgangsrechnungen an DATEV übergeben bis', type: 'date', readonly: true, group: 'legal', help: 'Wer danach eine Rechnung mit früherem Datum bucht, bekommt einen Hinweis' },
     datevChart: {
       label: 'Kontenrahmen',
       type: 'selection',
@@ -135,11 +149,7 @@ export const companyModel = defineModel({
       label: 'Bundesland (Feiertage)',
       type: 'selection',
       group: 'legal',
-      options: [
-        ['BW', 'Baden-Württemberg'], ['BY', 'Bayern'], ['BE', 'Berlin'], ['BB', 'Brandenburg'], ['HB', 'Bremen'], ['HH', 'Hamburg'],
-        ['HE', 'Hessen'], ['MV', 'Mecklenburg-Vorpommern'], ['NI', 'Niedersachsen'], ['NW', 'Nordrhein-Westfalen'], ['RP', 'Rheinland-Pfalz'],
-        ['SL', 'Saarland'], ['SN', 'Sachsen'], ['ST', 'Sachsen-Anhalt'], ['SH', 'Schleswig-Holstein'], ['TH', 'Thüringen'],
-      ],
+      options: HOLIDAY_STATES,
     },
     attendanceEarlyHour: { label: 'Anmeldung vor … Uhr markieren', type: 'int', group: 'legal', help: 'Zeit zählt wie gestempelt, der Tag wird nur zur Prüfung markiert' },
     attendanceAutoCloseHours: { label: 'Nicht abgemeldet: beenden nach … Std.', type: 'int', group: 'legal' },
@@ -149,7 +159,7 @@ export const companyModel = defineModel({
       label: 'Urlaub im Austrittsjahr',
       type: 'selection',
       options: [
-        ['statutory', 'Austritt nach 30.6.: mindestens voller gesetzlicher Urlaub (BUrlG § 5)'],
+        ['statutory', 'Wartezeit im Jahr erfüllt (Eintritt bis 1.7., Austritt nach 30.6.): mindestens voller gesetzlicher Urlaub (BUrlG § 5)'],
         ['prorata', 'Immer 1/12 je vollem Monat'],
       ],
       group: 'legal',
