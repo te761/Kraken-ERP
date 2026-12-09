@@ -1840,6 +1840,12 @@ describe('Mehrere Unternehmen', () => {
     assert.ok(own.data.events.some((e) => e.data.documentId === doc.id), 'im eigenen Unternehmen sichtbar');
     const narrowed = await callAs('GET', `/events?after=${start}&models=qm_doc_version&limit=500`, null, { 'x-kraken-company': '1', 'x-kraken-companies': '1' });
     assert.ok(!narrowed.data.events.some((e) => e.data.documentId === doc.id), 'Auswahl der Unternehmen gilt auch hier');
+    // aufräumen: spätere Tests zählen Teams und Tickets
+    const db = new pg.Client(DB);
+    await db.connect();
+    await db.query('DELETE FROM tickets WHERE id = $1', [open.id]);
+    await db.query('DELETE FROM ticket_teams WHERE id = $1', [team.id]);
+    await db.end();
   });
 });
 
