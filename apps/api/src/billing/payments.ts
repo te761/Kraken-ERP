@@ -10,7 +10,8 @@ import { createHash } from 'node:crypto';
 import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import { XMLParser } from 'fast-xml-parser';
 import type { Tx } from '../db/client';
-import { bankStatementLines, bankStatements, companies, invoicePayments, invoices, messages, partnerBanks, partners, vendorBills } from '../db/schema';
+import { bankStatementLines, bankStatements, companies, invoicePayments, invoices, messages, partnerBanks, partners, vendorBillPayments, vendorBills } from '../db/schema';
+import { addVendorPayment, removeVendorPayment } from './vendor-payments';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 
@@ -565,20 +566,17 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
     .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
     .where(and(line.companyId == null ? sql`true` : eq(vendorBills.companyId, line.companyId), eq(vendorBills.state, 'approved')));
   for (const { b, partnerName, skonto } of bills) {
-    const amountOk = Math.abs(num(b.amountTotal) - free) < 0.011;
-    // mit dem Skonto des Lieferanten gezahlt (z. B. 2 %): Rest als Skonto vorschlagen
+    // verglichen wird mit dem, was noch offen ist (nach Teilzahlungen)
+    const open = num(b.amountResidual);
+    if (open <= 0) continue;
+    const partly = num(b.amountPaid) !== 0 || num(b.discount) !== 0;
+    const label = `${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''} · ${eur(num(b.amountTotal))}${partly ? `, offen ${eur(open)}` : ''}`;
+    const amountOk = Math.abs(open - free) < 0.011;
+    // mit dem Skonto des Lieferanten gezahlt (z. B. 2 %, nur vor der ersten Zahlung): Rest als Skonto vorschlagen
     const pct = num(skonto);
-    const withSkonto = !amountOk && pct > 0 && num(b.amountTotal) > 0 && Math.abs(r2(num(b.amountTotal) * (1 - pct / 100)) - free) < 0.011;
+    const withSkonto = !amountOk && !partly && pct > 0 && Math.abs(r2(open * (1 - pct / 100)) - free) < 0.011;
     if (withSkonto) {
-      items.push({
-        model: 'vendor_bill',
-        id: b.id,
-        label: `${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''} · ${eur(num(b.amountTotal))}`,
-        amount: free,
-        writeoff: r2(num(b.amountTotal) - free),
-        reason: `Betrag mit ${pct.toLocaleString('de-DE')} % Skonto passt`,
-        sure: false,
-      });
+      items.push({ model: 'vendor_bill', id: b.id, label, amount: free, writeoff: r2(open - free), reason: `Betrag mit ${pct.toLocaleString('de-DE')} % Skonto passt`, sure: false });
       continue;
     }
     const refOk = (b.vendorRef && norm(b.vendorRef).length >= 4 && text.includes(norm(b.vendorRef))) || (b.number && text.includes(norm(b.number)));
@@ -587,9 +585,10 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
     items.push({
       model: 'vendor_bill',
       id: b.id,
-      label: `${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''} · ${eur(num(b.amountTotal))}`,
-      amount: num(b.amountTotal),
-      reason: refOk && amountOk ? 'Rechnungsnummer und Betrag passen' : partnerOk && amountOk ? 'Lieferant (IBAN) und Betrag passen' : refOk ? 'Rechnungsnummer im Verwendungszweck' : 'Betrag passt',
+      label,
+      // weniger abgebucht als offen: Teilzahlung über den Umsatz
+      amount: Math.min(open, free),
+      reason: refOk && amountOk ? 'Rechnungsnummer und Betrag passen' : partnerOk && amountOk ? 'Lieferant (IBAN) und Betrag passen' : refOk ? (free < open ? 'Rechnungsnummer im Verwendungszweck (Teilzahlung)' : 'Rechnungsnummer im Verwendungszweck') : 'Betrag passt',
       sure: amountOk && (!!refOk || partnerOk),
     });
   }
@@ -740,15 +739,15 @@ export async function assignLine(
     if (it.model === 'vendor_bill') {
       const [b] = await tx.select().from(vendorBills).where(eq(vendorBills.id, it.id));
       if (!b) throw new UserError('Eingangsrechnung nicht gefunden', 404);
-      // Skonto/Abzug: weniger als der Rechnungsbetrag abgebucht (prüft die Datenbank: kleiner als der Betrag, Abbuchung reicht)
+      if (line.companyId != null && b.companyId !== line.companyId) throw new UserError('Kontoumsatz und Eingangsrechnung gehören zu verschiedenen Unternehmen', 409);
+      const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
+      const free = r2(Math.abs(num(line.amount)) - num(cur.matched));
+      if (free <= 0) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
+      // Skonto/Abzug: der Rest gilt als ausgeglichen; ohne Betrag so viel wie frei und offen ist (Teilzahlung möglich).
+      // Grenzen (höchstens offen, Skonto kleiner als die Rechnung, Richtung des Umsatzes) prüft die Datenbank.
       const discount = r2(Math.max(0, it.writeoff ?? 0));
-      await tx.update(vendorBills).set({ bankLineId: lineId, discount: discount.toFixed(2), updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBills.id, it.id));
-      await tx.insert(messages).values({
-        model: 'vendor_bill',
-        recordId: it.id,
-        body: `Bezahlt laut Kontoauszug vom ${line.bookingDate.split('-').reverse().join('.')} (${eur(Math.abs(num(line.amount)))})${discount ? `, Skonto ${eur(discount)}` : ''}.`,
-        createdBy: user.id,
-      });
+      const amount = it.amount ?? Math.min(free, r2(Math.abs(num(b.amountResidual)) - discount));
+      await addVendorPayment(tx, user, b.id, { date: line.bookingDate, amount, discount, bankLineId: lineId });
       done++;
       continue;
     }
@@ -773,12 +772,10 @@ export async function assignLine(
 export async function unassignLine(tx: Tx, user: UserContext, lineId: number) {
   const pays = await tx.select({ id: invoicePayments.id }).from(invoicePayments).where(eq(invoicePayments.bankLineId, lineId));
   for (const p of pays) await removePayment(tx, user, p.id);
-  const bills = await tx.select({ id: vendorBills.id }).from(vendorBills).where(eq(vendorBills.bankLineId, lineId));
-  for (const b of bills) {
-    await tx.update(vendorBills).set({ bankLineId: null, state: 'approved', updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBills.id, b.id));
-    await tx.insert(messages).values({ model: 'vendor_bill', recordId: b.id, body: 'Zuordnung zum Kontoauszug gelöst – wieder offen.', createdBy: user.id });
-  }
-  return pays.length + bills.length;
+  // Zahlungen an Lieferanten: schon an DATEV übergebene lehnt die Datenbank ab (Rückbuchung an der Zahlung)
+  const vpays = await tx.select({ id: vendorBillPayments.id }).from(vendorBillPayments).where(eq(vendorBillPayments.bankLineId, lineId));
+  for (const p of vpays) await removeVendorPayment(tx, user, p.id);
+  return pays.length + vpays.length;
 }
 
 /** Offene Umsätze zuordnen, wo es eindeutig ist; sonst Vorschläge speichern. Liefert die Zahl der zugeordneten Umsätze. */

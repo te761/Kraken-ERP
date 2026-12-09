@@ -53,7 +53,7 @@ export const READABLE_TABLES = [
   'tax_notes', 'terms', 'ticket_categories', 'ticket_stages', 'ticket_team_members', 'ticket_teams', 'tickets', 'uoms', 'user_companies',
   'user_roles', 'users', 'vacation_notices', 'vehicle_accidents', 'vehicle_cards', 'vehicle_contract_types', 'vehicle_contracts', 'vehicle_fuelings',
   'vehicle_maintenance_tags', 'vehicle_maintenances', 'vehicle_odometer', 'vehicle_reminders', 'vehicle_service_plans', 'vehicles',
-  'vendor_bill_lines', 'vendor_bills', 'work_orders', 'work_outputs', 'work_quotas', 'work_report_crew', 'work_report_lines',
+  'vendor_bill_lines', 'vendor_bill_payments', 'vendor_bills', 'work_orders', 'work_outputs', 'work_quotas', 'work_report_crew', 'work_report_lines',
   'work_reports', 'work_targets', 'work_unit_types'
 ];
 

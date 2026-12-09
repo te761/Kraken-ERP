@@ -18,7 +18,7 @@ import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
 import { db } from '../db/client';
-import { bankStatementLines, bankStatements, invoicePayments, invoices, partners, vendorBills } from '../db/schema';
+import { bankStatementLines, bankStatements, invoicePayments, invoices, partners, vendorBillPayments, vendorBills } from '../db/schema';
 import { assignLine, autoMatch, bookReturn, importStatement, suggestionsFor, unassignLine } from './payments';
 import { ModuleOn } from '../core/modules';
 
@@ -85,7 +85,11 @@ export class BankController {
           .where(inArray(invoicePayments.bankLineId, ids))
       : [];
     const bills = ids.length
-      ? await db.select({ lineId: vendorBills.bankLineId, id: vendorBills.id, number: vendorBills.number, amount: sql<string>`${vendorBills.amountTotal} - ${vendorBills.discount}`, discount: vendorBills.discount }).from(vendorBills).where(inArray(vendorBills.bankLineId, ids))
+      ? await db
+          .select({ lineId: vendorBillPayments.bankLineId, id: vendorBills.id, number: vendorBills.number, amount: vendorBillPayments.amount, discount: vendorBillPayments.discount })
+          .from(vendorBillPayments)
+          .innerJoin(vendorBills, eq(vendorBills.id, vendorBillPayments.billId))
+          .where(inArray(vendorBillPayments.bankLineId, ids))
       : [];
     const counts = await db
       .select({ state: bankStatementLines.state, n: sql<number>`count(*)::int`, sum: sql<string>`coalesce(sum(abs(${bankStatementLines.amount}) - ${bankStatementLines.matchedAmount}), 0)` })
@@ -100,7 +104,7 @@ export class BankController {
         statementName,
         assigned: [
           ...pays.filter((p) => p.lineId === l.id).map((p) => ({ model: 'invoice', id: p.invoiceId, number: p.number, amount: Number(p.amount) + Number(p.fee), writeoff: Number(p.writeoff), reason: p.reason })),
-          ...bills.filter((b) => b.lineId === l.id).map((b) => ({ model: 'vendor_bill', id: b.id, number: b.number, amount: Number(b.amount), writeoff: Number(b.discount), reason: Number(b.discount) ? 'skonto' : null })),
+          ...bills.filter((b) => b.lineId === l.id).map((b) => ({ model: 'vendor_bill', id: b.id, number: b.number, amount: Math.abs(Number(b.amount)), writeoff: Number(b.discount), reason: Number(b.discount) ? 'skonto' : null })),
         ],
       })),
     };
@@ -190,12 +194,13 @@ export class BankController {
     const term = `%${q.trim()}%`;
     if (kind === 'out') {
       const bills = await db
-        .select({ id: vendorBills.id, number: vendorBills.number, vendorRef: vendorBills.vendorRef, amount: vendorBills.amountTotal, due: vendorBills.dueDate, partnerName: partners.name })
+        .select({ id: vendorBills.id, number: vendorBills.number, vendorRef: vendorBills.vendorRef, amount: vendorBills.amountResidual, due: vendorBills.dueDate, partnerName: partners.name })
         .from(vendorBills)
         .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
         .where(
           and(
             eq(vendorBills.state, 'approved'),
+            gt(vendorBills.amountResidual, '0'),
             inArray(vendorBills.companyId, user.companyIds),
             q ? or(ilike(vendorBills.number, term), ilike(vendorBills.vendorRef, term), ilike(partners.name, term)) : sql`true`,
           ),

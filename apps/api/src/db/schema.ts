@@ -1887,11 +1887,14 @@ export const vendorBills = pgTable(
     inboxMessageId: integer('inbox_message_id').references((): AnyPgColumn => inboxMessages.id),
     approvedBy: integer('approved_by').references(() => users.id),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
+    /** Tag der letzten Zahlung, sobald nichts mehr offen ist */
     paidAt: date('paid_at'),
-    /** beim Bezahlen abgezogenes Skonto (oder anderer Abzug) – gezahlt wurde amount_total − discount */
+    /** Summe der Zahlungen (vendor_bill_payments) – pflegt die Datenbank */
+    amountPaid: numeric('amount_paid', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** Summe Skonto/Abzug der Zahlungen – pflegt die Datenbank */
     discount: numeric('discount', { precision: 14, scale: 2 }).notNull().default('0'),
-    /** bezahlt laut Kontoauszug */
-    bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
+    /** noch offen: Rechnungsbetrag − gezahlt − Skonto */
+    amountResidual: numeric('amount_residual', { precision: 14, scale: 2 }).notNull().default('0'),
     projectId: integer('project_id').references(() => projects.id),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
@@ -1903,7 +1906,6 @@ export const vendorBills = pgTable(
     index('vendor_bills_partner_idx').on(t.partnerId),
     index('vendor_bills_order_idx').on(t.purchaseOrderId),
     index('vendor_bills_state_idx').on(t.state),
-    index('vendor_bills_bank_line_idx').on(t.bankLineId),
     index('vendor_bills_inbox_message_idx').on(t.inboxMessageId),
     index('vendor_bills_project_idx').on(t.projectId),
   ],
@@ -2554,6 +2556,33 @@ export const invoicePayments = pgTable(
     index('invoice_payments_invoice_idx').on(t.invoiceId),
     index('invoice_payments_bank_idx').on(t.bankLineId),
     uniqueIndex('invoice_payments_reversal_uq').on(t.reversalOfId),
+  ],
+);
+
+/** Zahlung an einen Lieferanten (auch Teilzahlung); Vorzeichen wie die Eingangsrechnung, Rückbuchung umgekehrt */
+export const vendorBillPayments = pgTable(
+  'vendor_bill_payments',
+  {
+    id: serial('id').primaryKey(),
+    billId: integer('bill_id')
+      .notNull()
+      .references(() => vendorBills.id),
+    date: date('date').notNull(),
+    /** gezahlter Betrag (bei Gutschriften des Lieferanten negativ = Erstattung) */
+    amount: amount('amount'),
+    /** zusätzlich ausgeglichen ohne Geldfluss: Skonto oder anderer Abzug */
+    discount: amount('discount'),
+    bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
+    note: varchar('note', { length: 300 }),
+    /** Rückbuchung nach der DATEV-Übergabe: hebt diese Zahlung mit umgekehrten Beträgen auf */
+    reversalOfId: integer('reversal_of_id').references((): AnyPgColumn => vendorBillPayments.id),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [
+    index('vendor_bill_payments_bill_idx').on(t.billId),
+    index('vendor_bill_payments_bank_idx').on(t.bankLineId),
+    uniqueIndex('vendor_bill_payments_reversal_uq').on(t.reversalOfId),
   ],
 );
 
