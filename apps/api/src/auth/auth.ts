@@ -40,7 +40,7 @@ export const CurrentUser = createParamDecorator((_: unknown, ctx: ExecutionConte
 
 /* ───────────── Zwischenspeicher für Anmeldung und Rechte ─────────────
  * Früher las jede Anfrage Benutzer, gesperrte Sitzungen, Unternehmen und Rollen (4 Abfragen, mit API-Schlüssel 5).
- * Jetzt nur noch den Zähler auth_version (Migration 0149): Auslöser erhöhen ihn in derselben Transaktion wie jede Änderung an
+ * Jetzt nur noch den Zähler auth_version (Migration 0151): Auslöser erhöhen ihn in derselben Transaktion wie jede Änderung an
  * Benutzern, Rollen, Zuordnungen, gesperrten Sitzungen und API-Schlüsseln. Weicht er vom gespeicherten Stand ab, wird neu geladen –
  * Rechteänderungen, Abmelden und Archivieren wirken weiterhin bei der nächsten Anfrage, auch über mehrere API-Prozesse hinweg.
  * Den Zähler VOR den Daten lesen: Ändert sich dazwischen etwas, ist der gespeicherte Stand älter als der Zähler und wird beim

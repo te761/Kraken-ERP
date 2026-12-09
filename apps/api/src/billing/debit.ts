@@ -7,6 +7,11 @@
  *
  * Regeln der Banken: Einzugstag an einem TARGET2-Bankarbeitstag, Datei spätestens einen Bankarbeitstag vorher bei
  * der Bank (CORE); erster Einzug eines Mandats als FRST, danach RCUR; ein Mandat ohne Einzug seit 36 Monaten ist erloschen.
+ *
+ * Vorabankündigung (Pre-Notification): Die Rechnung kündigt den Einzug an. Zwischen Ankündigung und Einzugstag liegen
+ * mindestens SEPA_PRENOTICE_DAYS Kalendertage (Standard 14 nach dem SEPA-Regelwerk; mit dem Kunden kürzer vereinbart, z. B. im
+ * Mandat oder in den AGB, entsprechend kleiner einstellen). Angekündigt ist mit dem E-Mail-Versand der Rechnung; ohne E-Mail
+ * zählt das Rechnungsdatum (Versand per Post) – solche Rechnungen nennt „Fällige einsammeln“ zur Kontrolle.
  */
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
@@ -15,13 +20,33 @@ import type { Tx } from '../db/client';
 import { attachments, companies, debitRunLines, debitRuns, invoicePayments, invoices, messages, partnerBanks, partners } from '../db/schema';
 import { addPayment, undoPayment } from './payments';
 import { buildPain008, validMandateRef } from './sepa';
-import { earliestCollection, isTargetDay, mandateExpired, targetDayAfter } from './target';
+import { addDays, earliestCollection, isTargetDay, mandateExpired, targetDayAfter } from './target';
 
 type Run = typeof debitRuns.$inferSelect;
 
 const num = (v: unknown) => Number(v ?? 0);
 const de = (d: string) => d.split('-').reverse().join('.');
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+
+/** Mindestabstand in Kalendertagen zwischen Vorabankündigung und Einzug (SEPA_PRENOTICE_DAYS, Standard 14, 0–60) */
+export const prenoticeDays = (env: NodeJS.ProcessEnv = process.env) => {
+  const n = Number(env.SEPA_PRENOTICE_DAYS ?? 14);
+  return Number.isInteger(n) && n >= 0 && n <= 60 ? n : 14;
+};
+
+type Notice = { sentAt: Date | null; invoiceDate: string | null };
+
+/** Tag der Vorabankündigung: E-Mail-Versand der Rechnung, sonst das Rechnungsdatum (Postversand) */
+export const noticeDay = (inv: Notice) => (inv.sentAt ? inv.sentAt.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }) : inv.invoiceDate);
+
+/** Warum der Einzug am Tag `executionDate` zu früh wäre; null = Vorlauf eingehalten */
+export function prenoticeProblem(inv: Notice, executionDate: string, days = prenoticeDays()): string | null {
+  const from = noticeDay(inv);
+  if (!from) return 'ohne Rechnungsdatum keine Vorabankündigung';
+  const earliest = addDays(from, days);
+  if (executionDate >= earliest) return null;
+  return `angekündigt am ${de(from)} ${inv.sentAt ? 'per E-Mail' : '(Rechnungsdatum)'}, Einzug frühestens am ${de(earliest)} (${days} Tage Vorlauf)`;
+}
 
 /** fällige Lastschrift-Rechnungen in den Lauf übernehmen; meldet, was übersprungen wurde und warum */
 export async function collectDue(tx: Tx, user: UserContext, run: Run) {
@@ -49,8 +74,14 @@ export async function collectDue(tx: Tx, user: UserContext, run: Run) {
     )
     .orderBy(invoices.number);
   const skipped: string[] = [];
+  const unsent: string[] = [];
   let added = 0;
   for (const { inv, p } of due) {
+    const early = prenoticeProblem(inv, run.executionDate);
+    if (early) {
+      skipped.push(`${inv.number} (${p.name}: ${early})`);
+      continue;
+    }
     const [bank] = await tx
       .select()
       .from(partnerBanks)
@@ -89,9 +120,10 @@ export async function collectDue(tx: Tx, user: UserContext, run: Run) {
       createdBy: user.id,
       updatedBy: user.id,
     });
+    if (!inv.sentAt) unsent.push(inv.number!);
     added++;
   }
-  return { added, skipped };
+  return { added, skipped, unsent };
 }
 
 /** Datei erzeugen und alle Zeilen als Zahlung zum Einzugstag verbuchen */
@@ -142,6 +174,17 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
     keep.push({ ...l, amount: String(residual) });
   }
   if (!keep.length) throw new UserError('Alle Rechnungen des Laufs sind inzwischen ausgeglichen', 400);
+  // Vorabankündigung noch einmal prüfen: der Einzugstag kann nach dem Einsammeln geändert worden sein
+  const early = keep
+    .map((l) => {
+      const inv = invs.find((i) => i.id === l.invoiceId)!;
+      const why = prenoticeProblem(inv, run.executionDate);
+      return why ? `${inv.number}: ${why}` : null;
+    })
+    .filter(Boolean);
+  if (early.length) {
+    throw new UserError(`Vorabankündigung zu kurz – Einzugstag später setzen oder die Zeilen entfernen: ${early.join('; ')}`, 409, { executionDate: 'Zu früh' });
+  }
 
   const xml = buildPain008({
     creditor: { name: company.name, iban: company.iban, bic: company.bic, creditorId: company.creditorId },

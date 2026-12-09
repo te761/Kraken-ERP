@@ -986,6 +986,32 @@ describe('Faktura: Angebot, ZUGFeRD, Mahnung, DATEV', () => {
     const files = (await admin.get(`/models/invoice/${id}/attachments`)).data;
     assert.equal(files.filter((f) => f.purpose === 'dunning').length, 3);
     assert.equal((await admin.patch(`/models/invoice/${id}`, { footerText: 'x' })).status, 409);
+
+    // Mahngebühren (Logik-Prüfung 2026): verlangt werden 0 + 5 + 10 €, die letzte Mahnung nennt die bisherigen mit
+    const dunned = (await admin.get(`/models/invoice/${id}`)).data;
+    assert.equal(Number(dunned.dunningFees), 15);
+    const last = files.filter((f) => f.purpose === 'dunning').sort((x, y) => y.id - x.id)[0];
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const text = (await pdfText(Buffer.from(await (await fetch(`${BASE}/attachments/${last.id}`, { headers: { authorization: `Bearer ${tok}` } })).arrayBuffer()))).replace(/\s+/g, ' ');
+    assert.match(text, /Mahngebühren bisher 5,00/);
+    const open = (Number(dunned.amountResidual) + 15).toLocaleString('de-DE', { minimumFractionDigits: 2 });
+    assert.ok(text.includes(open), `Offener Betrag ${open} in: ${text}`);
+    // Verzugszinsen: 9 Prozentpunkte nur ohne Verbraucher (§ 288 Abs. 2 BGB), sonst 5
+    const partner = (await admin.get(`/models/partner/${dunned.partnerId}`)).data;
+    assert.match(text, partner.isCompany || partner.parentId ? /9 Prozentpunkten .*§ 288 Abs\. 2 BGB/ : /5 Prozentpunkten .*§ 288 Abs\. 1 BGB/);
+    // mehr als Rest + offene Gebühren: abgelehnt; Rest + Gebühren: bezahlt, die Gebühr steht an der Zahlung
+    const due = Number(dunned.amountResidual) + 15;
+    const TODAY = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    let p = await act('invoice', id, 'pay', { date: TODAY, amount: (due + 1).toFixed(2), rest: 'open' });
+    assert.equal(p.status, 409, JSON.stringify(p.data));
+    p = await act('invoice', id, 'pay', { date: TODAY, amount: due.toFixed(2), rest: 'open' });
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    const paid = (await admin.get(`/models/invoice/${id}`)).data;
+    assert.equal(paid.state, 'paid');
+    assert.equal(Number(paid.dunningFeesPaid), 15);
+    const pay = (await admin.get(`/models/invoice_payment?f.invoiceId=${id}&sort=-id`)).data.items[0];
+    assert.equal(Number(pay.fee), 15);
+    assert.equal(Number(pay.amount), Number(dunned.amountResidual));
     // noch nicht fällige Rechnung kann nicht gemahnt werden
     const fresh = (await admin.get('/models/invoice?f.state=posted&sort=-id&limit=50')).data.items.find((i) => i.dueDate > '2026-11-03' && i.kind === 'invoice');
     if (fresh) assert.equal((await act('invoice', fresh.id, 'dun')).status, 409);
@@ -2704,7 +2730,7 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
   });
   after(() => pgc.end());
 
-  test('Urlaubskonto: Anspruch anteilig im Eintrittsjahr, Übertrag verfällt nach dem 31. März, soweit nicht genommen', async () => {
+  test('Urlaubskonto: Anspruch im Eintrittsjahr, Übertrag verfällt nach dem 31. März (nur nach Hinweis), soweit nicht genommen', async () => {
     const a = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2025-08-04', dateTo: '2025-08-15' });
     assert.equal(a.status, 201, JSON.stringify(a.data));
     assert.deepEqual([Number(a.data.days), a.data.state, a.data.name], [10, 'requested', 'Urlaub 04.08.–15.08.2025']);
@@ -2712,9 +2738,19 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     const b = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-02-02', dateTo: '2026-02-06' });
     await act(admin, 'leave', b.data.id, 'approve');
     const { rows: [y25] } = await pgc.query('SELECT * FROM leave_vacation_balance($1, 2025)', [tina.id]);
-    assert.deepEqual([Number(y25.entitlement), Number(y25.taken), Number(y25.remaining)], [20, 10, 10]); // Eintritt 15.04. → 8 volle Monate
-    const { rows: [y26] } = await pgc.query('SELECT * FROM leave_vacation_balance($1, 2026)', [tina.id]);
-    assert.deepEqual([Number(y26.carried), Number(y26.expired), Number(y26.remaining)], [10, 5, 30]); // 5 vom Übertrag genommen, 5 verfallen
+    assert.deepEqual([Number(y25.entitlement), Number(y25.taken), Number(y25.remaining)], [20, 10, 10]); // Eintritt 15.04. → Wartezeit im Jahr erfüllt: voller gesetzlicher Urlaub (8/12 von 30 wären auch 20)
+    const y26 = async () => (await pgc.query('SELECT * FROM leave_vacation_balance($1, 2026)', [tina.id])).rows[0];
+    // ohne Hinweis des Arbeitgebers verfällt nichts (BAG 9 AZR 541/15)
+    assert.deepEqual([Number((await y26()).carried), Number((await y26()).expired), Number((await y26()).remaining)], [10, 0, 35]);
+    // Hinweis nach dem Stichtag gilt nicht mehr für 2025, einer in der Zukunft gar nicht
+    let n = await admin.post('/models/vacation_notice', { employeeId: tina.id, year: 2025, notifiedOn: '2026-04-01' });
+    assert.equal(n.status, 400, JSON.stringify(n.data));
+    assert.match(n.data.message, /Stichtag \(31\.03\.2026\) vorbei.*als Hinweis für 2026/);
+    assert.equal((await admin.post('/models/vacation_notice', { employeeId: tina.id, year: 2026, notifiedOn: addDays(today, 1) })).status, 400);
+    n = await admin.post('/models/vacation_notice', { employeeId: tina.id, year: 2025, notifiedOn: '2025-11-03', note: 'Schreiben ausgehändigt' });
+    assert.equal(n.status, 201, JSON.stringify(n.data));
+    assert.equal(Number(n.data.days), 10, 'Resturlaub laut Konto');
+    assert.deepEqual([Number((await y26()).carried), Number((await y26()).expired), Number((await y26()).remaining)], [10, 5, 30]); // 5 vom Übertrag genommen, 5 verfallen
     assert.equal(Number((await admin.get(`/models/employee/${tina.id}`)).data.vacationDaysLeft), 30);
     // Korrektur (z. B. Zusatzurlaub) wirkt sofort
     assert.equal((await admin.post('/models/leave_adjustment', { employeeId: tina.id, year: 2026, days: '5', reason: 'Zusatzurlaub' })).status, 201);
@@ -2793,6 +2829,85 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     assert.equal(await ent(), 17, 'Einstellung „immer 1/12“: 20 × 10/12 = 16,7 → 17');
     await admin.patch('/models/company/1', { vacationExitRule: 'statutory' });
     assert.equal(await ent(), 20);
+  });
+
+  test('Logikprüfung: Eintrittsjahr mit erfüllter Wartezeit, kein Verfall bei Krankheit am Stichtag, Hinweise für alle, Storno der Krankmeldung gibt Urlaub zurück', async () => {
+    const ent = async (id, y) => Number((await pgc.query('SELECT leave_entitlement($1, $2) AS e', [id, y])).rows[0].e);
+    const bal = async (id, y) => (await pgc.query('SELECT * FROM leave_vacation_balance($1, $2)', [id, y])).rows[0];
+    // 1. Eintritt 1.6., 24 Tage Vertrag: Wartezeit endet im Jahr → voller gesetzlicher Urlaub 20 statt 7/12 = 14 (BUrlG §§ 4, 5)
+    const joiner = (await admin.post('/models/employee', { firstName: 'Jana', lastName: 'Eintritt', weeklyHours: '40', entryDate: '2027-06-01', vacationDays: '24' })).data;
+    assert.equal(joiner.vacationDaysLeft != null, true, 'Anlegen mit künftigem Eintritt geht (Konto 0 statt Fehler)');
+    assert.equal(await ent(joiner.id, 2027), 20);
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-07-01' });
+    assert.equal(await ent(joiner.id, 2027), 20, 'Eintritt 1.7.: Wartezeit endet am 31.12.');
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-07-02' });
+    assert.equal(await ent(joiner.id, 2027), 10, 'Eintritt nach dem 1.7.: nur Teilurlaub (5/12 von 24)');
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-03-01', exitDate: '2027-08-15' });
+    assert.equal(await ent(joiner.id, 2027), 10, 'Ausscheiden vor Ende der Wartezeit: 5/12');
+    await admin.patch(`/models/employee/${joiner.id}`, { entryDate: '2027-06-01', exitDate: null });
+    await admin.patch('/models/company/1', { vacationExitRule: 'prorata' });
+    assert.equal(await ent(joiner.id, 2027), 14, 'Einstellung „immer 1/12“');
+    await admin.patch('/models/company/1', { vacationExitRule: 'statutory' });
+
+    // 2. Übertrag 2025 → 2026 mit Hinweis, aber am 31.03.2026 krank: bleibt stehen, verfällt erst zum nächsten Stichtag (15 Monate)
+    const kurt = (await admin.post('/models/employee', { firstName: 'Kurt', lastName: 'Krank', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    await admin.post('/models/leave_adjustment', { employeeId: kurt.id, year: 2025, days: '-20', reason: 'Test: 10 Tage Rest' });
+    assert.equal((await admin.post('/models/vacation_notice', { employeeId: kurt.id, year: 2025, notifiedOn: '2025-10-01' })).status, 201);
+    assert.equal(Number((await bal(kurt.id, 2026)).expired), 10, 'Hinweis gegeben, gesund am Stichtag: verfällt');
+    const sick = await admin.post('/models/leave', { employeeId: kurt.id, typeId: types.sick, dateFrom: '2026-03-30', dateTo: '2026-04-02' });
+    assert.equal(sick.status, 201, JSON.stringify(sick.data));
+    let b = await bal(kurt.id, 2026);
+    assert.deepEqual([Number(b.carried), Number(b.expired), Number(b.remaining)], [10, 0, 40], 'am Stichtag krank: nichts verfällt');
+
+    // 3. Hinweise für alle mit Resturlaub (Personal): App-Nachricht an alle mit Benutzerkonto, die anderen schriftlich
+    const year = Number(today.slice(0, 4));
+    const role = (nm) => roles.find((r) => r.name === nm).id;
+    const uNina = (await admin.post('/models/user', { name: 'Nina Hinweis', login: 'nina.leave@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Monteur')] })).data;
+    const nina = (await admin.post('/models/employee', { firstName: 'Nina', lastName: 'Hinweis', weeklyHours: '40', entryDate: '2020-01-01', userId: uNina.id })).data;
+    let r = await personal.post('/models/vacation_notice/list-actions/remind', { year, employeeId: nina.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`^1 Hinweis auf den Resturlaub ${year} erfasst$`));
+    const note = (await pgc.query(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'leave.notice'`, [uNina.id])).rows;
+    assert.equal(note.length, 1);
+    assert.match(note[0].title, new RegExp(`Resturlaub ${year}: 30 Tage`));
+    assert.match(note[0].body, new RegExp(`bis zum 31\\.03\\.${year + 1}.*verfällt`));
+    r = await personal.post('/models/vacation_notice/list-actions/remind', { year });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Hinweise auf den Resturlaub .* ohne Benutzerkonto: bitte schriftlich aushändigen/);
+    // spätere Tests zählen Benachrichtigungen: die Hinweise an alle anderen wieder entfernen
+    await pgc.query(`DELETE FROM notifications WHERE topic = 'leave.notice'`);
+    await pgc.query('DELETE FROM vacation_notices WHERE year = $1', [year]);
+    // nach dem Stichtag geht es für dieses Jahr nicht mehr
+    r = await personal.post('/models/vacation_notice/list-actions/remind', { year: 2025, employeeId: nina.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Stichtag \(31\.03\.2026\) vorbei/);
+    assert.equal((await worker.post('/models/vacation_notice/list-actions/remind', { year })).status, 403, 'Monteur darf das nicht');
+
+    // 4. krank im Urlaub: Attest nötig (auch bei 3 Tagen), Storno der Krankmeldung stellt den Urlaub wieder her
+    const rita = (await admin.post('/models/employee', { firstName: 'Rita', lastName: 'Rück', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    const vac = (await admin.post('/models/leave', { employeeId: rita.id, typeId: types.vacation, dateFrom: '2027-06-07', dateTo: '2027-06-18' })).data;
+    assert.equal((await act(admin, 'leave', vac.id, 'approve')).status, 200);
+    assert.equal(Number((await bal(rita.id, 2027)).remaining), 20);
+    const s2 = await admin.post('/models/leave', { employeeId: rita.id, typeId: types.sick, dateFrom: '2027-06-09', dateTo: '2027-06-11' });
+    assert.equal(s2.status, 201, JSON.stringify(s2.data));
+    assert.equal(s2.data.certificateRequired, true, 'Gutschrift nur mit Attest (BUrlG § 9)');
+    assert.equal(Number((await bal(rita.id, 2027)).remaining), 23);
+    assert.equal((await act(personal, 'leave', s2.data.id, 'certificate')).status, 200);
+    assert.equal((await admin.get(`/models/leave/${s2.data.id}`)).data.certificateRequired, true, 'bleibt nötig');
+    r = await act(admin, 'leave', s2.data.id, 'cancel', { reason: 'AU kam nicht' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(JSON.stringify(r.data), /der gekürzte Urlaub steht wieder/);
+    assert.equal(Number((await bal(rita.id, 2027)).remaining), 20, 'die 3 Tage zählen wieder als Urlaub');
+    const parts = (await pgc.query(`SELECT date_from::text, date_to::text, state FROM leaves WHERE employee_id = $1 AND type_id = $2 AND state <> 'cancelled' ORDER BY date_from`, [rita.id, types.vacation])).rows;
+    assert.deepEqual(parts.map((p) => [p.date_from, p.date_to, p.state]), [['2027-06-07', '2027-06-08', 'approved'], ['2027-06-09', '2027-06-11', 'approved'], ['2027-06-12', '2027-06-18', 'approved']]);
+    // nochmal krank, aber der Rest des Urlaubs wurde inzwischen storniert: kein stilles Wiederherstellen, nur ein Hinweis
+    const s3 = (await admin.post('/models/leave', { employeeId: rita.id, typeId: types.sick, dateFrom: '2027-06-14', dateTo: '2027-06-14' })).data;
+    const tail = (await pgc.query(`SELECT id FROM leaves WHERE employee_id = $1 AND date_from = '2027-06-15' AND state = 'approved'`, [rita.id])).rows[0];
+    assert.equal((await act(admin, 'leave', tail.id, 'cancel')).status, 200);
+    r = await act(admin, 'leave', s3.id, 'cancel');
+    assert.match(JSON.stringify(r.data), /0 von 1 Abschnitten/);
+    const msg = (await pgc.query(`SELECT body FROM messages WHERE model = 'leave' AND body LIKE '%nicht wiederhergestellt%' ORDER BY id DESC LIMIT 1`)).rows[0].body;
+    assert.match(msg, /Krankmeldung 14\.06\.2027 ist nicht mehr gültig.*Urlaub danach inzwischen storniert/);
   });
 
   test('App: Antrag geht an die Vorgesetzte; nur sie (oder Personal) entscheidet, nie man selbst', async () => {
@@ -3250,6 +3365,26 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
     assert.equal(await minutes(), start);
     // storniert ist endgültig – neuer Antrag
     assert.equal((await act('overtime_payout', p.data.id, 'approve')).status, 409);
+    // eigene Auszahlung nicht selbst genehmigen oder ablehnen (Logik-Prüfung 2026, wie Urlaub und Spesen)
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    try {
+      const prev = (await cl.query('SELECT user_id FROM employees WHERE id = $1', [surplus.id])).rows[0].user_id;
+      const me = (await cl.query(`SELECT id FROM users WHERE login = 'admin@example.com'`)).rows[0].id;
+      const mine = (await cl.query('UPDATE employees SET user_id = NULL WHERE user_id = $1 RETURNING id', [me])).rows.map((r) => r.id);
+      await cl.query('UPDATE employees SET user_id = $1 WHERE id = $2', [me, surplus.id]);
+      const own = (await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '0.5' })).data;
+      for (const [key, body] of [['approve', {}], ['reject', { reason: 'x' }]]) {
+        const r = await act('overtime_payout', own.id, key, body);
+        assert.equal(r.status, 409, `${key}: ${JSON.stringify(r.data)}`);
+        assert.match(r.data.message, /eigene Überstundenauszahlung entscheidet jemand anderes/);
+      }
+      assert.equal((await act('overtime_payout', own.id, 'cancel')).status, 200, 'zurückziehen geht');
+      await cl.query('UPDATE employees SET user_id = $1 WHERE id = $2', [prev, surplus.id]);
+      if (mine.length) await cl.query('UPDATE employees SET user_id = $1 WHERE id = ANY($2)', [me, mine]);
+    } finally {
+      await cl.end();
+    }
     const again = (await admin.post('/models/overtime_payout', { employeeId: surplus.id, month: '2025-11-01', hours: '1.5' })).data;
     assert.equal((await act('overtime_payout', again.id, 'approve')).status, 200);
     assert.equal(await minutes(), start - 90);
@@ -3682,11 +3817,27 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     assert.equal(r.status, 409, JSON.stringify(r.data));
     assert.match(r.data.message, /ist schon mit 5 von 5 abgerechnet \(RE-.*\) – diese Rechnung käme auf 10/);
 
-    // bewusste Mehrmenge in einer einzigen Rechnung (Nachtrag) bleibt möglich
+    // Mehrmenge: auch in einer einzigen Rechnung nicht über die Auftragsmenge (Logik-Prüfung 2026) – erst am Auftrag eintragen
     const o3 = await order(3);
     const e = (await bill(o3)).data.open.id;
     await admin.patch(`/models/invoice_line/${(await lineOf(e)).id}`, { quantity: '4' });
+    r = await act('invoice', e, 'post');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /ist mit 3 beauftragt – diese Rechnung käme auf 4\. Eine vereinbarte Mehrmenge \(Nachtrag\) bitte zuerst am Auftrag eintragen/);
+    const ol3 = (await admin.get(`/models/sale_order_line?f.orderId=${o3}`)).data.items[0];
+    assert.equal((await admin.patch(`/models/sale_order_line/${ol3.id}`, { quantity: '4' })).status, 200, 'Nachtrag am Auftrag');
     assert.equal((await act('invoice', e, 'post')).status, 200);
+    // zwei Teilrechnungen werden genauso behandelt: 2 + 3 von 4 geht nicht
+    const o4 = await order(4);
+    const f = (await bill(o4)).data.open.id;
+    await admin.patch(`/models/invoice_line/${(await lineOf(f)).id}`, { quantity: '2' });
+    assert.equal((await act('invoice', f, 'post')).status, 200);
+    const g = (await bill(o4)).data.open.id;
+    await admin.patch(`/models/invoice_line/${(await lineOf(g)).id}`, { quantity: '3' });
+    r = await act('invoice', g, 'post');
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /ist schon mit 2 von 4 abgerechnet/);
+    await admin.del(`/models/invoice/${g}`);
   });
 
   test('Versandgrenze (Issue #5): 200 Empfänger je Stunde und Absender, danach 429 und Hinweis an Admins; Zählung läuft ab', async () => {
@@ -5182,8 +5333,9 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     uom = (await admin.get('/models/uom?limit=1')).data.items[0];
   });
 
+  // 20 Tage alt: die Vorabankündigung (Standard 14 Tage) ist eingehalten
   const invoice = async (partnerId, extra = {}) => {
-    const inv = (await admin.post('/models/invoice', { partnerId, invoiceDate: today(), paymentTermDays: 0, ...extra })).data;
+    const inv = (await admin.post('/models/invoice', { partnerId, invoiceDate: today(-20), paymentTermDays: 0, ...extra })).data;
     assert.ok(inv.id, JSON.stringify(inv));
     const l = await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Pauschale', quantity: '1', uomId: uom.id, unitPrice: '100', taxRate: '19' });
     assert.equal(l.status, 201, JSON.stringify(l.data));
@@ -5226,7 +5378,7 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
   test('Einzugslauf: einsammeln, Datei erzeugen, Zahlungen verbucht, danach unveränderlich', async () => {
     // zweite fällige und eine noch nicht fällige Rechnung
     await invoice(kunde.id);
-    const spaeter = await invoice(kunde.id, { paymentTermDays: 30 });
+    const spaeter = await invoice(kunde.id, { paymentTermDays: 40 });
     const rr = await admin.post('/models/debit_run', {});
     assert.equal(rr.status, 201, JSON.stringify(rr.data));
     const run = rr.data;
@@ -5431,6 +5583,36 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.ok(fl.length && fl.every((l) => l.seqType === 'FRST'));
     await admin.del(`/models/debit_run/${fresh.id}`);
     await admin.patch(`/models/partner/${kunde.id}`, { mandateRef: 'K-100042', mandateDate: today(-30) });
+  });
+
+  test('Vorabankündigung (Logik-Prüfung 2026): Einzug frühestens 14 Tage nach Versand bzw. Rechnungsdatum, beim Verbuchen erneut geprüft', async (t) => {
+    const { prenoticeDays, prenoticeProblem } = createRequire(import.meta.url)('../dist/billing/debit.js');
+    assert.equal(prenoticeDays({}), 14);
+    assert.equal(prenoticeDays({ SEPA_PRENOTICE_DAYS: '1' }), 1);
+    assert.equal(prenoticeDays({ SEPA_PRENOTICE_DAYS: 'x' }), 14);
+    assert.equal(prenoticeProblem({ sentAt: null, invoiceDate: '2026-03-01' }, '2026-03-15', 14), null);
+    assert.match(prenoticeProblem({ sentAt: null, invoiceDate: '2026-03-01' }, '2026-03-14', 14), /frühestens am 15\.03\.2026/);
+    assert.match(prenoticeProblem({ sentAt: new Date('2026-03-10T09:00:00Z'), invoiceDate: '2026-03-01' }, '2026-03-15', 14), /am 10\.03\.2026 per E-Mail.*24\.03\.2026/);
+
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    t.after(() => cl.end().catch(() => {}));
+    const frisch = await invoice(kunde.id, { invoiceDate: today() });
+    const alt = await invoice(kunde.id);
+    const run = (await admin.post('/models/debit_run', {})).data;
+    let r = await act('debit_run', run.id, 'collect');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`${frisch.number} \\(Bäckerei Müller & Söhne KG: angekündigt am .* \\(Rechnungsdatum\\), Einzug frühestens am`));
+    assert.match(r.data.message, new RegExp(`Nicht per E-Mail versendet.*${alt.number}`));
+    let lines = (await admin.get(`/models/debit_run_line?f.runId=${run.id}`)).data.items;
+    assert.ok(lines.some((l) => l.invoiceId === alt.id) && !lines.some((l) => l.invoiceId === frisch.id));
+    // erst nach dem Einsammeln per E-Mail verschickt: die Ankündigung ist jetzt zu kurz, Verbuchen lehnt ab
+    await cl.query('UPDATE invoices SET sent_at = now() WHERE id = $1', [alt.id]);
+    r = await act('debit_run', run.id, 'execute');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Vorabankündigung zu kurz.*${alt.number}: angekündigt am .* per E-Mail`));
+    await admin.del(`/models/debit_run/${run.id}`);
+    for (const inv of [frisch, alt]) await act('invoice', inv.id, 'pay', { date: today(), amount: '119', rest: 'open' });
   });
 
   test('Vertrag: Preisanpassung zum Stichtag erhöht Positionen, vermerkt und verschiebt den Stichtag', async () => {

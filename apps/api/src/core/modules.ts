@@ -44,7 +44,7 @@ export const MODULES: ModuleDef[] = [
   { code: 'fleet', label: 'Fuhrpark', description: 'Wartungstermine, Unfallberichte, Tank- und Servicekarten, Tankungen mit Verbrauch, Kilometerstand, Wartungsintervalle und Fahrzeugverträge', models: ['vehicle_maintenance', 'vehicle_accident', 'maintenance_tag', 'vehicle_card', 'vehicle_fueling', 'vehicle_odometer', 'vehicle_service_plan', 'vehicle_contract', 'vehicle_contract_type'] },
   { code: 'safety', label: 'Arbeitssicherheit', description: 'Begehungen, Feststellungen, Personenschäden, Vorsorge', models: ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part'] },
   { code: 'attendance', label: 'Zeiterfassung', description: 'Kommen/Gehen (Ausweis, App, Kiosk), Tagesübersicht, Monatsliste', models: ['attendance', 'attendance_day'] },
-  { code: 'leave', label: 'Abwesenheiten', description: 'Urlaub, Krankheit, Freigaben, Urlaubskonto', models: ['leave', 'leave_type', 'leave_adjustment'] },
+  { code: 'leave', label: 'Abwesenheiten', description: 'Urlaub, Krankheit, Freigaben, Urlaubskonto', models: ['leave', 'leave_type', 'leave_adjustment', 'vacation_notice'] },
   { code: 'expenses', label: 'Spesen', description: 'Verpflegungspauschalen, Auslöse, Fahrtkosten und Belege mit Prüfung und Übergabe an die Lohnabrechnung', models: ['expense', 'expense_rate'], requires: ['attendance'] },
   { code: 'contracts', label: 'Serviceverträge', description: 'Wartungs- und Serviceverträge mit Laufzeit, wiederkehrenden Rechnungen und Terminen vor Ort', models: ['service_contract', 'service_contract_line'] },
   { code: 'debit', label: 'SEPA-Lastschrift', description: 'Mandate am Kunden, Einzugsläufe mit pain.008-Datei für die Bank', models: ['debit_run', 'debit_run_line'] },

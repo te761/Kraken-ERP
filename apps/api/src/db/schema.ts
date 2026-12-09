@@ -1028,6 +1028,9 @@ export const invoices = pgTable(
     /** Mahnstufe: 0 = keine, 1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung */
     dunningLevel: integer('dunning_level').notNull().default(0),
     dunnedAt: date('dunned_at'),
+    /** Mahngebühren: mit den Mahnschreiben verlangt bzw. mit Zahlungen eingegangen (gehören nicht zum Rechnungsbetrag) */
+    dunningFees: amount('dunning_fees'),
+    dunningFeesPaid: amount('dunning_fees_paid'),
     /** Skonto (vom Kunden übernommen, beim Buchen berechnet) */
     skontoDays: integer('skonto_days'),
     skontoPercent: numeric('skonto_percent', { precision: 5, scale: 2 }),
@@ -2092,6 +2095,70 @@ export const leaveAdjustments = pgTable('leave_adjustments', {
   ...tracking,
 });
 
+/**
+ * Hinweis des Arbeitgebers auf den Resturlaub eines Jahres und dessen Verfall (BAG 9 AZR 541/15).
+ * Ohne Hinweis vor dem Stichtag verfällt der Übertrag nicht (leave_vacation_balance).
+ */
+export const vacationNotices = pgTable(
+  'vacation_notices',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    /** Urlaubsjahr, dessen Rest gemeint ist (verfällt zum Stichtag im Folgejahr) */
+    year: integer('year').notNull(),
+    notifiedOn: date('notified_on').notNull(),
+    /** Resturlaub laut Konto beim Erfassen (von der Datenbank) */
+    days: numeric('days', { precision: 5, scale: 1 }),
+    note: varchar('note', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [index('vacation_notices_emp_idx').on(t.employeeId, t.year)],
+);
+
+/** Durch eine Krankmeldung herausgenommene Urlaubstage – stehen wieder, wenn die Krankmeldung entfällt (von der Datenbank) */
+export const leaveSickCuts = pgTable(
+  'leave_sick_cuts',
+  {
+    id: serial('id').primaryKey(),
+    /** ohne Fremdschlüssel: wird beim Löschen der Krankmeldung noch gebraucht */
+    sickLeaveId: integer('sick_leave_id').notNull(),
+    vacationLeaveId: integer('vacation_leave_id')
+      .notNull()
+      .references(() => leaves.id, { onDelete: 'cascade' }),
+    tailLeaveId: integer('tail_leave_id').references(() => leaves.id, { onDelete: 'set null' }),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    typeId: integer('type_id')
+      .notNull()
+      .references(() => leaveTypes.id),
+    dateFrom: date('date_from').notNull(),
+    dateTo: date('date_to').notNull(),
+    dayPart: varchar('day_part', { length: 4 }).notNull(),
+    state: varchar('state', { length: 12 }).notNull(),
+    approverId: integer('approver_id').references(() => users.id),
+    decidedBy: integer('decided_by').references(() => users.id),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    /** true: Urlaub gekürzt (Anfang blieb), false: storniert */
+    shortened: boolean('shortened').notNull(),
+    restoredLeaveId: integer('restored_leave_id').references(() => leaves.id, { onDelete: 'set null' }),
+    restoredAt: timestamp('restored_at', { withTimezone: true }),
+    note: varchar('note', { length: 300 }),
+    companyId: integer('company_id').references(() => companies.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('leave_sick_cuts_sick_idx').on(t.sickLeaveId),
+    index('leave_sick_cuts_vacation_idx').on(t.vacationLeaveId),
+    index('leave_sick_cuts_employee_idx').on(t.employeeId),
+    index('leave_sick_cuts_restored_leave_idx').on(t.restoredLeaveId),
+    index('leave_sick_cuts_tail_leave_idx').on(t.tailLeaveId),
+  ],
+);
+
 
 /* ───────────── Benachrichtigungen ───────────── */
 
@@ -2465,6 +2532,8 @@ export const invoicePayments = pgTable(
     writeoff: amount('writeoff'),
     /** skonto / difference / bad_debt */
     writeoffReason: varchar('writeoff_reason', { length: 20 }),
+    /** zusätzlich zum Betrag eingegangene Mahngebühren (gleicher Geldfluss, nicht Teil des Rechnungsbetrags) */
+    fee: amount('fee'),
     bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
     note: varchar('note', { length: 300 }),
     /** Rückbuchung (z. B. Rücklastschrift nach der DATEV-Übergabe): hebt diese Zahlung mit umgekehrten Beträgen auf */

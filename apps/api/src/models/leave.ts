@@ -6,7 +6,7 @@
 import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel, Options, UserContext } from '../core/model';
-import { leaveAdjustments, leaves, leaveTypes } from '../db/schema';
+import { leaveAdjustments, leaves, leaveTypes, vacationNotices } from '../db/schema';
 import type { Tx } from '../db/client';
 
 const APP = 'Zeiterfassung';
@@ -182,9 +182,13 @@ export const leaveModel = defineModel({
       label: 'Stornieren',
       visibleIf: { state: ['requested', 'approved'] },
       input: { reason: { label: 'Grund', type: 'char', maxLength: 300 } },
-      async run(_record, input, ctx) {
+      async run(record, input, ctx) {
         await ctx.set({ state: 'cancelled' });
         await ctx.note(`Storniert von ${ctx.user.name}${input.reason ? `: ${input.reason}` : ''}.`);
+        // Krankmeldung, die Urlaub gekürzt hatte: Die Datenbank stellt ihn wieder her (leave_sick_restore)
+        const back = await ctx.tx.execute(sql`SELECT count(restored_leave_id)::int AS n, count(*)::int AS total FROM leave_sick_cuts WHERE sick_leave_id = ${record.id as number}`);
+        const { n, total } = back.rows[0] as { n: number; total: number };
+        if (total) return n === total ? 'Storniert – der gekürzte Urlaub steht wieder' : `Storniert – Urlaub ${n} von ${total} Abschnitten wiederhergestellt (siehe Hinweise am Urlaub)`;
         return 'Storniert';
       },
     },
@@ -213,6 +217,88 @@ export const leaveAdjustmentModel = defineModel({
       data.year ??= new Date().getFullYear();
     },
   },
+});
+
+/** Vorschlag für das Urlaubsjahr eines Hinweises: bis Ende März das Vorjahr (Übertrag läuft noch), danach das laufende */
+function noticeYear() {
+  const n = new Date();
+  return n.getMonth() < 3 ? n.getFullYear() - 1 : n.getFullYear();
+}
+
+export const vacationNoticeModel = defineModel({
+  name: 'vacation_notice',
+  label: 'Hinweis auf Resturlaub',
+  labelPlural: 'Hinweise auf Resturlaub',
+  app: APP,
+  icon: 'bell',
+  table: vacationNotices,
+  displayField: 'notifiedOn',
+  order: '-notifiedOn',
+  companyField: 'companyId',
+  fields: {
+    employeeId: { label: 'Mitarbeiter', type: 'many2one', relation: 'employee', required: true, list: true, search: true },
+    year: { label: 'Urlaubsjahr', type: 'int', required: true, list: true, help: 'Der Rest dieses Jahres verfällt zum Stichtag im Folgejahr – aber nur nach diesem Hinweis' },
+    notifiedOn: { label: 'Hingewiesen am', type: 'date', required: true, list: true, help: 'Muss vor dem Stichtag liegen und so früh, dass der Urlaub noch genommen werden kann' },
+    days: { label: 'Resturlaub laut Konto', type: 'decimal', readonly: true, list: true },
+    note: { label: 'Bemerkung', type: 'char', maxLength: 300, help: 'z. B. „Schreiben ausgehändigt“, „E-Mail vom …“' },
+    companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
+  },
+  hooks: {
+    beforeCreate(data) {
+      data.year ??= noticeYear();
+      data.notifiedOn ??= new Date().toLocaleDateString('sv-SE');
+    },
+  },
+  listActions: [
+    {
+      key: 'remind',
+      label: 'Auf Resturlaub hinweisen',
+      permission: 'create',
+      input: {
+        year: { label: 'Urlaubsjahr', type: 'int', required: true },
+        employeeId: { label: 'Mitarbeiter', type: 'many2one', relation: 'employee', help: 'Leer = alle aktiven mit Resturlaub' },
+        note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
+      },
+      defaults: () => ({ year: noticeYear() }),
+      async run(input, ctx) {
+        const year = Number(input.year);
+        if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new UserError('Bitte ein Urlaubsjahr angeben', 400, { year: 'Jahr fehlt' });
+        const one = input.employeeId ? Number(input.employeeId) : null;
+        const day = new Date().toLocaleDateString('sv-SE');
+        const companies = `{${ctx.user.companyIds.filter(Number.isInteger).join(',')}}`;
+        const res = await ctx.tx.execute(sql`
+          SELECT e.id, e.user_id, b.remaining::float AS days, to_char(to_date((${year}::int + 1) || '-' || c.vacation_carry_until, 'YYYY-MM-DD'), 'DD.MM.YYYY') AS deadline
+          FROM employees e
+          JOIN companies c ON c.id = coalesce(e.company_id, (SELECT min(id) FROM companies))
+          CROSS JOIN LATERAL leave_vacation_balance(e.id, ${year}::int) b
+          WHERE e.active AND (e.exit_date IS NULL OR e.exit_date >= ${day}::date)
+            AND (${one}::int IS NULL OR e.id = ${one}::int)
+            AND coalesce(e.company_id, (SELECT min(id) FROM companies)) = ANY(${companies}::int[])
+            AND b.remaining > 0
+          ORDER BY e.id`);
+        const rows = res.rows as { id: number; user_id: number | null; days: number; deadline: string }[];
+        if (!rows.length) throw new UserError(one ? 'Für diesen Mitarbeiter ist kein Resturlaub offen' : `Niemand hat Resturlaub aus ${year}`, 400);
+        let paper = 0;
+        for (const r of rows) {
+          const ins = await ctx.tx.execute(sql`
+            INSERT INTO vacation_notices (employee_id, year, notified_on, note, created_by, updated_by)
+            VALUES (${r.id}, ${year}, ${day}::date, ${(input.note as string) || null}, ${ctx.user.id}, ${ctx.user.id}) RETURNING id`);
+          const id = (ins.rows[0] as { id: number }).id;
+          const days = r.days.toLocaleString('de-DE', { maximumFractionDigits: 1 });
+          if (r.user_id) {
+            await ctx.tx.execute(sql`SELECT kraken_notify(ARRAY[${r.user_id}::int], ${`Resturlaub ${year}: ${days} ${r.days === 1 ? 'Tag' : 'Tage'}`},
+              ${`Sie haben aus ${year} noch ${days} ${r.days === 1 ? 'Tag' : 'Tage'} Urlaub. Bitte beantragen und nehmen Sie ihn bis zum ${r.deadline}. `
+                + 'Was bis dahin nicht genommen ist, verfällt (§ 7 Abs. 3 BUrlG) – es sei denn, Sie können ihn wegen Krankheit nicht nehmen.'},
+              '/urlaub', 'leave.notice', 'vacation_notice', ${id}::int)`);
+          } else paper++;
+        }
+        return {
+          message: `${rows.length} ${rows.length === 1 ? 'Hinweis' : 'Hinweise'} auf den Resturlaub ${year} erfasst`
+            + (paper ? ` – ${paper} ohne Benutzerkonto: bitte schriftlich aushändigen` : ''),
+        };
+      },
+    },
+  ],
 });
 
 /** Urlaubskonto eines Jahres (Datenbankfunktion) */

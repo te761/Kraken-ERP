@@ -39,6 +39,7 @@ export const invoicePaymentModel = defineModel({
     amount: { label: 'Betrag', type: 'money', required: true, list: true },
     writeoff: { label: 'Ausgeglichen ohne Zahlung', type: 'money', list: true, help: 'Skonto, Differenz oder Forderungsausfall' },
     writeoffReason: { label: 'Grund', type: 'selection', options: WRITEOFF_REASONS, list: true },
+    fee: { label: 'Mahngebühren', type: 'money', list: true, help: 'Zusätzlich gezahlte Mahngebühren – höchstens die offenen aus den Mahnschreiben, nicht Teil des Rechnungsbetrags' },
     bankLineId: { label: 'Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, list: true },
     note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
     reversalOfId: { label: 'Rückbuchung zu', type: 'many2one', relation: 'invoice_payment', readonly: true, list: true, help: 'Hebt diese Zahlung auf (z. B. Rücklastschrift nach der DATEV-Übergabe)' },

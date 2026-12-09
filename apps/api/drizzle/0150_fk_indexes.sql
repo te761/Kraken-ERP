@@ -107,6 +107,12 @@ CREATE INDEX IF NOT EXISTS "leads_project_idx" ON "leads" ("project_id");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "leads_user_idx" ON "leads" ("user_id");
 --> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "leave_sick_cuts_employee_idx" ON "leave_sick_cuts" ("employee_id");
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "leave_sick_cuts_restored_leave_idx" ON "leave_sick_cuts" ("restored_leave_id");
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "leave_sick_cuts_tail_leave_idx" ON "leave_sick_cuts" ("tail_leave_id");
+--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "lms_assignments_completion_idx" ON "lms_assignments" ("completion_id");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "lms_assignments_course_idx" ON "lms_assignments" ("course_id");
