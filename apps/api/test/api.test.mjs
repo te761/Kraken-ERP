@@ -1873,6 +1873,27 @@ describe('Mehrere Unternehmen', () => {
     await db.query('DELETE FROM ticket_teams WHERE id = $1', [team.id]);
     await db.end();
   });
+
+  test('Ereignisse: alte Daten, die nicht mehr zum Spaltentyp passen, legen den Abruf nicht lahm', async () => {
+    const start = (await admin.get('/events')).data.cursor;
+    const role = (await admin.post('/models/role', { name: 'Ereignisse lesen (alte Daten)', permissions: ['ticket.read'] })).data;
+    assert.equal((await admin.post('/models/user', { name: 'Ereignis Zwei', login: 'ereignis.zwei@example.com', password: 'ereignis-zwei-1234', companyId: 1, roleIds: [role.id] })).status, 201);
+    const two = await login('ereignis.zwei@example.com', 'ereignis-zwei-1234');
+    // wie nach einer Migration, die den Typ einer Spalte ändert: der gespeicherte Wert lässt sich nicht mehr umwandeln
+    const db = new pg.Client(DB);
+    await db.connect();
+    await db.query(`INSERT INTO events (model, record_id, op, data, company_id) VALUES ('ticket', 999999, 'updated', '{"id": 999999, "team_id": "kein Team", "company_id": 1}', 1)`);
+    const t = (await admin.post('/models/ticket', { name: 'Ticket nach altem Ereignis', requesterId: 1, priority: '1', channel: 'phone' })).data;
+    assert.ok(t.id, JSON.stringify(t));
+    const r = await two.get(`/events?after=${start}&models=ticket&limit=500`);
+    // aufräumen: spätere Tests zählen Tickets
+    await db.query('DELETE FROM tickets WHERE id = $1', [t.id]);
+    await db.query(`DELETE FROM events WHERE model = 'ticket' AND record_id = 999999`);
+    await db.end();
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.events.some((e) => e.recordId === t.id), 'neue Ereignisse kommen weiter an');
+    assert.ok(!r.data.events.some((e) => e.recordId === 999999), 'das unlesbare bleibt verborgen');
+  });
 });
 
 describe('Lagerplätze, Scannen und Inventur', () => {
