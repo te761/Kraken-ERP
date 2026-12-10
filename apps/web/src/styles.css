@@ -3982,6 +3982,23 @@ button.fb-badge {
   display: grid;
   gap: 0.35rem;
 }
+/* Verrechnung: Belege der Gegenrichtung, die mit dem gewählten Beleg zusammen zugeordnet werden */
+.bank-net {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.88rem;
+}
+.bank-net li {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.bank-net li > span:first-child {
+  flex: 1;
+}
 .bank-search ul {
   list-style: none;
   margin: 0;

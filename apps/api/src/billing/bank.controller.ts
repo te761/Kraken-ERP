@@ -3,13 +3,14 @@
  *  - POST /api/bank/statements              Kontoauszug einlesen { name, data (Base64) } – camt.052/053/054
  *  - GET  /api/bank/lines?state=open|done|all&statementId=
  *  - POST /api/bank/lines/:id/assign        { items: [{ model: 'invoice'|'vendor_bill'|'debit'|'debit_run', id, amount?, writeoff?, writeoffReason? }] }
- *                                           debit/debit_run: schon gebuchte Einzüge eines Lastschrift-Laufs mit dem Umsatz verknüpfen
+ *                                           debit/debit_run: schon gebuchte Einzüge eines Lastschrift-Laufs mit dem Umsatz verknüpfen;
+ *                                           Belege beider Richtungen zusammen = Verrechnung (Rechnung minus Gutschrift), netto wie der Umsatz
  *  - POST /api/bank/lines/:id/unassign      Zuordnung lösen (Zahlungen zurücknehmen)
  *  - POST /api/bank/lines/:id/return        { paymentId } – Rücklastschrift: die Zahlung zurücknehmen, Rechnung wieder offen
  *  - POST /api/bank/lines/:id/ignore        { note } – Umsatz ohne Beleg (Gebühren, Löhne, Steuern …)
  *  - POST /api/bank/lines/:id/reopen
  *  - POST /api/bank/rematch                 offene Umsätze erneut zuordnen (z. B. nach neuen Rechnungen)
- *  - GET  /api/bank/open-items?q=&kind=in|out   offene Rechnungen/Gutschriften bzw. freigegebene Eingangsrechnungen zum Suchen
+ *  - GET  /api/bank/open-items?q=&kind=in|out   offene Belege zum Suchen (mit Suchbegriff auch die Gegenrichtung, net: true)
  */
 import { Body, Controller, ForbiddenException, Get, HttpCode, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
 import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from 'drizzle-orm';
@@ -189,34 +190,51 @@ export class BankController {
     return { matched };
   }
 
+  /**
+   * Offene Belege für die Suche im Bankabgleich. kind=in (Zahlungseingang): Kundenrechnungen und Gutschriften von Lieferanten
+   * (Erstattung, Logikprüfung 2, Punkt 5); kind=out (Abbuchung): Eingangsrechnungen und Erstattungen an Kunden. Mit Suchbegriff auch
+   * Belege der Gegenrichtung mit `net: true` – sie werden mit den übrigen verrechnet („Rechnung minus Gutschrift“, Punkt 6).
+   */
   @Get('open-items')
   async openItems(@CurrentUser() user: UserContext, @Query('q') q = '', @Query('kind') kind = 'in') {
     need(user, 'bank_statement_line', 'read');
     const term = `%${q.trim()}%`;
-    if (kind === 'out') {
-      const bills = await db
-        .select({ id: vendorBills.id, number: vendorBills.number, vendorRef: vendorBills.vendorRef, amount: vendorBills.amountResidual, due: vendorBills.dueDate, partnerName: partners.name })
-        .from(vendorBills)
-        .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
-        .where(
-          and(
-            eq(vendorBills.state, 'approved'),
-            gt(vendorBills.amountResidual, '0'),
-            inArray(vendorBills.companyId, user.companyIds),
-            q ? or(ilike(vendorBills.number, term), ilike(vendorBills.vendorRef, term), ilike(partners.name, term)) : sql`true`,
-          ),
-        )
-        .orderBy(asc(vendorBills.dueDate))
-        .limit(20);
-      const credits = await this.openInvoices(user, 'refund', term, !!q);
-      return {
-        items: [
-          ...bills.map((b) => ({ model: 'vendor_bill', id: b.id, label: `${b.number} · ${b.partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''}`, amount: Number(b.amount), due: b.due })),
-          ...credits,
-        ],
-      };
-    }
-    return { items: await this.openInvoices(user, 'receivable', term, !!q) };
+    const filtered = !!q.trim();
+    const incoming = kind !== 'out';
+    const same = incoming
+      ? [...(await this.openInvoices(user, 'receivable', term, filtered)), ...(await this.vendorItems(user, 'credits', term, filtered))]
+      : [...(await this.vendorItems(user, 'bills', term, filtered)), ...(await this.openInvoices(user, 'refund', term, filtered))];
+    const opposite = !filtered
+      ? []
+      : incoming
+        ? [...(await this.openInvoices(user, 'refund', term, true)), ...(await this.vendorItems(user, 'bills', term, true))]
+        : [...(await this.openInvoices(user, 'receivable', term, true)), ...(await this.vendorItems(user, 'credits', term, true))];
+    return { items: [...same, ...opposite.slice(0, 10).map((i) => ({ ...i, label: `Verrechnen: ${i.label}`, net: true }))] };
+  }
+
+  /** freigegebene Eingangsrechnungen (offen > 0) bzw. Gutschriften von Lieferanten (offen < 0, Betrag ohne Vorzeichen) */
+  private async vendorItems(user: UserContext, which: 'bills' | 'credits', term: string, filtered: boolean) {
+    const rows = await db
+      .select({ id: vendorBills.id, number: vendorBills.number, vendorRef: vendorBills.vendorRef, amount: vendorBills.amountResidual, due: vendorBills.dueDate, partnerName: partners.name })
+      .from(vendorBills)
+      .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
+      .where(
+        and(
+          eq(vendorBills.state, 'approved'),
+          which === 'bills' ? gt(vendorBills.amountResidual, '0') : sql`${vendorBills.amountResidual} < 0`,
+          inArray(vendorBills.companyId, user.companyIds),
+          filtered ? or(ilike(vendorBills.number, term), ilike(vendorBills.vendorRef, term), ilike(partners.name, term)) : sql`true`,
+        ),
+      )
+      .orderBy(asc(vendorBills.dueDate))
+      .limit(20);
+    return rows.map((b) => ({
+      model: 'vendor_bill',
+      id: b.id,
+      label: `${which === 'credits' ? 'Erstattung ' : ''}${b.number} · ${b.partnerName ?? '—'}${b.vendorRef ? ` · ${which === 'credits' ? 'Gutschrift' : 'Rg.'} ${b.vendorRef}` : ''}`,
+      amount: Math.abs(Number(b.amount)),
+      due: b.due,
+    }));
   }
 
   /** offene Forderungen bzw. Erstattungen (Gutschriften und Rechnungen mit negativem Betrag, etwa eine Schlussrechnung mit Guthaben) */

@@ -221,6 +221,8 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
 
   const lines: NewLine[] = [];
   const draftIds = new Set<number>();
+  /** Aufmaße, in denen die offene Auftragsmenge schon steht (Grundlage „bestellt“) */
+  const inMeasurements = new Set<string>();
   let periodStart: string | null = null;
   let periodEnd: string | null = null;
   const multi = orders.length > 1;
@@ -256,6 +258,10 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
       const prefix = multi ? `${o.number}: ` : '';
       if (basis === 'measured') {
         const ms = await tx.select().from(measurements).where(and(eq(measurements.orderId, o.id), eq(measurements.state, 'approved'))).orderBy(asc(measurements.periodStart), asc(measurements.id));
+        // Positionen, die (auch) nach Auftragsmenge berechnet sind – gebucht oder im Entwurf –, kommen mit dem Aufmaß höchstens auf
+        // die Auftragsmenge (sonst wäre dieselbe Menge doppelt berechnet); rein nach Aufmaß bleiben Mehrmengen möglich
+        const direct = await directlyBilled(tx, olines.map((l) => l.id));
+        const measuredNow = new Map<number, { qty: number; sheets: Set<string> }>();
         for (const m of ms) {
           if (m.periodStart && (!periodStart || m.periodStart < periodStart)) periodStart = m.periodStart;
           if (m.periodEnd && (!periodEnd || m.periodEnd > periodEnd)) periodEnd = m.periodEnd;
@@ -268,6 +274,10 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
           for (const ml of mls) {
             const ol = olines.find((l) => l.id === ml.orderLineId);
             if (!ol) continue;
+            const now = measuredNow.get(ol.id) ?? { qty: 0, sheets: new Set<string>() };
+            now.qty = r2(now.qty + num(ml.quantity));
+            now.sheets.add(m.number ?? `#${m.id}`);
+            measuredNow.set(ol.id, now);
             const key = opts.layout === 'voucher' ? `${ol.id}|${ml.taskId ?? ''}|${ml.voucherNumber ?? ''}` : String(ol.id);
             const g = groups.get(key) ?? { ol, qty: 0, taskId: opts.layout === 'voucher' ? ml.taskId : null, voucher: opts.layout === 'voucher' ? ml.voucherNumber : null };
             g.qty = r2(g.qty + num(ml.quantity));
@@ -292,6 +302,20 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
             });
           }
         }
+        for (const [olId, now] of measuredNow) {
+          const d = direct.get(olId);
+          const ol = olines.find((l) => l.id === olId)!;
+          if (!d) continue;
+          const total = r2(num(ol.qtyInvoiced) + d.drafted + now.qty);
+          if (total > num(ol.quantity) + 0.005) {
+            throw new UserError(
+              `Auftrag ${o.number}: „${ol.description.slice(0, 60)}“ ist (auch) nach Auftragsmenge abgerechnet (${d.refs}) – mit dem Aufmaß ${[...now.sheets].join(', ')} ` +
+                `käme sie auf ${total.toLocaleString('de-DE')} von ${num(ol.quantity).toLocaleString('de-DE')}, die Menge wäre doppelt berechnet. ` +
+                'Bitte im Aufmaß auf „nicht abrechnen“ setzen (Freigabe zurücknehmen); eine Mehrmenge zuerst als Nachtrag am Auftrag eintragen.',
+              409,
+            );
+          }
+        }
       } else {
         // Mengen, die schon in einem Rechnungsentwurf stehen, nicht noch einmal abrechnen (zwei Klicks, zwei Mitarbeitende)
         const drafted = olines.length
@@ -305,16 +329,23 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
                   eq(invoiceLines.active, true),
                   eq(invoiceLines.isDownPayment, false),
                   isNull(invoiceLines.deductsInvoiceId),
+                  // Aufmaßpositionen im Entwurf zählen unten mit ihrem (noch freigegebenen) Aufmaß
+                  isNull(invoiceLines.measurementId),
                   eq(invoices.kind, 'invoice'),
                   eq(invoices.state, 'draft'),
                 ),
               )
               .groupBy(invoiceLines.orderLineId)
           : [];
+        // freigegebene, noch nicht abgerechnete Aufmaße: diese Mengen werden nach Aufmaß berechnet, nicht noch einmal nach Auftrag
+        const pending = await pendingMeasured(tx, olines.map((l) => l.id));
         for (const ol of olines) {
           const d = drafted.find((x) => x.lineId === ol.id);
           if (d && num(d.qty) > 0) draftIds.add(Number(d.invoiceId));
-          const open = r2(num(ol.quantity) - num(ol.qtyInvoiced) - Math.max(0, num(d?.qty)));
+          const p = pending.get(ol.id);
+          const rest = r2(num(ol.quantity) - num(ol.qtyInvoiced) - Math.max(0, num(d?.qty)));
+          const open = r2(rest - (p?.qty ?? 0));
+          if (p && rest > 0 && open <= 0) p.refs.forEach((r) => inMeasurements.add(r));
           if (open <= 0) continue;
           lines.push({
             invoiceId: 0,
@@ -370,6 +401,12 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
         409,
       );
     }
+    if (inMeasurements.size) {
+      throw new UserError(
+        `Die offenen Auftragsmengen stehen in freigegebenen, noch nicht abgerechneten Aufmaßen (${[...inMeasurements].join(', ')}) – bitte nach Aufmaß abrechnen`,
+        409,
+      );
+    }
     throw new UserError(
       opts.basis === 'ordered' || (!opts.basis && order.billingMethod === 'ordered')
         ? 'Es gibt nichts mehr abzurechnen – alle Auftragsmengen sind berechnet'
@@ -408,6 +445,45 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     changes: { aus: orders.map((o) => o.number).join(', '), art: opts.invoiceType, grundlage: opts.basis ?? null, gliederung: opts.layout ?? null },
   });
   return inv.id;
+}
+
+/**
+ * Menge je Auftragsposition in freigegebenen, noch nicht abgerechneten Aufmaßen (mit Aufmaßnummern).
+ * Gegenstück zur Datenbankregel invoice_order_qty_guard: nach Auftragsmenge wird nur berechnet, was kein Aufmaß abdeckt.
+ */
+async function pendingMeasured(tx: Tx, orderLineIds: number[]) {
+  const map = new Map<number, { qty: number; refs: string[] }>();
+  if (!orderLineIds.length) return map;
+  const rows = (
+    await tx.execute(sql`
+      SELECT ml.order_line_id AS id, sum(ml.quantity)::float8 AS qty, array_agg(DISTINCT m.number) AS refs
+      FROM measurement_lines ml JOIN measurements m ON m.id = ml.measurement_id
+      WHERE ml.order_line_id = ANY(${`{${orderLineIds.join(',')}}`}::int[]) AND ml.include AND ml.active AND m.state = 'approved'
+      GROUP BY ml.order_line_id`)
+  ).rows as { id: number; qty: number; refs: string[] }[];
+  for (const r of rows) if (Number(r.qty) > 0) map.set(Number(r.id), { qty: Number(r.qty), refs: (r.refs ?? []).filter(Boolean) });
+  return map;
+}
+
+/**
+ * Auftragspositionen, die (auch) ohne Aufmaß – nach Auftragsmenge – berechnet sind, gebucht oder im Entwurf: Belege und die Menge
+ * in Entwürfen (gebuchte Mengen stehen in „berechnet“ der Position). Ein Aufmaß bringt solche Positionen höchstens auf die Auftragsmenge.
+ */
+async function directlyBilled(tx: Tx, orderLineIds: number[]) {
+  const map = new Map<number, { refs: string; drafted: number }>();
+  if (!orderLineIds.length) return map;
+  const rows = (
+    await tx.execute(sql`
+      SELECT il.order_line_id AS id, string_agg(DISTINCT coalesce(i.number, 'Entwurf #' || i.id), ', ') AS refs,
+             coalesce(sum(il.quantity) FILTER (WHERE i.state = 'draft'), 0)::float8 AS drafted
+      FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id
+      WHERE il.order_line_id = ANY(${`{${orderLineIds.join(',')}}`}::int[]) AND il.active AND il.measurement_id IS NULL
+        AND NOT il.is_down_payment AND il.deducts_invoice_id IS NULL AND il.quantity > 0
+        AND i.kind = 'invoice' AND i.state IN ('draft', 'posted', 'paid') AND i.active
+      GROUP BY il.order_line_id`)
+  ).rows as { id: number; refs: string; drafted: number }[];
+  for (const r of rows) map.set(Number(r.id), { refs: r.refs, drafted: Number(r.drafted) });
+  return map;
 }
 
 /**

@@ -966,7 +966,8 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
     const out = (await admin.get(`/bank/open-items?kind=out&q=${encodeURIComponent(finInv.number)}`)).data.items;
     assert.ok(out.some((i) => i.model === 'invoice' && i.id === fin && i.amount === 5950), JSON.stringify(out));
     const inc = (await admin.get(`/bank/open-items?kind=in&q=${encodeURIComponent(finInv.number)}`)).data.items;
-    assert.ok(!inc.some((i) => i.id === fin), JSON.stringify(inc));
+    // höchstens zum Verrechnen mit einer Rechnung (Logikprüfung 2, Punkt 6)
+    assert.ok(!inc.some((i) => i.id === fin && !i.net), JSON.stringify(inc));
     // Auszahlung an den Kunden erfassen
     r = await act('invoice', fin, 'pay', { date: '2026-12-01', amount: '5950', rest: 'open' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
@@ -980,6 +981,81 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
     const order = (await admin.get(`/models/sale_order/${o}`)).data;
     assert.equal(order.state, 'done');
     assert.equal(order.amountInvoiced, '10000.00', 'Abschlag zählt nicht doppelt');
+  });
+
+  test('Logikprüfung 2, Punkt 4: Aufmaß und Auftragsmenge zählen gegeneinander – nichts doppelt berechnet', async () => {
+    const o = (await admin.post('/models/sale_order', { partnerId: customer, billingMethod: 'measured', name: 'Gemischte Abrechnung' })).data.id;
+    const kabel = (await admin.post('/models/sale_order_line', { orderId: o, description: 'Kabel verlegen', quantity: '100', unitPrice: '10', uomId: uomM })).data;
+    const pausch = (await admin.post('/models/sale_order_line', { orderId: o, description: 'Baustelleneinrichtung', quantity: '1', unitPrice: '500', uomId: uomStk })).data;
+    assert.equal((await act('sale_order', o, 'confirm')).status, 200);
+    // zweiter Auftrag für den Fall „Entwurf, danach Aufmaß“
+    const o2 = (await admin.post('/models/sale_order', { partnerId: customer, billingMethod: 'measured', name: 'Gemischte Abrechnung 2' })).data.id;
+    const rohr = (await admin.post('/models/sale_order_line', { orderId: o2, description: 'Schutzrohr', quantity: '10', unitPrice: '20', uomId: uomM })).data;
+    assert.equal((await act('sale_order', o2, 'confirm')).status, 200);
+    const sheet = async (lines, order = o) => {
+      const m = (await admin.post('/models/measurement', { orderId: order })).data;
+      assert.ok(m.id, JSON.stringify(m));
+      for (const [ol, qty] of lines) {
+        const r = await admin.post('/models/measurement_line', { measurementId: m.id, orderLineId: ol.id, quantity: String(qty), include: true });
+        assert.equal(r.status, 201, JSON.stringify(r.data));
+      }
+      assert.equal((await act('measurement', m.id, 'submit')).status, 200);
+      const ok = await act('measurement', m.id, 'approve');
+      assert.equal(ok.status, 200, JSON.stringify(ok.data));
+      return (await admin.get(`/models/measurement/${m.id}`)).data;
+    };
+    const lineQty = async (inv, ol) => (await admin.get(`/models/invoice_line?f.invoiceId=${inv}`)).data.items.filter((l) => l.orderLineId === ol.id).map((l) => l.quantity);
+
+    // 60 m im freigegebenen Aufmaß: nach Auftragsmenge nur noch die 40 m, die das Aufmaß nicht abdeckt
+    const m1 = await sheet([[kabel, 60]]);
+    let r = await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const direct = r.data.open.id;
+    assert.deepEqual(await lineQty(direct, kabel), ['40.00']);
+    assert.deepEqual(await lineQty(direct, pausch), ['1.00']);
+    assert.equal((await act('invoice', direct, 'post')).status, 200);
+    // dann das Aufmaß: zusammen genau die Auftragsmenge
+    r = await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'measured' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const viaSheet = r.data.open.id;
+    assert.deepEqual(await lineQty(viaSheet, kabel), ['60.00']);
+    assert.equal((await act('invoice', viaSheet, 'post')).status, 200, 'gebucht');
+    assert.equal((await admin.get(`/models/sale_order_line/${kabel.id}`)).data.qtyInvoiced, '100.00');
+    assert.equal((await admin.get(`/models/measurement/${m1.id}`)).data.state, 'invoiced');
+
+    // umgekehrt: Pauschale schon nach Auftragsmenge berechnet – ein Aufmaß dazu berechnete sie doppelt
+    const m2 = await sheet([[pausch, 1]]);
+    r = await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'measured' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`„Baustelleneinrichtung“ ist \\(auch\\) nach Auftragsmenge abgerechnet .*${m2.number}.*doppelt`));
+    assert.equal((await act('measurement', m2.id, 'reopen')).status, 200, 'Freigabe zurücknehmen');
+    await admin.del(`/models/measurement/${m2.id}`);
+
+    // Datenbank: Entwurf nach Auftragsmenge, danach ein Aufmaß freigegeben – Buchen des Entwurfs wird abgelehnt
+    r = await act('sale_order', o2, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const late = r.data.open.id;
+    assert.deepEqual(await lineQty(late, rohr), ['10.00']);
+    const m3 = await sheet([[rohr, 4]], o2);
+    r = await act('invoice', late, 'post');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`„Schutzrohr“ – 4 stehen im freigegebenen Aufmaß ${m3.number}.*höchstens noch 6 offen, diese Rechnung hat 10`));
+    // Entwurf neu: nur der Rest; mit dem Aufmaß zusammen die Auftragsmenge
+    assert.equal((await admin.del(`/models/invoice/${late}`)).status, 204, 'Entwurf gelöscht');
+    r = await act('sale_order', o2, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(await lineQty(r.data.open.id, rohr), ['6.00']);
+    assert.equal((await act('invoice', r.data.open.id, 'post')).status, 200);
+    // jetzt deckt das Aufmaß den Rest: nach Auftragsmenge kommt nichts mehr, der Hinweis nennt das Aufmaß
+    r = await act('sale_order', o2, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`freigegebenen, noch nicht abgerechneten Aufmaßen \\(${m3.number}\\)`));
+    r = await act('sale_order', o2, 'invoice', { invoiceType: 'standard', basis: 'measured' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await act('invoice', r.data.open.id, 'post')).status, 200);
+    assert.equal((await admin.get(`/models/sale_order_line/${rohr.id}`)).data.qtyInvoiced, '10.00');
+    // nichts mehr offen – auch nicht nach Auftragsmenge
+    assert.match((await act('sale_order', o2, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.message, /nichts mehr/);
   });
 
   test('Faktura-Rolle sieht Rechnungen, Monteur nicht', async () => {
@@ -8555,6 +8631,113 @@ describe('Zahlungen an DATEV: Bankbuchungen, Skonto, Lieferanten, nur einmal', (
     assert.equal(r.status, 200, JSON.stringify(r.data));
     l = rows(textOf(r));
     has(`119,00;"H";"EUR";;;;${K};1200;;0912;"TEIL-GS-1";`);
+  });
+
+  test('Logikprüfung 2, Punkte 5 und 6: Erstattung des Lieferanten im Bankabgleich; Rechnung minus Gutschrift in einer Überweisung', async (t) => {
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    t.after(() => cl.end().catch(() => {}));
+    const own = String((await admin.get('/models/company/1')).data.iban).replace(/\s/g, '');
+    let seq = 0;
+    const up = async (entries) => {
+      seq++;
+      const day = '2025-03-14';
+      const close = entries.reduce((a, e) => a + (e.cd === 'CRDT' ? 1 : -1) * e.amount, 5000);
+      const party = (e) => (e.cd === 'CRDT' ? `<Dbtr><Pty><Nm>${e.name}</Nm></Pty></Dbtr>` : `<Cdtr><Pty><Nm>${e.name}</Nm></Pty></Cdtr>`);
+      const ntry = entries.map((e) => `<Ntry><Amt Ccy="EUR">${e.amount.toFixed(2)}</Amt><CdtDbtInd>${e.cd}</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${day}</Dt></BookgDt><ValDt><Dt>${day}</Dt></ValDt><AcctSvcrRef>${e.ref}</AcctSvcrRef>
+<NtryDtls><TxDtls><RltdPties>${party(e)}</RltdPties><RmtInf><Ustrd>${e.text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>`).join('\n');
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>LG56-${seq}</MsgId><CreDtTm>${day}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>LG56-${seq}</Id><ElctrncSeqNb>${seq}</ElctrncSeqNb><Acct><Id><IBAN>${own}</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">5000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${day}</Dt></Dt></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">${close.toFixed(2)}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${day}</Dt></Dt></Bal>
+${ntry}
+</Stmt></BkToCstmrStmt></Document>`;
+      const r = await admin.post('/bank/statements', { name: `lg56-${seq}.xml`, data: Buffer.from(xml).toString('base64') });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      return r.data.statements[0];
+    };
+    const lineOf = async (ref) => (await admin.get('/bank/lines?state=all')).data.items.find((l) => l.bankRef === ref);
+    const vbill = async (ref, price) => {
+      const b = (await admin.post('/models/vendor_bill', { partnerId: lieferant.id, vendorRef: ref, invoiceDate: '2025-03-03' })).data;
+      await admin.post('/models/vendor_bill_line', { billId: b.id, description: price < 0 ? 'Rücksendung' : 'Material', quantity: '1', unitPrice: String(price), taxRate: '19' });
+      const ok = await act('vendor_bill', b.id, 'approve', {});
+      assert.equal(ok.status, 200, JSON.stringify(ok.data));
+      return (await admin.get(`/models/vendor_bill/${b.id}`)).data;
+    };
+
+    // Punkt 5: Der Lieferant erstattet eine Gutschrift – Zahlungseingang, wird über Nummer und Betrag zugeordnet
+    const gs = await vbill('LG5-GS-1', -200);
+    assert.equal(gs.amountResidual, '-238.00');
+    const gs2 = await vbill('LG5-GS-2', -100);
+    let items = (await admin.get('/bank/open-items?kind=in&q=LG5-GS-2')).data.items;
+    assert.ok(items.some((i) => i.model === 'vendor_bill' && i.id === gs2.id && i.amount === 119 && /Erstattung/.test(i.label)), JSON.stringify(items));
+    let st = await up([{ amount: 238, cd: 'CRDT', ref: 'LG5-IN-1', name: 'Zahlung DATEV Lieferant', text: 'ERSTATTUNG GUTSCHRIFT LG5-GS-1' }]);
+    assert.equal(st.matched, 1, JSON.stringify(st));
+    let line = await lineOf('LG5-IN-1');
+    assert.equal(line.state, 'matched');
+    assert.deepEqual(line.assigned.map((a) => [a.model, a.id, a.amount]), [['vendor_bill', gs.id, 238]]);
+    assert.deepEqual(((b) => [b.state, b.amountPaid, b.amountResidual])((await admin.get(`/models/vendor_bill/${gs.id}`)).data), ['paid', '-238.00', '0.00']);
+    // ohne Nummer, nur der Betrag: Vorschlag, nicht automatisch
+    st = await up([{ amount: 119, cd: 'CRDT', ref: 'LG5-IN-2', name: 'Irgendwer', text: 'Erstattung' }]);
+    assert.equal(st.matched, 0);
+    line = await lineOf('LG5-IN-2');
+    assert.ok(line.suggestions.some((x) => x.model === 'vendor_bill' && x.id === gs2.id), JSON.stringify(line.suggestions));
+    assert.equal((await admin.post(`/bank/lines/${line.id}/assign`, { items: [{ model: 'vendor_bill', id: gs2.id }] })).data.state, 'matched');
+
+    // Punkt 6, Kunde: Rechnung minus Gutschrift (Storno einer bezahlten Rechnung) in einer Überweisung
+    const a = await invoice(kunde.id, [[1000, 19]], '2025-03-03');
+    const b = await invoice(kunde.id, [[200, 19]], '2025-03-03');
+    assert.equal((await act('invoice', b.id, 'pay', { date: '2025-03-05', amount: '238', rest: 'open' })).status, 200);
+    const rev = await act('invoice', b.id, 'reverse');
+    assert.equal(rev.status, 200, JSON.stringify(rev.data));
+    const cn = (await admin.get(`/models/invoice/${rev.data.open.id}`)).data;
+    assert.deepEqual([cn.kind, cn.state, cn.amountResidual], ['credit_note', 'posted', '238.00'], 'Erstattung offen');
+    // die Gutschrift allein kann einen Zahlungseingang nicht ausgleichen
+    st = await up([{ amount: 952, cd: 'CRDT', ref: 'LG6-IN-0', name: 'Zahlung DATEV Kunde', text: 'Zahlung ohne Angaben' }]);
+    line = await lineOf('LG6-IN-0');
+    let r = await admin.post(`/bank/lines/${line.id}/assign`, { items: [{ model: 'invoice', id: cn.id }] });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /Verrechnung/);
+    await admin.post(`/bank/lines/${line.id}/ignore`, { note: 'Test' });
+    // beide Nummern im Verwendungszweck, netto passt: automatisch, beide ausgeglichen
+    st = await up([{ amount: 952, cd: 'CRDT', ref: 'LG6-IN-1', name: 'Zahlung DATEV Kunde', text: `${a.number} abzgl. Gutschrift ${cn.number}` }]);
+    assert.equal(st.matched, 1, JSON.stringify(st));
+    line = await lineOf('LG6-IN-1');
+    assert.equal(line.state, 'matched');
+    assert.equal(Number(line.matchedAmount), 952);
+    assert.deepEqual(line.assigned.map((x) => [x.id, x.amount]).sort((p, q) => p[0] - q[0]), [[a.id, 1190], [cn.id, 238]].sort((p, q) => p[0] - q[0]));
+    assert.equal((await admin.get(`/models/invoice/${a.id}`)).data.state, 'paid');
+    assert.equal((await admin.get(`/models/invoice/${cn.id}`)).data.state, 'paid');
+    // die Datenbank lässt die Gutschrift nicht allein am Umsatz stehen
+    const payA = (await cl.query('SELECT id FROM invoice_payments WHERE invoice_id = $1 AND bank_line_id = $2', [a.id, line.id])).rows[0];
+    await assert.rejects(cl.query('DELETE FROM invoice_payments WHERE id = $1', [payA.id]), /Verrechnung/);
+    // Zuordnung lösen nimmt beide zurück
+    assert.equal((await admin.post(`/bank/lines/${line.id}/unassign`)).data.removed, 2);
+    assert.equal((await admin.get(`/models/invoice/${cn.id}`)).data.amountResidual, '238.00');
+    // von Hand: Gutschrift und Rechnung zusammen (Reihenfolge egal)
+    r = await admin.post(`/bank/lines/${line.id}/assign`, { items: [{ model: 'invoice', id: a.id }, { model: 'invoice', id: cn.id }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.state, 'matched');
+
+    // Punkt 6, Lieferant: Eingangsrechnung minus Gutschrift des Lieferanten in einer Abbuchung
+    const rg = await vbill('LG6-RG-1', 400); // unter der Freigabegrenze
+    const lgs = await vbill('LG6-GS-1', -100);
+    items = (await admin.get('/bank/open-items?kind=out&q=LG6-GS-1')).data.items;
+    assert.ok(items.some((i) => i.model === 'vendor_bill' && i.id === lgs.id && i.net === true && /^Verrechnen: /.test(i.label)), JSON.stringify(items));
+    st = await up([{ amount: 357, cd: 'DBIT', ref: 'LG6-OUT-1', name: 'Zahlung DATEV Lieferant', text: 'RE LG6-RG-1 ./. GS LG6-GS-1' }]);
+    assert.equal(st.matched, 1, JSON.stringify(st));
+    line = await lineOf('LG6-OUT-1');
+    assert.equal(line.state, 'matched');
+    assert.deepEqual(((x) => [x.state, x.amountResidual])((await admin.get(`/models/vendor_bill/${rg.id}`)).data), ['paid', '0.00']);
+    assert.deepEqual(((x) => [x.state, x.amountResidual])((await admin.get(`/models/vendor_bill/${lgs.id}`)).data), ['paid', '0.00']);
+    // DATEV: zwei Bankbuchungen, netto die Abbuchung
+    r = await out('2025-03-01', '2025-03-31');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const l = rows(textOf(r));
+    const has = (x) => assert.ok(l.some((y) => y.startsWith(x)), `${x}\n${l.join('\n')}`);
+    has(`476,00;"S";"EUR";;;;${lieferant.creditorNumber};1200;;1403;"LG6-RG-1";`);
+    has(`119,00;"H";"EUR";;;;${lieferant.creditorNumber};1200;;1403;"LG6-GS-1";`);
   });
 });
 
