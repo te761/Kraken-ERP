@@ -2905,6 +2905,36 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     assert.ok(b.t > 0 && b.m > b.t, JSON.stringify(b));
     await pgc.query(`DELETE FROM attendances WHERE employee_id = $1`, [monteurEmp.id]);
   });
+
+  test('Logikprüfung 2, Punkt 7: automatisch beendet nur bis zum Soll des Tages – schon gearbeitete Stunden zählen mit', async () => {
+    const q = (text, params = []) => pgc.query(text, params);
+    const id = monteurEmp.id;
+    await q(`DELETE FROM attendances WHERE employee_id = $1`, [id]);
+    const dayOf = async (day) => (await q(`SELECT worked_minutes, deducted_minutes, net_minutes, target_minutes, balance_minutes, flags FROM attendance_days WHERE employee_id = $1 AND day = $2`, [id, day])).rows[0];
+    const lastMinutes = async () => (await q(`SELECT extract(epoch FROM check_out - check_in)::int / 60 AS m FROM attendances WHERE employee_id = $1 ORDER BY check_in DESC LIMIT 1`, [id])).rows[0].m;
+    const stamps = async (day, closed, openAt) => {
+      for (const [from, to] of closed) await q(`INSERT INTO attendances (employee_id, check_in, check_out, source) VALUES ($1, $2, $3, 'app')`, [id, `${day}T${from}:00+01:00`, `${day}T${to}:00+01:00`]);
+      await q(`INSERT INTO attendances (employee_id, check_in, source) VALUES ($1, $2, 'app')`, [id, `${day}T${openAt}:00+01:00`]);
+      await q(`SELECT attendance_auto_close()`);
+      assert.equal((await q(`SELECT count(*)::int AS n FROM attendances WHERE employee_id = $1 AND check_out IS NULL`, [id])).rows[0].n, 0, 'beendet');
+      return dayOf(day);
+    };
+    // vormittags 4 Stunden, nach 30 Minuten Pause wieder gekommen, nicht gegangen: nur der Rest bis zum Soll (bisher das ganze Soll obendrauf)
+    let d = await stamps('2026-11-09', [['08:00', '12:00']], '12:30');
+    assert.ok(d.target_minutes > 240, JSON.stringify(d));
+    assert.deepEqual([d.net_minutes, d.balance_minutes], [d.target_minutes, 0], JSON.stringify(d));
+    assert.ok(d.flags.includes('auto'), 'bleibt zur Prüfung markiert');
+    assert.equal(await lastMinutes(), d.worked_minutes - 240);
+    // ohne Pause dazwischen: die Pflichtpause wird abgezogen, trotzdem genau das Soll
+    d = await stamps('2026-11-10', [['07:00', '13:00']], '13:05');
+    assert.deepEqual([d.net_minutes, d.balance_minutes], [d.target_minutes, 0], JSON.stringify(d));
+    assert.ok(d.deducted_minutes > 0, JSON.stringify(d));
+    // Soll schon erreicht: 1 Minute, keine weiteren Überstunden
+    d = await stamps('2026-11-11', [['06:00', '15:00']], '15:30');
+    assert.equal(await lastMinutes(), 1);
+    assert.equal(d.worked_minutes, 541);
+    await q(`DELETE FROM attendances WHERE employee_id = $1`, [id]);
+  });
 });
 
 describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubskonto, Tagesübersicht', () => {
@@ -8010,6 +8040,56 @@ describe('Spesen: Verpflegung mit Kürzung, Auslöse, Fahrten, Belege; Prüfung 
     await pgc.query(`UPDATE expenses SET exported_in = $2 WHERE id = $1`, [e.id, ex.rows[0].id]);
     await assert.rejects(pgc.query(`UPDATE expenses SET description = 'x' WHERE id = $1`, [e.id]), /Lohnabrechnung übergeben/);
   });
+
+  test('Logikprüfung 2, Punkt 8: Verpflegungspauschale und Auslöse, Übernachtungspauschale und Hotel nicht doppelt', async () => {
+    const day = (w) => w.post('/expenses/self', { kind: 'meal', day: ago(61), trip: 'day', timeFrom: '06:00', timeTo: '17:00' });
+    // Auslöse über zwei Tage: ihr steuerfreier Teil ist die Verpflegungspauschale
+    let r = await worker.post('/expenses/self', { kind: 'tariff', day: ago(62), rateId: tariff.id, quantity: 2 });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const t = r.data.id;
+    r = await day(worker);
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /schon eine Auslöse \(Auslöse Montage .*\) – ihr steuerfreier Teil ersetzt die Verpflegungspauschale, beides zusammen wäre doppelt steuerfrei/);
+    // der Tag danach ist frei
+    r = await meal(worker, ago(60), { trip: 'day', timeFrom: '06:00', timeTo: '17:00' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    // umgekehrt: Auslöse über einen Tag mit Pauschale
+    r = await worker.post('/expenses/self', { kind: 'tariff', day: ago(60), rateId: tariff.id, quantity: 1 });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /schon eine Verpflegungspauschale \(Verpflegung .*\)/);
+    // Auslöse ganz ohne steuerfreien Teil: daneben ist die Pauschale erlaubt
+    const taxed = (await admin.post('/models/expense_rate', { name: 'Auslöse steuerpflichtig', code: 'ausloese_lg8', kind: 'tariff', unit: 'day', amount: '20', taxfreeAmount: '0', validFrom: '2020-01-01', wageType: '2352', wageTypeTaxable: '2353' })).data;
+    r = await worker.post('/expenses/self', { kind: 'tariff', day: ago(60), rateId: taxed.id, quantity: 1 });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    // abgelehnte Auslöse zählt nicht – erneut eingereicht schon wieder
+    assert.equal((await hr.post(`/expenses/approvals/${t}`, { decision: 'reject', reason: 'Falsche Baustelle' })).status, 200);
+    r = await day(worker);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await worker.post(`/expenses/self/${t}/withdraw`)).status, 200);
+    r = await worker.post(`/expenses/self/${t}/submit`);
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /schon eine Verpflegungspauschale/);
+
+    // Hotel von der Firma gebucht, zwei Nächte – Übernachtungspauschale für die zweite Nacht abgelehnt, die Nacht danach geht
+    r = await worker.post('/expenses/self', { kind: 'lodging', day: ago(58), quantity: 2, paidBy: 'company', merchant: 'Hotel Post' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    r = await worker.post('/expenses/self', { kind: 'lodging_flat', day: ago(57), quantity: 1 });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /schon eine Übernachtung mit Hotelrechnung oder von der Firma gebucht \(Übernachtung .*\) – die Übernachtungspauschale gibt es nur ohne/);
+    r = await worker.post('/expenses/self', { kind: 'lodging_flat', day: ago(56), quantity: 1 });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    // dieselbe Nacht noch einmal: als Hotel oder als zweite Pauschale
+    r = await worker.post('/expenses/self', { kind: 'lodging', day: ago(56), quantity: 1, paidBy: 'company' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /schon eine Übernachtungspauschale \(Übernachtungspauschale .*\) – mit Hotelrechnung oder Firmenbuchung entfällt sie/);
+    r = await worker.post('/expenses/self', { kind: 'lodging_flat', day: ago(56), quantity: 1 });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    // auch direkt in der Datenbank
+    await assert.rejects(
+      pgc.query(`INSERT INTO expenses (employee_id, kind, day, quantity) VALUES ($1, 'lodging_flat', $2, 1)`, [workerEmp.id, ago(57)]),
+      /Übernachtungspauschale gibt es nur ohne/,
+    );
+  });
 });
 
 describe('Fuhrpark: Tankungen mit Verbrauch und Kosten je km, Kilometerstand, Wartungsintervalle, Verträge, Kartenabrechnung', () => {
@@ -9944,6 +10024,45 @@ describe('Einkauf und Vertrieb (Issue #21): Freitextpositionen, DATEV-Übergabe,
     r = await exp({});
     assert.doesNotMatch(r.data.message, /noch nie übergeben/);
     assert.ok(posted.number);
+  });
+
+  test('Logikprüfung 2, Punkt 9: Rechnungsdatum höchstens morgen; weit zurück mit Hinweis auf Fälligkeit und Datumsfolge', async () => {
+    const draft = async () => {
+      const o = await order();
+      assert.equal((await act('sale_order', o.id, 'confirm')).status, 200);
+      return (await act('sale_order', o.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.open.id;
+    };
+    const dmy = (iso) => iso.split('-').reverse().join('.');
+    // in der Zukunft: abgelehnt, in der App und in der Datenbank
+    const fut = await draft();
+    assert.equal((await admin.patch(`/models/invoice/${fut}`, { invoiceDate: addDays(today, 5) })).status, 200);
+    let r = await act('invoice', fut, 'post');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Das Rechnungsdatum ${dmy(addDays(today, 5))} liegt in der Zukunft – gebucht wird höchstens mit dem Datum von morgen`));
+    await assert.rejects(pgc.query(`UPDATE invoices SET state = 'posted' WHERE id = $1`, [fut]), /liegt in der Zukunft/);
+    // morgen geht (nur geprüft, nicht behalten)
+    await pgc.query('BEGIN');
+    try {
+      await pgc.query(`UPDATE invoices SET invoice_date = $2, state = 'posted' WHERE id = $1`, [fut, addDays(today, 1)]);
+    } finally {
+      await pgc.query('ROLLBACK');
+    }
+    assert.equal((await admin.del(`/models/invoice/${fut}`)).status, 204);
+    // heute: kein Hinweis
+    const now = await draft();
+    r = await act('invoice', now, 'post');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.doesNotMatch(r.data.message, /Achtung: das Rechnungsdatum/);
+    const nowNumber = r.data.record.number;
+    // 45 Tage zurück: gebucht, aber gleich mit Hinweis (sofort überfällig, Nummer nach einer jüngeren Rechnung)
+    const old = await draft();
+    await admin.patch(`/models/invoice/${old}`, { invoiceDate: addDays(today, -45) });
+    r = await act('invoice', old, 'post');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Achtung: das Rechnungsdatum ${dmy(addDays(today, -45))} liegt 45 Tage zurück – fällig seit \\d\\d\\.\\d\\d\\.\\d{4}`));
+    assert.match(r.data.message, new RegExp(`die Rechnung ${nowNumber} vom ${dmy(today)} hat ein späteres Datum – die Nummern stehen nicht in Datumsfolge`));
+    const notes = (await pgc.query(`SELECT body FROM messages WHERE model = 'invoice' AND record_id = $1`, [old])).rows.map((m) => m.body).join('\n');
+    assert.match(notes, /liegt 45 Tage zurück/);
   });
 });
 
