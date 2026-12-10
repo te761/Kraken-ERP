@@ -36,3 +36,6 @@
 - **Abmelden vergessen:** Automatisch beendet wird so, dass der Tag genau sein Soll erreicht; schon gearbeitete Stunden, Pausen und Gutschriften zählen mit.
 - **Spesen:** Verpflegungspauschale und Auslöse mit steuerfreiem Teil am selben Tag, Übernachtungspauschale und Hotel (oder eine zweite Pauschale) für dieselbe Nacht werden abgelehnt.
 - **Rechnungsdatum:** Höchstens morgen; weit zurückliegende Daten und Nummern außerhalb der Datumsfolge mit Hinweis beim Buchen.
+- **Skonto:** Insgesamt höchstens das vereinbarte Skonto über alle Zahlungen (zurückgenommene heben ihres auf); Dialog und Bankabgleich rechnen mit dem Rest.
+- **Angebote zu einem Lead:** Variante oder eigene Leistung; beim Beauftragen einer Variante werden nur die anderen Varianten storniert, mit Vermerk am stornierten Angebot.
+- **Archivierte Aufmaße:** Freigegebene lassen sich nicht archivieren, archivierte nicht freigeben; bestehende archivierte Freigaben wurden zurückgenommen.

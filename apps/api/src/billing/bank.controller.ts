@@ -21,7 +21,7 @@ import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import { bankStatementLines, bankStatements, invoicePayments, invoices, partners, vendorBillPayments, vendorBills } from '../db/schema';
-import { assignLine, autoMatch, bookReturn, importStatement, suggestionsFor, unassignLine } from './payments';
+import { assignLine, autoMatch, bookReturn, importStatement, skontoTakenSql, suggestionsFor, unassignLine } from './payments';
 import { ModuleOn } from '../core/modules';
 
 const UPLOAD = z.object({ name: z.string().max(200), data: z.string().max(30_000_000) });
@@ -241,7 +241,7 @@ export class BankController {
   private async openInvoices(user: UserContext, direction: 'receivable' | 'refund', term: string, filtered: boolean) {
     const refund = sql`((${invoices.kind} = 'credit_note') <> (${invoices.amountTotal} < 0))`;
     const rows = await db
-      .select({ id: invoices.id, number: invoices.number, residual: invoices.amountResidual, fees: sql<string>`greatest(${invoices.dunningFees} - ${invoices.dunningFeesPaid}, 0)`, due: invoices.dueDate, skontoUntil: invoices.skontoUntil, skontoAmount: invoices.skontoAmount, partnerName: partners.name })
+      .select({ id: invoices.id, number: invoices.number, residual: invoices.amountResidual, fees: sql<string>`greatest(${invoices.dunningFees} - ${invoices.dunningFeesPaid}, 0)`, due: invoices.dueDate, skontoUntil: invoices.skontoUntil, skontoAmount: sql<string>`greatest(${invoices.skontoAmount} - ${skontoTakenSql()}, 0)`, partnerName: partners.name })
       .from(invoices)
       .innerJoin(partners, eq(partners.id, invoices.partnerId))
       .where(
@@ -263,6 +263,7 @@ export class BankController {
       amount: Number(r.residual) + Number(r.fees),
       due: r.due,
       skontoUntil: r.skontoUntil,
+      // was vom vereinbarten Skonto noch übrig ist (Logikprüfung 2, Punkt 10)
       skontoAmount: Number(r.skontoAmount),
     }));
   }

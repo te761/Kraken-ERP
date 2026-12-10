@@ -7,7 +7,7 @@
  * Was gezahlt ist und was offen bleibt, rechnet die Datenbank (drizzle/0038_billing_completion_logic.sql).
  */
 import { createHash } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, or, SQL, sql } from 'drizzle-orm';
 import { XMLParser } from 'fast-xml-parser';
 import type { Tx } from '../db/client';
 import { bankStatementLines, bankStatements, companies, invoicePayments, invoices, messages, partnerBanks, partners, vendorBillPayments, vendorBills } from '../db/schema';
@@ -52,11 +52,23 @@ const openFees = (inv: Pick<InvoiceRow, 'dunningFees' | 'dunningFeesPaid'>) => r
 /** offener Betrag samt offener Mahngebühren – so steht er im letzten Mahnschreiben */
 const dueWithFees = (inv: InvoiceRow) => r2(num(inv.amountResidual) + openFees(inv));
 
+/** Rechnung mit dem Skonto, das frühere Zahlungen schon abgezogen haben (netto: Rückbuchungen heben es auf). */
+export type InvoiceWithSkonto = InvoiceRow & { skontoTaken?: number };
+
+/**
+ * SQL: an der Rechnung schon abgezogenes Skonto – Logikprüfung 2, Punkt 10 (dieselbe Summe prüft invoice_payment_guard).
+ * Ohne Nummer für die Zeile der Abfrage auf `invoices` – ausdrücklich mit Tabellennamen, denn Drizzle schreibt Spalten in
+ * Abfragen auf nur eine Tabelle ohne ihn, und `"id"` wäre in der Unterabfrage die Zahlung.
+ */
+export const skontoTakenSql = (invoiceId: number | SQL = sql.raw('"invoices"."id"')) =>
+  sql<string>`coalesce((SELECT sum(sp.writeoff) FROM invoice_payments sp WHERE sp.invoice_id = ${invoiceId} AND sp.writeoff_reason = 'skonto'), 0)`;
+
 /** Skonto, das bei Zahlung am Tag `date` abgezogen werden darf (0, wenn nicht vereinbart oder Frist vorbei). */
-export function skontoAllowed(inv: Pick<InvoiceRow, 'skontoUntil' | 'skontoAmount' | 'amountResidual' | 'amountTotal'>, date: string) {
+export function skontoAllowed(inv: Pick<InvoiceRow, 'skontoUntil' | 'skontoAmount' | 'amountResidual' | 'amountTotal'> & { skontoTaken?: number }, date: string) {
   if (!inv.skontoUntil || date > inv.skontoUntil) return 0;
-  // Skonto nur auf das, was noch offen ist (nach Teilzahlungen anteilig, höchstens der vereinbarte Betrag)
-  return Math.min(num(inv.skontoAmount), num(inv.amountResidual));
+  // Skonto nur auf das, was noch offen ist, und insgesamt höchstens der vereinbarte Betrag – auch über mehrere Zahlungen
+  // (z. B. Skonto genommen, eine frühere Teilzahlung platzt, der Rest wird neu gezahlt)
+  return Math.max(0, Math.min(r2(num(inv.skontoAmount) - num(inv.skontoTaken)), num(inv.amountResidual)));
 }
 
 /**
@@ -75,7 +87,7 @@ export function skontoDay(l: { bookingDate: string; valueDate: string | null }, 
  * Wie viel ein Zahlungsbetrag an einer Rechnung ausgleicht: mit Skonto, wenn die Zahlung genau „Rest − Skonto“ ist.
  * `date` ist das Zahlungsdatum, `skontoOn` der Tag, an dem die Skontofrist geprüft wird (Standard: dasselbe).
  */
-export function settle(inv: InvoiceRow, amount: number, date: string, skontoOn: string = date): PaymentInput {
+export function settle(inv: InvoiceWithSkonto, amount: number, date: string, skontoOn: string = date): PaymentInput {
   const residual = num(inv.amountResidual);
   const sk = skontoAllowed(inv, skontoOn);
   if (sk > 0 && Math.abs(amount - (residual - sk)) < 0.011) {
@@ -464,9 +476,9 @@ export interface Suggestion {
 type Line = typeof bankStatementLines.$inferSelect;
 
 /** offene Forderungen (Kunde zahlt) bzw. Erstattungen (wir zahlen: Gutschriften, Rechnungen mit negativem Betrag) */
-async function openInvoices(tx: Tx, companyId: number | null, direction: 'receivable' | 'refund') {
-  return tx
-    .select({ inv: invoices, partnerName: partners.name })
+async function openInvoices(tx: Tx, companyId: number | null, direction: 'receivable' | 'refund'): Promise<{ inv: InvoiceWithSkonto; partnerName: string }[]> {
+  const rows = await tx
+    .select({ inv: invoices, partnerName: partners.name, taken: skontoTakenSql() })
     .from(invoices)
     .innerJoin(partners, eq(partners.id, invoices.partnerId))
     .where(
@@ -477,6 +489,7 @@ async function openInvoices(tx: Tx, companyId: number | null, direction: 'receiv
         gt(invoices.amountResidual, '0'),
       ),
     );
+  return rows.map(({ inv, partnerName, taken }) => ({ inv: { ...inv, skontoTaken: num(taken) }, partnerName }));
 }
 
 const invLabel = (inv: InvoiceRow, partnerName: string) =>
@@ -986,7 +999,11 @@ export async function assignLine(tx: Tx, user: UserContext, lineId: number, item
       done++;
       continue;
     }
-    const [inv] = await tx.select().from(invoices).where(and(eq(invoices.id, it.id), or(isNull(invoices.companyId), inArray(invoices.companyId, user.companyIds))));
+    const [found] = await tx
+      .select({ inv: invoices, taken: skontoTakenSql() })
+      .from(invoices)
+      .where(and(eq(invoices.id, it.id), or(isNull(invoices.companyId), inArray(invoices.companyId, user.companyIds))));
+    const inv: InvoiceWithSkonto | undefined = found && { ...found.inv, skontoTaken: num(found.taken) };
     if (!inv) throw new UserError('Rechnung nicht gefunden', 404);
     const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
     const free = r2(Math.abs(num(line.amount)) - num(cur.matched));

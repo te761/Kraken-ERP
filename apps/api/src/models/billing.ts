@@ -3,11 +3,11 @@
  * Vorbild sind Odoo Verkauf/Rechnung und das Eigenmodul LHInvoice (Aufmaß-Prüfung, Bestell-/Rahmenbestellnummer,
  * Leistungszeitraum, Handlingsfee). Die Faktura entscheidet bei jeder Rechnung, wie abgerechnet wird.
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { invoiceLines, invoices, measurementLines, measurements, messages, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
-import { addPayment, isRefund } from '../billing/payments';
+import { addPayment, isRefund, skontoTakenSql } from '../billing/payments';
 import { dunningTooSoon } from '../billing/dunning';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
@@ -64,6 +64,23 @@ export function expiredQuote(validUntil: string | null | undefined, today = new 
 }
 
 /**
+ * Vor dem Beauftragen eines Angebots zu einem Lead (Logikprüfung 2, Punkt 11): welche anderen offenen Angebote die Datenbank als
+ * Varianten storniert und welche als eigene Leistungen offen bleiben – für die Meldung und den Verlauf.
+ */
+export async function leadSiblings(tx: HookContext['tx'], order: { id: number; leadId: number | null; leadVariant: boolean }) {
+  if (!order.leadId) return '';
+  const rows = await tx
+    .select({ id: saleOrders.id, number: saleOrders.number, variant: saleOrders.leadVariant })
+    .from(saleOrders)
+    .where(and(eq(saleOrders.leadId, order.leadId), ne(saleOrders.id, order.id), inArray(saleOrders.state, ['draft', 'sent'])))
+    .orderBy(saleOrders.id);
+  const label = (r: { id: number; number: string | null }) => r.number ?? `#${r.id}`;
+  const gone = rows.filter((r) => order.leadVariant && r.variant).map(label);
+  const kept = rows.filter((r) => !(order.leadVariant && r.variant)).map(label);
+  return [gone.length ? `Varianten storniert: ${gone.join(', ')}` : '', kept.length ? `offen bleiben${order.leadVariant ? ' (eigene Leistungen)' : ''}: ${kept.join(', ')}` : ''].filter(Boolean).join('; ');
+}
+
+/**
  * Vor Abschließen/Stornieren eines Auftrags (Issue #21): Rechnungsentwürfe und freigegebene, noch nicht abgerechnete Aufmaße
  * blockieren – sonst ließe sich der Entwurf danach trotzdem buchen bzw. das Aufmaß ginge verloren.
  */
@@ -111,7 +128,14 @@ export const saleOrderModel = defineModel({
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', required: true, list: true, group: 'main' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', list: true, group: 'main', help: 'Bautagesberichte des Projekts werden ins Aufmaß übernommen' },
     businessAreaId: { label: 'Geschäftsbereich', type: 'many2one', relation: 'business_area', list: true, group: 'main', help: 'Leer = aus dem Projekt' },
-    leadId: { label: 'Lead', type: 'many2one', relation: 'lead', group: 'main', help: 'Mehrere Angebote zu einem Lead sind Varianten – wird eines beauftragt, werden die anderen storniert' },
+    leadId: { label: 'Lead', type: 'many2one', relation: 'lead', group: 'main', help: 'Mehrere Angebote zu einem Lead: Varianten oder eigene Leistungen (siehe „Variante“)' },
+    leadVariant: {
+      label: 'Variante',
+      type: 'bool',
+      group: 'main',
+      showIf: { state: ['draft', 'sent'] },
+      help: 'Nur bei mehreren Angeboten zu einem Lead: Varianten sind Alternativen – wird eine beauftragt, werden die anderen Varianten storniert. Ohne Haken eine eigene Leistung (z. B. anderes Gewerk), die offen bleibt.',
+    },
     date: { label: 'Datum', type: 'date', list: true, group: 'main' },
     validUntil: { label: 'Angebot gültig bis', type: 'date', group: 'main', showIf: { state: ['draft', 'sent'] } },
     state: {
@@ -163,10 +187,12 @@ export const saleOrderModel = defineModel({
       async run(record, _input, ctx) {
         const lines = await ctx.tx.select({ id: saleOrderLines.id }).from(saleOrderLines).where(and(eq(saleOrderLines.orderId, record.id as number), eq(saleOrderLines.active, true))).limit(1);
         if (!lines.length) throw new UserError('Der Auftrag hat noch keine Positionen');
+        const others = await leadSiblings(ctx.tx, { id: record.id as number, leadId: (record.leadId as number) ?? null, leadVariant: record.leadVariant !== false });
         await ctx.set({ state: 'confirmed' });
         const late = expiredQuote(record.validUntil as string | null);
         if (late) await ctx.note(late);
-        return `Auftrag beauftragt – jetzt können Aufmaße und Rechnungen erstellt werden${late ? `. ${late}` : ''}`;
+        if (others) await ctx.note(`Andere Angebote zum Lead – ${others}.`);
+        return `Auftrag beauftragt – jetzt können Aufmaße und Rechnungen erstellt werden${others ? `. ${others}` : ''}${late ? `. ${late}` : ''}`;
       },
     },
     {
@@ -729,10 +755,12 @@ export const invoiceModel = defineModel({
         },
         note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
       },
-      defaults: (record) => {
+      defaults: async (record, ctx) => {
         const d = today();
         const residual = Number(record.amountResidual ?? 0);
-        const sk = record.skontoUntil && d <= (record.skontoUntil as string) ? Math.min(Number(record.skontoAmount ?? 0), residual) : 0;
+        // Skonto insgesamt höchstens einmal: schon abgezogenes zählt mit (Logikprüfung 2, Punkt 10)
+        const [{ taken }] = (await ctx.tx.execute(sql`SELECT ${skontoTakenSql(record.id as number)}::float8 AS taken`)).rows as { taken: number }[];
+        const sk = record.skontoUntil && d <= (record.skontoUntil as string) ? Math.max(0, Math.min(Number(record.skontoAmount ?? 0) - Number(taken), residual)) : 0;
         // nach Mahnungen: offener Betrag samt Mahngebühren (wie im Mahnschreiben)
         const fees = sk > 0 ? 0 : openDunningFees(record as { dunningFees: string | null; dunningFeesPaid: string | null });
         return { date: d, amount: (residual - sk + fees).toFixed(2), rest: sk > 0 ? 'skonto' : 'open' };

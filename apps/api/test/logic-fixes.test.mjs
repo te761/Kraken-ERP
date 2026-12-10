@@ -219,6 +219,19 @@ test('Skonto-Tag: Buchungstag (Standard), Wertstellung oder der frühere', () =>
   assert.deepEqual(settle(inv, 98, '2026-03-11', '2026-03-10'), { date: '2026-03-10', amount: 98, writeoff: 2, writeoffReason: 'skonto' });
 });
 
+test('Logikprüfung 2, Punkt 10: Skonto insgesamt höchstens der vereinbarte Betrag – schon abgezogenes zählt mit', () => {
+  const { skontoAllowed, settle } = createRequire(import.meta.url)('../dist/billing/payments.js');
+  const inv = { amountResidual: '500.00', amountTotal: '1190.00', skontoUntil: '2026-03-10', skontoAmount: '23.80' };
+  assert.equal(skontoAllowed(inv, '2026-03-10'), 23.8, 'noch nichts abgezogen');
+  assert.equal(skontoAllowed({ ...inv, skontoTaken: 23.8 }, '2026-03-10'), 0, 'schon ganz abgezogen');
+  assert.equal(skontoAllowed({ ...inv, skontoTaken: 10 }, '2026-03-10'), 13.8, 'Rest');
+  assert.equal(skontoAllowed({ ...inv, amountResidual: '5.00', skontoTaken: 10 }, '2026-03-10'), 5, 'höchstens der offene Betrag');
+  assert.equal(skontoAllowed({ ...inv, skontoTaken: 30 }, '2026-03-10'), 0, 'nie negativ');
+  // 476,20 € auf 500 € offen: mit schon genommenem Skonto eine Teilzahlung, kein zweiter Abzug
+  assert.deepEqual(settle({ ...inv, skontoTaken: 23.8 }, 476.2, '2026-03-10'), { date: '2026-03-10', amount: 476.2 });
+  assert.deepEqual(settle(inv, 476.2, '2026-03-10'), { date: '2026-03-10', amount: 476.2, writeoff: 23.8, writeoffReason: 'skonto' });
+});
+
 test('Handlingsfee: fester Satz 19 % ist dokumentiert', () => {
   assert.match(src('src/billing/invoicing.ts'), /Bewusst immer 19 % USt[\s\S]{0,1200}taxRate: '19'/);
 });

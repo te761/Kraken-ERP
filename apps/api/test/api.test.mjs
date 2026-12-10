@@ -1058,6 +1058,53 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
     assert.match((await act('sale_order', o2, 'invoice', { invoiceType: 'standard', basis: 'ordered' })).data.message, /nichts mehr/);
   });
 
+  test('Logikprüfung 2, Punkt 12: freigegebene Aufmaße lassen sich nicht archivieren, archivierte nicht freigeben; Storno holt ein archiviertes zurück', async () => {
+    const o = (await admin.post('/models/sale_order', { partnerId: customer, billingMethod: 'measured', name: 'Archiv und Aufmaß' })).data.id;
+    const ol = (await admin.post('/models/sale_order_line', { orderId: o, description: 'Hausanschluss Strom', quantity: '5', unitPrice: '700', uomId: uomStk })).data;
+    assert.equal((await act('sale_order', o, 'confirm')).status, 200);
+    const m = (await admin.post('/models/measurement', { orderId: o })).data;
+    assert.equal((await admin.post('/models/measurement_line', { measurementId: m.id, orderLineId: ol.id, quantity: '2', include: true })).status, 201);
+    assert.equal((await act('measurement', m.id, 'submit')).status, 200);
+    assert.equal((await act('measurement', m.id, 'approve')).status, 200);
+    // freigegeben archivieren: abgelehnt – es würde sonst trotzdem abgerechnet
+    let r = await admin.patch(`/models/measurement/${m.id}`, { active: false });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`${m.number} ist freigegeben und würde weiter abgerechnet – zum Archivieren bitte zuerst die Freigabe zurücknehmen`));
+    // Freigabe zurücknehmen, dann archivieren
+    assert.equal((await act('measurement', m.id, 'reopen')).status, 200);
+    assert.equal((await admin.patch(`/models/measurement/${m.id}`, { active: false })).status, 200);
+    assert.equal((await admin.get(`/models/sale_order_line/${ol.id}`)).data.qtyMeasured, '0.00');
+    // archiviert freigeben geht nicht
+    assert.equal((await act('measurement', m.id, 'submit')).status, 200);
+    r = await act('measurement', m.id, 'approve');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /ist archiviert – bitte erst wiederherstellen, dann freigeben/);
+    r = await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'measured' });
+    assert.notEqual(r.status, 200, 'nichts abzurechnen');
+    // wiederhergestellt: freigeben und abrechnen
+    assert.equal((await admin.patch(`/models/measurement/${m.id}`, { active: true })).status, 200);
+    assert.equal((await act('measurement', m.id, 'approve')).status, 200);
+    r = await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'measured' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const inv = r.data.open.id;
+    assert.equal((await act('invoice', inv, 'post')).status, 200);
+    assert.equal((await admin.get(`/models/measurement/${m.id}`)).data.state, 'invoiced');
+    // abgerechnet archivieren ist erlaubt (es ist berechnet); nach Storno der Rechnung ist es wieder aktiv und freigegeben
+    assert.equal((await admin.patch(`/models/measurement/${m.id}`, { active: false })).status, 200);
+    assert.equal((await act('invoice', inv, 'reverse')).status, 200);
+    const back = (await admin.get(`/models/measurement/${m.id}`)).data;
+    assert.deepEqual([back.state, back.active], ['approved', true]);
+    assert.equal((await admin.get(`/models/sale_order_line/${ol.id}`)).data.qtyMeasured, '2.00');
+    // auch per SQL nicht
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      await assert.rejects(c.query(`UPDATE measurements SET active = false WHERE id = $1`, [m.id]), /würde weiter abgerechnet/);
+    } finally {
+      await c.end();
+    }
+  });
+
   test('Faktura-Rolle sieht Rechnungen, Monteur nicht', async () => {
     const { data: roles } = await admin.get('/models/role?q=Faktura');
     await admin.post('/models/user', { name: 'Fiona Faktura', login: 'fiona@example.com', password: 'faktura123', companyId: 1, roleIds: [roles.items[0].id] });
@@ -3887,6 +3934,44 @@ ${entries.lines.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>
     await c.end();
   });
 
+  test('Logikprüfung 2, Punkt 10: Skonto insgesamt nur einmal – auch wenn eine frühere Teilzahlung zurückgenommen wird', async () => {
+    const inv = await invoiceFor(kunde.id, 1000); // 1190,00, Skonto 23,80
+    assert.equal((await act('invoice', inv.id, 'pay', { date: TODAY, amount: '500', rest: 'open' })).status, 200);
+    let r = await act('invoice', inv.id, 'pay', { date: TODAY, amount: '666.20', rest: 'skonto' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'paid');
+    // die erste Teilzahlung platzt: 500 € sind wieder offen, das Skonto ist aber schon abgezogen
+    const pays = (await admin.get(`/models/invoice_payment?f.invoiceId=${inv.id}`)).data.items;
+    r = await act('invoice_payment', pays.find((p) => p.amount === '500.00').id, 'remove');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await admin.get(`/models/invoice/${inv.id}`)).data.amountResidual, '500.00');
+    // der Dialog schlägt kein zweites Skonto vor
+    let d = (await admin.get(`/models/invoice/${inv.id}/actions/pay/defaults`)).data;
+    assert.deepEqual([d.amount, d.rest], ['500.00', 'open']);
+    // die Datenbank lehnt ein zweites Skonto ab und sagt, was schon abgezogen ist
+    r = await act('invoice', inv.id, 'pay', { date: TODAY, amount: '476.20', rest: 'skonto' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /Skonto höchstens 23[.,]80 € – davon sind mit früheren Zahlungen schon 23[.,]80 € abgezogen, möglich sind noch 0[.,]00 €/);
+    // Bankabgleich: der offene Posten zeigt kein Skonto mehr; 476,20 € sind eine Teilzahlung, kein Ausgleich mit Skonto
+    const items = (await admin.get(`/bank/open-items?q=${encodeURIComponent(inv.number)}`)).data.items;
+    assert.equal(items.find((i) => i.id === inv.id).skontoAmount, 0);
+    const up = await upload(camt({ id: 'SK10', lines: [{ amount: '476.20', name: 'GEMEINDEWERKE SKONTO', text: `RECHNUNG ${inv.number} ABZUEGLICH SKONTO` }] }));
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    assert.equal(up.data.statements[0].matched, 1);
+    let after = (await admin.get(`/models/invoice/${inv.id}`)).data;
+    assert.equal(after.state, 'posted');
+    assert.equal(after.amountResidual, '23.80');
+    // wird die Zahlung mit Skonto zurückgenommen, steht das Skonto wieder zur Verfügung
+    r = await act('invoice_payment', pays.find((p) => p.writeoff === '23.80').id, 'remove');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    d = (await admin.get(`/models/invoice/${inv.id}/actions/pay/defaults`)).data;
+    assert.deepEqual([d.amount, d.rest], ['690.00', 'skonto']);
+    r = await act('invoice', inv.id, 'pay', { date: TODAY, amount: '690.00', rest: 'skonto' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    after = r.data.record;
+    assert.equal(after.state, 'paid');
+  });
+
   test('Storno einer teilweise bezahlten Rechnung: Gutschrift zeigt, was zu erstatten ist', async () => {
     const inv = await invoiceFor(kunde2.id, 500);
     await act('invoice', inv.id, 'pay', { date: TODAY, amount: '100', rest: 'open' });
@@ -4733,6 +4818,52 @@ describe('Vertrieb: Leads von Privat- und Geschäftskunden bis zum Auftrag', () 
     assert.equal(after.orderId, o.id);
     const res = await fetch(`${BASE}/models/sale_order/${o.id}/pdf`, { headers: { authorization: `Bearer ${token}` } });
     assert.ok((await pdfText(Buffer.from(await res.arrayBuffer()))).includes('Sehr geehrte Damen und Herren,'));
+  });
+
+  test('Logikprüfung 2, Punkt 11: Beauftragen storniert nur Varianten – eigene Leistungen bleiben offen; Vermerk an den stornierten Angeboten', async () => {
+    // eigener Geschäftsbereich, damit die Auswertung unten unberührt bleibt
+    const area = (await admin.get('/models/business_area?q=PV Gewerbe')).data.items[0];
+    const l = (await admin.post('/models/lead', { customerType: 'private', contactName: 'Familie Mittagsruh', city: 'Kamen', businessAreaId: area.id })).data;
+    const meta = (await admin.get('/meta')).data.find((m) => m.name === 'lead');
+    assert.deepEqual(meta.actions.find((a) => a.key === 'quote').input.find((f) => f.key === 'variant').options.map((o) => o[0] ?? o.value), ['variant', 'separate']);
+    assert.equal((await defaults('lead', l.id, 'quote')).data.variant, 'variant');
+    const quote = async (name, variant, price) => {
+      const q = await act('lead', l.id, 'quote', { name, billingMethod: 'ordered', ...(variant ? { variant } : {}) });
+      assert.equal(q.status, 200, JSON.stringify(q.data));
+      await line(q.data.open.id, name, price);
+      return (await admin.get(`/models/sale_order/${q.data.open.id}`)).data;
+    };
+    const a = await quote('Wärmepumpe 9 kW', null, '18000'); // ohne Angabe: Variante wie bisher
+    const b = await quote('Wärmepumpe 12 kW', 'variant', '21000');
+    const pv = await quote('PV-Anlage 6 kWp (anderes Gewerk)', 'separate', '9000');
+    const pv2 = await quote('Speicher 5 kWh (anderes Gewerk)', 'separate', '4000');
+    assert.deepEqual([a.leadVariant, b.leadVariant, pv.leadVariant, pv2.leadVariant], [true, true, false, false]);
+    let x = (await admin.get(`/models/lead/${l.id}`)).data;
+    assert.equal(x.quotedAmount, '34000.00', 'höchste Variante + eigene Leistungen');
+
+    // eine eigene Leistung beauftragen: alles andere bleibt offen, der Lead ist gewonnen
+    let r = await act('sale_order', pv2.id, 'confirm');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`offen bleiben: ${a.number}, ${b.number}, ${pv.number}`));
+    x = (await admin.get(`/models/lead/${l.id}`)).data;
+    assert.equal(x.state, 'won');
+    assert.equal(x.orderId, pv2.id);
+    for (const o of [a, b, pv]) assert.equal((await admin.get(`/models/sale_order/${o.id}`)).data.state, 'draft');
+
+    // die Variante B beauftragen: Variante A storniert (mit Vermerk), die PV-Anlage bleibt offen
+    r = await act('sale_order', b.id, 'confirm');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Varianten storniert: ${a.number}; offen bleiben \\(eigene Leistungen\\): ${pv.number}`));
+    assert.equal((await admin.get(`/models/sale_order/${a.id}`)).data.state, 'cancel');
+    assert.equal((await admin.get(`/models/sale_order/${pv.id}`)).data.state, 'draft');
+    const notes = await sql(`SELECT model, record_id, body FROM messages WHERE model = 'sale_order' AND record_id = ANY($1) ORDER BY id`, [[a.id, b.id]]);
+    assert.ok(notes.some((n) => n.record_id === a.id && n.body === `Storniert: Die Variante ${b.number} zum selben Lead wurde beauftragt.`), JSON.stringify(notes));
+    assert.ok(notes.some((n) => n.record_id === b.id && n.body.startsWith(`Andere Angebote zum Lead – Varianten storniert: ${a.number}`)), JSON.stringify(notes));
+    x = (await admin.get(`/models/lead/${l.id}`)).data;
+    assert.equal(x.quotedAmount, '34000.00', 'B + PV + Speicher');
+    // die PV-Anlage später ebenfalls beauftragen
+    assert.equal((await act('sale_order', pv.id, 'confirm')).status, 200);
+    assert.equal((await admin.get(`/models/sale_order/${pv.id}`)).data.state, 'confirmed');
   });
 
   test('Verloren nur mit Grund; offene Angebote werden storniert; wieder öffnen löscht den Grund', async () => {
