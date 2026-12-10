@@ -2549,6 +2549,8 @@ export const invoicePayments = pgTable(
     note: varchar('note', { length: 300 }),
     /** Rückbuchung (z. B. Rücklastschrift nach der DATEV-Übergabe): hebt diese Zahlung mit umgekehrten Beträgen auf */
     reversalOfId: integer('reversal_of_id').references((): AnyPgColumn => invoicePayments.id),
+    /** Einzug aus einem Lastschrift-Lauf: der Kontoumsatz wird mit dieser Zahlung verknüpft, statt eine neue anzulegen */
+    debitRunLineId: integer('debit_run_line_id').references((): AnyPgColumn => debitRunLines.id),
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
@@ -2556,6 +2558,7 @@ export const invoicePayments = pgTable(
     index('invoice_payments_invoice_idx').on(t.invoiceId),
     index('invoice_payments_bank_idx').on(t.bankLineId),
     uniqueIndex('invoice_payments_reversal_uq').on(t.reversalOfId),
+    uniqueIndex('invoice_payments_debit_line_uq').on(t.debitRunLineId).where(sql`reversal_of_id IS NULL`),
   ],
 );
 

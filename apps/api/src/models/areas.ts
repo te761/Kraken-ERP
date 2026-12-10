@@ -251,7 +251,7 @@ export async function areaReport(tx: Tx, companyIds: number[], year: number) {
     SELECT a.id, a.name, a.code,
       (SELECT coalesce(sum(o.amount_untaxed), 0) FROM sale_orders o WHERE o.business_area_id IS NOT DISTINCT FROM a.id AND o.state IN ('draft', 'sent') AND o.company_id = ANY(${ids}::int[])) AS quotes,
       (SELECT coalesce(sum(o.amount_untaxed - o.amount_invoiced), 0) FROM sale_orders o WHERE o.business_area_id IS NOT DISTINCT FROM a.id AND o.state = 'confirmed' AND o.company_id = ANY(${ids}::int[])) AS backlog,
-      (SELECT coalesce(sum(i.amount_residual), 0) FROM invoices i WHERE ${AREA_OF} IS NOT DISTINCT FROM a.id AND i.kind = 'invoice' AND i.state = 'posted' AND i.company_id = ANY(${ids}::int[])) AS receivables,
+      (SELECT coalesce(sum(i.amount_residual), 0) FROM invoices i WHERE ${AREA_OF} IS NOT DISTINCT FROM a.id AND i.kind = 'invoice' AND i.amount_total > 0 AND i.state = 'posted' AND i.company_id = ANY(${ids}::int[])) AS receivables,
       (SELECT count(*) FROM projects p WHERE p.business_area_id IS NOT DISTINCT FROM a.id AND p.active AND p.state = 'active' AND p.company_id = ANY(${ids}::int[]))::int AS projects,
       (SELECT count(*) FROM projects p WHERE p.business_area_id IS NOT DISTINCT FROM a.id AND p.active AND p.state = 'active' AND p.next_deadline < current_date AND p.company_id = ANY(${ids}::int[]))::int AS overdue,
       coalesce((SELECT json_agg(json_build_array(m, net) ORDER BY m) FROM inv WHERE inv.area IS NOT DISTINCT FROM a.id), '[]') AS months

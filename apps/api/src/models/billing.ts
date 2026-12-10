@@ -4,14 +4,14 @@
  * Leistungszeitraum, Handlingsfee). Die Faktura entscheidet bei jeder Rechnung, wie abgerechnet wird.
  */
 import { and, eq, sql } from 'drizzle-orm';
-import { invoiceLines, invoices, measurementLines, measurements, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
+import { invoiceLines, invoices, measurementLines, measurements, messages, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
-import { addPayment } from '../billing/payments';
+import { addPayment, isRefund } from '../billing/payments';
 import { dunningTooSoon } from '../billing/dunning';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
-import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
+import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, openDownPayments, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 export const TAX: Options = [
   ['19', '19 %'],
@@ -269,7 +269,22 @@ export const saleOrderModel = defineModel({
           rebill: input.rebill !== false,
         });
         await ctx.note('Rechnungsentwurf erstellt.');
-        return { message: 'Rechnungsentwurf erstellt – bitte prüfen und buchen', open: { model: 'invoice', id } };
+        const eur = (v: number) => v.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
+        let hint = '';
+        if (input.invoiceType === 'final') {
+          const [inv] = await ctx.tx.select({ total: invoices.amountTotal }).from(invoices).where(eq(invoices.id, id));
+          if (Number(inv.total) < 0) hint = ` – die Abschläge übersteigen die Leistung: Guthaben des Kunden ${eur(-Number(inv.total))}, nach dem Buchen offen als Erstattung`;
+        } else if (input.invoiceType !== 'down_payment') {
+          // Abschläge zieht nur die Schlussrechnung ab: Wer mit normalen Rechnungen alles abrechnet, muss sie trotzdem stellen
+          const ids = [record.id as number, ...((input.extraOrderIds as number[]) ?? [])];
+          const dps = await openDownPayments(ctx.tx, ids);
+          if (dps.length) {
+            const list = dps.map((d) => d.number).join(', ');
+            hint = ` – Achtung: ${dps.length === 1 ? 'der Abschlag' : 'die Abschläge'} ${list} ${dps.length === 1 ? 'ist' : 'sind'} noch nicht verrechnet. Abgezogen wird erst mit der Schlussrechnung; ist dies die letzte Rechnung, bitte stattdessen „Schlussrechnung“ wählen`;
+            await ctx.tx.insert(messages).values({ model: 'invoice', recordId: id, body: `Hinweis: Abschlag ${list} ist noch nicht verrechnet – er wird erst mit der Schlussrechnung abgezogen.`, createdBy: ctx.user.id });
+          }
+        }
+        return { message: `Rechnungsentwurf erstellt – bitte prüfen und buchen${hint}`, open: { model: 'invoice', id } };
       },
     },
     {
@@ -279,6 +294,14 @@ export const saleOrderModel = defineModel({
       confirm: 'Auftrag abschließen? Danach sind keine Aufmaße und Rechnungen mehr möglich.',
       async run(record, _input, ctx) {
         await openWorkOf(ctx, record.id as number, 'abschließen');
+        // nicht verrechnete Abschläge: nach dem Abschluss ließe sich keine Schlussrechnung mehr buchen – der Kunde zahlte sie doppelt
+        const dps = await openDownPayments(ctx.tx, [record.id as number]);
+        if (dps.length) {
+          throw new UserError(
+            `${dps.length === 1 ? 'Der Abschlag' : 'Die Abschläge'} ${dps.map((d) => d.number).join(', ')} ${dps.length === 1 ? 'ist' : 'sind'} noch nicht verrechnet – bitte zuerst die Schlussrechnung erstellen und buchen. Sie zieht die Abschläge ab, auch wenn keine Leistung mehr offen ist.`,
+            409,
+          );
+        }
         await ctx.set({ state: 'done' });
         const open = Number(record.amountUntaxed ?? 0) - Number(record.amountInvoiced ?? 0);
         return open > 0.005
@@ -731,7 +754,7 @@ export const invoiceModel = defineModel({
           writeoffReason: writeoff ? (reason as 'skonto' | 'difference' | 'bad_debt') : null,
           note: (input.note as string) || null,
         });
-        return invoice.state === 'paid' ? (record.kind === 'credit_note' ? 'Erstattet' : 'Bezahlt') : `Teilzahlung erfasst – offen noch ${Number(invoice.amountResidual).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}`;
+        return invoice.state === 'paid' ? (isRefund(invoice) ? 'Erstattet' : 'Bezahlt') : `${isRefund(invoice) ? 'Teilerstattung' : 'Teilzahlung'} erfasst – offen noch ${Number(invoice.amountResidual).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}`;
       },
     },
     {
@@ -763,6 +786,7 @@ export const invoiceModel = defineModel({
         return { sendMail: mailConfigured() && !!d.to, to: d.to };
       },
       async run(record, input, ctx) {
+        if (Number(record.amountTotal) < 0) throw new UserError('Die Rechnung ist ein Guthaben des Kunden – offen ist die Erstattung, gemahnt wird nicht', 409);
         const due = record.dueDate as string | null;
         if (!due || due >= today()) throw new UserError('Die Rechnung ist noch nicht fällig', 409);
         const level = Number(record.dunningLevel ?? 0);

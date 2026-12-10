@@ -9,8 +9,12 @@ import { PageHead } from '../components/PageHead';
  * der Rest steht hier mit Vorschlägen – ein Klick ordnet zu, eine Suche findet jede offene Rechnung.
  */
 interface Suggestion {
-  /** return = Rücklastschrift: id ist die Zahlung, die zurückgenommen wird */
-  model: 'invoice' | 'vendor_bill' | 'return';
+  /**
+   * return = Rücklastschrift: id ist die Zahlung, die zurückgenommen wird.
+   * debit = Einzug eines Lastschrift-Laufs (id = Zahlung), debit_run = Sammelgutschrift eines Laufs (id = Lauf):
+   * die Zahlung ist schon gebucht, die Zuordnung verknüpft sie nur mit dem Umsatz.
+   */
+  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run';
   id: number;
   label: string;
   amount: number;
@@ -232,7 +236,8 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
             <button key={`${s.model}${s.id}`} type="button" className="bank-sugg" disabled={run.isPending} onClick={() => {
                 if (s.model === 'return') {
                   if (window.confirm('Die Zahlung an der Rechnung zurücknehmen? Die Rechnung ist danach wieder offen.')) run.mutate({ url: `/bank/lines/${line.id}/return`, body: { paymentId: s.id } });
-                } else assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }]);
+                } else if (s.model === 'debit' || s.model === 'debit_run') assign([{ model: s.model, id: s.id }]);
+                else assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }]);
               }}>
               <span className="bank-sugg-label">{s.label}</span>
               <span className="bank-sugg-why">

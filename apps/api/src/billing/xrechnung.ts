@@ -196,7 +196,9 @@ export function buildXRechnung(inv: XInvoice): { xml: string; warnings: string[]
     inv.serviceStart && inv.serviceEnd
       ? `<ram:BillingSpecifiedPeriod><ram:StartDateTime><udt:DateTimeString format="102">${d102(inv.serviceStart)}</udt:DateTimeString></ram:StartDateTime><ram:EndDateTime><udt:DateTimeString format="102">${d102(inv.serviceEnd)}</udt:DateTimeString></ram:EndDateTime></ram:BillingSpecifiedPeriod>`
       : '';
-  const termsText = inv.debit
+  const termsText = inv.amountTotal < 0
+    ? 'Guthaben zu Ihren Gunsten – der Betrag wird erstattet'
+    : inv.debit
     ? `Der Betrag wird ${inv.dueDate ? `zum ${inv.dueDate.split('-').reverse().join('.')} ` : 'zur Fälligkeit '}per SEPA-Basislastschrift eingezogen`
     : inv.dueDate
       ? `Zahlbar ohne Abzug bis ${inv.dueDate.split('-').reverse().join('.')}`
