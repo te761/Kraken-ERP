@@ -16,6 +16,7 @@ import { seed } from '../db/seed';
 import { registerAllModels } from '../models';
 import { loadCustomFields } from '../core/customFields';
 import type { UserContext } from '../core/model';
+import { errText } from '../core/logsafe';
 import { DemoBase, DemoBaseFile, DEMO_BASE_FILE } from './base';
 import { DEMO_PASSWORD, SHOWCASE_MARKER, Showcase } from './showcase';
 import { demoBlockedBy } from './guard';
@@ -86,7 +87,8 @@ async function main() {
 }
 
 main().catch(async (err) => {
-  console.error(`\nDemodaten abgebrochen: ${err instanceof Error ? err.message : err}`);
+  // ohne Datenwerte: drizzle hängt an „Failed query“ die Parameter an (Passwort- und Schlüssel-Hashes der Demo-Benutzer)
+  console.error(`\nDemodaten abgebrochen: ${errText(err)}`);
   await pool.end().catch(() => undefined);
   process.exit(2);
 });

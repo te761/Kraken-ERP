@@ -15,6 +15,7 @@ import { stockMoves } from '../db/schema';
 import { getModel } from '../core/registry';
 import { RecordsService } from '../core/records.service';
 import type { ModelDef, UserContext } from '../core/model';
+import { errText, redact } from '../core/logsafe';
 
 type Row = Record<string, any>;
 /** Verweis in base.json: _id im Zielmodell, Name eines mitgelieferten Datensatzes oder Lagerort eines Fahrzeugs */
@@ -185,6 +186,7 @@ export class DemoBase {
 function describe(err: unknown): string {
   const resp = (err as { getResponse?: () => { message?: string; fields?: Record<string, string> } }).getResponse?.();
   if (resp) return `${resp.message ?? 'Fehler'}${resp.fields ? ` (${Object.entries(resp.fields).map(([k, v]) => `${k}: ${v}`).join(', ')})` : ''}`;
+  // Meldung der Datenbank mit geschwärzten Werten – nie die Parameter einer fehlgeschlagenen Abfrage
   const cause = (err as { cause?: { message?: string } }).cause?.message;
-  return cause ?? (err instanceof Error ? err.message : String(err));
+  return cause ? redact(cause) : errText(err).split('\n')[0];
 }
