@@ -864,8 +864,10 @@ export const saleOrders = pgTable(
       .references(() => partners.id),
     projectId: integer('project_id').references(() => projects.id),
     businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
-    /** Angebot zu einem Lead (mehrere Angebote = Varianten; wird eines beauftragt, verfallen die anderen) */
+    /** Angebot zu einem Lead (mehrere Angebote = Varianten oder eigene Leistungen, siehe leadVariant) */
     leadId: integer('lead_id').references((): AnyPgColumn => leads.id),
+    /** Variante (Alternative): wird eine Variante beauftragt, verfallen die anderen Varianten des Leads; sonst eigene Leistung, bleibt offen */
+    leadVariant: boolean('lead_variant').notNull().default(true),
     date: date('date').notNull().default(sql`current_date`),
     validUntil: date('valid_until'),
     introText: text('intro_text'),

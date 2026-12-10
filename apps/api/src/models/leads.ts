@@ -10,7 +10,7 @@ import { UserError } from '../core/errors';
 import { ActionContext, defineModel, Options } from '../core/model';
 import { today } from '../billing/payments';
 import { applyTemplate } from './areas';
-import { expiredQuote, saleOrderModel } from './billing';
+import { expiredQuote, leadSiblings, saleOrderModel } from './billing';
 import { partnerModel } from './contacts';
 
 export const CUSTOMER_TYPES: Options = [
@@ -212,7 +212,16 @@ export const leadModel = defineModel({
       primary: true,
       visibleIf: { state: 'open' },
       input: {
-        name: { label: 'Bezeichnung', type: 'char', maxLength: 200, help: 'Mehrere Angebote = Varianten (z. B. mit und ohne Speicher); wird eines beauftragt, verfallen die anderen' },
+        name: { label: 'Bezeichnung', type: 'char', maxLength: 200 },
+        variant: {
+          label: 'Neben anderen Angeboten des Leads',
+          type: 'selection',
+          help: 'Ohne Angabe: Variante (wie bisher)',
+          options: [
+            ['variant', 'Variante – Alternative (z. B. mit und ohne Speicher): wird eine beauftragt, verfallen die anderen Varianten'],
+            ['separate', 'Eigene Leistung (z. B. anderes Gewerk): bleibt offen, wenn ein anderes Angebot beauftragt wird'],
+          ],
+        },
         billingMethod: {
           label: 'Abrechnung',
           type: 'selection',
@@ -229,7 +238,7 @@ export const leadModel = defineModel({
           .from(saleOrders)
           .where(and(eq(saleOrders.leadId, record.id as number), eq(saleOrders.active, true)));
         const base = (record.name as string) ?? '';
-        return { name: n ? `${base} – Variante ${String.fromCharCode(65 + n)}` : base, billingMethod: 'ordered' };
+        return { name: n ? `${base} – Variante ${String.fromCharCode(65 + n)}` : base, billingMethod: 'ordered', variant: 'variant' };
       },
       async run(record, input, ctx) {
         const partnerId = await ensurePartner(record, ctx);
@@ -237,6 +246,8 @@ export const leadModel = defineModel({
           name: (input.name as string) || record.name,
           partnerId,
           leadId: record.id,
+          // Variante oder eigene Leistung: entscheidet, ob es beim Beauftragen eines anderen Angebots storniert wird (Logikprüfung 2, Punkt 11)
+          leadVariant: input.variant !== 'separate',
           businessAreaId: record.businessAreaId ?? null,
           billingMethod: input.billingMethod ?? 'ordered',
           validUntil: new Date(Date.now() + 30 * 86_400_000).toLocaleDateString('sv-SE'),
@@ -323,12 +334,14 @@ export const leadModel = defineModel({
           projectId = p.id;
           if (input.templateId) steps = await applyTemplate(ctx.tx, ctx.user, p.id, input.templateId as number);
         }
-        // Beauftragen: die Datenbank setzt den Lead auf gewonnen, storniert die anderen Varianten und entfernt offene Wahlpositionen
+        // Beauftragen: die Datenbank setzt den Lead auf gewonnen, storniert die anderen Varianten (eigene Leistungen bleiben offen)
+        // und entfernt offene Wahlpositionen
+        const others = await leadSiblings(ctx.tx, o);
         await ctx.tx.update(saleOrders).set({ state: 'confirmed', projectId, updatedBy: ctx.user.id, updatedAt: new Date() }).where(eq(saleOrders.id, o.id));
         const late = expiredQuote(o.validUntil);
-        await ctx.note(`Auftrag erhalten: ${o.number}${projectId && projectId !== o.projectId ? ` – Projekt angelegt${steps ? ` mit ${steps} Schritten` : ''}` : ''}.${late ? ` ${late}.` : ''}`);
+        await ctx.note(`Auftrag erhalten: ${o.number}${projectId && projectId !== o.projectId ? ` – Projekt angelegt${steps ? ` mit ${steps} Schritten` : ''}` : ''}.${others ? ` ${others}.` : ''}${late ? ` ${late}.` : ''}`);
         return {
-          message: `Gewonnen – ${o.number} ist beauftragt${projectId && projectId !== o.projectId ? `, Projekt${steps ? ` mit ${steps} Schritten` : ''} angelegt` : ''}${late ? `. ${late}` : ''}`,
+          message: `Gewonnen – ${o.number} ist beauftragt${projectId && projectId !== o.projectId ? `, Projekt${steps ? ` mit ${steps} Schritten` : ''} angelegt` : ''}${others ? `. ${others}` : ''}${late ? `. ${late}` : ''}`,
           open: projectId && projectId !== o.projectId ? { model: 'project', id: projectId } : { model: 'sale_order', id: o.id },
         };
       },
