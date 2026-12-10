@@ -24,7 +24,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 **Betrieb und Einrichtung**
 - [Betrieb: Sicherung, Wiederherstellung, Update, Prozess-Editor absichern](docs/betrieb.md)
 - [Einrichtung: E-Mail-Eingang, Stempel-Kiosk, Benachrichtigungen, Anmeldung über AD/LDAP/Entra](docs/einrichtung.md)
-- [Daten aus Odoo übernehmen](docs/odoo-import.md)
+- [Daten aus Odoo übernehmen](docs/odoo-import.md) · [Demodaten](docs/demodaten.md)
 
 **Entwicklung**
 - [Mitmachen](CONTRIBUTING.md) · [Verhaltenskodex](CODE_OF_CONDUCT.md)
@@ -64,7 +64,7 @@ Docker Compose.
 **Quick start:** `cp .env.example .env`, set the passwords and keys (production refuses to start with example values),
 then `docker compose up -d --build` and open `http://<server>:8080`. The first start creates the company and the
 administrator from `.env`; database migrations run on every start. Demo data: `docker compose exec api node
-dist/importer/cli.js --demo`. Tests: `scripts/test.sh` (needs PostgreSQL 16 with an empty database `erp_test`).
+dist/demo/cli.js`. Tests: `scripts/test.sh` (needs PostgreSQL 16 with an empty database `erp_test`).
 
 **Contributing:** issues and pull requests are welcome, in English or German ([CONTRIBUTING.md](CONTRIBUTING.md)). Code, comments and the user interface are
 German; please keep new user-facing text in German. Report security issues privately as described in

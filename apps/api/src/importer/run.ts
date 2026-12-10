@@ -519,8 +519,8 @@ export class OdooImport {
               : /pause|wartet|hold/i.test(stageName)
                 ? 'paused'
                 : 'active',
-        startDate: this.shift(date(r.date_start)),
-        endDate: this.shift(date(r.date)),
+        startDate: date(r.date_start),
+        endDate: date(r.date),
         digitalMeasurements: bool(r.$.digitalMeasurements),
         description: plain(r.description),
         companyId: this.company(r.company_id, null),
@@ -543,9 +543,9 @@ export class OdooImport {
         partnerId: this.idOf(r.partner_id) ?? undefined,
         assigneeIds: assignees,
         priority: str(r.priority) === '1' ? '1' : '0',
-        deadline: this.shift(date(r.date_deadline)),
-        plannedStart: this.shiftTime(datetime(r.planned_date_begin)),
-        plannedEnd: this.shiftTime(datetime(r.date_end)),
+        deadline: date(r.date_deadline),
+        plannedStart: datetime(r.planned_date_begin),
+        plannedEnd: datetime(r.date_end),
         allocatedHours: num(r.allocated_hours) ? num(r.allocated_hours)!.toFixed(2) : null,
         description: plain(r.description),
         voucherNumber: str(r.$.voucherNumber),
@@ -586,8 +586,8 @@ export class OdooImport {
         employeeId,
         projectId: this.idOf(r.$.project),
         vehicleId: this.idOf(r.$.vehicle),
-        start: this.shiftTime(start),
-        end: this.shiftTime(end),
+        start,
+        end,
         // kein Label in Odoo → das ERP nimmt die Projekt-Kurzbezeichnung; bei erneutem Lauf nicht wieder leeren
         label: str(r.$.label) ?? undefined,
         note: str(r.$.name),
@@ -615,8 +615,8 @@ export class OdooImport {
   /** Datum in deutscher Zeit aus einem Odoo-Zeitpunkt oder Datum */
   private day(v: unknown): string | null {
     const t = datetime(v);
-    if (!t) return this.shift(date(v));
-    return this.shift(new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }));
+    if (!t) return date(v);
+    return new Date(t).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
   }
 
   /** Vorhandenen Datensatz gleichen Namens übernehmen statt doppelt anzulegen (z. B. mitgelieferte Körperteile). */
@@ -842,7 +842,7 @@ export class OdooImport {
     const inj = getModel('injury')!;
     for (const r of pRows) {
       const name = str(r.$.name) ?? str(r.$.cause) ?? 'Personenschaden';
-      const occurredAt = this.shiftTime(datetime(r.$.occurredAt)) ?? (date(r.$.reportedOn) ? new Date(`${this.shift(date(r.$.reportedOn))}T12:00:00`).toISOString() : null);
+      const occurredAt = datetime(r.$.occurredAt) ?? (date(r.$.reportedOn) ? new Date(`${date(r.$.reportedOn)}T12:00:00`).toISOString() : null);
       if (!occurredAt) {
         this.fail(inj, r, name, 'Unfallzeitpunkt fehlt');
         continue;
@@ -1193,32 +1193,6 @@ export class OdooImport {
       .where(eq(sequences.code, 'cable_piece'));
   }
 
-  /** Demodaten: alle Termine um ganze Wochen verschieben, sodass die Demo-Woche die aktuelle Woche ist. */
-  private shiftDays = 0;
-
-  setDemoAnchor(anchorMonday: string) {
-    const [y, m, d] = anchorMonday.split('-').map(Number);
-    const anchor = Date.UTC(y, m - 1, d);
-    const now = new Date();
-    const monday = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
-    this.shiftDays = Math.round((monday - anchor) / (7 * 24 * 3600 * 1000)) * 7;
-    return this;
-  }
-
-  private shift(day: string | null): string | null {
-    if (!day || !this.shiftDays) return day;
-    const [y, m, d] = day.split('-').map(Number);
-    return new Date(Date.UTC(y, m - 1, d + this.shiftDays)).toISOString().slice(0, 10);
-  }
-
-  private shiftTime(t: string | null): string | null {
-    if (!t || !this.shiftDays) return t;
-    // in Ortszeit verschieben, damit 7:00 auch über die Zeitumstellung hinweg 7:00 bleibt
-    const d = new Date(t);
-    d.setDate(d.getDate() + this.shiftDays);
-    return d.toISOString();
-  }
-
   /* ───────────── Hilfsfunktionen ───────────── */
 
   /** Systembenutzer "Odoo-Import" – erscheint so im Verlauf; kann sich nicht anmelden. */
@@ -1253,10 +1227,10 @@ export class OdooImport {
       let val: unknown;
       switch (f.type) {
         case 'date':
-          val = this.shift(date(v));
+          val = date(v);
           break;
         case 'datetime':
-          val = this.shiftTime(datetime(v));
+          val = datetime(v);
           break;
         case 'bool':
           val = bool(v) || null;

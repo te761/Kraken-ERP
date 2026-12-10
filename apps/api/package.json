@@ -12,7 +12,7 @@
     "test": "npm run build && node --test --test-concurrency=1 test/*.test.mjs",
     "build:watch": "tsc -p tsconfig.build.json --watch",
     "import": "node dist/importer/cli.js",
-    "demo": "node dist/importer/cli.js --demo"
+    "demo": "node dist/demo/cli.js"
   },
   "dependencies": {
     "@hyzyla/pdfium": "^2.1.13",

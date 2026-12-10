@@ -1,5 +1,6 @@
 /**
- * Tests für den Odoo-Import: CSV-Demodaten und Live-API (gegen einen nachgebauten Odoo-Server).
+ * Tests für den Odoo-Import: CSV-Testdaten (test/fixtures/odoo-export, fiktive Odoo-Installation) und Live-API (gegen einen
+ * nachgebauten Odoo-Server). Dazu die Demodaten (node dist/demo/cli.js), die ohne Odoo auskommen.
  * Setzt die Testdatenbank zurück und ruft den Import wie im Betrieb über die Kommandozeile auf.
  */
 import { spawn } from 'node:child_process';
@@ -13,15 +14,8 @@ import pg from 'pg';
 
 const DB = process.env.TEST_DATABASE_URL ?? 'postgres://erp:erp@localhost:5432/erp_test';
 const CLI = path.join(import.meta.dirname, '..', 'dist', 'importer', 'cli.js');
-const DEMO = path.join(import.meta.dirname, '..', 'demo', 'odoo-export');
-// --demo verschiebt die Daten in die aktuelle Woche (Anker: Montag, 2. November 2026) – Erwartungen ebenso
-const demoDay = (iso) => {
-  const now = new Date();
-  const monday = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
-  const shift = Math.round((monday - Date.UTC(2026, 10, 2)) / (7 * 86_400_000)) * 7;
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + shift)).toISOString().slice(0, 10);
-};
+const DEMO_CLI = path.join(import.meta.dirname, '..', 'dist', 'demo', 'cli.js');
+const DEMO = path.join(import.meta.dirname, 'fixtures', 'odoo-export');
 const deDay = (iso) => iso.split('-').reverse().join('.');
 let client;
 
@@ -57,12 +51,12 @@ before(async () => {
 });
 after(() => client.end());
 
-describe('Import aus CSV (Demodaten)', () => {
+describe('Import aus CSV (Testdaten)', () => {
   before(resetDb);
 
   test('erster Lauf legt alles an, meldet nur die fehlerhafte IBAN', async () => {
-    // Vorlagenpaket mit eigenen Feldern vorher installieren; die Studio-Felder dazu stehen in demo/odoo-export/mapping.json
-    const r = await runImport(['--demo', '--no-showcase', '--package', 'energie-netzbau']);
+    // Vorlagenpaket mit eigenen Feldern vorher installieren; die Studio-Felder dazu stehen in test/fixtures/odoo-export/mapping.json
+    const r = await runImport(['--csv', DEMO, '--package', 'energie-netzbau']);
     assert.match(r.out, /Vorlagenpaket energie-netzbau installiert \(aussendienst-basis, energie-netzbau\)/);
     assert.equal(r.code, 0, r.out);
     assert.deepEqual(counts(r.out, 'Kontakte'), [44, 0, 0, 0]);
@@ -120,7 +114,7 @@ describe('Import aus CSV (Demodaten)', () => {
     const pieces = await q(`select number, remaining_length, state, lot, note from cable_pieces order by number`);
     assert.deepEqual(pieces.map((x) => [x.number, x.remaining_length, x.state]), [['KP-00038', '0.00', 'used'], ['KP-00041', '853.00', 'available'], ['KP-00042', '250.00', 'available']]);
     assert.equal(pieces[1].lot, 'Trommel 2026-118');
-    assert.ok(pieces[1].note.includes(`Zuschnitte in Odoo:\n- ${deDay(demoDay('2026-10-28'))}: 85 m (HA Ginsterweg 3)`), pieces[1].note);
+    assert.ok(pieces[1].note.includes(`Zuschnitte in Odoo:\n- ${deDay('2026-10-28')}: 85 m (HA Ginsterweg 3)`), pieces[1].note);
     assert.equal((await q(`select count(*)::int n from cable_cuts`))[0].n, 0, 'Odoo-Zuschnitte buchen keinen Verbrauch nach');
     assert.equal((await q(`select next_number from sequences where code = 'cable_piece'`))[0].next_number, 43);
   });
@@ -173,11 +167,11 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.equal(v['MU-NB 450'].type, 'truck');
     assert.equal(v['Kubota KX057 Minibagger'].type, 'excavator');
 
-    // Einsätze liegen in der aktuellen Woche, 7–16 Uhr Ortszeit
+    // Einsätze wie in Odoo (Woche ab 2. November 2026), 7–16 Uhr Ortszeit
     const [a] = await q(`select to_char(start at time zone 'Europe/Berlin', 'HH24:MI') s, to_char("end" at time zone 'Europe/Berlin', 'HH24:MI') e,
-      date_trunc('week', start at time zone 'Europe/Berlin')::date = date_trunc('week', now() at time zone 'Europe/Berlin')::date as this_week, label
+      to_char(date_trunc('week', start at time zone 'Europe/Berlin'), 'YYYY-MM-DD') week, label
       from assignments where note = 'Kolonne A' order by start limit 1`);
-    assert.deepEqual(a, { s: '07:00', e: '16:00', this_week: true, label: 'RRN Los 3' });
+    assert.deepEqual(a, { s: '07:00', e: '16:00', week: '2026-11-02', label: 'RRN Los 3' });
   });
 
   test('Studio-Objekte: Wartung, Unfälle, Begehungen, Personenschäden, Vorsorge', async () => {
@@ -198,7 +192,7 @@ describe('Import aus CSV (Demodaten)', () => {
     assert.deepEqual(insp[0], { number: 'BEG-2026-014', finding_count: 4, open_findings: 3 });
     const f = await q(`select f.name, s.name stage, f.closed_at::text, f.rating from findings f join finding_stages s on s.id = f.stage_id order by f.id`);
     assert.equal(f[0].rating, 'danger');
-    assert.equal(f[0].closed_at, demoDay('2026-10-30'));
+    assert.equal(f[0].closed_at, '2026-10-30');
     // in Odoo erledigt, aber ohne Maßnahme → letzte offene Phase, mit Hinweis
     assert.equal(f[2].stage, 'Kontrolle');
     assert.equal(f[2].closed_at, null);
@@ -221,7 +215,7 @@ describe('Import aus CSV (Demodaten)', () => {
   });
 
   test('Hinweise nennen Anpassungen und nicht übernommene Dateien', async () => {
-    const r = await runImport(['--demo', '--no-showcase']);
+    const r = await runImport(['--csv', DEMO]);
     assert.match(r.out, /Hinweise/);
     assert.match(r.out, /Feuerlöscher im Baucontainer abgelaufen.*Kontrolle/);
     assert.match(r.out, /Nachweisdatei/);
@@ -240,7 +234,7 @@ describe('Import aus CSV (Demodaten)', () => {
 
   test('zweiter Lauf ändert nichts und schreibt keinen Verlauf', async () => {
     const before = (await q('select count(*)::int n from audit_log'))[0].n;
-    const r = await runImport(['--demo', '--no-showcase']);
+    const r = await runImport(['--csv', DEMO]);
     assert.deepEqual(counts(r.out, 'Kontakte'), [0, 0, 44, 0]);
     assert.deepEqual(counts(r.out, 'Mitarbeiter'), [0, 0, 21, 0]);
     assert.deepEqual(counts(r.out, 'Aufgaben'), [0, 0, 30, 0]);
@@ -357,38 +351,88 @@ describe('Issue #6: Zahlungsbedingung mit Skonto, Steuer ohne Satz, deutsches Za
   });
 });
 
-describe('Demodaten nur auf einer Datenbank ohne eigene Daten (oder mit --force); Bericht nur für den Benutzer lesbar', () => {
+describe('Bericht nur für den Benutzer lesbar', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'bericht-'));
   const report = path.join(dir, 'bericht.json');
   before(resetDb);
 
-  test('leere Datenbank: --demo läuft, ein zweiter Lauf auf den Demodaten ebenso; Berichtsdatei mit Rechten 600', async () => {
-    writeFileSync(report, '{}', { mode: 0o644 }); // schon vorhanden und für alle lesbar
-    const first = await runImport(['--demo', '--no-showcase', '--report', report]);
+  test('Berichtsdatei mit Rechten 600, auch wenn sie schon für alle lesbar war', async () => {
+    writeFileSync(report, '{}', { mode: 0o644 });
+    const first = await runImport(['--csv', DEMO, '--report', report]);
     assert.equal(first.code, 0, first.out);
     assert.equal(statSync(report).mode & 0o777, 0o600, 'Bericht enthält Namen: nur für den Benutzer');
     assert.ok(JSON.parse(readFileSync(report, 'utf8')).models);
-    assert.equal((await runImport(['--demo', '--no-showcase'])).code, 0, 'Demodaten haben eine Odoo-Herkunft – erneutes Laden ist erlaubt');
   });
 
-  test('eigene Daten ohne Odoo-Herkunft: --demo bricht ab, ohne etwas anzulegen; mit --force geht es', async () => {
-    await q(`update partners set odoo_ref = null where id = (select min(id) from partners)`);
+  test('--demo gibt es im Odoo-Import nicht mehr: Hinweis auf den eigenen Befehl', async () => {
+    const r = await runImport(['--demo']);
+    assert.equal(r.code, 2);
+    assert.match(r.out, /node dist\/demo\/cli\.js/);
+  });
+});
+
+/** Demodaten wie im Betrieb als eigener Prozess laden */
+function runDemo(args = []) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [DEMO_CLI, ...args], { env: { ...process.env, DATABASE_URL: DB, COMPANY_NAME: 'Testfirma GmbH' } });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (out += d));
+    child.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+describe('Demodaten ohne Odoo: nur auf einer Datenbank ohne eigene Daten (oder mit --force)', () => {
+  before(resetDb);
+
+  test('Grunddaten nativ: keine Odoo-Herkunft, Termine in der aktuellen Woche, Kraken vergibt die Nummern; zweiter Lauf überspringt', async () => {
+    const r = await runDemo(['--no-showcase']);
+    assert.equal(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /✗/, r.out);
+    const n = async (t, w = 'true') => (await q(`select count(*)::int n from ${t} where ${w}`))[0].n;
+    assert.equal(await n('partners'), 44);
+    assert.equal(await n('employees'), 21);
+    assert.equal(await n('tasks'), 30);
+    assert.equal(await n('assignments'), 145);
+    assert.equal(await n('injuries'), 3);
+    for (const t of ['partners', 'employees', 'products', 'projects', 'tasks', 'assignments', 'stock_locations', 'cable_pieces']) {
+      assert.equal(await n(t, 'odoo_ref is not null'), 0, `${t} ohne Odoo-Herkunft`);
+    }
+    assert.equal(await n('odoo_import_state'), 0, 'kein Odoo-Import gelaufen');
+    assert.equal(await n('task_stages', 'not active'), 0, 'Standardphasen bleiben');
+    // Plantafel zeigt die aktuelle Woche
+    const monday = new Date();
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    const mon = monday.toLocaleDateString('sv-SE');
+    assert.ok((await n('assignments', `start::date >= '${mon}'::date and start::date < '${mon}'::date + 14`)) === 145);
+    // Bestand und Nummernkreise
+    assert.equal((await q(`select sum(quantity)::int s from stock_quants`))[0].s, 5031);
+    assert.deepEqual((await q(`select number from tasks order by id limit 1`))[0], { number: 'A-00001' });
+    const seq = Object.fromEntries((await q(`select code, next_number from sequences where code in ('debitor','creditor','employee')`)).map((x) => [x.code, Number(x.next_number)]));
+    assert.ok(seq.debitor > 10001 && seq.creditor > 70001 && seq.employee > 1020, JSON.stringify(seq));
+    const again = await runDemo(['--no-showcase']);
+    assert.equal(again.code, 0, again.out);
+    assert.match(again.out, /Grunddaten der Demo sind schon geladen – übersprungen/);
+    assert.equal(await n('partners'), 44);
+  });
+
+  test('eigene Daten (hier aus dem Odoo-Import): bricht ab, ohne etwas anzulegen', async () => {
+    await resetDb();
+    assert.equal((await runImport(['--csv', DEMO])).code, 0);
     const before = (await q(`select count(*)::int n from partners`))[0].n;
-    const r = await runImport(['--demo', '--no-showcase']);
+    const r = await runDemo(['--no-showcase']);
     assert.equal(r.code, 2, r.out);
-    assert.match(r.out, /enthält schon eigene Daten \(1 Kontakte\)/);
+    assert.match(r.out, /enthält schon eigene Daten \(44 Kontakte, 21 Mitarbeiter/);
     assert.match(r.out, /--force/);
     assert.equal((await q(`select count(*)::int n from partners`))[0].n, before, 'nichts angelegt');
-    const forced = await runImport(['--demo', '--no-showcase', '--force']);
-    assert.equal(forced.code, 0, forced.out);
   });
 });
 
 describe('Demodaten für alle Bereiche (Rundgang)', () => {
   before(resetDb);
 
-  test('--demo lädt alle Bereiche ohne Fehler, Demo-Benutzer können sich anmelden; zweiter Lauf überspringt den Rundgang', async () => {
-    const r = await runImport(['--demo']);
+  test('Demodaten laden alle Bereiche ohne Fehler, Demo-Benutzer können sich anmelden; zweiter Lauf überspringt alles', async () => {
+    const r = await runDemo();
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /Demodaten für alle Bereiche/);
     assert.doesNotMatch(r.out, /✗/, r.out);
@@ -416,8 +460,8 @@ describe('Demodaten für alle Bereiche (Rundgang)', () => {
     assert.ok((await n('payroll_exports')) >= 1);
     assert.ok((await n('bank_statement_lines', `state = 'matched'`)) >= 1);
     assert.equal(await n('users', `login like '%@demo.kraken'`), 10);
-    // zweiter Lauf: Odoo-Teil unverändert, Rundgang übersprungen (kein Abbruch wegen „eigener Daten“)
-    const again = await runImport(['--demo']);
+    // zweiter Lauf: Grunddaten und Rundgang übersprungen (kein Abbruch wegen „eigener Daten“)
+    const again = await runDemo();
     assert.equal(again.code, 0, again.out);
     assert.match(again.out, /Rundgang-Demodaten sind schon geladen – übersprungen/);
   });

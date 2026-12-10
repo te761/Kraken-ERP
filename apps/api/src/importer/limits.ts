@@ -26,23 +26,3 @@ export function decodeBase64Limited(text: string, max: number): Buffer | null {
   const data = Buffer.from(text, 'base64');
   return data.length > max ? null : data;
 }
-
-export interface OwnData {
-  partners: number;
-  employees: number;
-  projects: number;
-  products: number;
-}
-
-/** --demo auf einer Datenbank mit eigenen Daten (ohne Odoo-Herkunft) verhindern: Hinweistext oder null */
-export function demoBlockedBy(own: OwnData): string | null {
-  const parts = [
-    [own.partners, 'Kontakte'],
-    [own.employees, 'Mitarbeiter'],
-    [own.projects, 'Projekte'],
-    [own.products, 'Produkte'],
-  ].filter(([n]) => Number(n) > 0).map(([n, l]) => `${n} ${l}`);
-  return parts.length
-    ? `Abbruch: Die Datenbank enthält schon eigene Daten (${parts.join(', ')}). --demo würde erfundene Kunden, Mitarbeiter und Bankkonten daneben anlegen. Mit --force trotzdem laden.`
-    : null;
-}

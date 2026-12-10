@@ -1,5 +1,5 @@
 /**
- * Demodaten für alle Bereiche („Rundgang“). Läuft nach dem Odoo-Demo-Import (`--demo`) und ergänzt den fiktiven
+ * Demodaten für alle Bereiche („Rundgang“). Läuft nach den Grunddaten der Demo (base.ts, `node dist/demo/cli.js`) und ergänzt den fiktiven
  * Netzbau-Betrieb um Benutzer, Vertrieb, Faktura, Verträge, Lastschrift, Einkauf, Lager, Zeiterfassung, Urlaub,
  * Lohn, Spesen, Fuhrpark, Tickets, QM, Schulungen, Leistungen, Formulare und Geräte.
  *
@@ -383,7 +383,7 @@ export class Showcase {
     const tobias = this.who('tobias');
     const andreas = this.who('andreas');
     const werner = this.who('werner');
-    const main = await this.idOf('stock_locations', `name = 'Musterstadt'`);
+    const main = await this.idOf('stock_locations', `kind = 'internal' AND parent_id IS NULL`);
     const van = await this.idOf('stock_locations', `name = 'Fahrzeug MU-NB 401'`);
     const project1 = await this.idOf('projects', `code IS NOT NULL OR true`);
     const task = await this.idOf('tasks', `project_id = ${project1}`);
@@ -436,7 +436,7 @@ export class Showcase {
   // ───────────── Lager ─────────────
   private async stock() {
     const werner = this.who('werner');
-    const main = await this.idOf('stock_locations', `name = 'Musterstadt'`);
+    const main = await this.idOf('stock_locations', `kind = 'internal' AND parent_id IS NULL`);
     const supplier = await this.idOf('stock_locations', `kind = 'supplier'`);
     const site = await this.idOf('stock_locations', `kind = 'site'`);
     const van = await this.idOf('stock_locations', `name = 'Fahrzeug MU-NB 402'`);
