@@ -1,5 +1,5 @@
 {
-  "$comment": "Zuordnung der Demodaten (fiktive Odoo-Installation) – Vorlage für eigene: docs/odoo-mapping.example.json",
+  "$comment": "Zuordnung der Testdaten für den Odoo-Import (fiktive Odoo-Installation) – Vorlage für eigene: docs/odoo-mapping.example.json",
   "models": {
     "assignment": "x_assignment",
     "maintenanceTag": "x_maintenance_tag",

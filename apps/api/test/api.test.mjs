@@ -4797,7 +4797,7 @@ describe('Branchenneutral: eigene Felder, Vorlagenpakete, Nachschlagetabellen', 
     const walk = (dir) => {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const p = path.join(dir, e.name);
-        // Demo-Rundgang (--demo): Beispieldaten zum Vorlagenpaket Energie/Netzbau, keine Programmlogik
+        // Demodaten (node dist/demo/cli.js): Beispieldaten zum Vorlagenpaket Energie/Netzbau, keine Programmlogik
         if (e.isDirectory()) p !== path.join(root, 'api', 'src', 'demo') && walk(p);
         else if (/\.(ts|tsx)$/.test(e.name)) {
           fs.readFileSync(p, 'utf8').split('\n').forEach((line, i) => words.test(line) && hits.push(`${path.relative(root, p)}:${i + 1}: ${line.trim().slice(0, 100)}`));

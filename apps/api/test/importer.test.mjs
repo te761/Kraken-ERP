@@ -8,7 +8,8 @@ import http from 'node:http';
 import { createRequire } from 'node:module';
 
 const { OdooApiSource } = createRequire(import.meta.url)('../dist/importer/source.js');
-const { checkOdooUrl, decodeBase64Limited, demoBlockedBy } = createRequire(import.meta.url)('../dist/importer/limits.js');
+const { checkOdooUrl, decodeBase64Limited } = createRequire(import.meta.url)('../dist/importer/limits.js');
+const { demoBlockedBy } = createRequire(import.meta.url)('../dist/demo/guard.js');
 
 const servers = [];
 after(() => Promise.all(servers.map((s) => new Promise((r) => { s.closeAllConnections?.(); s.close(r); }))));
