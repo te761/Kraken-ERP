@@ -24,3 +24,9 @@
 - **Eintägige Reise über Mitternacht:** Eine Pauschale für die ganze Abwesenheit statt Ablehnung.
 - **Mahnen im Einzugslauf:** Gesperrt, solange die Rechnung in einem Lauf im Entwurf steht.
 - **Rechnungsentwurf mit Fremdkosten löschen:** ging nicht (Fremdschlüssel); jetzt werden die Kosten frei.
+
+## Logikprüfung 2
+
+- **Lastschrift-Gutschrift im Bankabgleich:** Die Gutschrift der Bank für einen Einzugslauf wird mit den schon gebuchten Zahlungen des Laufs verknüpft (End-to-End-ID, Sammelgutschrift über die Laufsumme, IBAN und Betrag), nicht mehr als zweite Zahlung einer anderen offenen Rechnung gebucht. Ein Lauf mit zugeordneter Gutschrift lässt sich nicht mehr stornieren.
+- **Abschläge:** Die Schlussrechnung geht auch, wenn nur noch die Abschläge abzuziehen sind; eine normale Rechnung weist auf nicht verrechnete Abschläge hin; ein Auftrag mit offenem Abschlag lässt sich nicht abschließen.
+- **Negative Schlussrechnung:** Ein Guthaben des Kunden ist nach dem Buchen eine offene Erstattung statt sofort „bezahlt“; kein Skonto, kein Einzug, keine Mahnung.

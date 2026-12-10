@@ -2,7 +2,8 @@
  * Bankabgleich:
  *  - POST /api/bank/statements              Kontoauszug einlesen { name, data (Base64) } – camt.052/053/054
  *  - GET  /api/bank/lines?state=open|done|all&statementId=
- *  - POST /api/bank/lines/:id/assign        { items: [{ model: 'invoice'|'vendor_bill', id, amount?, writeoff?, writeoffReason? }] }
+ *  - POST /api/bank/lines/:id/assign        { items: [{ model: 'invoice'|'vendor_bill'|'debit'|'debit_run', id, amount?, writeoff?, writeoffReason? }] }
+ *                                           debit/debit_run: schon gebuchte Einzüge eines Lastschrift-Laufs mit dem Umsatz verknüpfen
  *  - POST /api/bank/lines/:id/unassign      Zuordnung lösen (Zahlungen zurücknehmen)
  *  - POST /api/bank/lines/:id/return        { paymentId } – Rücklastschrift: die Zahlung zurücknehmen, Rechnung wieder offen
  *  - POST /api/bank/lines/:id/ignore        { note } – Umsatz ohne Beleg (Gebühren, Löhne, Steuern …)
@@ -27,7 +28,7 @@ const ASSIGN = z.object({
   items: z
     .array(
       z.object({
-        model: z.enum(['invoice', 'vendor_bill']),
+        model: z.enum(['invoice', 'vendor_bill', 'debit', 'debit_run']),
         id: z.number().int(),
         amount: z.number().nonnegative().optional(),
         writeoff: z.number().nonnegative().optional(),
@@ -115,7 +116,7 @@ export class BankController {
   async assign(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     need(user, 'bank_statement_line', 'write');
     const { items } = ASSIGN.parse(body);
-    if (items.some((i) => i.model === 'invoice')) need(user, 'invoice_payment', 'create');
+    if (items.some((i) => i.model === 'invoice' || i.model === 'debit' || i.model === 'debit_run')) need(user, 'invoice_payment', 'create');
     if (items.some((i) => i.model === 'vendor_bill')) need(user, 'vendor_bill', 'write');
     return db.transaction(async (tx) => {
       const n = await assignLine(tx, user, id, items);
@@ -207,7 +208,7 @@ export class BankController {
         )
         .orderBy(asc(vendorBills.dueDate))
         .limit(20);
-      const credits = await this.openInvoices(user, 'credit_note', term, !!q);
+      const credits = await this.openInvoices(user, 'refund', term, !!q);
       return {
         items: [
           ...bills.map((b) => ({ model: 'vendor_bill', id: b.id, label: `${b.number} · ${b.partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''}`, amount: Number(b.amount), due: b.due })),
@@ -215,17 +216,19 @@ export class BankController {
         ],
       };
     }
-    return { items: await this.openInvoices(user, 'invoice', term, !!q) };
+    return { items: await this.openInvoices(user, 'receivable', term, !!q) };
   }
 
-  private async openInvoices(user: UserContext, kind: 'invoice' | 'credit_note', term: string, filtered: boolean) {
+  /** offene Forderungen bzw. Erstattungen (Gutschriften und Rechnungen mit negativem Betrag, etwa eine Schlussrechnung mit Guthaben) */
+  private async openInvoices(user: UserContext, direction: 'receivable' | 'refund', term: string, filtered: boolean) {
+    const refund = sql`((${invoices.kind} = 'credit_note') <> (${invoices.amountTotal} < 0))`;
     const rows = await db
       .select({ id: invoices.id, number: invoices.number, residual: invoices.amountResidual, fees: sql<string>`greatest(${invoices.dunningFees} - ${invoices.dunningFeesPaid}, 0)`, due: invoices.dueDate, skontoUntil: invoices.skontoUntil, skontoAmount: invoices.skontoAmount, partnerName: partners.name })
       .from(invoices)
       .innerJoin(partners, eq(partners.id, invoices.partnerId))
       .where(
         and(
-          eq(invoices.kind, kind),
+          direction === 'refund' ? refund : sql`NOT ${refund}`,
           eq(invoices.state, 'posted'),
           gt(invoices.amountResidual, '0'),
           inArray(invoices.companyId, user.companyIds),
@@ -237,7 +240,7 @@ export class BankController {
     return rows.map((r) => ({
       model: 'invoice',
       id: r.id,
-      label: `${kind === 'credit_note' ? 'Erstattung ' : ''}${r.number} · ${r.partnerName}${Number(r.fees) > 0 ? ` (zzgl. Mahngebühren ${Number(r.fees).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })})` : ''}`,
+      label: `${direction === 'refund' ? 'Erstattung ' : ''}${r.number} · ${r.partnerName}${Number(r.fees) > 0 ? ` (zzgl. Mahngebühren ${Number(r.fees).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })})` : ''}`,
       // offener Betrag samt offener Mahngebühren; die Zuordnung teilt den Überschuss als Mahngebühr ab
       amount: Number(r.residual) + Number(r.fees),
       due: r.due,

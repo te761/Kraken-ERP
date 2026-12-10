@@ -917,6 +917,71 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
     assert.equal(paid.data.record.amountResidual, '0.00');
   });
 
+  test('Logikprüfung 2, Punkte 2 und 3: Abschlag wird immer abgezogen; Guthaben aus der Schlussrechnung bleibt als Erstattung offen', async () => {
+    const o = (await admin.post('/models/sale_order', { partnerId: customer, billingMethod: 'ordered', name: 'Pauschalauftrag mit Abschlag' })).data.id;
+    await admin.post('/models/sale_order_line', { orderId: o, description: 'Pauschale Leitungsbau', quantity: '1', unitPrice: '10000' });
+    assert.equal((await act('sale_order', o, 'confirm')).status, 200);
+    const dp = (await act('sale_order', o, 'invoice', { invoiceType: 'down_payment', dpMode: 'percent', dpValue: '50' })).data.open.id;
+    const dpInv = (await act('invoice', dp, 'post')).data.record;
+    assert.equal(dpInv.amountTotal, '5950.00');
+    assert.equal((await act('invoice', dp, 'pay', { date: '2026-11-20', amount: '5950', rest: 'open' })).data.record.state, 'paid');
+
+    // alles mit einer normalen Rechnung abgerechnet: Hinweis, dass der Abschlag noch offen ist
+    let r = await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Achtung: der Abschlag ${dpInv.number} ist noch nicht verrechnet.*Schlussrechnung`));
+    const std = r.data.open.id;
+    assert.match(JSON.stringify((await admin.get(`/models/invoice/${std}/history`)).data), /Abschlag .* noch nicht verrechnet/);
+    const stdInv = (await act('invoice', std, 'post')).data.record;
+    assert.equal(stdInv.amountTotal, '11900.00', 'die normale Rechnung zieht nichts ab');
+    await act('invoice', std, 'pay', { date: '2026-11-25', amount: '11900', rest: 'open' });
+
+    // Abschließen geht erst, wenn der Abschlag verrechnet ist
+    r = await act('sale_order', o, 'done');
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Der Abschlag ${dpInv.number} ist noch nicht verrechnet – bitte zuerst die Schlussrechnung`));
+
+    // Schlussrechnung nur mit dem Abzug: Guthaben des Kunden
+    r = await act('sale_order', o, 'invoice', { invoiceType: 'final', basis: 'ordered' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Guthaben des Kunden 5\.950,00\s€, nach dem Buchen offen als Erstattung/);
+    const fin = r.data.open.id;
+    const lines = (await admin.get(`/models/invoice_line?f.invoiceId=${fin}`)).data.items;
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].deductsInvoiceId, dp);
+    const p = await act('invoice', fin, 'post');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    let finInv = p.data.record;
+    assert.equal(finInv.amountTotal, '-5950.00');
+    assert.equal(finInv.state, 'posted', 'nicht „bezahlt“: die Erstattung steht aus');
+    assert.equal(finInv.amountResidual, '5950.00');
+    // Beleg sagt, dass erstattet wird; keine Mahnung
+    const text = await pdfText(Buffer.from(await (await pdfOf(fin)).arrayBuffer()));
+    assert.match(text, /Guthaben\s+zu\s+Ihren\s+Gunsten/);
+    assert.match(await xmlOf(fin), /Guthaben zu Ihren Gunsten/);
+    r = await act('invoice', fin, 'dun');
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Guthaben des Kunden/);
+    // im Bankabgleich eine Erstattung (Abbuchung), keine Forderung
+    const out = (await admin.get(`/bank/open-items?kind=out&q=${encodeURIComponent(finInv.number)}`)).data.items;
+    assert.ok(out.some((i) => i.model === 'invoice' && i.id === fin && i.amount === 5950), JSON.stringify(out));
+    const inc = (await admin.get(`/bank/open-items?kind=in&q=${encodeURIComponent(finInv.number)}`)).data.items;
+    assert.ok(!inc.some((i) => i.id === fin), JSON.stringify(inc));
+    // Auszahlung an den Kunden erfassen
+    r = await act('invoice', fin, 'pay', { date: '2026-12-01', amount: '5950', rest: 'open' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Erstattet/);
+    finInv = r.data.record;
+    assert.equal(finInv.state, 'paid');
+    assert.equal(finInv.amountResidual, '0.00');
+
+    r = await act('sale_order', o, 'done');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const order = (await admin.get(`/models/sale_order/${o}`)).data;
+    assert.equal(order.state, 'done');
+    assert.equal(order.amountInvoiced, '10000.00', 'Abschlag zählt nicht doppelt');
+  });
+
   test('Faktura-Rolle sieht Rechnungen, Monteur nicht', async () => {
     const { data: roles } = await admin.get('/models/role?q=Faktura');
     await admin.post('/models/user', { name: 'Fiona Faktura', login: 'fiona@example.com', password: 'faktura123', companyId: 1, roleIds: [roles.items[0].id] });
@@ -5717,6 +5782,120 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.match(r.data.message, new RegExp(`Vorabankündigung zu kurz.*${alt.number}: angekündigt am .* per E-Mail`));
     await admin.del(`/models/debit_run/${run.id}`);
     for (const inv of [frisch, alt]) await act('invoice', inv.id, 'pay', { date: today(), amount: '119', rest: 'open' });
+  });
+
+  test('Logikprüfung 2, Punkt 1: Gutschrift eines Lastschrift-Laufs verknüpft die gebuchten Einzüge – keine zweite Zahlung an der nächsten Rechnung', async (t) => {
+    const cl = new pg.Client(DB);
+    await cl.connect();
+    t.after(() => cl.end().catch(() => {}));
+    const own = String((await admin.get('/models/company/1')).data.iban).replace(/\s/g, '');
+    const eur2 = (v) => Number(v).toFixed(2);
+    let seq = 0;
+    const tag = `LS${Date.now().toString(36)}`;
+    // Kontoauszug mit beliebigen Buchungen; Salden gehen auf
+    const up = async (day, entries) => {
+      seq++;
+      const close = entries.reduce((s, e) => s + (e.cd === 'CRDT' ? 1 : -1) * e.amount, 1000);
+      const ntry = entries.map((e) => `<Ntry><Amt Ccy="EUR">${eur2(e.amount)}</Amt><CdtDbtInd>${e.cd}</CdtDbtInd>${e.reversal ? '<RvslInd>true</RvslInd>' : ''}<Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${day}</Dt></BookgDt><ValDt><Dt>${day}</Dt></ValDt><AcctSvcrRef>${e.ref}</AcctSvcrRef>
+<NtryDtls><TxDtls>${e.e2e ? `<Refs><EndToEndId>${e.e2e}</EndToEndId></Refs>` : ''}${e.iban ? `<RltdPties><Dbtr><Pty><Nm>Baeckerei Mueller + Soehne KG</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>${e.iban}</IBAN></Id></DbtrAcct></RltdPties>` : ''}
+<RmtInf><Ustrd>${e.text}</Ustrd></RmtInf>${e.reason ? `<RtrInf><Rsn><Cd>${e.reason}</Cd></Rsn></RtrInf>` : ''}</TxDtls></NtryDtls></Ntry>`).join('\n');
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>${tag}-${seq}</MsgId><CreDtTm>${day}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>${tag}-${seq}</Id><ElctrncSeqNb>${seq}</ElctrncSeqNb><Acct><Id><IBAN>${own}</IBAN></Id></Acct>
+<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">1000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${day}</Dt></Dt></Bal>
+<Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">${eur2(close)}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>${day}</Dt></Dt></Bal>
+${ntry}
+</Stmt></BkToCstmrStmt></Document>`;
+      const r = await admin.post('/bank/statements', { name: `${tag}-${seq}.xml`, data: Buffer.from(xml).toString('base64') });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      return r.data.statements[0];
+    };
+    const lineOf = async (ref) => (await admin.get('/bank/lines?state=all')).data.items.find((l) => l.bankRef === ref);
+    const paysOf = async (invoiceId) => (await cl.query('SELECT id, amount::float8 AS amount, bank_line_id, reversal_of_id, debit_run_line_id FROM invoice_payments WHERE invoice_id = $1 ORDER BY id', [invoiceId])).rows;
+
+    // Lauf mit drei neuen Rechnungen (und was sonst fällig ist); danach eine weitere offene Rechnung gleichen Betrags
+    for (let i = 0; i < 3; i++) await invoice(kunde.id);
+    const run = (await admin.post('/models/debit_run', {})).data;
+    await act('debit_run', run.id, 'collect');
+    let r = await act('debit_run', run.id, 'execute');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const day = (await admin.get(`/models/debit_run/${run.id}`)).data.executionDate;
+    const lines = (await admin.get(`/models/debit_run_line?f.runId=${run.id}`)).data.items;
+    assert.ok(lines.length >= 3, JSON.stringify(lines));
+    const naechste = await invoice(kunde.id, { invoiceDate: today(), paymentTermDays: 30 });
+    assert.equal(naechste.amountTotal, '119.00');
+    const [a, b] = lines;
+    const payA = (await paysOf(a.invoiceId)).find((p) => p.debit_run_line_id === a.id);
+    assert.ok(payA, 'Zahlung des Laufs trägt die Laufzeile');
+
+    // 1. Einzelgutschrift mit der End-to-End-ID: verknüpft die gebuchte Zahlung, keine neue Zahlung
+    let st = await up(day, [{ amount: Number(a.amount), cd: 'CRDT', ref: `${tag}-A`, e2e: `${run.number}-${a.id}`, iban: 'DE89370400440532013000', text: `Lastschrift ${a.invoiceNumber ?? ''}` }]);
+    assert.equal(st.matched, 1, JSON.stringify(st));
+    let la = await lineOf(`${tag}-A`);
+    assert.equal(la.state, 'matched');
+    assert.deepEqual(la.assigned.map((x) => x.id), [a.invoiceId]);
+    assert.equal((await paysOf(a.invoiceId)).length, 1, 'keine zweite Zahlung');
+    assert.equal((await paysOf(a.invoiceId))[0].bank_line_id, la.id);
+    assert.equal((await admin.get(`/models/invoice/${naechste.id}`)).data.state, 'posted', 'die nächste Rechnung bleibt offen');
+    assert.match(JSON.stringify((await admin.get(`/models/invoice/${a.invoiceId}/history`)).data), /Lastschrift-Einzug über .* laut Kontoauszug am .* gutgeschrieben/);
+
+    // Lauf lässt sich nicht mehr stornieren, wenn die Bank schon gutgeschrieben hat
+    r = await act('debit_run', run.id, 'cancel', { reason: 'Datei abgelehnt' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /Kontoauszug/);
+
+    // Zuordnung lösen: Zahlung bleibt, nur die Verknüpfung geht; Vorschlag ist wieder der Einzug
+    r = await admin.post(`/bank/lines/${la.id}/unassign`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await paysOf(a.invoiceId)).length, 1);
+    assert.equal((await paysOf(a.invoiceId))[0].bank_line_id, null);
+    assert.equal((await admin.get(`/models/invoice/${a.invoiceId}`)).data.state, 'paid');
+    la = await lineOf(`${tag}-A`);
+    assert.equal(la.state, 'open');
+    assert.deepEqual(la.suggestions.map((x) => [x.model, x.id]), [['debit', payA.id]], JSON.stringify(la.suggestions));
+    r = await admin.post(`/bank/lines/${la.id}/assign`, { items: [{ model: 'debit', id: payA.id }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.state, 'matched');
+    // zweimal verknüpfen geht nicht – auch nicht direkt in der Datenbank
+    assert.equal((await admin.post(`/bank/lines/${la.id}/assign`, { items: [{ model: 'debit', id: payA.id }] })).status, 409);
+    await assert.rejects(cl.query('UPDATE invoice_payments SET amount = amount + 1 WHERE id = $1', [payA.id]), /nicht geändert/);
+
+    // dieselbe End-to-End-ID noch einmal (z. B. doppelt gebucht): nie automatisch an die nächste Rechnung
+    st = await up(day, [{ amount: Number(a.amount), cd: 'CRDT', ref: `${tag}-A2`, e2e: `${run.number}-${a.id}`, iban: 'DE89370400440532013000', text: 'Lastschrift' }]);
+    assert.equal(st.matched, 0);
+    assert.equal((await admin.get(`/models/invoice/${naechste.id}`)).data.state, 'posted');
+    await admin.post(`/bank/lines/${(await lineOf(`${tag}-A2`)).id}/ignore`, { note: 'Test' });
+
+    // 2. Sammelgutschrift für den Rest des Laufs: alle übrigen Einzüge auf einmal
+    const rest = lines.filter((l) => l.id !== a.id);
+    const sum = rest.reduce((s, l) => s + Number(l.amount), 0);
+    {
+      st = await up(day, [{ amount: sum, cd: 'CRDT', ref: `${tag}-S`, text: `SEPA-LASTSCHRIFT SAMMLER ${run.number}` }]);
+      assert.equal(st.matched, 1, JSON.stringify(st));
+      const ls = await lineOf(`${tag}-S`);
+      assert.equal(ls.state, 'matched');
+      assert.equal(ls.assigned.length, rest.length);
+      for (const l of rest) assert.equal((await paysOf(l.invoiceId)).filter((p) => p.bank_line_id === ls.id).length, 1);
+
+      // Rücklastschrift eines Einzugs aus der Sammelgutschrift: Gutschrift bleibt stehen, Rückbuchung am Rücklastschrift-Umsatz
+      st = await up(day, [{ amount: Number(b.amount), cd: 'DBIT', reversal: true, ref: `${tag}-R`, e2e: `${run.number}-${b.id}`, iban: 'DE89370400440532013000', text: 'RUECKLASTSCHRIFT', reason: 'AM04' }]);
+      const lr = await lineOf(`${tag}-R`);
+      const payB = (await paysOf(b.invoiceId)).find((p) => p.debit_run_line_id === b.id);
+      assert.equal(lr.suggestions[0]?.model, 'return', JSON.stringify(lr.suggestions));
+      r = await admin.post(`/bank/lines/${lr.id}/return`, { paymentId: payB.id });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.mode, 'reversed');
+      const rev = (await paysOf(b.invoiceId)).filter((x) => x.reversal_of_id === payB.id);
+      assert.equal(rev.length, 1, 'Rückbuchung statt Löschen');
+      assert.equal(rev[0].bank_line_id, lr.id);
+      assert.equal((await paysOf(b.invoiceId)).find((x) => x.id === payB.id)?.bank_line_id, (await lineOf(`${tag}-S`)).id, 'Einzug bleibt an der Sammelgutschrift');
+      assert.equal((await admin.get(`/models/invoice/${b.invoiceId}`)).data.state, 'posted', 'wieder offen');
+      assert.equal((await lineOf(`${tag}-S`)).state, 'matched', 'Sammelgutschrift bleibt ausgeglichen');
+      assert.equal((await lineOf(`${tag}-R`)).state, 'matched');
+      assert.match(JSON.stringify((await admin.get(`/models/invoice/${b.invoiceId}/history`)).data), /Sammelgutschrift der Bank bleibt stehen/);
+      assert.equal((await act('invoice', b.invoiceId, 'pay', { date: today(), amount: String(b.amount), rest: 'open' })).status, 200);
+    }
+    await act('invoice', naechste.id, 'pay', { date: today(), amount: '119', rest: 'open' });
   });
 
   test('Vertrag: Preisanpassung zum Stichtag erhöht Positionen, vermerkt und verschiebt den Stichtag', async () => {

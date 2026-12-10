@@ -32,9 +32,20 @@ export interface PaymentInput {
   fee?: number;
   bankLineId?: number | null;
   note?: string | null;
+  /** Einzug aus einem Lastschrift-Lauf (Zeile des Laufs) */
+  debitRunLineId?: number | null;
 }
 
 type InvoiceRow = typeof invoices.$inferSelect;
+
+/**
+ * Erstattung statt Forderung: Gutschrift oder Rechnung mit negativem Betrag (Schlussrechnung, deren Abschläge die Leistung
+ * übersteigen); beides zusammen (Storno einer negativen Rechnung) ist wieder eine Forderung. Offen ist immer ein positiver Betrag.
+ */
+export const isRefund = (inv: Pick<InvoiceRow, 'kind' | 'amountTotal'>) => (inv.kind === 'credit_note') !== num(inv.amountTotal) < 0;
+/** dieselbe Regel in SQL */
+const refundSql = sql`((${invoices.kind} = 'credit_note') <> (${invoices.amountTotal} < 0))`;
+const de = (iso: string) => iso.split('-').reverse().join('.');
 
 /** Mahngebühren aus den Mahnschreiben, die noch nicht bezahlt sind */
 const openFees = (inv: Pick<InvoiceRow, 'dunningFees' | 'dunningFeesPaid'>) => r2(Math.max(0, num(inv.dunningFees) - num(inv.dunningFeesPaid)));
@@ -89,6 +100,7 @@ export async function addPayment(tx: Tx, user: UserContext, invoiceId: number, p
       fee: String(r2(p.fee ?? 0)),
       bankLineId: p.bankLineId ?? null,
       note: p.note ?? null,
+      debitRunLineId: p.debitRunLineId ?? null,
       createdBy: user.id,
       updatedBy: user.id,
     })
@@ -97,11 +109,11 @@ export async function addPayment(tx: Tx, user: UserContext, invoiceId: number, p
   const parts = [`${eur(num(row.amount))} am ${row.date.split('-').reverse().join('.')}`];
   if (writeoff > 0) parts.push(`${WRITEOFF[row.writeoffReason ?? 'difference']} ${eur(writeoff)}`);
   if (num(row.fee) > 0) parts.push(`dazu Mahngebühren ${eur(num(row.fee))}`);
-  const state = inv.state === 'paid' ? (inv.kind === 'credit_note' ? 'erstattet' : 'bezahlt') : `offen noch ${eur(num(inv.amountResidual))}`;
+  const state = inv.state === 'paid' ? (isRefund(inv) ? 'erstattet' : 'bezahlt') : `offen noch ${eur(num(inv.amountResidual))}`;
   await tx.insert(messages).values({
     model: 'invoice',
     recordId: invoiceId,
-    body: `${inv.kind === 'credit_note' ? 'Erstattung' : 'Zahlung'} ${parts.join(', ')}${p.bankLineId ? ' (Kontoauszug)' : ''} – ${state}.`,
+    body: `${isRefund(inv) ? 'Erstattung' : 'Zahlung'} ${parts.join(', ')}${p.bankLineId ? ' (Kontoauszug)' : ''} – ${state}.`,
     createdBy: user.id,
   });
   return { payment: row, invoice: inv };
@@ -136,7 +148,7 @@ export async function reversePayment(
   tx: Tx,
   user: UserContext,
   paymentId: number,
-  opts: { date: string; bankLineId?: number | null; note: string },
+  opts: { date: string; bankLineId?: number | null; note: string; why?: string },
 ) {
   const [p] = await tx.select().from(invoicePayments).where(eq(invoicePayments.id, paymentId)).for('update');
   if (!p) throw new UserError('Zahlung nicht gefunden', 404);
@@ -163,7 +175,7 @@ export async function reversePayment(
   await tx.insert(messages).values({
     model: 'invoice',
     recordId: p.invoiceId,
-    body: `Zahlung über ${eur(num(p.amount) + num(p.fee))} vom ${p.date.split('-').reverse().join('.')}${wo} zurückgebucht – sie war schon an DATEV übergeben, der nächste Zahlungsexport enthält die Gegenbuchung.`,
+    body: `Zahlung über ${eur(num(p.amount) + num(p.fee))} vom ${p.date.split('-').reverse().join('.')}${wo} zurückgebucht – ${opts.why ?? 'sie war schon an DATEV übergeben, der nächste Zahlungsexport enthält die Gegenbuchung'}.`,
     createdBy: user.id,
   });
   return { payment: p, reversal: row };
@@ -431,8 +443,12 @@ export async function importStatement(tx: Tx, user: UserContext, file: { name: s
 const norm = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export interface Suggestion {
-  /** return = Rücklastschrift: die Zahlung (id = Zahlung) wird zurückgenommen, die Rechnung ist wieder offen */
-  model: 'invoice' | 'vendor_bill' | 'return';
+  /**
+   * return = Rücklastschrift: die Zahlung (id = Zahlung) wird zurückgenommen, die Rechnung ist wieder offen.
+   * debit = Einzug eines Lastschrift-Laufs (id = Zahlung), debit_run = Sammelgutschrift eines Laufs (id = Lauf):
+   * die schon gebuchten Zahlungen werden mit dem Umsatz verknüpft, es entsteht keine neue Zahlung.
+   */
+  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run';
   id: number;
   label: string;
   /** Betrag, der zugeordnet würde */
@@ -444,7 +460,8 @@ export interface Suggestion {
 
 type Line = typeof bankStatementLines.$inferSelect;
 
-async function openInvoices(tx: Tx, companyId: number | null, kind: 'invoice' | 'credit_note') {
+/** offene Forderungen (Kunde zahlt) bzw. Erstattungen (wir zahlen: Gutschriften, Rechnungen mit negativem Betrag) */
+async function openInvoices(tx: Tx, companyId: number | null, direction: 'receivable' | 'refund') {
   return tx
     .select({ inv: invoices, partnerName: partners.name })
     .from(invoices)
@@ -452,7 +469,7 @@ async function openInvoices(tx: Tx, companyId: number | null, kind: 'invoice' | 
     .where(
       and(
         companyId == null ? sql`true` : eq(invoices.companyId, companyId),
-        eq(invoices.kind, kind),
+        direction === 'refund' ? refundSql : sql`NOT ${refundSql}`,
         eq(invoices.state, 'posted'),
         gt(invoices.amountResidual, '0'),
       ),
@@ -465,7 +482,16 @@ const invLabel = (inv: InvoiceRow, partnerName: string) =>
 /** Vorschläge für einen Kontoumsatz; `sure` = eindeutig genug für die automatische Zuordnung. */
 export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
   if (line.reversal && num(line.amount) < 0) return returnSuggestions(tx, line);
+  // Gutschrift aus einem eigenen Lastschrift-Lauf: die Zahlungen sind schon gebucht – verknüpfen, nie eine andere Rechnung bezahlen
+  const debit = !line.reversal && num(line.amount) > 0 ? await debitSuggestions(tx, line) : null;
+  if (debit?.items.length) return { items: debit.items, partnerId: debit.partnerId };
   const res = await matchSuggestions(tx, line);
+  if (debit?.known) {
+    for (const i of res.items) {
+      i.sure = false;
+      i.reason = `${i.reason} · Achtung: Einzug aus dem Lastschrift-Lauf, dessen Zahlung nicht mehr offen ist`;
+    }
+  }
   // Fremdwährung: gleiche Zahl heißt nicht gleicher Betrag – nur als Vorschlag mit Hinweis
   if (line.currency && line.currency !== 'EUR') {
     for (const i of res.items) {
@@ -474,6 +500,90 @@ export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Sugge
     }
   }
   return res;
+}
+
+/**
+ * Gutschrift aus einem eigenen Lastschrift-Lauf? Die Zahlungen bucht der Lauf schon zum Einzugstag; der Kontoumsatz belegt sie nur.
+ * Erkannt an
+ *  1. der End-to-End-ID der Laufzeile („LL-00007-42“ = Lauf und Zeile),
+ *  2. der Sammelgutschrift: Betrag = Summe der noch nicht verknüpften Einzüge eines Laufs (sicher, wenn die Laufnummer im Text
+ *     steht oder nur ein Lauf passt),
+ *  3. Kunde (IBAN) und Betrag eines noch nicht verknüpften Einzugs um den Einzugstag.
+ * `known`: die End-to-End-ID gehört zu einem eigenen Lauf, auch wenn es nichts mehr zu verknüpfen gibt – dann nie automatisch zuordnen.
+ * Früher bekam eine solche Gutschrift über IBAN und Betrag die nächste offene Rechnung desselben Kunden (Logikprüfung 2, Punkt 1).
+ */
+async function debitSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null; known: boolean }> {
+  const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
+  if (free <= 0) return { items: [], partnerId: null, known: false };
+  const unlinked = sql`p.reversal_of_id IS NULL AND p.bank_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payments rv WHERE rv.reversal_of_id = p.id)`;
+  const own = sql`r.state = 'done' AND r.company_id IS NOT DISTINCT FROM ${line.companyId}`;
+  const single = async (where: ReturnType<typeof sql>) =>
+    (
+      await tx.execute(sql`
+        SELECT p.id, (p.amount + p.fee)::float8 AS amount, i.number, i.partner_id, pa.name AS partner, r.number AS run, r.execution_date::text AS day
+        FROM invoice_payments p JOIN debit_run_lines dl ON dl.id = p.debit_run_line_id JOIN debit_runs r ON r.id = dl.run_id
+          JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
+        WHERE ${own} AND ${unlinked} AND abs(p.amount + p.fee - ${free}) < 0.005 AND ${where}
+        ORDER BY r.execution_date DESC, p.id`)
+    ).rows as { id: number; amount: number; number: string; partner_id: number; partner: string; run: string; day: string }[];
+  const toItem = (r: { id: number; amount: number; number: string; partner: string; run: string; day: string }, reason: string, sure: boolean): Suggestion => ({
+    model: 'debit',
+    id: Number(r.id),
+    label: `Lastschrift ${r.run}: ${r.number} · ${r.partner} · ${eur(Number(r.amount))} (Einzug ${de(r.day)})`,
+    amount: Number(r.amount),
+    reason,
+    sure,
+  });
+
+  // 1. End-to-End-ID der Laufzeile
+  if (line.endToEndId) {
+    const [run] = (
+      await tx.execute(sql`SELECT dl.id FROM debit_run_lines dl JOIN debit_runs r ON r.id = dl.run_id
+                           WHERE r.number || '-' || dl.id = ${line.endToEndId} AND r.company_id IS NOT DISTINCT FROM ${line.companyId} LIMIT 1`)
+    ).rows as { id: number }[];
+    if (run) {
+      const rows = await single(sql`dl.id = ${run.id}`);
+      return { items: rows.slice(0, 1).map((r) => toItem(r, 'Einzug aus dem Lastschrift-Lauf (End-to-End-ID) – die Zahlung ist schon gebucht', true)), partnerId: rows[0]?.partner_id ?? null, known: true };
+    }
+  }
+
+  // 2. Sammelgutschrift: ein Umsatz für alle noch nicht verknüpften Einzüge eines Laufs
+  const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
+  const runs = (
+    await tx.execute(sql`
+      SELECT r.id, r.number, r.execution_date::text AS day, sum(p.amount + p.fee)::float8 AS total, count(*)::int AS n
+      FROM debit_runs r JOIN debit_run_lines dl ON dl.run_id = r.id JOIN invoice_payments p ON p.debit_run_line_id = dl.id
+      WHERE ${own} AND ${unlinked} AND r.execution_date BETWEEN ${line.bookingDate}::date - 30 AND ${line.bookingDate}::date + 3
+      GROUP BY r.id
+      HAVING abs(sum(p.amount + p.fee) - ${free}) < 0.005 AND count(*) > 1
+      ORDER BY r.execution_date DESC`)
+  ).rows as { id: number; number: string; day: string; total: number; n: number }[];
+  if (runs.length) {
+    const named = runs.filter((r) => text.includes(norm(r.number)));
+    const list = named.length ? named : runs;
+    return {
+      items: list.slice(0, 3).map((r) => ({
+        model: 'debit_run' as const,
+        id: Number(r.id),
+        label: `Lastschrift-Lauf ${r.number}: ${r.n} Einzüge über ${eur(Number(r.total))} (Einzug ${de(r.day)})`,
+        amount: Number(r.total),
+        reason: named.length ? 'Sammelgutschrift, Laufnummer im Text – die Zahlungen sind schon gebucht' : 'Sammelgutschrift, Summe des Laufs passt – die Zahlungen sind schon gebucht',
+        sure: list.length === 1,
+      })),
+      partnerId: null,
+      known: false,
+    };
+  }
+
+  // 3. Kunde über die IBAN und Betrag eines Einzugs um den Einzugstag
+  if (line.counterpartyIban) {
+    const rows = await single(sql`r.execution_date BETWEEN ${line.bookingDate}::date - 10 AND ${line.bookingDate}::date + 3
+      AND EXISTS (SELECT 1 FROM partner_banks pb WHERE pb.partner_id = i.partner_id AND pb.active AND upper(replace(pb.iban, ' ', '')) = ${line.counterpartyIban})`);
+    if (rows.length) {
+      return { items: rows.slice(0, 5).map((r) => toItem(r, 'Kunde (IBAN) und Betrag eines Lastschrift-Einzugs passen – die Zahlung ist schon gebucht', rows.length === 1)), partnerId: rows[0].partner_id, known: false };
+    }
+  }
+  return { items: [], partnerId: null, known: false };
 }
 
 async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
@@ -494,7 +604,7 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
   }
 
   if (num(line.amount) > 0) {
-    const open = await openInvoices(tx, line.companyId, 'invoice');
+    const open = await openInvoices(tx, line.companyId, 'receivable');
     // 1. Rechnungsnummern im Verwendungszweck
     const named = open.filter(({ inv }) => inv.number && norm(inv.number).length >= 6 && text.includes(norm(inv.number)));
     if (named.length) {
@@ -592,7 +702,7 @@ async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
       sure: amountOk && (!!refOk || partnerOk),
     });
   }
-  const credits = await openInvoices(tx, line.companyId, 'credit_note');
+  const credits = await openInvoices(tx, line.companyId, 'refund');
   for (const { inv, partnerName } of credits) {
     const refOk = inv.number && text.includes(norm(inv.number));
     const amountOk = Math.abs(num(inv.amountResidual) - free) < 0.011;
@@ -643,7 +753,7 @@ async function returnSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
   if (line.endToEndId) {
     const run = (await tx.execute(sql`
       SELECT ${cols} FROM debit_run_lines dl JOIN debit_runs r ON r.id = dl.run_id
-        JOIN invoice_payments p ON p.invoice_id = dl.invoice_id AND p.note = 'Lastschrift ' || r.number
+        JOIN invoice_payments p ON p.debit_run_line_id = dl.id
         JOIN invoices i ON i.id = p.invoice_id JOIN partners pa ON pa.id = i.partner_id
       WHERE r.number || '-' || dl.id = ${line.endToEndId} AND i.company_id IS NOT DISTINCT FROM ${line.companyId} AND ${open}
       ORDER BY p.id DESC LIMIT 3`)).rows as Record<string, unknown>[];
@@ -689,9 +799,19 @@ export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paym
   }
   const reason = returnReasonText(line.returnReason);
   const day = line.bookingDate.split('-').reverse().join('.');
-  if (await paymentExported(tx, p.id)) {
+  // Teil einer Sammelgutschrift (der Umsatz trägt weitere Einzüge): Die Gutschrift bleibt stehen, also auch die Zahlung –
+  // die Rücklastschrift wird als Rückbuchung zugeordnet, beide Umsätze bleiben ausgeglichen
+  const [orig] = p.bankLineId ? await tx.select({ amount: bankStatementLines.amount }).from(bankStatementLines).where(eq(bankStatementLines.id, p.bankLineId)) : [];
+  const shared = !!orig && Math.abs(num(orig.amount)) - num(p.amount) > 0.005;
+  const exported = await paymentExported(tx, p.id);
+  if (exported || shared) {
     // schon an DATEV übergeben: Zahlung bleibt stehen, die Rücklastschrift wird als Rückbuchung zugeordnet (Gegenbuchung im nächsten Export)
-    await reversePayment(tx, user, p.id, { date: line.bookingDate, bankLineId: line.id, note: `Rücklastschrift${reason ? ` (${reason})` : ''}` });
+    await reversePayment(tx, user, p.id, {
+      date: line.bookingDate,
+      bankLineId: line.id,
+      note: `Rücklastschrift${reason ? ` (${reason})` : ''}`,
+      ...(exported ? {} : { why: 'die Sammelgutschrift der Bank bleibt stehen, die Rücklastschrift hebt den Einzug auf' }),
+    });
     await tx.insert(messages).values({
       model: 'invoice',
       recordId: p.invoiceId,
@@ -729,13 +849,17 @@ export async function assignLine(
   tx: Tx,
   user: UserContext,
   lineId: number,
-  items: { model: 'invoice' | 'vendor_bill'; id: number; amount?: number; writeoff?: number; writeoffReason?: PaymentInput['writeoffReason'] }[],
+  items: { model: 'invoice' | 'vendor_bill' | 'debit' | 'debit_run'; id: number; amount?: number; writeoff?: number; writeoffReason?: PaymentInput['writeoffReason'] }[],
 ) {
   const [line] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, lineId)).for('update');
   if (!line) throw new UserError('Kontoumsatz nicht gefunden', 404);
   if (line.companyId != null && !user.companyIds.includes(line.companyId)) throw new UserError('Kontoumsatz nicht gefunden', 404);
   let done = 0;
   for (const it of items) {
+    if (it.model === 'debit' || it.model === 'debit_run') {
+      done += await linkDebit(tx, user, line, it.model, it.id);
+      continue;
+    }
     if (it.model === 'vendor_bill') {
       // Belege fremder Unternehmen gelten wie in den Listen als nicht vorhanden (dieselbe Antwort wie für eine unbekannte Nummer)
       const [b] = await tx.select().from(vendorBills).where(and(eq(vendorBills.id, it.id), or(isNull(vendorBills.companyId), inArray(vendorBills.companyId, user.companyIds))));
@@ -770,9 +894,42 @@ export async function assignLine(
   return done;
 }
 
+/**
+ * Einzüge eines Lastschrift-Laufs mit dem Kontoumsatz verknüpfen (debit = eine Zahlung, debit_run = alle noch nicht verknüpften
+ * Einzüge des Laufs). Es entsteht keine neue Zahlung; Richtung, Unternehmen und freien Betrag prüft die Datenbank.
+ */
+async function linkDebit(tx: Tx, user: UserContext, line: Line, model: 'debit' | 'debit_run', id: number) {
+  const pays = (
+    await tx.execute(sql`
+      SELECT p.id, p.invoice_id, (p.amount + p.fee)::float8 AS amount, r.number AS run
+      FROM invoice_payments p JOIN debit_run_lines dl ON dl.id = p.debit_run_line_id JOIN debit_runs r ON r.id = dl.run_id
+      WHERE ${model === 'debit' ? sql`p.id = ${id}` : sql`r.id = ${id}`} AND r.state = 'done'
+        AND p.reversal_of_id IS NULL AND p.bank_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM invoice_payments rv WHERE rv.reversal_of_id = p.id)
+        AND (p.company_id IS NULL OR p.company_id = ANY(${`{${user.companyIds.filter(Number.isInteger).join(',')}}`}::int[]))
+      ORDER BY p.id`)
+  ).rows as { id: number; invoice_id: number; amount: number; run: string }[];
+  if (!pays.length) throw new UserError(model === 'debit' ? 'Der Einzug ist nicht (mehr) offen oder schon mit einem Umsatz verknüpft' : 'Der Lauf hat keine offenen Einzüge mehr', 409);
+  for (const p of pays) {
+    await tx.update(invoicePayments).set({ bankLineId: line.id, updatedBy: user.id, updatedAt: new Date() }).where(eq(invoicePayments.id, Number(p.id)));
+    await tx.insert(messages).values({
+      model: 'invoice',
+      recordId: Number(p.invoice_id),
+      body: `Lastschrift-Einzug über ${eur(Number(p.amount))} (${p.run}) laut Kontoauszug am ${de(line.bookingDate)} gutgeschrieben.`,
+      createdBy: user.id,
+    });
+  }
+  return pays.length;
+}
+
 export async function unassignLine(tx: Tx, user: UserContext, lineId: number) {
-  const pays = await tx.select({ id: invoicePayments.id }).from(invoicePayments).where(eq(invoicePayments.bankLineId, lineId));
-  for (const p of pays) await removePayment(tx, user, p.id);
+  const pays = await tx.select({ id: invoicePayments.id, debitRunLineId: invoicePayments.debitRunLineId, reversalOfId: invoicePayments.reversalOfId, invoiceId: invoicePayments.invoiceId }).from(invoicePayments).where(eq(invoicePayments.bankLineId, lineId));
+  for (const p of pays) {
+    if (p.debitRunLineId && !p.reversalOfId) {
+      // Einzug eines Lastschrift-Laufs: nur die Verknüpfung lösen, die Zahlung hat der Lauf gebucht
+      await tx.update(invoicePayments).set({ bankLineId: null, updatedBy: user.id, updatedAt: new Date() }).where(eq(invoicePayments.id, p.id));
+      await tx.insert(messages).values({ model: 'invoice', recordId: p.invoiceId, body: 'Verknüpfung des Lastschrift-Einzugs mit dem Kontoumsatz gelöst – der Einzug bleibt gebucht.', createdBy: user.id });
+    } else await removePayment(tx, user, p.id);
+  }
   // Zahlungen an Lieferanten: schon an DATEV übergebene lehnt die Datenbank ab (Rückbuchung an der Zahlung)
   const vpays = await tx.select({ id: vendorBillPayments.id }).from(vendorBillPayments).where(eq(vendorBillPayments.bankLineId, lineId));
   for (const p of vpays) await removeVendorPayment(tx, user, p.id);
@@ -797,7 +954,7 @@ export async function autoMatch(tx: Tx, user: UserContext, where: { statementId?
   for (const line of lines) {
     const { items, partnerId } = await suggestionsFor(tx, line);
     // Rücklastschriften werden nie automatisch gebucht (eine Zahlung nimmt ein Mensch zurück)
-    const sure = items.filter((i): i is Suggestion & { model: 'invoice' | 'vendor_bill' } => i.sure && i.model !== 'return');
+    const sure = items.filter((i): i is Suggestion & { model: 'invoice' | 'vendor_bill' | 'debit' | 'debit_run' } => i.sure && i.model !== 'return');
     if (sure.length && line.state === 'open') {
       await assignLine(tx, user, line.id, sure.map((s) => ({ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoff ? 'skonto' : null })));
       matched++;

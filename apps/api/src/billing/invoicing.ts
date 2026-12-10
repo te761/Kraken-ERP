@@ -344,19 +344,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     }
     if (opts.invoiceType === 'final') {
       // Gebuchte, noch nicht verrechnete Abschläge abziehen
-      const dps = await tx
-        .select({ id: invoices.id, number: invoices.number, invoiceDate: invoices.invoiceDate })
-        .from(invoices)
-        .where(and(inArray(invoices.orderId, ids), eq(invoices.invoiceType, 'down_payment'), eq(invoices.kind, 'invoice'), inArray(invoices.state, ['posted', 'paid'])))
-        .orderBy(asc(invoices.invoiceDate), asc(invoices.id));
-      for (const dp of dps) {
-        const [done] = await tx
-          .select({ id: invoiceLines.id })
-          .from(invoiceLines)
-          .innerJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
-          .where(and(eq(invoiceLines.deductsInvoiceId, dp.id), eq(invoiceLines.active, true), inArray(invoices.state, ['posted', 'paid'])))
-          .limit(1);
-        if (done) continue;
+      for (const dp of await openDownPayments(tx, ids)) {
         const dpl = await tx.select().from(invoiceLines).where(and(eq(invoiceLines.invoiceId, dp.id), eq(invoiceLines.isDownPayment, true), eq(invoiceLines.active, true)));
         for (const l of dpl) {
           lines.push({
@@ -372,7 +360,10 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     }
   }
 
-  if (!lines.length || lines.every((l) => l.deductsInvoiceId)) {
+  // Schlussrechnung nur mit Abzügen: alles ist schon berechnet, die Abschläge müssen trotzdem verrechnet werden
+  // (Ergebnis ist ein Guthaben des Kunden, das nach dem Buchen als Erstattung offen steht) – Logikprüfung 2, Punkt 2
+  const onlyDeductions = lines.length > 0 && lines.every((l) => l.deductsInvoiceId);
+  if (!lines.length || (onlyDeductions && draftIds.size)) {
     if (draftIds.size) {
       throw new UserError(
         `Die offenen Auftragsmengen stehen schon in einem Rechnungsentwurf (${draftIds.size === 1 ? 'Entwurf' : 'Entwürfe'} ${[...draftIds].map((id) => `#${id}`).join(', ')}) – bitte diesen buchen oder löschen`,
@@ -417,6 +408,28 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     changes: { aus: orders.map((o) => o.number).join(', '), art: opts.invoiceType, grundlage: opts.basis ?? null, gliederung: opts.layout ?? null },
   });
   return inv.id;
+}
+
+/**
+ * Gebuchte Abschlagsrechnungen der Aufträge, die noch in keiner gebuchten Rechnung abgezogen sind (älteste zuerst).
+ * Eine stornierte Abschlagsrechnung zählt nicht; ein Abzug in einer stornierten Schlussrechnung gibt den Abschlag wieder frei.
+ */
+export async function openDownPayments(tx: Tx, orderIds: number[]) {
+  if (!orderIds.length) return [];
+  return tx
+    .select({ id: invoices.id, number: invoices.number, invoiceDate: invoices.invoiceDate, amountUntaxed: invoices.amountUntaxed })
+    .from(invoices)
+    .where(
+      and(
+        inArray(invoices.orderId, orderIds),
+        eq(invoices.invoiceType, 'down_payment'),
+        eq(invoices.kind, 'invoice'),
+        inArray(invoices.state, ['posted', 'paid']),
+        sql`NOT EXISTS (SELECT 1 FROM invoice_lines d JOIN invoices di ON di.id = d.invoice_id
+                        WHERE d.deducts_invoice_id = ${invoices.id} AND d.active AND di.state IN ('posted', 'paid'))`,
+      ),
+    )
+    .orderBy(asc(invoices.invoiceDate), asc(invoices.id));
 }
 
 /**
@@ -600,7 +613,7 @@ export function invoiceDocument(d: Loaded) {
       num(inv.amountUntaxed),
       num(inv.amountTotal),
       inv.reverseCharge,
-      inv.kind === 'credit_note' ? 'Gutschriftsbetrag' : 'Rechnungsbetrag',
+      inv.kind === 'credit_note' ? 'Gutschriftsbetrag' : num(inv.amountTotal) < 0 ? 'Rechnungsbetrag (Guthaben)' : 'Rechnungsbetrag',
     ),
   );
 
@@ -608,7 +621,10 @@ export function invoiceDocument(d: Loaded) {
   if (inv.reverseCharge) notes.push('Steuerschuldnerschaft des Leistungsempfängers gemäß § 13b UStG. Die Umsatzsteuer schuldet der Leistungsempfänger.');
   else notes.push(...d.taxNoteTexts);
   if (!period) notes.push('Das Leistungsdatum entspricht dem Rechnungsdatum.');
-  if (inv.kind === 'invoice') {
+  if (inv.kind === 'invoice' && num(inv.amountTotal) < 0) {
+    // z. B. Schlussrechnung, deren Abschläge die Leistung übersteigen: nichts zu zahlen, wir erstatten
+    notes.push(`Der Betrag ist ein Guthaben zu Ihren Gunsten: Wir erstatten Ihnen ${money.format(-num(inv.amountTotal))} per Überweisung.`);
+  } else if (inv.kind === 'invoice') {
     const iban = d.company?.iban ? ` auf das Konto IBAN ${formatIban(d.company.iban)}${d.company.bic ? ` (BIC ${d.company.bic})` : ''}` : '';
     if (inv.paymentMethod === 'debit' && d.partner.mandateRef) {
       // SEPA-Vorabankündigung (Pre-Notification) direkt auf der Rechnung
@@ -681,7 +697,8 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
   const doc = invoiceDocument(d);
   // Lastschrift: Konto des Mandats (wie im Einzugslauf: das gewählte, sonst das erste aktive)
   let debit: { mandateRef: string; creditorId: string; iban: string } | null = null;
-  if (d.inv.kind === 'invoice' && d.inv.paymentMethod === 'debit' && d.partner.mandateRef && d.company.creditorId) {
+  // nur, was der Kunde zahlt: eine Rechnung mit negativem Betrag (Guthaben) wird erstattet, nicht eingezogen
+  if (d.inv.kind === 'invoice' && num(d.inv.amountTotal) > 0 && d.inv.paymentMethod === 'debit' && d.partner.mandateRef && d.company.creditorId) {
     const [bank] = await tx
       .select({ iban: partnerBanks.iban })
       .from(partnerBanks)
@@ -690,7 +707,7 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
       .limit(1);
     if (bank) debit = { mandateRef: d.partner.mandateRef, creditorId: d.company.creditorId, iban: bank.iban };
   }
-  const debitFallback = d.inv.kind === 'invoice' && d.inv.paymentMethod === 'debit' && !debit;
+  const debitFallback = d.inv.kind === 'invoice' && num(d.inv.amountTotal) > 0 && d.inv.paymentMethod === 'debit' && !debit;
   const { xml, warnings } = buildXRechnung({
     debit,
     number: d.inv.number!,
@@ -886,6 +903,7 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
   const step = DUNNING[level];
   if (!step) throw new UserError('Unbekannte Mahnstufe', 400);
   if (d.inv.kind !== 'invoice' || d.inv.state !== 'posted' || !(num(d.inv.amountResidual) > 0)) throw new UserError('Gemahnt werden nur gebuchte, offene Rechnungen', 409);
+  if (num(d.inv.amountTotal) < 0) throw new UserError('Die Rechnung ist ein Guthaben des Kunden – offen ist die Erstattung, gemahnt wird nicht', 409);
   const due = d.inv.dueDate;
   if (!due || Number.isNaN(Date.parse(due))) throw new UserError(`${d.inv.number ?? 'Die Rechnung'} hat kein Fälligkeitsdatum – ohne Fälligkeit keine Mahnung`, 409);
   const daysOver = Math.max(0, Math.round((Date.parse(today()) - Date.parse(due)) / 86_400_000));

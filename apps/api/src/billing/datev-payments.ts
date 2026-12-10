@@ -2,7 +2,7 @@
  * DATEV-Buchungsstapel „Zahlungen“: Bankbuchungen zu Kunden- und Lieferantenzahlungen, Skonto getrennt.
  *
  *   Kundenzahlung      Bank (S) an Debitor            Belegfeld 1 = Rechnungsnummer
- *   Erstattung         Bank (H) an Debitor            (Zahlung auf eine Gutschrift)
+ *   Erstattung         Bank (H) an Debitor            (Zahlung auf eine Gutschrift oder auf eine Rechnung mit negativem Betrag)
  *   Skonto (Kunde)     Debitor (H) an „Gewährte Skonti“ – Automatikkonto je Steuersatz, bei gemischten Sätzen anteilig
  *   Mahngebühren       Bank (S) an „Sonstige betriebliche Erträge“ (nicht umsatzsteuerbar, Schadensersatz), mit der Zahlung
  *   Lieferantenzahlung Kreditor (S) an Bank           je Zahlung (auch Teilzahlung), Belegfeld 1 = Rechnungsnummer des Lieferanten
@@ -70,7 +70,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
   const pays = (await tx.execute(sql`
     SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.fee::float8 AS fee, p.writeoff::float8 AS writeoff, p.writeoff_reason AS reason,
            p.reversal_of_id IS NOT NULL AS reversal,
-           i.id AS invoice_id, i.number, i.kind, i.reverse_charge, pa.name AS partner, pa.debitor_number AS debitor
+           i.id AS invoice_id, i.number, (i.kind = 'credit_note') <> (i.amount_total < 0) AS refund, i.reverse_charge, pa.name AS partner, pa.debitor_number AS debitor
     FROM invoice_payments p
     JOIN invoices i ON i.id = p.invoice_id
     JOIN partners pa ON pa.id = i.partner_id
@@ -104,7 +104,8 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
   const flip = (sh: 'S' | 'H', rev: boolean): 'S' | 'H' => (rev ? (sh === 'S' ? 'H' : 'S') : sh);
   let reversals = 0;
   for (const p of pays) {
-    const isCredit = p.kind === 'credit_note';
+    // Erstattung: Gutschrift oder Rechnung mit negativem Betrag (Schlussrechnung mit Guthaben)
+    const isCredit = p.refund === true;
     // Rückbuchungen sind mit negativen Beträgen gespeichert: gleiche Zeilen, Soll und Haben vertauscht
     const rev = p.reversal === true;
     if (rev) reversals++;

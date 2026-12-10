@@ -13,7 +13,7 @@
  * Mandat oder in den AGB, entsprechend kleiner einstellen). Angekündigt ist mit dem E-Mail-Versand der Rechnung; ohne E-Mail
  * zählt das Rechnungsdatum (Versand per Post) – solche Rechnungen nennt „Fällige einsammeln“ zur Kontrolle.
  */
-import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import type { Tx } from '../db/client';
@@ -67,6 +67,8 @@ export async function collectDue(tx: Tx, user: UserContext, run: Run) {
         eq(invoices.paymentMethod, 'debit'),
         eq(invoices.active, true),
         gt(invoices.amountResidual, '0'),
+        // Rechnung mit negativem Betrag (Guthaben): wir erstatten, es wird nichts eingezogen
+        gt(invoices.amountTotal, '0'),
         eq(invoices.companyId, run.companyId),
         or(isNull(invoices.dueDate), lte(invoices.dueDate, run.executionDate)),
         sql`${invoices.id} NOT IN ${already}`,
@@ -210,7 +212,7 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
     .returning({ id: attachments.id });
 
   for (const l of keep) {
-    await addPayment(tx, user, l.invoiceId, { date: run.executionDate, amount: num(l.amount), note: `Lastschrift ${run.number}` });
+    await addPayment(tx, user, l.invoiceId, { date: run.executionDate, amount: num(l.amount), note: `Lastschrift ${run.number}`, debitRunLineId: l.id });
   }
   // Mandate gelten ab jetzt als genutzt (nächster Einzug RCUR, 36-Monats-Frist beginnt neu)
   for (const pid of new Set(keep.map((l) => l.partnerId))) {
@@ -238,7 +240,17 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
 export async function cancelRun(tx: Tx, user: UserContext, run: Run, reason: string) {
   if (run.state !== 'done') throw new UserError(run.state === 'cancelled' ? 'Der Lauf ist schon storniert' : 'Nur verbuchte Läufe werden storniert – einen Entwurf einfach löschen', 409);
   const lines = await tx.select().from(debitRunLines).where(eq(debitRunLines.runId, run.id));
-  const note = `Lastschrift ${run.number}`;
+  // laut Kontoauszug schon gutgeschrieben: dann hat die Bank die Datei ausgeführt – Rückläufer bucht der Bankabgleich
+  const [credited] = lines.length
+    ? await tx
+        .select({ id: invoicePayments.id })
+        .from(invoicePayments)
+        .where(and(inArray(invoicePayments.debitRunLineId, lines.map((l) => l.id)), isNotNull(invoicePayments.bankLineId), isNull(invoicePayments.reversalOfId)))
+        .limit(1)
+    : [];
+  if (credited) {
+    throw new UserError('Laut Kontoauszug ist der Einzug schon gutgeschrieben – der Lauf lässt sich nicht stornieren. Geplatzte Lastschriften bucht der Bankabgleich (Rücklastschrift).', 409);
+  }
   let removed = 0;
   for (const l of lines) {
     const pays = await tx
@@ -246,8 +258,7 @@ export async function cancelRun(tx: Tx, user: UserContext, run: Run, reason: str
       .from(invoicePayments)
       .where(
         and(
-          eq(invoicePayments.invoiceId, l.invoiceId),
-          eq(invoicePayments.note, note),
+          eq(invoicePayments.debitRunLineId, l.id),
           isNull(invoicePayments.reversalOfId),
           sql`NOT EXISTS (SELECT 1 FROM invoice_payments rv WHERE rv.reversal_of_id = ${invoicePayments.id})`,
         ),
