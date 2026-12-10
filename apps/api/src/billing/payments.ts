@@ -447,15 +447,18 @@ export interface Suggestion {
    * return = Rücklastschrift: die Zahlung (id = Zahlung) wird zurückgenommen, die Rechnung ist wieder offen.
    * debit = Einzug eines Lastschrift-Laufs (id = Zahlung), debit_run = Sammelgutschrift eines Laufs (id = Lauf):
    * die schon gebuchten Zahlungen werden mit dem Umsatz verknüpft, es entsteht keine neue Zahlung.
+   * set = Verrechnung: mehrere Belege in beide Richtungen auf einmal (`items`, z. B. Rechnung minus Gutschrift); id ist 0.
    */
-  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run';
+  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'set';
   id: number;
   label: string;
-  /** Betrag, der zugeordnet würde */
+  /** Betrag, der zugeordnet würde (bei set: netto) */
   amount: number;
   writeoff?: number;
   reason: string;
   sure: boolean;
+  /** nur bei set: die Belege, zusammen zuzuordnen */
+  items?: { model: 'invoice' | 'vendor_bill'; id: number; amount: number }[];
 }
 
 type Line = typeof bankStatementLines.$inferSelect;
@@ -586,7 +589,111 @@ async function debitSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
   return { items: [], partnerId: null, known: false };
 }
 
+/**
+ * Vorschläge für Zahlungseingänge und Abbuchungen: Belege einer Richtung (directSuggestions), dazu Erstattungen von Lieferanten
+ * (Logikprüfung 2, Punkt 5) und Verrechnungen „Rechnung minus Gutschrift“ in einer Überweisung (Punkt 6).
+ */
 async function matchSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
+  const res = await directSuggestions(tx, line);
+  const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
+  if (free <= 0) return res;
+  const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
+  const extra = num(line.amount) > 0 ? await vendorRefundSuggestions(tx, line, text, res.partnerId, free) : [];
+  const net = await nettingSuggestion(tx, line, text, res.partnerId, free);
+  if (net?.sure) {
+    // Rechnungs- und Gutschriftnummer genannt, netto passt: nur das zusammen ist eindeutig
+    return { items: [net, ...res.items.map((i) => ({ ...i, sure: false })), ...extra.map((i) => ({ ...i, sure: false }))].slice(0, 6), partnerId: res.partnerId };
+  }
+  if (net) extra.unshift(net);
+  if (!extra.length) return res;
+  // gezielte Treffer (Erstattung, Verrechnung) zuerst – bloße Betragstreffer gibt es oft viele
+  const items = [...extra, ...res.items];
+  // eindeutig nur, wenn die sicheren Treffer aus einer Quelle kommen (und bei Erstattungen genau einer ist)
+  const sureRes = res.items.some((i) => i.sure);
+  const sureExtra = extra.filter((i) => i.sure).length;
+  if ((sureRes && sureExtra) || sureExtra > 1) for (const i of items) i.sure = false;
+  // sichere Treffer nie abschneiden (die automatische Zuordnung nimmt nur, was hier übrig bleibt)
+  items.sort((a, b) => Number(b.sure) - Number(a.sure));
+  return { items: items.slice(0, 6), partnerId: res.partnerId };
+}
+
+/** Zahlungseingang von einem Lieferanten: Erstattung einer Gutschrift (freigegeben, offen = negativer Rest) */
+async function vendorRefundSuggestions(tx: Tx, line: Line, text: string, partnerId: number | null, free: number): Promise<Suggestion[]> {
+  const rows = await tx
+    .select({ b: vendorBills, partnerName: partners.name })
+    .from(vendorBills)
+    .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
+    .where(and(line.companyId == null ? sql`true` : eq(vendorBills.companyId, line.companyId), eq(vendorBills.state, 'approved'), sql`${vendorBills.amountResidual} < 0`));
+  const items: Suggestion[] = [];
+  for (const { b, partnerName } of rows) {
+    const open = r2(-num(b.amountResidual));
+    const amountOk = Math.abs(open - free) < 0.011;
+    const refOk = (!!b.vendorRef && norm(b.vendorRef).length >= 4 && text.includes(norm(b.vendorRef))) || (!!b.number && text.includes(norm(b.number)));
+    const partnerOk = partnerId != null && b.partnerId === partnerId;
+    if (!amountOk && !refOk) continue;
+    items.push({
+      model: 'vendor_bill',
+      id: b.id,
+      label: `Erstattung ${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Gutschrift ${b.vendorRef}` : ''} · offen ${eur(open)}`,
+      amount: Math.min(open, free),
+      reason: refOk && amountOk ? 'Gutschrift des Lieferanten: Nummer und Betrag passen' : partnerOk && amountOk ? 'Gutschrift des Lieferanten: Lieferant (IBAN) und Betrag passen' : refOk ? 'Gutschriftnummer im Verwendungszweck' : 'Gutschrift des Lieferanten: Betrag passt',
+      sure: amountOk && (refOk || partnerOk),
+    });
+  }
+  return items;
+}
+
+/**
+ * Verrechnung in einer Überweisung: Kunde zahlt Rechnungen abzüglich Gutschriften, wir zahlen Eingangsrechnungen abzüglich
+ * Gutschriften des Lieferanten. Sicher, wenn alle Nummern im Verwendungszweck stehen und netto der Betrag passt; sonst Vorschlag,
+ * wenn alle offenen Belege des Kontakts (IBAN) netto passen.
+ */
+async function nettingSuggestion(tx: Tx, line: Line, text: string, partnerId: number | null, free: number): Promise<Suggestion | null> {
+  type C = { model: 'invoice' | 'vendor_bill'; id: number; number: string; refs: string[]; partnerId: number | null; partnerName: string; open: number; sign: 1 | -1 };
+  const cands: C[] = [];
+  if (num(line.amount) > 0) {
+    for (const dir of ['receivable', 'refund'] as const) {
+      for (const { inv, partnerName } of await openInvoices(tx, line.companyId, dir)) {
+        if (!inv.number) continue;
+        cands.push({ model: 'invoice', id: inv.id, number: inv.number, refs: [norm(inv.number)].filter((r) => r.length >= 6), partnerId: inv.partnerId, partnerName, open: num(inv.amountResidual), sign: dir === 'receivable' ? 1 : -1 });
+      }
+    }
+  } else {
+    const bills = await tx
+      .select({ b: vendorBills, partnerName: partners.name })
+      .from(vendorBills)
+      .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
+      .where(and(line.companyId == null ? sql`true` : eq(vendorBills.companyId, line.companyId), eq(vendorBills.state, 'approved'), sql`${vendorBills.amountResidual} <> 0`));
+    for (const { b, partnerName } of bills) {
+      const refs = [norm(b.number), norm(b.vendorRef)].filter((r) => r.length >= 4);
+      cands.push({ model: 'vendor_bill', id: b.id, number: b.vendorRef ? `${b.number} (${b.vendorRef})` : (b.number ?? `#${b.id}`), refs, partnerId: b.partnerId, partnerName: partnerName ?? '—', open: Math.abs(num(b.amountResidual)), sign: num(b.amountResidual) > 0 ? 1 : -1 });
+    }
+  }
+  const pick = (set: C[], reason: string, sure: boolean): Suggestion | null => {
+    const pos = set.filter((c) => c.sign > 0);
+    const neg = set.filter((c) => c.sign < 0);
+    if (!pos.length || !neg.length) return null;
+    const net = r2(pos.reduce((a, c) => a + c.open, 0) - neg.reduce((a, c) => a + c.open, 0));
+    if (Math.abs(net - free) >= 0.011) return null;
+    const names = [...new Set(set.map((c) => c.partnerName))].join(', ');
+    return {
+      model: 'set',
+      id: 0,
+      label: `Verrechnung ${pos.map((c) => c.number).join(' + ')} − ${neg.map((c) => c.number).join(' − ')} · ${names} · netto ${eur(net)}`,
+      amount: net,
+      reason,
+      sure,
+      items: [...neg, ...pos].map((c) => ({ model: c.model, id: c.id, amount: c.open })),
+    };
+  };
+  const named = cands.filter((c) => c.refs.some((r) => text.includes(r)));
+  const byName = pick(named, 'Rechnungs- und Gutschriftnummern im Verwendungszweck, netto passt der Betrag', true);
+  if (byName) return byName;
+  if (partnerId != null) return pick(cands.filter((c) => c.partnerId === partnerId), 'alle offenen Belege des Kontakts (IBAN) netto – Betrag passt', false);
+  return null;
+}
+
+async function directSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null }> {
   const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
   const sday = skontoDay(line);
   const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
@@ -845,17 +952,19 @@ export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paym
 }
 
 /** Zuordnung ausführen: Zahlungen anlegen bzw. Eingangsrechnungen als bezahlt markieren. */
-export async function assignLine(
-  tx: Tx,
-  user: UserContext,
-  lineId: number,
-  items: { model: 'invoice' | 'vendor_bill' | 'debit' | 'debit_run'; id: number; amount?: number; writeoff?: number; writeoffReason?: PaymentInput['writeoffReason'] }[],
-) {
+type AssignItem = { model: 'invoice' | 'vendor_bill' | 'debit' | 'debit_run'; id: number; amount?: number; writeoff?: number; writeoffReason?: PaymentInput['writeoffReason'] };
+
+export async function assignLine(tx: Tx, user: UserContext, lineId: number, items: AssignItem[]) {
   const [line] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, lineId)).for('update');
   if (!line) throw new UserError('Kontoumsatz nicht gefunden', 404);
   if (line.companyId != null && !user.companyIds.includes(line.companyId)) throw new UserError('Kontoumsatz nicht gefunden', 404);
+  // Verrechnung (Logikprüfung 2, Punkt 6): Belege in Gegenrichtung zum Umsatz – z. B. die Gutschrift in „Rechnung minus Gutschrift“ –
+  // zuerst zuordnen, sie machen den Umsatz für die übrigen Belege frei. Netto muss die Richtung des Umsatzes herauskommen.
+  const opposite = new Set<(typeof items)[number]>();
+  for (const it of items) if ((await itemInflow(tx, it)) === !(num(line.amount) > 0)) opposite.add(it);
+  const ordered = [...items.filter((i) => opposite.has(i)), ...items.filter((i) => !opposite.has(i))];
   let done = 0;
-  for (const it of items) {
+  for (const it of ordered) {
     if (it.model === 'debit' || it.model === 'debit_run') {
       done += await linkDebit(tx, user, line, it.model, it.id);
       continue;
@@ -867,11 +976,12 @@ export async function assignLine(
       if (line.companyId != null && b.companyId !== line.companyId) throw new UserError('Kontoumsatz und Eingangsrechnung gehören zu verschiedenen Unternehmen', 409);
       const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
       const free = r2(Math.abs(num(line.amount)) - num(cur.matched));
-      if (free <= 0) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
-      // Skonto/Abzug: der Rest gilt als ausgeglichen; ohne Betrag so viel wie frei und offen ist (Teilzahlung möglich).
-      // Grenzen (höchstens offen, Skonto kleiner als die Rechnung, Richtung des Umsatzes) prüft die Datenbank.
+      if (free <= 0 && !opposite.has(it)) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
+      // Skonto/Abzug: der Rest gilt als ausgeglichen; ohne Betrag so viel wie frei und offen ist (Teilzahlung möglich), in
+      // Gegenrichtung (Verrechnung) der ganze offene Betrag. Grenzen (höchstens offen, Skonto kleiner als die Rechnung) prüft die Datenbank.
       const discount = r2(Math.max(0, it.writeoff ?? 0));
-      const amount = it.amount ?? Math.min(free, r2(Math.abs(num(b.amountResidual)) - discount));
+      const rest = r2(Math.abs(num(b.amountResidual)) - discount);
+      const amount = it.amount ?? (opposite.has(it) ? rest : Math.min(free, rest));
       await addVendorPayment(tx, user, b.id, { date: line.bookingDate, amount, discount, bankLineId: lineId });
       done++;
       continue;
@@ -880,8 +990,8 @@ export async function assignLine(
     if (!inv) throw new UserError('Rechnung nicht gefunden', 404);
     const [cur] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
     const free = r2(Math.abs(num(line.amount)) - num(cur.matched));
-    if (free <= 0) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
-    const amount = it.amount ?? Math.min(free, dueWithFees(inv));
+    if (free <= 0 && !opposite.has(it)) throw new UserError('Der Umsatz ist schon vollständig zugeordnet', 409);
+    const amount = it.amount ?? (opposite.has(it) ? dueWithFees(inv) : Math.min(free, dueWithFees(inv)));
     let p: PaymentInput;
     if (it.writeoff !== undefined) {
       // ausdrücklich gewählt; ein Überschuss über den offenen Betrag gleicht offene Mahngebühren aus
@@ -891,7 +1001,30 @@ export async function assignLine(
     await addPayment(tx, user, inv.id, { ...p, bankLineId: lineId });
     done++;
   }
+  if (opposite.size) {
+    // dieselbe Regel prüft die Datenbank beim Abschluss (bank_line_net_check); hier mit verständlicher Meldung vorab
+    const [after] = await tx.select({ matched: bankStatementLines.matchedAmount }).from(bankStatementLines).where(eq(bankStatementLines.id, lineId));
+    if (!(num(after.matched) > 0.005)) {
+      throw new UserError(
+        num(line.amount) > 0
+          ? 'Gutschriften, Erstattungen und Lieferantenrechnungen gleicht ein Zahlungseingang nur zusammen mit Rechnungen aus, die sie übersteigen (Verrechnung) – bitte die Rechnung mit auswählen'
+          : 'Kundenrechnungen und Gutschriften von Lieferanten gleicht eine Abbuchung nur zusammen mit Belegen aus, die sie übersteigen (Verrechnung) – bitte die Eingangsrechnung mit auswählen',
+        409,
+      );
+    }
+  }
   return done;
+}
+
+/** Fließt mit dem Beleg Geld auf das Konto? Kundenrechnung und Gutschrift des Lieferanten ja; Erstattung an Kunden und Eingangsrechnung nein. */
+async function itemInflow(tx: Tx, it: { model: string; id: number }) {
+  if (it.model === 'debit' || it.model === 'debit_run') return true;
+  if (it.model === 'vendor_bill') {
+    const [b] = await tx.select({ total: vendorBills.amountTotal }).from(vendorBills).where(eq(vendorBills.id, it.id));
+    return !!b && num(b.total) < 0;
+  }
+  const [inv] = await tx.select({ kind: invoices.kind, amountTotal: invoices.amountTotal }).from(invoices).where(eq(invoices.id, it.id));
+  return !!inv && !isRefund(inv);
 }
 
 /**
@@ -954,9 +1087,18 @@ export async function autoMatch(tx: Tx, user: UserContext, where: { statementId?
   for (const line of lines) {
     const { items, partnerId } = await suggestionsFor(tx, line);
     // Rücklastschriften werden nie automatisch gebucht (eine Zahlung nimmt ein Mensch zurück)
-    const sure = items.filter((i): i is Suggestion & { model: 'invoice' | 'vendor_bill' | 'debit' | 'debit_run' } => i.sure && i.model !== 'return');
+    const sure = items.filter((i) => i.sure && i.model !== 'return');
     if (sure.length && line.state === 'open') {
-      await assignLine(tx, user, line.id, sure.map((s) => ({ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoff ? 'skonto' : null })));
+      await assignLine(
+        tx,
+        user,
+        line.id,
+        sure.flatMap((s): AssignItem[] =>
+          s.model === 'set'
+            ? (s.items ?? [])
+            : [{ model: s.model as AssignItem['model'], id: s.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoff ? 'skonto' : null }],
+        ),
+      );
       matched++;
       const [after] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, line.id));
       const rest = r2(Math.abs(num(after.amount)) - num(after.matchedAmount));

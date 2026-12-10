@@ -13,13 +13,15 @@ interface Suggestion {
    * return = Rücklastschrift: id ist die Zahlung, die zurückgenommen wird.
    * debit = Einzug eines Lastschrift-Laufs (id = Zahlung), debit_run = Sammelgutschrift eines Laufs (id = Lauf):
    * die Zahlung ist schon gebucht, die Zuordnung verknüpft sie nur mit dem Umsatz.
+   * set = Verrechnung (Rechnung minus Gutschrift): alle `items` zusammen zuordnen.
    */
-  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run';
+  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'set';
   id: number;
   label: string;
   amount: number;
   writeoff?: number;
   reason: string;
+  items?: { model: 'invoice' | 'vendor_bill'; id: number; amount: number }[];
 }
 interface Assigned {
   model: 'invoice' | 'vendor_bill';
@@ -59,7 +61,10 @@ interface OpenItem {
   due: string | null;
   skontoUntil?: string | null;
   skontoAmount?: number;
+  /** Gegenrichtung zum Umsatz (z. B. Gutschrift bei einem Zahlungseingang): wird mit dem gewählten Beleg verrechnet */
+  net?: boolean;
 }
+type PickItem = { model: string; id: number; amount?: number; writeoff?: number; writeoffReason?: string | null };
 
 const eur = (n: number) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
 const date = (d: string | null | undefined) => (d ? d.split('-').reverse().join('.') : '');
@@ -236,7 +241,8 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
             <button key={`${s.model}${s.id}`} type="button" className="bank-sugg" disabled={run.isPending} onClick={() => {
                 if (s.model === 'return') {
                   if (window.confirm('Die Zahlung an der Rechnung zurücknehmen? Die Rechnung ist danach wieder offen.')) run.mutate({ url: `/bank/lines/${line.id}/return`, body: { paymentId: s.id } });
-                } else if (s.model === 'debit' || s.model === 'debit_run') assign([{ model: s.model, id: s.id }]);
+                } else if (s.model === 'set') assign(s.items ?? []);
+                else if (s.model === 'debit' || s.model === 'debit_run') assign([{ model: s.model, id: s.id }]);
                 else assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }]);
               }}>
               <span className="bank-sugg-label">{s.label}</span>
@@ -276,7 +282,7 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
               </button>
             </form>
           )}
-          {searching && <OpenItemSearch kind={amount > 0 ? 'in' : 'out'} free={free} date={line.bookingDate} busy={run.isPending} onPick={(it) => assign([it])} />}
+          {searching && <OpenItemSearch kind={amount > 0 ? 'in' : 'out'} free={free} date={line.bookingDate} busy={run.isPending} onPick={assign} />}
         </div>
       )}
 
@@ -298,16 +304,29 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
   );
 }
 
-/** Offene Rechnungen (Eingänge) bzw. freigegebene Eingangsrechnungen und Erstattungen (Abbuchungen) suchen */
-function OpenItemSearch(props: {
-  kind: 'in' | 'out';
-  free: number;
-  date: string;
-  busy: boolean;
-  onPick: (it: { model: string; id: number; amount?: number; writeoff?: number; writeoffReason?: string | null }) => void;
-}) {
+/**
+ * Offene Belege suchen: bei Eingängen Kundenrechnungen und Erstattungen von Lieferanten, bei Abbuchungen Eingangsrechnungen und
+ * Erstattungen an Kunden. Belege der Gegenrichtung („Verrechnen: …“) werden gesammelt und mit dem gewählten Beleg zusammen
+ * zugeordnet – z. B. eine Überweisung über Rechnung minus Gutschrift.
+ */
+function OpenItemSearch(props: { kind: 'in' | 'out'; free: number; date: string; busy: boolean; onPick: (items: PickItem[]) => void }) {
   const [q, setQ] = useState('');
   const [choice, setChoice] = useState<OpenItem | null>(null);
+  const [nets, setNets] = useState<OpenItem[]>([]);
+  const netSum = Math.round(nets.reduce((a, n) => a + n.amount, 0) * 100) / 100;
+  const netList = nets.length > 0 && (
+    <ul className="bank-net">
+      {nets.map((n) => (
+        <li key={`${n.model}${n.id}`}>
+          <span>verrechnet mit {n.label.replace(/^Verrechnen: /, '')}</span> <span className="num">−{eur(n.amount)}</span>{' '}
+          <button type="button" className="btn small" onClick={() => setNets((v) => v.filter((x) => x !== n))} aria-label="Nicht verrechnen">
+            ✕
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+  const withNets = (it: PickItem) => props.onPick([...nets.map((n) => ({ model: n.model, id: n.id, amount: n.amount })), it]);
   const [amount, setAmount] = useState('');
   const [rest, setRest] = useState<'open' | 'skonto' | 'difference'>('open');
   const { data } = useQuery({
@@ -326,13 +345,14 @@ function OpenItemSearch(props: {
         className="bank-pick"
         onSubmit={(e) => {
           e.preventDefault();
-          if (choice.model === 'vendor_bill') return props.onPick({ model: choice.model, id: choice.id });
-          props.onPick({ model: choice.model, id: choice.id, amount: pay, writeoff: rest !== 'open' && diff > 0 ? diff : 0, writeoffReason: rest !== 'open' && diff > 0 ? rest : null });
+          if (choice.model === 'vendor_bill') return withNets({ model: choice.model, id: choice.id });
+          withNets({ model: choice.model, id: choice.id, amount: pay, writeoff: rest !== 'open' && diff > 0 ? diff : 0, writeoffReason: rest !== 'open' && diff > 0 ? rest : null });
         }}
       >
         <p>
           <strong>{choice.label}</strong> <span className="muted">offen {eur(choice.amount)}</span>
         </p>
+        {netList}
         {choice.model === 'invoice' && (
           <div className="bank-pick-row">
             <label>
@@ -367,19 +387,25 @@ function OpenItemSearch(props: {
       <input
         autoFocus
         type="search"
-        placeholder={props.kind === 'in' ? 'Rechnungsnummer, Kunde oder Betrag' : 'Eingangsrechnung, Lieferant oder Gutschrift'}
+        placeholder={props.kind === 'in' ? 'Rechnungs- oder Gutschriftnummer, Kunde, Lieferant oder Betrag' : 'Eingangsrechnung, Lieferant, Gutschrift oder Kunde'}
         value={q}
         onChange={(e) => setQ(e.target.value)}
         aria-label="Offene Belege suchen"
       />
+      {netList}
+      {nets.length > 0 && <p className="muted">Jetzt den Beleg wählen, mit dem verrechnet wird.</p>}
       <ul>
         {items.map((it) => (
           <li key={`${it.model}${it.id}`}>
             <button
               type="button"
               onClick={() => {
+                if (it.net) {
+                  setNets((v) => (v.some((x) => x.model === it.model && x.id === it.id) ? v : [...v, it]));
+                  return;
+                }
                 setChoice(it);
-                setAmount(Math.min(props.free, it.amount).toFixed(2).replace('.', ','));
+                setAmount(Math.min(props.free + netSum, it.amount).toFixed(2).replace('.', ','));
                 setRest('open');
               }}
             >
