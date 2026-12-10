@@ -1100,6 +1100,13 @@
       "when": 1796742904795,
       "tag": "0156_mixed_basis_netting",
       "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1796742905795,
+      "tag": "0157_autoclose_expense_overlap_invoice_date",
+      "breakpoints": true
     }
   ]
 }

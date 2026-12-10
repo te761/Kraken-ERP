@@ -763,7 +763,40 @@ export function postingProblems(d: Loaded): { errors: string[]; hints: string[] 
   if (d.inv.reverseCharge && !p.vatId) errors.push(`§ 13b: Die USt-IdNr. von ${p.name} fehlt`);
   if (!p.email && !p.invoiceEmail) hints.push(`E-Mail des Kunden fehlt (BT-49, für den E-Mail-Versand)`);
   if (!p.buyerReference && !d.inv.customerRef) hints.push('Käuferreferenz fehlt – öffentliche Auftraggeber brauchen die Leitweg-ID');
+  // Rechnungsdatum höchstens morgen, wie bei Eingangsrechnungen (Logikprüfung 2, Punkt 9; die Datenbank prüft dasselbe)
+  const date = d.inv.invoiceDate ?? today();
+  if (Date.parse(date) - Date.parse(today()) > 86_400_000) {
+    errors.push(`Das Rechnungsdatum ${formatDate(date)} liegt in der Zukunft – gebucht wird höchstens mit dem Datum von morgen`);
+  }
   return { errors, hints };
+}
+
+/**
+ * Nach dem Buchen: Hinweis auf ein weit zurückliegendes Rechnungsdatum (Fälligkeit und Skontofrist laufen ab diesem Datum,
+ * die Rechnung ist womöglich sofort überfällig) und auf Nummern außerhalb der Datumsfolge (Logikprüfung 2, Punkt 9).
+ */
+export async function postedDateHint(tx: Tx, id: number): Promise<string | null> {
+  const row = (
+    await tx.execute(sql`
+      SELECT i.invoice_date::text AS date, i.due_date::text AS due, i.skonto_until::text AS skonto,
+             (SELECT o.number || ' vom ' || to_char(o.invoice_date, 'DD.MM.YYYY') FROM invoices o
+               WHERE o.company_id IS NOT DISTINCT FROM i.company_id AND o.id <> i.id AND o.number IS NOT NULL AND o.state <> 'draft'
+                 AND (o.kind = 'credit_note') = (i.kind = 'credit_note')
+                 AND extract(year FROM o.invoice_date) = extract(year FROM i.invoice_date) AND o.invoice_date > i.invoice_date
+               ORDER BY o.invoice_date DESC, o.id DESC LIMIT 1) AS later
+      FROM invoices i WHERE i.id = ${id}`)
+  ).rows[0] as { date: string; due: string | null; skonto: string | null; later: string | null } | undefined;
+  if (!row) return null;
+  const parts: string[] = [];
+  const back = Math.round((Date.parse(today()) - Date.parse(row.date)) / 86_400_000);
+  if (back > 30) {
+    const late = row.due && row.due < today();
+    parts.push(
+      `das Rechnungsdatum ${formatDate(row.date)} liegt ${back} Tage zurück${row.due ? ` – ${late ? 'fällig seit' : 'fällig am'} ${formatDate(row.due)}` : ''}${row.skonto && row.skonto < today() ? ', die Skontofrist ist schon abgelaufen' : ''}`,
+    );
+  }
+  if (row.later) parts.push(`die Rechnung ${row.later} hat ein späteres Datum – die Nummern stehen nicht in Datumsfolge`);
+  return parts.length ? `Achtung: ${parts.join('; ')}.` : null;
 }
 
 /** Beim Buchen: unveränderliche Kopie als PDF und XRechnung am Beleg ablegen (GoBD). */

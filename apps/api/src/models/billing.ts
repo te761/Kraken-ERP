@@ -11,7 +11,7 @@ import { addPayment, isRefund } from '../billing/payments';
 import { dunningTooSoon } from '../billing/dunning';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
-import { archivedPdf, archiveInvoice, postingProblems, createInvoiceFromOrder, openDownPayments, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
+import { archivedPdf, archiveInvoice, postedDateHint, postingProblems, createInvoiceFromOrder, openDownPayments, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 export const TAX: Options = [
   ['19', '19 %'],
@@ -699,9 +699,12 @@ export const invoiceModel = defineModel({
           ? `Achtung: Ausgangsrechnungen sind bis ${late.until} schon an DATEV übergeben – diese Rechnung liegt davor. Sie kommt nur mit, wenn der nächste Export ihr Datum einschließt; bitte das Steuerbüro informieren.`
           : null;
         if (datevHint) await ctx.note(datevHint);
+        // weit zurückdatiert oder außerhalb der Datumsfolge: gleich sagen (Logikprüfung 2, Punkt 9)
+        const dateHint = await postedDateHint(ctx.tx, record.id as number);
+        if (dateHint) await ctx.note(dateHint);
         const [inv] = await ctx.tx.select({ number: invoices.number }).from(invoices).where(eq(invoices.id, record.id as number));
         await ctx.note(`Gebucht als ${inv.number}. PDF und XRechnung archiviert.${warnings.length ? `\nHinweise: ${warnings.join('; ')}` : ''}`);
-        return `Gebucht als ${inv.number}${warnings.length ? ` – ${warnings.length} Hinweis${warnings.length > 1 ? 'e' : ''} im Verlauf` : ''}${datevHint ? ` – ${datevHint}` : ''}`;
+        return `Gebucht als ${inv.number}${warnings.length ? ` – ${warnings.length} Hinweis${warnings.length > 1 ? 'e' : ''} im Verlauf` : ''}${dateHint ? ` – ${dateHint}` : ''}${datevHint ? ` – ${datevHint}` : ''}`;
       },
     },
     {

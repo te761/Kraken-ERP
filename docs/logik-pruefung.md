@@ -33,3 +33,6 @@
 - **Aufmaß und Auftragsmenge:** Nach Auftragsmenge wird nur berechnet, was kein freigegebenes Aufmaß abdeckt; ein Aufmaß bringt eine (auch) nach Auftragsmenge berechnete Position höchstens auf die Auftragsmenge. Die Datenbank prüft beides beim Buchen.
 - **Erstattungen von Lieferanten im Bankabgleich:** Gutschriften von Lieferanten stehen unter den offenen Posten eines Zahlungseingangs und werden über Betrag, Belegnummer und IBAN vorgeschlagen bzw. zugeordnet.
 - **Verrechnung in einer Überweisung:** Rechnung und Gutschrift (oder Eingangsrechnung und Gutschrift des Lieferanten) lassen sich gemeinsam einem Kontoumsatz zuordnen, wenn sie netto den Betrag ergeben; die Datenbank prüft das am Ende der Buchung.
+- **Abmelden vergessen:** Automatisch beendet wird so, dass der Tag genau sein Soll erreicht; schon gearbeitete Stunden, Pausen und Gutschriften zählen mit.
+- **Spesen:** Verpflegungspauschale und Auslöse mit steuerfreiem Teil am selben Tag, Übernachtungspauschale und Hotel (oder eine zweite Pauschale) für dieselbe Nacht werden abgelehnt.
+- **Rechnungsdatum:** Höchstens morgen; weit zurückliegende Daten und Nummern außerhalb der Datumsfolge mit Hinweis beim Buchen.
