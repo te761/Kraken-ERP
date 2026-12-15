@@ -24,6 +24,8 @@ import { errText } from '../core/logsafe';
 const TEXT_TYPES = ['char', 'text', 'email', 'phone', 'url'];
 /** ab dieser Ähnlichkeit (0…1) gilt ein Wort als Treffer trotz Tippfehler */
 export const FUZZY = 0.55;
+/** ab dieser Ähnlichkeit (0…1) der ganzen Namen meldet der Dubletten-Hinweis „ähnlicher Name“ */
+const SIMILAR_NAME = 0.6;
 
 /** Nachschlagetabellen und Technisches: in ihrer Liste suchbar, aber nicht in der Suche über alles */
 const NOT_GLOBAL = new Set([
@@ -215,7 +217,7 @@ export class SearchController {
     if (!rules) return [];
     const v = p.data.values;
     const str = (k: string) => (typeof v[k] === 'string' ? (v[k] as string).trim() : '');
-    const out: { model: string; label: string; id: number; title: string; subtitle: string | null; reasons: string[] }[] = [];
+    const queries: { def: ModelDef; query: SQL }[] = [];
     for (const rule of rules) {
       const def = getModel(rule.model);
       if (!def || !isModelOn(def.name) || !hasPermission(user.permissions, def.name, 'read')) continue;
@@ -228,28 +230,41 @@ export class SearchController {
       const hit = (cond: SQL[]) => (cond.length ? sql`(${sql.join(cond, sql` OR `)})` : sql`false`);
       const emailHit = hit(rule.email.flatMap((f) => emails.map((e) => sql`lower(${cols[f]}) = ${e}`)));
       const phoneHit = hit(rule.phone.flatMap((f) => phones.map((ph) => sql`kraken_phone_key(${cols[f]}) = kraken_phone_key(${ph})`)));
-      const nameHit = hit(rule.name.flatMap((f) => names.map((n) => sql`similarity(kraken_norm(${cols[f]}), kraken_norm(${n})) >= 0.6`)));
+      // % heißt similarity(…) >= pg_trgm.similarity_threshold (unten je Transaktion gesetzt) und nutzt den Trigramm-Index
+      // auf kraken_norm(Name); mit similarity(…) >= … verglich jede Prüfung beim Tippen alle Zeilen der Tabelle
+      const nameHit = hit(rule.name.flatMap((f) => names.map((n) => sql`kraken_norm(${cols[f]}) % kraken_norm(${n})`)));
       const where: SQL[] = [sql`(${emailHit} OR ${phoneHit} OR ${nameHit})`, ...this.records.accessFilter(def, user)];
       if (cols.active) where.push(sql`${cols.active} = true`);
       if (rule.openOnly && cols[rule.openOnly]) where.push(sql`${cols[rule.openOnly]} IS NULL`);
       if (p.data.id && rule.model === p.data.model) where.push(sql`${cols.id} <> ${p.data.id}`);
       const place = cols.city ? sql`${cols.city}::text` : sql`NULL`;
-      const r = await db.execute(sql`
+      queries.push({
+        def,
+        query: sql`
         SELECT ${cols.id} AS id, ${cols[def.displayField]}::text AS title, ${place} AS place,
                ${emailHit} AS email, ${phoneHit} AS phone, ${nameHit} AS name
         FROM ${def.table} WHERE ${sql.join(where, sql` AND `)}
-        ORDER BY (${emailHit})::int + (${phoneHit})::int DESC, ${cols.id} DESC LIMIT 5`);
-      for (const x of r.rows as { id: number; title: string; place: string | null; email: boolean; phone: boolean; name: boolean }[]) {
-        out.push({
-          model: def.name,
-          label: def.label,
-          id: x.id,
-          title: x.title,
-          subtitle: x.place,
-          reasons: [x.email && 'gleiche E-Mail', x.phone && 'gleiche Telefonnummer', x.name && 'ähnlicher Name'].filter((s): s is string => !!s),
-        });
-      }
+        ORDER BY (${emailHit})::int + (${phoneHit})::int DESC, ${cols.id} DESC LIMIT 5`,
+      });
     }
+    if (!queries.length) return [];
+    const out: { model: string; label: string; id: number; title: string; subtitle: string | null; reasons: string[] }[] = [];
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('pg_trgm.similarity_threshold', ${String(SIMILAR_NAME)}, true)`);
+      for (const { def, query } of queries) {
+        const r = await tx.execute(query);
+        for (const x of r.rows as { id: number; title: string; place: string | null; email: boolean; phone: boolean; name: boolean }[]) {
+          out.push({
+            model: def.name,
+            label: def.label,
+            id: x.id,
+            title: x.title,
+            subtitle: x.place,
+            reasons: [x.email && 'gleiche E-Mail', x.phone && 'gleiche Telefonnummer', x.name && 'ähnlicher Name'].filter((s): s is string => !!s),
+          });
+        }
+      }
+    });
     return out;
   }
 }
