@@ -124,17 +124,32 @@ export class LeaveController {
   @Get('approvals')
   async approvals(@CurrentUser() user: UserContext) {
     const rows = (await this.pendingFor(user, false)) as (typeof leaves.$inferSelect & { employeeName: string; typeName: string; deductsVacation: boolean; standInFor: string | null })[];
-    const out = [];
-    for (const l of rows) {
-      const balance = l.deductsVacation ? await vacationBalance(db, l.employeeId, Number(String(l.dateFrom).slice(0, 4))) : null;
-      // gleichzeitig abwesend (genehmigt oder beantragt) – hilft bei der Entscheidung
-      const overlap = await db.execute(sql`
-        SELECT e.full_name AS name, t.name AS type, l.state FROM leaves l
+    if (!rows.length) return [];
+    // Resturlaub und gleichzeitig Abwesende für alle offenen Anträge auf einmal (vorher zwei Abfragen je Antrag, bis zu 200)
+    const idList = (ids: number[]) => `{${ids.join(',')}}`;
+    const deducting = rows.filter((l) => l.deductsVacation).map((l) => l.id);
+    const balances = deducting.length
+      ? (
+          await db.execute<{ id: number; remaining: string | null; planned: string | null }>(sql`
+            SELECT r.id, b.remaining, b.planned FROM leaves r
+            CROSS JOIN LATERAL leave_vacation_balance(r.employee_id, extract(year FROM r.date_from)::int) b
+            WHERE r.id = ANY(${idList(deducting)}::int[])`)
+        ).rows
+      : [];
+    // gleichzeitig abwesend (genehmigt oder beantragt) – hilft bei der Entscheidung
+    const overlap = await db.execute<{ forId: number; name: string; type: string; state: string }>(sql`
+      SELECT r.id AS "forId", o.name, o.type, o.state FROM leaves r
+      CROSS JOIN LATERAL (
+        SELECT e.full_name AS name, t.name AS type, l.state, row_number() OVER (ORDER BY e.full_name) AS n FROM leaves l
         JOIN employees e ON e.id = l.employee_id JOIN leave_types t ON t.id = l.type_id
-        WHERE l.active AND l.state IN ('approved', 'requested') AND l.id <> ${l.id} AND l.company_id IS NOT DISTINCT FROM ${l.companyId}
-          AND daterange(l.date_from, l.date_to, '[]') && daterange(${l.dateFrom}::date, ${l.dateTo}::date, '[]')
-        ORDER BY e.full_name LIMIT 20`);
-      out.push({
+        WHERE l.active AND l.state IN ('approved', 'requested') AND l.id <> r.id AND l.company_id IS NOT DISTINCT FROM r.company_id
+          AND daterange(l.date_from, l.date_to, '[]') && daterange(r.date_from, r.date_to, '[]')
+        ORDER BY e.full_name LIMIT 20) o
+      WHERE r.id = ANY(${idList(rows.map((l) => l.id))}::int[])
+      ORDER BY r.id, o.n`);
+    return rows.map((l) => {
+      const balance = balances.find((b) => b.id === l.id);
+      return {
         id: l.id,
         name: l.name,
         employeeName: l.employeeName,
@@ -145,12 +160,11 @@ export class LeaveController {
         days: Number(l.days),
         note: l.note,
         requestedAt: l.createdAt,
-        remainingAfter: balance ? balance.remaining - balance.planned : null,
-        alsoAbsent: overlap.rows,
+        remainingAfter: balance ? Number(balance.remaining ?? 0) - Number(balance.planned ?? 0) : null,
+        alsoAbsent: overlap.rows.filter((o) => o.forId === l.id).map(({ forId: _f, ...o }) => o),
         standInFor: l.standInFor ?? null,
-      });
-    }
-    return out;
+      };
+    });
   }
 
   @Post('approvals/:id')
