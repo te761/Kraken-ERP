@@ -1999,11 +1999,13 @@ export const attendances = pgTable(
     /** automatisch beendet (Abmeldung vergessen) – bitte prüfen */
     autoClosed: boolean('auto_closed').notNull().default(false),
     note: varchar('note', { length: 500 }),
+    /** gebucht auf dieses Projekt (App: beim Kommen gewählt oder gewechselt); leer = nach Einsatzplan verteilt */
+    projectId: integer('project_id').references(() => projects.id),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('attendances_employee_idx').on(t.employeeId, t.checkIn)],
+  (t) => [index('attendances_employee_idx').on(t.employeeId, t.checkIn), index('attendances_project_idx').on(t.projectId).where(sql`project_id IS NOT NULL`)],
 );
 
 /** Tagesübersicht je Mitarbeiter – von der Datenbank aus den Anwesenheiten berechnet */

@@ -6,10 +6,11 @@
  *          sonst verrechneter Abschlag, sonst Projekt der Rechnung) – Sammelrechnungen verteilen sich so richtig.
  *          Gutschriften (auch Storno) abgezogen; stornierte Rechnungen zählen mit, ihre Storno-Gutschrift hebt sie auf.
  * Lohn     Stunden × Kostensatz (am Mitarbeiter, sonst Vorgabe des Unternehmens). Stunden je Mitarbeiter und Tag wie beim
- *          Lohnexport je Kostenstelle: gestempelte Arbeitszeit (Tagesübersicht), verteilt auf die Einsätze des Tages nach
- *          deren Dauer; ohne Stempelung zählt die geplante Zeit des Einsatzes, an Abwesenheitstagen nichts, Zukunft nichts.
- *          Tage ohne Einsatz, aber mit Bautagesbericht (Kolonne): Arbeitszeit des Berichts.
- *          Dazu freigegebene Leistungsboni (Leistungsvorgaben).
+ *          Lohnexport je Kostenstelle (SQL attendance_project_minutes): gestempelte Arbeitszeit (Tagesübersicht) zählt beim
+ *          Projekt, auf das sie in der App gebucht ist; ohne Projekt gestempelte Zeit verteilt sich auf die Einsätze des
+ *          Tages nach deren Dauer. Ohne Stempelung zählt die geplante Zeit des Einsatzes, an Abwesenheitstagen nichts,
+ *          Zukunft nichts. Tage ohne Einsatz und ohne gebuchte Zeit, aber mit Bautagesbericht (Kolonne): Arbeitszeit des
+ *          Berichts. Dazu freigegebene Leistungsboni (Leistungsvorgaben).
  * Material Lagerbewegungen mit Projekt zum Einsatzort oder Ausschuss (zurück ins Lager: abgezogen), bewertet mit dem
  *          Einkaufspreis des Produkts.
  * Fremd-   freigegebene und bezahlte Eingangsrechnungen, Positionen mit Projekt (sonst Projekt der Eingangsrechnung).
@@ -103,6 +104,18 @@ async function labourRows(tx: Tx, p: string, c: string) {
       -- Mitarbeiter-Tage mit einem Einsatz auf einem der Projekte
       SELECT DISTINCT pa.employee_id, d::date AS day
       FROM pa CROSS JOIN LATERAL generate_series(pa.s::date::timestamp, (pa.e - interval '1 microsecond')::date::timestamp, interval '1 day') d
+    ), bk AS (
+      -- Mitarbeiter-Tage mit Stempelzeit, die auf eines der Projekte gebucht ist
+      SELECT DISTINCT t.employee_id, kraken_local_day(t.check_in) AS day
+      FROM attendances t WHERE t.project_id = ANY(${p}::int[]) AND t.active AND ${inCompanies('t', c)}
+    ), rng AS (
+      SELECT employee_id, min(day) AS d0, max(day) AS d1 FROM (SELECT * FROM pd UNION SELECT * FROM bk) x GROUP BY 1
+    ), clk AS (
+      -- gestempelte Arbeitszeit je Projekt: dieselbe Regel wie der Lohnexport je Kostenstelle (Migration 0161)
+      SELECT x.project_id, r.employee_id, sum(x.minutes) AS minutes, coalesce(sum(x.minutes) FILTER (WHERE x.booked), 0) AS booked
+      FROM rng r CROSS JOIN LATERAL attendance_project_minutes(r.employee_id, r.d0, r.d1) x
+      WHERE x.project_id = ANY(${p}::int[])
+      GROUP BY 1, 2
     ), w AS (
       -- alle Einsätze dieser Mitarbeiter an diesen Tagen (auch andere Projekte), Sekunden innerhalb des Tages
       SELECT pd.employee_id, pd.day, a.project_id,
@@ -110,26 +123,23 @@ async function labourRows(tx: Tx, p: string, c: string) {
                               - greatest(a.start AT TIME ZONE 'Europe/Berlin', pd.day::timestamp)) AS secs
       FROM pd JOIN assignments a ON a.employee_id = pd.employee_id AND a.active AND a."end" > a.start
        AND a.start AT TIME ZONE 'Europe/Berlin' < pd.day + interval '1 day' AND a."end" AT TIME ZONE 'Europe/Berlin' > pd.day::timestamp
-    ), day_total AS (
-      SELECT employee_id, day, sum(secs) AS secs FROM w GROUP BY 1, 2
     ), planned AS (
-      SELECT w.project_id, w.employee_id, w.day, sum(w.secs) / 60.0 AS minutes, max(t.secs) AS day_secs, sum(w.secs) AS secs
-      FROM w JOIN day_total t USING (employee_id, day)
-      WHERE w.project_id = ANY(${p}::int[])
+      SELECT w.project_id, w.employee_id, w.day, sum(w.secs) / 60.0 AS minutes
+      FROM w WHERE w.project_id = ANY(${p}::int[])
       GROUP BY 1, 2, 3
     ), by_day AS (
-      SELECT pl.project_id, pl.employee_id, pl.minutes AS planned,
-             CASE WHEN pl.day > current_date THEN 0
-                  WHEN ad.net_minutes > 0 THEN ad.net_minutes * pl.secs / nullif(pl.day_secs, 0)
-                  ELSE 0 END AS clocked,
+      -- geplant (alle Einsätze) und, für vergangene Tage ohne Stempelung und ohne Abwesenheit, die geplante Zeit als Ersatz
+      SELECT pl.project_id, pl.employee_id, pl.minutes AS planned, 0::numeric AS clocked, 0::numeric AS booked,
              CASE WHEN pl.day >= current_date OR ad.net_minutes > 0 OR coalesce(ad.leave_minutes, 0) > 0 THEN 0
                   ELSE pl.minutes END AS unclocked,
              0::numeric AS reported
       FROM planned pl
       LEFT JOIN attendance_days ad ON ad.employee_id = pl.employee_id AND ad.day = pl.day
       UNION ALL
-      -- Bautagesberichte an Tagen ohne Einsatz: Arbeitszeit des Berichts je Mitglied der Kolonne
-      SELECT wr.project_id, c.employee_id, 0, 0, 0,
+      SELECT clk.project_id, clk.employee_id, 0, clk.minutes, clk.booked, 0, 0 FROM clk
+      UNION ALL
+      -- Bautagesberichte an Tagen ohne Einsatz und ohne auf ein Projekt gebuchte Zeit: Arbeitszeit des Berichts je Mitglied
+      SELECT wr.project_id, c.employee_id, 0, 0, 0, 0,
              greatest(0, extract(epoch FROM wr.work_end::time - wr.work_start::time) / 60
                          + CASE WHEN wr.work_end::time <= wr.work_start::time THEN 1440 ELSE 0 END - coalesce(wr.break_minutes, 0))
       FROM work_reports wr JOIN work_report_crew c ON c.report_id = wr.id
@@ -138,11 +148,15 @@ async function labourRows(tx: Tx, p: string, c: string) {
         AND NOT EXISTS (
           SELECT 1 FROM assignments a WHERE a.employee_id = c.employee_id AND a.active
              AND a.start AT TIME ZONE 'Europe/Berlin' < wr.date + interval '1 day' AND a."end" AT TIME ZONE 'Europe/Berlin' > wr.date::timestamp)
+        AND NOT EXISTS (
+          SELECT 1 FROM attendances t WHERE t.employee_id = c.employee_id AND t.active AND t.project_id IS NOT NULL
+             AND kraken_local_day(t.check_in) = wr.date)
     ), sums AS (
-      SELECT project_id, employee_id, sum(planned) AS planned, sum(clocked) AS clocked, sum(unclocked) AS unclocked, sum(reported) AS reported
+      SELECT project_id, employee_id, sum(planned) AS planned, sum(clocked) AS clocked, sum(booked) AS booked,
+             sum(unclocked) AS unclocked, sum(reported) AS reported
       FROM by_day GROUP BY 1, 2
     )
-    SELECT s.project_id, s.employee_id, e.full_name AS name, s.planned, s.clocked, s.unclocked, s.reported,
+    SELECT s.project_id, s.employee_id, e.full_name AS name, s.planned, s.clocked, s.booked, s.unclocked, s.reported,
            coalesce(e.hourly_cost, ec.default_hourly_cost, pc.default_hourly_cost, c0.default_hourly_cost) AS rate,
            (e.hourly_cost IS NOT NULL) AS own_rate
     FROM sums s
@@ -282,6 +296,8 @@ export interface LabourLine {
   name: string;
   hours: number;
   clockedHours: number;
+  /** davon in der App auf das Projekt gebucht (der Rest nach Einsatzplan verteilt) */
+  bookedHours: number;
   unclockedHours: number;
   reportHours: number;
   plannedHours: number;
@@ -315,6 +331,7 @@ function labourLine(r: Row): LabourLine {
     name: String(r.name ?? ''),
     hours: r2(minutes / 60),
     clockedHours: r2(num(r.clocked) / 60),
+    bookedHours: r2(num(r.booked) / 60),
     unclockedHours: r2(num(r.unclocked) / 60),
     reportHours: r2(num(r.reported) / 60),
     plannedHours: r2(num(r.planned) / 60),

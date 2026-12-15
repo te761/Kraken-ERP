@@ -43,7 +43,7 @@ type Row = Head & Summary;
 interface Detail {
   project: Head;
   summary: Summary;
-  labour: { employeeId: number; name: string; hours: number; clockedHours: number; unclockedHours: number; reportHours: number; plannedHours: number; rate: number | null; ownRate: boolean; cost: number }[];
+  labour: { employeeId: number; name: string; hours: number; clockedHours: number; bookedHours: number; unclockedHours: number; reportHours: number; plannedHours: number; rate: number | null; ownRate: boolean; cost: number }[];
   material: { productId: number; name: string; uom: string | null; qty: number; price: number | null; amount: number }[];
   vendor: { billId: number; number: string | null; vendorRef: string | null; date: string | null; partner: string | null; description: string; lines: number; amount: number }[];
   expenses: { kind: string; count: number; amount: number }[];
@@ -348,7 +348,7 @@ export function ProjectCostingDetail() {
                 <thead>
                   <tr>
                     <th>Mitarbeiter</th>
-                    <th className="right" title="gestempelte Arbeitszeit, verteilt auf die Einsätze des Tages">
+                    <th className="right" title="gestempelte Arbeitszeit: in der App auf das Projekt gebucht, sonst verteilt auf die Einsätze des Tages">
                       Gestempelt
                     </th>
                     <th className="right" title="vergangene Einsätze ohne Stempelung: geplante Zeit">
@@ -371,7 +371,10 @@ export function ProjectCostingDetail() {
                       <td>
                         <Link to={`/m/employee/${l.employeeId}`}>{l.name}</Link>
                       </td>
-                      <td className="right num">{l.clockedHours ? hrs(l.clockedHours) : '—'}</td>
+                      <td className="right num">
+                        {l.clockedHours ? hrs(l.clockedHours) : '—'}
+                        {l.bookedHours > 0 && <small className="cost-sub">davon {hrs(l.bookedHours)} gebucht</small>}
+                      </td>
                       <td className="right num">{l.unclockedHours ? hrs(l.unclockedHours) : '—'}</td>
                       <td className="right num">{l.reportHours ? hrs(l.reportHours) : '—'}</td>
                       <td className="right num strong">{hrs(l.hours)}</td>
@@ -577,9 +580,10 @@ function Rules() {
           Projekt ihres Auftrags – eine Sammelrechnung verteilt sich so auf mehrere Projekte.
         </li>
         <li>
-          <strong>Lohn:</strong> Stunden × Kostensatz (am Mitarbeiter, sonst die Vorgabe am Unternehmen). Gestempelte Arbeitszeit eines Tages wird auf die
-          Einsätze dieses Tages nach ihrer Dauer verteilt, wie im Lohnexport je Kostenstelle. Vergangene Einsätze ohne Stempelung zählen mit der geplanten Zeit,
-          Urlaubs- und Krankheitstage nicht. An Tagen ohne Einsatz zählt die Arbeitszeit aus dem Bautagesbericht. Dazu kommen freigegebene Leistungsboni.
+          <strong>Lohn:</strong> Stunden × Kostensatz (am Mitarbeiter, sonst die Vorgabe am Unternehmen). Gestempelte Arbeitszeit zählt beim Projekt, auf das
+          sie in der App gebucht ist; ohne Projekt gestempelte Zeit wird auf die Einsätze des Tages nach ihrer Dauer verteilt – wie im Lohnexport je
+          Kostenstelle. Vergangene Einsätze ohne Stempelung zählen mit der geplanten Zeit, Urlaubs- und Krankheitstage nicht. An Tagen ohne Einsatz und ohne
+          gebuchte Zeit zählt die Arbeitszeit aus dem Bautagesbericht. Dazu kommen freigegebene Leistungsboni.
         </li>
         <li>
           <strong>Material:</strong> Lagerbewegungen mit Projekt an den Einsatzort oder in den Ausschuss, Rückgaben abgezogen, bewertet mit dem Einkaufspreis des

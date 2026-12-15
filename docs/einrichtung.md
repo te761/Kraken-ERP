@@ -15,6 +15,8 @@ Kraken nimmt nur Mails an die eingetragenen Adressen an und nur von erlaubten Re
 
 **Terminals mit eigenem Speicher** (z. B. an der Baustelle) buchen über `POST /api/attendance/badge` mit `{"badge":"…","at":"2026-11-05T06:58:00+01:00","device":"Tor 2"}` und demselben API-Schlüssel – höchstens 7 Tage zurück und in zeitlicher Reihenfolge. Der Kiosk macht das ohne Netz genauso: Buchungen werden im Gerät mit Uhrzeit gemerkt und übertragen, sobald das Netz wieder da ist.
 
+Kiosk und Terminal buchen ohne Projekt; die Zeit verteilt sich dann nach dem Einsatzplan. Wer seine Zeit einem Projekt zuordnen soll, stempelt in der App unter „Mein Tag“ und wählt dort das Projekt ([Projektzeit](module/nachkalkulation.md#projektzeit-stempelzeit-auf-ein-projekt-buchen)).
+
 # Benachrichtigungen per E-Mail einrichten
 
 In `.env` den Mailserver der Firma eintragen (`MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`, Anmeldung, `MAIL_FROM`) und `APP_URL` auf die Adresse von Kraken setzen; `docker compose up -d`. Danach wählt jeder Benutzer unter **Benachrichtigungen** (Glocke), ob er in der App, per E-Mail oder auf beiden Wegen Bescheid bekommt – optional an eine andere Adresse als sein Login. Administratoren können das auch am Benutzer einstellen. Ohne Mailserver landet alles in der App. Derselbe Mailserver verschickt Rechnungen und Mahnungen an Kunden (Absendername = Unternehmen, Antworten an dessen E-Mail-Adresse) – für die Zustellbarkeit SPF/DKIM für die Absenderdomain von `MAIL_FROM` einrichten.

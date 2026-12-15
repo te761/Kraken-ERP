@@ -11410,3 +11410,136 @@ describe('Nachkalkulation je Projekt: Erlöse, Lohn, Material, Fremdleistungen, 
     assert.equal((await admin.patch(`/models/employee/${empA.id}`, { hourlyCost: '-1' })).status >= 400, true);
   });
 });
+
+describe('Projektzeit: Stempelzeit auf Projekte buchen – App, Lohnexport je Kostenstelle, Nachkalkulation', () => {
+  let pgc, pa, pb, pc, task, theo, theoEmp, emma;
+  const D = '2026-11-03'; // Dienstag
+  const D2 = '2026-11-04';
+  const at = (day, hm) => `${day}T${hm}:00+01:00`;
+  const manual = async (employeeId, day, from, to, projectId) => {
+    const r = await admin.post('/models/attendance', { employeeId, checkIn: at(day, from), checkOut: at(day, to), note: 'Test Projektzeit', ...(projectId ? { projectId } : {}) });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const split = async (emp, from, to = from) =>
+    (await pgc.query('SELECT day::text, project_id, booked, round(minutes, 2)::float AS m FROM attendance_project_minutes($1, $2, $3) ORDER BY day, booked DESC, project_id', [emp, from, to])).rows;
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    pa = (await admin.post('/models/project', { name: 'Projektzeit Nord', code: 'PZN', state: 'active', costCenter: '4510' })).data;
+    pb = (await admin.post('/models/project', { name: 'Projektzeit Süd', code: 'PZS', state: 'active', costCenter: '4520' })).data;
+    pc = (await admin.post('/models/project', { name: 'Projektzeit storniert', state: 'cancelled' })).data;
+    task = (await admin.post('/models/task', { name: 'Projektzeit Bericht', projectId: pb.id })).data.id;
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const u = (await admin.post('/models/user', { name: 'Theo Takt', login: 'theo.takt@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Monteur').id] })).data;
+    theoEmp = (await admin.post('/models/employee', { firstName: 'Theo', lastName: 'Takt', weeklyHours: '40', entryDate: '2020-01-01', userId: u.id, hourlyCost: '40' })).data;
+    theo = await login('theo.takt@example.com', 'geheim-1234');
+    emma = (await admin.post('/models/employee', { firstName: 'Emma', lastName: 'Takt', weeklyHours: '40', entryDate: '2020-01-01', hourlyCost: '45' })).data;
+  });
+  after(() => pgc.end());
+
+  test('App: Kommen mit Projekt, Wechsel ohne Lücke, Vorschläge und Suche', async () => {
+    // heute auf Nord eingeplant → Vorschlag oben
+    const now = Date.now();
+    const asg = await admin.post('/models/assignment', { employeeId: theoEmp.id, projectId: pa.id, start: new Date(now - 2 * 3_600_000).toISOString(), end: new Date(now + 2 * 3_600_000).toISOString() });
+    assert.equal(asg.status, 201, JSON.stringify(asg.data));
+    let s = (await theo.get('/attendance/self')).data;
+    assert.equal(s.openProject, null);
+    assert.equal(s.projects[0].id, pa.id);
+    assert.equal(s.projects[0].today, true);
+
+    let r = await theo.post('/attendance/self', { projectId: pa.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([r.data.status, r.data.projectId], ['in', pa.id]);
+    assert.equal((await theo.get('/attendance/self')).data.openProject.id, pa.id);
+
+    // in der ersten Minute: nur das Projekt des laufenden Abschnitts ändern
+    r = await theo.post('/attendance/self/project', { projectId: pb.id });
+    assert.equal(r.data.status, 'switched', JSON.stringify(r.data));
+    const rows = async () => (await pgc.query('SELECT project_id, check_in, check_out, minutes FROM attendances WHERE employee_id = $1 AND active ORDER BY check_in', [theoEmp.id])).rows;
+    assert.deepEqual((await rows()).map((x) => [x.project_id, x.check_out]), [[pb.id, null]]);
+    assert.equal((await theo.post('/attendance/self/project', { projectId: pb.id })).data.status, 'same');
+
+    // stornierte Projekte und Unsinn werden abgelehnt
+    r = await theo.post('/attendance/self/project', { projectId: pc.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /keine Zeit buchen/);
+    assert.equal((await theo.post('/attendance/self/project', { projectId: 'Nord' })).status, 400);
+    r = await theo.post('/attendance/self/project', { projectId: 999999 });
+    assert.deepEqual([r.status, r.data.message], [400, 'Projekt nicht gefunden']);
+
+    // zwei Stunden später auf „ohne Projekt“: Abschnitt endet, neuer beginnt im selben Augenblick
+    await pgc.query(`UPDATE attendances SET check_in = check_in - interval '2 hours' WHERE employee_id = $1 AND check_out IS NULL`, [theoEmp.id]);
+    r = await theo.post('/attendance/self/project', { projectId: null });
+    assert.equal(r.data.status, 'switched');
+    const [first, second] = await rows();
+    assert.equal(first.project_id, pb.id);
+    assert.equal(first.minutes, 120);
+    assert.equal(second.project_id, null);
+    assert.equal(second.check_out, null);
+    assert.equal(first.check_out.getTime(), second.check_in.getTime(), 'keine Lücke, also keine Pause');
+    assert.equal((await theo.get('/attendance/self')).data.openProject, null);
+    // zuletzt gebucht: Süd steht jetzt auch zur Auswahl
+    assert.ok((await theo.get('/attendance/self')).data.projects.some((p) => p.id === pb.id && !p.today));
+
+    // Suche: laufende Projekte, kein storniertes
+    const found = (await theo.get('/attendance/self/projects?q=Projektzeit')).data.items.map((p) => p.id);
+    assert.ok(found.includes(pa.id) && found.includes(pb.id));
+    assert.ok(!found.includes(pc.id));
+    assert.deepEqual((await theo.get('/attendance/self/projects?q=PZS')).data.items.map((p) => p.id), [pb.id]);
+    assert.equal((await theo.get('/attendance/self/projects?q=100%25')).status, 200, 'Platzhalter werden wörtlich gesucht');
+
+    // Gehen wie bisher (Kiosk und App ohne Projekt unverändert)
+    await pgc.query(`UPDATE attendances SET check_in = check_in - interval '5 minutes', check_out = check_out - interval '5 minutes' WHERE employee_id = $1 AND check_out IS NOT NULL`, [theoEmp.id]);
+    await pgc.query(`UPDATE attendances SET check_in = check_in - interval '5 minutes' WHERE employee_id = $1 AND check_out IS NULL`, [theoEmp.id]);
+    r = await theo.post('/attendance/self', {});
+    assert.equal(r.data.status, 'out', JSON.stringify(r.data));
+    assert.equal((await theo.post('/attendance/self/project', { projectId: pa.id })).status, 400, 'nicht angemeldet: kein Wechsel');
+  });
+
+  test('Aufteilung: gebuchte Zeit beim Projekt, der Rest nach Einsatzplan – im Lohnexport je Kostenstelle wie in der Nachkalkulation', async () => {
+    // Einsatz Nord 07–15 Uhr; gestempelt 07–10 auf Süd, 10–15:30 ohne Projekt → 510 Min., 30 Min. Pause nach ArbZG, 480 Min. Arbeitszeit
+    assert.equal((await admin.post('/models/assignment', { employeeId: emma.id, projectId: pa.id, start: at(D, '07:00'), end: at(D, '15:00') })).status, 201);
+    await manual(emma.id, D, '07:00', '10:00', pb.id);
+    await manual(emma.id, D, '10:00', '15:30');
+    const day = (await pgc.query('SELECT net_minutes, deducted_minutes FROM attendance_days WHERE employee_id = $1 AND day = $2', [emma.id, D])).rows[0];
+    assert.deepEqual([day.net_minutes, day.deducted_minutes], [480, 30]);
+    const south = Math.round(((480 * 180) / 510) * 100) / 100;
+    const north = Math.round(((480 * 330) / 510) * 100) / 100;
+    assert.deepEqual(await split(emma.id, D), [
+      { day: D, project_id: pb.id, booked: true, m: south },
+      { day: D, project_id: pa.id, booked: false, m: north },
+    ]);
+    const cc = (await pgc.query('SELECT cost_center, round(minutes, 2)::float AS m FROM payroll_cost_center_minutes($1, $2, $2)', [emma.id, D])).rows;
+    assert.deepEqual(cc, [{ cost_center: '4510', m: north }, { cost_center: '4520', m: south }]);
+
+    // Nachkalkulation: Süd bekommt die gebuchte Zeit (ohne Einsatz dort), Nord den Rest
+    const labour = async (p) => (await admin.get(`/projects/${p.id}/costing`)).data.labour.find((l) => l.employeeId === emma.id);
+    const s = await labour(pb);
+    assert.deepEqual([s.clockedHours, s.bookedHours, s.plannedHours], [Math.round((south / 60) * 100) / 100, Math.round((south / 60) * 100) / 100, 0]);
+    assert.equal(s.cost, Math.round((south / 60) * 45 * 100) / 100);
+    const n = await labour(pa);
+    assert.deepEqual([n.clockedHours, n.bookedHours, n.unclockedHours, n.plannedHours], [Math.round((north / 60) * 100) / 100, 0, 0, 8]);
+  });
+
+  test('Tag ohne Einsatz: gebuchte Zeit zählt, der Bautagesbericht nicht noch einmal; ungebuchte Zeit ohne Einsatz hat keine Kostenstelle', async () => {
+    await manual(emma.id, D2, '07:00', '12:00', pa.id);
+    const rep = await admin.post('/models/work_report', { taskId: task, date: D2, workStart: '07:00', workEnd: '12:00', breakMinutes: 0, crewIds: [emma.id] });
+    assert.equal(rep.status, 201, JSON.stringify(rep.data));
+    assert.deepEqual(await split(emma.id, D2), [{ day: D2, project_id: pa.id, booked: true, m: 300 }]);
+    const south = (await admin.get(`/projects/${pb.id}/costing`)).data.labour.find((l) => l.employeeId === emma.id);
+    assert.equal(south.reportHours, 0, 'Bautagesbericht zählt nicht, wenn die Zeit schon gebucht ist');
+
+    // ohne Projekt und ohne Einsatz: wie bisher ohne Kostenstelle
+    const free = await manual(emma.id, '2026-11-05', '07:00', '11:00');
+    assert.deepEqual(await split(emma.id, '2026-11-05'), [{ day: '2026-11-05', project_id: null, booked: false, m: 240 }]);
+    // Projekt nachträglich ändern braucht keine Begründung (Zeiten bleiben gleich) – stornierte Projekte nicht
+    let r = await admin.patch(`/models/attendance/${free.id}`, { projectId: pb.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(await split(emma.id, '2026-11-05'), [{ day: '2026-11-05', project_id: pb.id, booked: true, m: 240 }]);
+    r = await admin.patch(`/models/attendance/${free.id}`, { projectId: pc.id });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.projectId || /keine Zeit buchen/.test(r.data.message), JSON.stringify(r.data));
+  });
+});

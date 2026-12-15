@@ -2967,10 +2967,10 @@ button.fb-badge {
 /* ───────────── Zeiterfassung: Kommen/Gehen in „Mein Tag“ ───────────── */
 
 .clock-card {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.25rem 1rem;
   margin-bottom: 0.75rem;
   padding: 0.9rem 1rem;
   background: var(--surface);
@@ -3007,6 +3007,62 @@ button.fb-badge {
 .clock-error {
   margin: 0.35rem 0 0;
   color: var(--danger);
+}
+.clock-main {
+  min-width: 0;
+}
+.clock-more {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.clock-project {
+  margin: 0.1rem 0 0;
+  color: var(--ink-2);
+}
+.clock-pick {
+  margin: 0.35rem 0 0;
+}
+.clock-pick label {
+  display: block;
+  margin-bottom: 0.2rem;
+  font-size: 0.9rem;
+  color: var(--ink-2);
+}
+.clock-pick-row {
+  display: flex;
+  gap: 0.5rem;
+  max-width: 32rem;
+}
+.clock-pick-row select {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+}
+.clock-card .clock-pick-row .btn {
+  min-width: 0;
+  min-height: 2.75rem;
+  font-size: 0.95rem;
+}
+.clock-search {
+  margin: 0.4rem 0 0;
+  max-width: 32rem;
+}
+.clock-search input {
+  width: 100%;
+  min-height: 2.75rem;
+}
+.clock-search ul {
+  margin: 0.3rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.clock-search li {
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.clock-search .link-btn {
+  text-align: left;
+  font: inherit;
 }
 
 /* ───────────── Stempel-Kiosk (Bildschirm am Eingang, aus 2–3 m lesbar) ───────────── */

@@ -28,9 +28,21 @@ Was bringt ein Projekt tatsächlich ein? Die Nachkalkulation stellt Erlöse und 
 
 **Stunden** werden je Mitarbeiter und Tag wie beim Lohnexport je Kostenstelle ermittelt:
 
-- **Gestempelt:** Die Arbeitszeit des Tages aus der Zeiterfassung wird auf die Einsätze dieses Tages verteilt, nach deren Dauer. Wer vormittags auf Projekt A und nachmittags auf Projekt B eingeplant ist, verteilt seine gestempelte Zeit also auf beide.
+- **Gestempelt und auf ein Projekt gebucht** (siehe *Projektzeit* unten): zählt bei diesem Projekt.
+- **Gestempelt ohne Projekt:** Diese Arbeitszeit wird auf die Einsätze des Tages verteilt, nach deren Dauer. Wer vormittags auf Projekt A und nachmittags auf Projekt B eingeplant ist, verteilt seine gestempelte Zeit also auf beide. Ohne Einsatz an dem Tag zählt sie bei keinem Projekt.
 - **Ohne Stempelung:** Für vergangene Einsätze zählt die geplante Zeit. An Urlaubs- und Krankheitstagen zählt nichts. Künftige Einsätze und der heutige Tag ohne Stempelung erscheinen nur als *geplant*.
-- **Bautagesbericht:** An Tagen ohne jeden Einsatz zählt die Arbeitszeit aus dem Bericht (Beginn bis Ende abzüglich Pause) für jedes Mitglied der Kolonne.
+- **Bautagesbericht:** An Tagen ohne jeden Einsatz und ohne gebuchte Zeit zählt die Arbeitszeit aus dem Bericht (Beginn bis Ende abzüglich Pause) für jedes Mitglied der Kolonne.
+
+Gemeint ist immer die Arbeitszeit nach Abzug der Pause nach ArbZG. Sie verteilt sich anteilig auf die gestempelten Abschnitte: Wer 3 von 8,5 gestempelten Stunden auf Projekt B gebucht hat, bringt B 3/8,5 seiner Arbeitszeit.
+
+### Projektzeit: Stempelzeit auf ein Projekt buchen
+
+- **In der App** (Mein Tag): Beim „Kommen“ ein Projekt wählen. Oben in der Liste stehen die heute eingeplanten, darunter die zuletzt gebuchten Projekte; über „Anderes Projekt suchen …“ findet man jedes laufende Projekt.
+- **Projekt wechseln**, ohne zu gehen: Der laufende Abschnitt endet, im selben Augenblick beginnt ein neuer auf dem anderen Projekt. Es entsteht keine Lücke und damit keine Pause. In der ersten Minute nach dem Kommen oder einem Wechsel wird nur das Projekt geändert.
+- **„Ohne Projekt – nach Einsatzplan“** ist die Vorgabe. Wer nie ein Projekt wählt oder am Kiosk bzw. Terminal stempelt, wird genau wie bisher nach dem Einsatzplan verteilt.
+- **Nachträglich** lässt sich das Projekt an der Anwesenheit (Zeiterfassung › Anwesenheiten) ändern, ohne Begründung, weil die Zeiten gleich bleiben.
+- **Archivierte und stornierte Projekte** nehmen keine Zeit an. Auf abgeschlossene Projekte darf man noch buchen, etwa für Nacharbeiten oder Korrekturen.
+- **Lohnexport (DATEV LODAS) mit Kostenstellen** und **Nachkalkulation** rechnen nach derselben Regel. Gebuchte Stunden zeigt die Nachkalkulation je Mitarbeiter als „davon … gebucht“.
 
 Belege zählen in allen Unternehmen, für die die ansehende Person freigeschaltet ist, auch wenn oben gerade nur eines ausgewählt ist. Belege ohne Unternehmen zählen immer.
 
