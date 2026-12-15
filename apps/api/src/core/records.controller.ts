@@ -27,6 +27,7 @@ import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
 import { listParams } from './query';
 import { UserError } from './errors';
+import { attachmentData, attachmentInfo } from './files';
 import { parseEInvoice } from '../inbox/einvoice';
 import { renderEInvoice } from '../inbox/einvoice-view';
 import { RecordsService } from './records.service';
@@ -191,10 +192,12 @@ export class RecordsController {
 
   @Get('attachments/:id')
   async attachment(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
-    const [a] = await db.select().from(attachments).where(eq(attachments.id, id));
+    const a = await attachmentInfo(id);
     if (!a) throw new NotFoundException({ message: 'Datei nicht gefunden' });
     const def = this.model(a.model, user, 'read');
     await this.records.assertVisible(def, user, a.recordId);
+    const data = await attachmentData(id);
+    if (!data) throw new NotFoundException({ message: 'Datei nicht gefunden' });
     // Nur Bilder und PDFs im Browser anzeigen; alles andere (auch HTML/SVG) nur herunterladen
     const inline = /^image\/(png|jpeg|gif|webp)$|^application\/pdf$/.test(a.mimeType);
     res
@@ -205,17 +208,19 @@ export class RecordsController {
         'cache-control': 'private, max-age=3600',
         'x-content-type-options': 'nosniff',
       })
-      .send(a.data);
+      .send(data);
   }
 
   /** Lesbare Ansicht einer angehängten E-Rechnung (XRechnung/ZUGFeRD-XML) als PDF */
   @Get('attachments/:id/view')
   async attachmentView(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
-    const [a] = await db.select().from(attachments).where(eq(attachments.id, id));
+    const a = await attachmentInfo(id);
     if (!a) throw new NotFoundException({ message: 'Datei nicht gefunden' });
     const def = this.model(a.model, user, 'read');
     await this.records.assertVisible(def, user, a.recordId);
-    const einvoice = parseEInvoice(a.data);
+    const data = await attachmentData(id);
+    if (!data) throw new NotFoundException({ message: 'Datei nicht gefunden' });
+    const einvoice = parseEInvoice(data);
     if (!einvoice) throw new UserError('Die Datei ist keine E-Rechnung (XRechnung oder ZUGFeRD-XML)', 415);
     const pdf = await renderEInvoice(einvoice, a.name);
     res

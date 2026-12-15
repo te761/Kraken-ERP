@@ -371,6 +371,18 @@ describe('Rechte und Unternehmen', () => {
     assert.equal((await reader.get(`/models/partner/${shared.id}`)).status, 200);
     const steal = await reader.post('/models/partner', { name: 'Fremd', companyId: comp.id });
     assert.equal(steal.status, 403);
+    // Anhänge: die Datei am fremden Datensatz bleibt verborgen (geprüft, bevor der Inhalt geladen wird), die sichtbare kommt vollständig
+    const note = (text) => ({ name: 'notiz.txt', mimeType: 'text/plain', data: Buffer.from(text).toString('base64') });
+    const hidden = await admin.post(`/models/partner/${secret.id}/attachments`, note('nur Tochter'));
+    const visible = await admin.post(`/models/partner/${shared.id}/attachments`, note('für alle'));
+    assert.equal(hidden.status, 201);
+    assert.equal((await reader.get(`/attachments/${hidden.data.id}`)).status, 404);
+    assert.equal((await reader.get(`/attachments/${hidden.data.id}/view`)).status, 404);
+    assert.equal((await reader.get('/attachments/2147483000')).status, 404);
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'lea@example.com', password: 'lesen1234' })).data.token;
+    const res = await fetch(`${BASE}/attachments/${visible.data.id}`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'für alle');
   });
 
   test('Passwort ändern und Selbst-Archivierung verhindern', async () => {
@@ -4408,6 +4420,16 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     assert.equal(meas.periodStart, '2026-10-12');
     const files = (await admin.get(`/models/measurement/${t.data.measurementId}/attachments`)).data;
     assert.equal(files.filter((f) => f.purpose === 'sheet').length, 2);
+    // der Scan wird in der Datenbank kopiert: Name mit Blattnummer, Inhalt Byte für Byte gleich
+    const sheet1 = (await admin.get(`/models/measurement_sheet/${s1}`)).data;
+    assert.ok(sheet1.number, 'Blatt hat eine Nummer');
+    const copy = files.find((f) => f.purpose === 'sheet' && f.name.startsWith(`${sheet1.number} `));
+    const [orig] = (await admin.get(`/models/measurement_sheet/${s1}/attachments`)).data.filter((f) => f.purpose === 'sheet');
+    assert.ok(copy && orig, JSON.stringify(files.map((f) => f.name)));
+    assert.equal(copy.name, `${sheet1.number} ${orig.name}`);
+    assert.equal(copy.size, orig.size);
+    const bytes = async (id) => Buffer.from(await (await fetch(`${BASE}/attachments/${id}`, { headers: { authorization: `Bearer ${token}` } })).arrayBuffer());
+    assert.ok((await bytes(copy.id)).equals(await bytes(orig.id)), 'Scan unverändert übernommen');
     assert.equal((await admin.get(`/models/measurement_sheet/${s1}`)).data.state, 'done');
     // nicht zweimal, und übernommene Blätter bleiben
     assert.equal((await admin.post('/measurement-sheets/takeover', { sheetIds: [s1], lines: [{ orderLineId: l1, quantity: 1 }] })).status, 409);

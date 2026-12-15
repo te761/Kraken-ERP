@@ -22,6 +22,7 @@ import { RecordsService } from '../core/records.service';
 import { getModel } from '../core/registry';
 import { db } from '../db/client';
 import { attachments, employees, vehicleCards, vehicleFuelings, vehicles } from '../db/schema';
+import { attachmentData, attachmentInfo } from '../core/files';
 import { parseCardStatement } from './card-statement';
 
 const MAX_FILE = 15 * 1024 * 1024;
@@ -208,13 +209,15 @@ export class FleetController {
 
   @Get('files/:id')
   async file(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
-    const [a] = await db.select().from(attachments).where(and(eq(attachments.id, id), eq(attachments.model, 'vehicle_fueling')));
+    const a = await attachmentInfo(id, 'vehicle_fueling');
     if (!a) throw new UserError('Datei nicht gefunden', 404);
     const [f] = await db.select().from(vehicleFuelings).where(eq(vehicleFuelings.id, a.recordId));
     if (!f) throw new UserError('Datei nicht gefunden', 404);
     const [mine] = f.employeeId ? await db.select({ id: employees.id }).from(employees).where(and(eq(employees.userId, user.id), eq(employees.id, f.employeeId))) : [];
     if (!mine && !this.isManager(user)) throw new ForbiddenException('Keine Berechtigung');
     if (!user.companyIds.includes(f.companyId ?? user.companyId)) throw new ForbiddenException('Keine Berechtigung');
+    const data = await attachmentData(id);
+    if (!data) throw new UserError('Datei nicht gefunden', 404);
     const inline = /^image\/(png|jpeg|gif|webp)$|^application\/pdf$/.test(a.mimeType);
     const ascii = a.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
     res
@@ -224,7 +227,7 @@ export class FleetController {
         'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(a.name)}`,
         'x-content-type-options': 'nosniff',
       })
-      .send(a.data);
+      .send(data);
   }
 
   private isManager(user: UserContext) {

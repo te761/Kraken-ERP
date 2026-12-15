@@ -30,6 +30,7 @@ import { RecordsService } from '../core/records.service';
 import { getModel } from '../core/registry';
 import { db } from '../db/client';
 import { attachments, employees, expenseAdvances, expenseCountries, expenseRates, expenseTrips, expenses, projects } from '../db/schema';
+import { attachmentData, attachmentInfo } from '../core/files';
 import { mayDecideExpense } from '../models/expense';
 import { buildExpenseStatement } from './statement';
 
@@ -470,19 +471,28 @@ export class ExpenseController {
       fromPlace: string | null; toPlace: string | null; timeFrom: string | null; timeTo: string | null; breakfast: boolean; lunch: boolean; dinner: boolean;
       receiptAmount: string | null; createdAt: Date; standInFor: string | null; tripId: number | null; tripName: string | null; paidBy: string; countryName: string | null;
     }[];
-    const out = [];
-    for (const e of rows) {
-      const files = await db
-        .select({ id: attachments.id, name: attachments.name, mimeType: attachments.mimeType })
-        .from(attachments)
-        .where(and(eq(attachments.model, 'expense'), eq(attachments.recordId, e.id)));
-      // am selben Tag weitere Spesen derselben Person (Hilfe bei der Entscheidung)
-      const same = await db.execute(sql`
-        SELECT name, state, amount::float AS amount FROM expenses
-        WHERE employee_id = ${e.employeeId} AND day = ${e.day}::date AND id <> ${e.id} AND active AND state IN ('submitted', 'approved') ORDER BY id`);
-      out.push({ ...e, amount: Number(e.amount), hours: e.hours ? Number(e.hours) : null, quantity: e.quantity ? Number(e.quantity) : null, files, sameDay: same.rows });
-    }
-    return out;
+    if (!rows.length) return [];
+    // Belege und Spesen am selben Tag für alle offenen auf einmal holen (vorher zwei Abfragen je Eintrag, bis zu 400)
+    const ids = rows.map((e) => e.id);
+    const files = await db
+      .select({ id: attachments.id, recordId: attachments.recordId, name: attachments.name, mimeType: attachments.mimeType })
+      .from(attachments)
+      .where(and(eq(attachments.model, 'expense'), inArray(attachments.recordId, ids)))
+      .orderBy(asc(attachments.id));
+    // am selben Tag weitere Spesen derselben Person (Hilfe bei der Entscheidung)
+    const same = await db.execute<{ forId: number; name: string; state: string; amount: number }>(sql`
+      SELECT p.id AS "forId", x.name, x.state, x.amount::float AS amount
+        FROM expenses p JOIN expenses x ON x.employee_id = p.employee_id AND x.day = p.day AND x.id <> p.id
+       WHERE p.id = ANY(${`{${ids.join(',')}}`}::int[]) AND x.active AND x.state IN ('submitted', 'approved')
+       ORDER BY x.id`);
+    return rows.map((e) => ({
+      ...e,
+      amount: Number(e.amount),
+      hours: e.hours ? Number(e.hours) : null,
+      quantity: e.quantity ? Number(e.quantity) : null,
+      files: files.filter((f) => f.recordId === e.id).map(({ recordId: _r, ...f }) => f),
+      sameDay: same.rows.filter((s) => s.forId === e.id).map(({ forId: _f, ...s }) => s),
+    }));
   }
 
   @Post('approvals/:id')
@@ -525,13 +535,15 @@ export class ExpenseController {
 
   @Get('files/:id')
   async file(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
-    const [a] = await db.select().from(attachments).where(and(eq(attachments.id, id), eq(attachments.model, 'expense')));
+    const a = await attachmentInfo(id, 'expense');
     if (!a) throw new UserError('Datei nicht gefunden', 404);
     const [e] = await db.select().from(expenses).where(eq(expenses.id, a.recordId));
     if (!e) throw new UserError('Datei nicht gefunden', 404);
     const [mine] = await db.select({ id: employees.id }).from(employees).where(and(eq(employees.userId, user.id), eq(employees.id, e.employeeId)));
     const allowed = mine || user.permissions.has('*') || user.permissions.has('expense.read') || (await mayDecideExpense(db, user, e));
     if (!allowed || !user.companyIds.includes(e.companyId ?? user.companyId)) throw new ForbiddenException('Keine Berechtigung');
+    const data = await attachmentData(id);
+    if (!data) throw new UserError('Datei nicht gefunden', 404);
     const inline = /^image\/(png|jpeg|gif|webp)$|^application\/pdf$/.test(a.mimeType);
     const ascii = a.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
     res
@@ -542,7 +554,7 @@ export class ExpenseController {
         'cache-control': 'private, max-age=3600',
         'x-content-type-options': 'nosniff',
       })
-      .send(a.data);
+      .send(data);
   }
 
   /** zu prüfende Spesen dieser Person (count = nur Anzahl) */

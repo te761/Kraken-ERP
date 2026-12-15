@@ -135,16 +135,18 @@ export const vendorBillModel = defineModel({
       label: 'Beleg einlesen',
       visibleIf: { state: 'draft' },
       async run(record, _input, ctx) {
-        // neuester angehängter Beleg (PDF, XRechnung, Foto)
+        // neuester angehängter Beleg (PDF, XRechnung, Foto); zum Erkennen reicht der Anfang jeder Datei,
+        // ganz geladen wird nur der gewählte Beleg (nicht alle Fotos und Dateien der Rechnung)
         const files = await ctx.tx
-          .select({ id: attachments.id, name: attachments.name, mimeType: attachments.mimeType, data: attachments.data })
+          .select({ id: attachments.id, name: attachments.name, mimeType: attachments.mimeType, data: sql<Buffer>`substring(${attachments.data} from 1 for 100)` })
           .from(attachments)
           .where(and(eq(attachments.model, 'vendor_bill'), eq(attachments.recordId, record.id as number)))
           .orderBy(desc(attachments.id));
         const file = files.find((f) => isXml(f) || isPdf(f) || isImage(f));
         if (!file) throw new UserError('Bitte zuerst den Beleg (PDF, XRechnung oder Foto) unter „Fotos und Dateien“ hinzufügen', 400);
+        const [content] = await ctx.tx.select({ data: attachments.data }).from(attachments).where(eq(attachments.id, file.id));
         const r = await billFromDocument(
-          { name: file.name, mimeType: file.mimeType, data: Buffer.from(file.data) },
+          { name: file.name, mimeType: file.mimeType, data: Buffer.from(content.data) },
           { companyId: (record.companyId as number) ?? ctx.user.companyId, source: 'upload', user: ctx.user, billId: record.id as number, tx: ctx.tx },
         );
         if (r.status === 'skipped') throw new UserError(`Nichts erkannt: ${r.reason}`, 400);

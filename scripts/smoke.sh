@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Startet den ganzen Stapel (docker compose) mit Zufallsgeheimnissen und prüft das Zusammenspiel von außen:
 #   - /api/health über nginx (Web → API, Datenbank)
-#   - GET / liefert 200 und eine Content-Security-Policy
+#   - GET / liefert 200 und eine Content-Security-Policy; das WebAssembly des Barcode-Scanners kommt komprimiert
 #   - Prozess-Editor /prozesse/ aus einem privaten Netz erreichbar, mit X-Forwarded-For einer öffentlichen Adresse 403
 #   - Dokumentenwandlung (Gotenberg): von der API aus nutzbar (Text → PDF), aber vom Web-Container nicht erreichbar, und sie
 #     selbst erreicht weder Web noch das Internet (Netz „docconv“, intern)
@@ -44,6 +44,12 @@ if curl -sI "$BASE/" | grep -qi '^content-security-policy:'; then echo "ok   Con
 check "Prozess-Editor aus privatem Netz" 200 "$BASE/prozesse/"
 check "Prozess-Editor von öffentlicher Adresse" 403 -H 'X-Forwarded-For: 203.0.113.9' "$BASE/prozesse/"
 DC=(docker compose --env-file "$ENV_FILE")
+WASM=$("${DC[@]}" exec -T web sh -c 'cd /usr/share/nginx/html/assets && ls zxing_reader-*.wasm' 2>/dev/null | head -n 1 || true)
+if [ -n "$WASM" ] && curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' "$BASE/assets/$WASM" | grep -qi '^content-encoding: gzip'; then
+  echo "ok   WebAssembly komprimiert ($WASM)"
+else
+  echo "FEHL WebAssembly des Barcode-Scanners nicht gefunden oder nicht komprimiert"; fail=1
+fi
 expect_ok() { if "$@" >/dev/null 2>&1; then echo "ok   $WHAT"; else echo "FEHL $WHAT"; fail=1; fi; }
 expect_fail() { if "$@" >/dev/null 2>&1; then echo "FEHL $WHAT (erreichbar)"; fail=1; else echo "ok   $WHAT"; fi; }
 WHAT="API wandelt über Gotenberg Text in PDF"
