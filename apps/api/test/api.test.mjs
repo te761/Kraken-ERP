@@ -1674,6 +1674,32 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     cursor = r.data.cursor;
   });
 
+  test('Rückstand seitenweise: jedes Ereignis genau einmal, in Reihenfolge, dazwischen andere Modelle', async () => {
+    const names = [];
+    for (let i = 1; i <= 7; i++) {
+      names.push(`Seite ${i} GmbH`);
+      await admin.post('/models/partner', { name: names.at(-1), isCompany: true });
+      // Ereignisse anderer Modelle dazwischen: zählen nicht zum Limit, dürfen den Cursor aber nicht aufhalten
+      await admin.post('/models/vehicle', { name: `Seitenbus ${i}`, type: 'van' });
+    }
+    const got = [];
+    let pages = 0;
+    for (;;) {
+      const r = await bot.get(`/events?after=${cursor}&models=partner&limit=3`);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.ok(r.data.events.length <= 3);
+      got.push(...r.data.events.map((e) => e.data.name));
+      cursor = r.data.cursor;
+      if (++pages > 10 || !r.data.events.length) break;
+    }
+    assert.deepEqual(got, names);
+    assert.equal(pages, 4, '3 + 3 + 1, dann leer');
+    // am Ende bleibt der Cursor stehen
+    const again = await bot.get(`/events?after=${cursor}&models=partner`);
+    assert.deepEqual(again.data.events, []);
+    assert.equal(again.data.cursor, cursor);
+  });
+
   test('Rechte: keine Gesundheitsdaten, große Werte nicht im Ereignis, gesperrter Schlüssel', async () => {
     assert.equal((await bot.get(`/events?after=${cursor}&models=injury`)).status, 403);
     await admin.post('/models/injury', { name: 'Ereignistest', incidentType: 'near_miss', occurredAt: '2026-11-01T08:00:00Z' });

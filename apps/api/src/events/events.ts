@@ -111,23 +111,25 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
     return sql`(${sql.join(parts, sql` or `)})`;
   }
 
-  /** Ein Abruf in einem einzigen Snapshot: passende Ereignisse und der weiteste sicher gelesene Stand. */
+  /**
+   * Ein Abruf in einem einzigen Snapshot: passende Ereignisse und der weiteste sicher gelesene Stand.
+   * Beide Teile lesen `events` über den Index (xact_id, id) und hören nach `limit` Treffern bzw. einer Zeile auf – nicht
+   * erst den ganzen Rückstand hinter dem Cursor einsammeln (das kostete nach einem Ausfall von Node-RED jede Seite neu).
+   */
   async fetch(user: UserContext, cursor: [string, number], models: string[], limit: number) {
+    const after = sql`e.xact_id < (select xmin from snap) and (e.xact_id, e.id) > (${cursor[0]}::xid8, ${cursor[1]}::bigint)`;
     const res = await db.execute(sql`
-      with snap as (select pg_snapshot_xmin(pg_current_snapshot()) as xmin),
-      base as materialized (
-        select e.* from events e, snap
-        where e.xact_id < snap.xmin and (e.xact_id, e.id) > (${cursor[0]}::xid8, ${cursor[1]}::bigint)
-      ),
+      with snap as materialized (select pg_snapshot_xmin(pg_current_snapshot()) as xmin),
       hit as (
-        select id, xact_id::text as x, model, record_id, op, changed, state_from, state_to, data, company_id, user_id, created_at
-        from base
-        where ${this.visibility(user, models)}
-          and (company_id is null or company_id in (select jsonb_array_elements_text(${JSON.stringify(user.companyIds)}::jsonb)::int))
-        order by xact_id, id
+        select e.id, e.xact_id::text as x, e.model, e.record_id, e.op, e.changed, e.state_from, e.state_to, e.data, e.company_id, e.user_id, e.created_at
+        from events e
+        where ${after}
+          and ${this.visibility(user, models)}
+          and (e.company_id is null or e.company_id in (select jsonb_array_elements_text(${JSON.stringify(user.companyIds)}::jsonb)::int))
+        order by e.xact_id, e.id
         limit ${limit}
       ),
-      top as (select xact_id::text as x, id from base order by xact_id desc, id desc limit 1)
+      top as (select e.xact_id::text as x, e.id from events e where ${after} order by e.xact_id desc, e.id desc limit 1)
       select
         (select coalesce(json_agg(h order by h.x::xid8, h.id), '[]'::json) from hit h) as hits,
         (select row_to_json(t) from top t) as top`);
