@@ -30,6 +30,7 @@ import { RecordsService } from '../core/records.service';
 import { getModel } from '../core/registry';
 import { db } from '../db/client';
 import { attachments, employees, expenseAdvances, expenseCountries, expenseRates, expenseTrips, expenses, projects } from '../db/schema';
+import { attachmentData, attachmentInfo } from '../core/files';
 import { mayDecideExpense } from '../models/expense';
 import { buildExpenseStatement } from './statement';
 
@@ -525,13 +526,15 @@ export class ExpenseController {
 
   @Get('files/:id')
   async file(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Res() res: Response) {
-    const [a] = await db.select().from(attachments).where(and(eq(attachments.id, id), eq(attachments.model, 'expense')));
+    const a = await attachmentInfo(id, 'expense');
     if (!a) throw new UserError('Datei nicht gefunden', 404);
     const [e] = await db.select().from(expenses).where(eq(expenses.id, a.recordId));
     if (!e) throw new UserError('Datei nicht gefunden', 404);
     const [mine] = await db.select({ id: employees.id }).from(employees).where(and(eq(employees.userId, user.id), eq(employees.id, e.employeeId)));
     const allowed = mine || user.permissions.has('*') || user.permissions.has('expense.read') || (await mayDecideExpense(db, user, e));
     if (!allowed || !user.companyIds.includes(e.companyId ?? user.companyId)) throw new ForbiddenException('Keine Berechtigung');
+    const data = await attachmentData(id);
+    if (!data) throw new UserError('Datei nicht gefunden', 404);
     const inline = /^image\/(png|jpeg|gif|webp)$|^application\/pdf$/.test(a.mimeType);
     const ascii = a.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
     res
@@ -542,7 +545,7 @@ export class ExpenseController {
         'cache-control': 'private, max-age=3600',
         'x-content-type-options': 'nosniff',
       })
-      .send(a.data);
+      .send(data);
   }
 
   /** zu prüfende Spesen dieser Person (count = nur Anzahl) */

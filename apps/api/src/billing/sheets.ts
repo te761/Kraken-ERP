@@ -11,7 +11,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
-import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db, type Tx } from '../db/client';
 import { attachments, customFields, measurementLines, measurements, measurementSheets, messages, products, saleOrderLines, saleOrders, tasks, uoms } from '../db/schema';
@@ -376,25 +376,14 @@ export async function takeOver(
       updatedBy: user.id,
     });
   }
-  // Blätter als Beleg ans Aufmaß hängen, Zeitraum aus dem Datum auf dem Blatt
-  const files = await tx
-    .select()
-    .from(attachments)
-    .where(and(eq(attachments.model, 'measurement_sheet'), inArray(attachments.recordId, input.sheetIds), eq(attachments.purpose, 'sheet')))
-    .orderBy(asc(attachments.recordId));
-  for (const f of files) {
-    const s = sheets.find((x) => x.id === f.recordId)!;
-    await tx.insert(attachments).values({
-      model: 'measurement',
-      recordId: m.id,
-      name: `${s.number} ${f.name}`.slice(0, 200),
-      mimeType: f.mimeType,
-      size: f.size,
-      data: f.data,
-      purpose: 'sheet',
-      createdBy: user.id,
-    });
-  }
+  // Blätter als Beleg ans Aufmaß hängen, Zeitraum aus dem Datum auf dem Blatt.
+  // In der Datenbank kopieren: die Scans (je bis 15 MB) müssen nicht erst in die API und wieder zurück.
+  await tx.execute(sql`
+    INSERT INTO attachments (model, record_id, name, mime_type, size, data, purpose, created_by)
+    SELECT 'measurement', ${m.id}, left(concat_ws(' ', s.number, a.name), 200), a.mime_type, a.size, a.data, 'sheet', ${user.id}
+      FROM attachments a JOIN measurement_sheets s ON s.id = a.record_id
+     WHERE a.model = 'measurement_sheet' AND a.purpose = 'sheet' AND a.record_id = ANY(${`{${sheets.map((s) => s.id).join(',')}}`}::int[])
+     ORDER BY a.record_id, a.id`);
   const dates = sheets.map((s) => (s.recognized as SheetRecognition | null)?.date).filter((d): d is string => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
   if (dates.length) {
     await tx
