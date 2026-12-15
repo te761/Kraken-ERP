@@ -48,6 +48,20 @@ function transporter() {
 
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/**
+ * Fürs Protokoll nur die Art des Fehlers (Issue #12): SMTP-Antworten nennen meist die Adresse („550 <name@firma.de>: …“),
+ * und Adressen gehören nicht ins Protokoll. Der volle Text steht an der Benachrichtigung bzw. im Postausgang („Letzter Fehler“).
+ */
+export function mailErrorKind(err: unknown): string {
+  const e = (err ?? {}) as { code?: unknown; responseCode?: unknown; command?: unknown };
+  const parts = [
+    typeof e.code === 'string' && /^[A-Z][A-Z0-9_]{1,30}$/.test(e.code) ? e.code : null,
+    typeof e.responseCode === 'number' ? `SMTP ${e.responseCode}` : null,
+    typeof e.command === 'string' && /^[A-Z][A-Z ]{1,20}$/.test(e.command) ? e.command : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(', ') : 'Fehler';
+}
+
 interface Pending {
   id: number;
   title: string;
@@ -124,7 +138,7 @@ ${link ? `<p style="margin:0 0 24px"><a href="${esc(link)}" style="background:#1
         [n.id, attempts, String((err as Error).message ?? err), final ? 'failed' : 'pending', BACKOFF_MIN[Math.min(attempts, BACKOFF_MIN.length - 1)]],
       );
       res.failed++;
-      if (final) log.warn(`E-Mail #${n.id} an ${n.address} endgültig fehlgeschlagen: ${(err as Error).message}`);
+      if (final) log.warn(`E-Mail #${n.id} endgültig fehlgeschlagen (${mailErrorKind(err)}) – Fehlertext an der Benachrichtigung`);
     }
   }
   return res;
@@ -203,7 +217,7 @@ export async function processOutbox(): Promise<{ sent: number; failed: number }>
       );
       res.failed++;
       if (final) {
-        log.warn(`Beleg-E-Mail #${m.id} an ${m.recipients} endgültig fehlgeschlagen: ${msg}`);
+        log.warn(`Beleg-E-Mail #${m.id} endgültig fehlgeschlagen (${mailErrorKind(err)}) – Fehlertext im Postausgang`);
         if (m.model && m.record_id) {
           await pool.query('INSERT INTO messages (model, record_id, body, created_by) VALUES ($1, $2, $3, $4)', [
             m.model,

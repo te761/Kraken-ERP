@@ -15,7 +15,6 @@ import { CurrentUser } from '../auth/auth';
 import type { UserContext } from '../core/model';
 import { isModuleOn } from '../core/modules';
 import { mm, renderPdfDoc } from '../core/pdf';
-import { htmlToText } from '../core/html';
 import { UserError } from '../core/errors';
 import { MAX_BPMN_BYTES, parseBpmn } from './bpmn';
 import { candidates, capture, draftPdf, releaseStatus, releasedSnapshot, requestRelease } from './process-release';

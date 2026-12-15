@@ -19,7 +19,7 @@ import type { Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { attachments, companies } from '../db/schema';
+import { attachments } from '../db/schema';
 import { exportableFields, toCsv, toXlsx } from './export';
 import { renderRecordPdf } from './recordPdf';
 import { hasDuplicateCheck } from '../search/search';
@@ -352,9 +352,6 @@ const bulkSchema = z.object({
   action: z.enum(['archive', 'unarchive', 'delete']),
 });
 
-/** Gemeinsame Auswertung der Listen-Parameter: q, f.<feld>, active, sort, offset. */
-
-/** Dateiname mit Umlauten korrekt übertragen (RFC 6266). */
 /** Auswahl einschränken: { Zielfeld: 'feld' | 'feld.feldImVerknüpften' } → wie die Oberfläche den Wert findet */
 function domainMeta(m: ModelDef, domain: Record<string, string>) {
   return Object.entries(domain).map(([target, path]) => {
@@ -363,6 +360,7 @@ function domainMeta(m: ModelDef, domain: Record<string, string>) {
   });
 }
 
+/** Dateiname mit Umlauten korrekt übertragen (RFC 6266). */
 function contentDisposition(name: string, type: 'attachment' | 'inline' = 'attachment') {
   const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
   return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;

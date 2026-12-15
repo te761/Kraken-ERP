@@ -373,7 +373,11 @@ export function prepareSql(text: string, ctx: { from: string | null; to: string 
   body = body.replace(/\$__areaFilter\(\s*([^)]+?)\s*\)/g, (_, col: string) => (ctx.area ? `(${col} = ${param(ctx.area, 'int')})` : '(true)'));
   body = body.replace(/\$__businessArea\b/g, () => param(ctx.area ?? null, 'int'));
   if (/\$__\w+/.test(body)) throw new UserError(`Unbekannter Platzhalter ${/\$__\w+/.exec(body)![0]}`, 400, { sql: 'Platzhalter' });
-  return { text: `SELECT * FROM (\n${body}\n) AS kraken_panel LIMIT 5000`, params };
+  // Die Zeilengrenze als Parameter: so geht die Abfrage immer als vorbereitete Anweisung an die Datenbank, und die nimmt
+  // nur genau eine Anweisung an. Ohne Parameter schickt node-postgres den Text als einfache Abfrage, in der mehrere
+  // Anweisungen erlaubt sind – „SELECT 1) a; COMMIT; SET …; SELECT * FROM (SELECT 1“ käme dann aus der Nur-Lese-Transaktion heraus.
+  const limit = param(5000, 'int');
+  return { text: `SELECT * FROM (\n${body}\n) AS kraken_panel LIMIT ${limit}`, params };
 }
 
 export async function runSql(reader: ReaderService, user: UserContext, text: string, range: Range, area: number | null = null): Promise<QueryResult> {

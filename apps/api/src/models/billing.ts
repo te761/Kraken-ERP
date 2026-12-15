@@ -366,7 +366,7 @@ export const saleOrderModel = defineModel({
         data.paymentTermDays = p?.days ?? null;
       }
     },
-    beforeWrite(data, old) {
+    beforeWrite(_data, old) {
       if (['done', 'cancel'].includes(old.state as string)) throw new UserError('Der Auftrag ist abgeschlossen bzw. storniert', 409);
     },
   },

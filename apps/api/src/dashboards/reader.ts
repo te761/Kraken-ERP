@@ -105,16 +105,22 @@ export class ReaderService implements OnModuleInit, OnModuleDestroy {
   async query(text: string, params: unknown[]) {
     if (!this.pool || this.unavailable) throw new Error(this.unavailable ?? 'SQL-Abfragen sind nicht eingerichtet');
     const c = await this.pool.connect();
+    let broken = false;
     try {
       await c.query('BEGIN READ ONLY');
-      const r = await c.query({ text, values: params, rowMode: 'array' });
-      await c.query('ROLLBACK');
-      return r;
-    } catch (e) {
-      await c.query('ROLLBACK').catch(() => undefined);
-      throw e;
+      return await c.query({ text, values: params, rowMode: 'array' });
     } finally {
-      c.release();
+      // Auch eine einzelne lesende Anweisung kann Zustand hinterlassen, den ROLLBACK nicht zurücknimmt – vor allem
+      // Sperren auf Sitzungsebene (SELECT pg_advisory_lock(…)), die sonst mit der Verbindung im Pool bleiben und Abläufe
+      // von Kraken blockieren, die dieselbe Sperre nehmen. DISCARD ALL setzt die Sitzung auf den Stand nach der Anmeldung
+      // zurück; klappt das nicht, wird die Verbindung verworfen statt wiederverwendet.
+      try {
+        await c.query('ROLLBACK');
+        await c.query('DISCARD ALL');
+      } catch {
+        broken = true;
+      }
+      c.release(broken);
     }
   }
 

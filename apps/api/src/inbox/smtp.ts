@@ -186,7 +186,7 @@ export function createSmtpServer(deps: SmtpDeps = realDeps, limits: SmtpLimits =
           .then(({ id, duplicate }) => {
             cb(null, duplicate ? 'Schon erhalten' : `Gespeichert (#${id})`);
             if (!duplicate) {
-              log.log(`E-Mail #${id} von ${from ?? '?'} erhalten`);
+              log.log(`E-Mail #${id} erhalten`); // ohne Absender: Adressen gehören nicht ins Protokoll (Issue #12)
               void deps.queueMessage(id).catch((e) => log.error(`E-Mail #${id}: ${errText(e)}`));
             }
           })

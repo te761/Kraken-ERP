@@ -16,7 +16,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { and, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
 import { apiKeys, authVersion, companies, employees, revokedTokens, roles, userCompanies, userRoles, users } from '../db/schema';

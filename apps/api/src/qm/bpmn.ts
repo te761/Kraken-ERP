@@ -414,13 +414,3 @@ export function bpmnToSvg(xml: string): { svg: string; width: number; height: nu
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${x0} ${y0} ${w} ${h}">${body}</svg>`;
   return { svg, width: w, height: h };
 }
-
-/** Beschriftungen der Aufgaben in Lesereihenfolge (links → rechts, oben → unten) – für Kurzfassungen und Tests */
-export function bpmnTaskNames(xml: string): string[] {
-  const dg = parseBpmn(xml);
-  return dg.shapes
-    .filter((s) => TASKS.has(s.el.tag) || SUBS.has(s.el.tag))
-    .sort((a, b) => a.b.x - b.b.x || a.b.y - b.b.y)
-    .map((s) => s.el.name)
-    .filter(Boolean);
-}

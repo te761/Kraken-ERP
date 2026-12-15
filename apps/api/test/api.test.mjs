@@ -1674,6 +1674,32 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     cursor = r.data.cursor;
   });
 
+  test('Rückstand seitenweise: jedes Ereignis genau einmal, in Reihenfolge, dazwischen andere Modelle', async () => {
+    const names = [];
+    for (let i = 1; i <= 7; i++) {
+      names.push(`Seite ${i} GmbH`);
+      await admin.post('/models/partner', { name: names.at(-1), isCompany: true });
+      // Ereignisse anderer Modelle dazwischen: zählen nicht zum Limit, dürfen den Cursor aber nicht aufhalten
+      await admin.post('/models/vehicle', { name: `Seitenbus ${i}`, type: 'van' });
+    }
+    const got = [];
+    let pages = 0;
+    for (;;) {
+      const r = await bot.get(`/events?after=${cursor}&models=partner&limit=3`);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.ok(r.data.events.length <= 3);
+      got.push(...r.data.events.map((e) => e.data.name));
+      cursor = r.data.cursor;
+      if (++pages > 10 || !r.data.events.length) break;
+    }
+    assert.deepEqual(got, names);
+    assert.equal(pages, 4, '3 + 3 + 1, dann leer');
+    // am Ende bleibt der Cursor stehen
+    const again = await bot.get(`/events?after=${cursor}&models=partner`);
+    assert.deepEqual(again.data.events, []);
+    assert.equal(again.data.cursor, cursor);
+  });
+
   test('Rechte: keine Gesundheitsdaten, große Werte nicht im Ereignis, gesperrter Schlüssel', async () => {
     assert.equal((await bot.get(`/events?after=${cursor}&models=injury`)).status, 403);
     await admin.post('/models/injury', { name: 'Ereignistest', incidentType: 'near_miss', occurredAt: '2026-11-01T08:00:00Z' });
@@ -5647,6 +5673,23 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
       assert.match(r.data.message, msg, sql);
     }
     assert.ok((await admin.get('/models/partner?limit=1')).data.total > 0, 'nichts gelöscht');
+    // Klammern geschlossen und mehrere Anweisungen: die Datenbank darf nur eine annehmen – sonst liefe alles nach
+    // COMMIT außerhalb der Nur-Lese-Transaktion (hier erkennbar an der Wartezeit)
+    const t0 = Date.now();
+    r = await q(entwickler, { panel: sqlPanel('SELECT 1 AS a) x; COMMIT; SELECT pg_sleep(2); SELECT * FROM (SELECT 1 AS a'), range: '30d' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.ok(Date.now() - t0 < 1500, `Anweisungen nach COMMIT liefen (${Date.now() - t0} ms)`);
+    // Sperren auf Sitzungsebene überstehen ROLLBACK – sie dürfen nicht mit der Lese-Verbindung im Pool bleiben
+    r = await q(entwickler, { panel: sqlPanel('SELECT pg_advisory_lock(770001) AS x'), range: '30d' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const pc = new pg.Client(DB);
+    await pc.connect();
+    try {
+      assert.equal((await pc.query('SELECT pg_try_advisory_lock(770001) AS ok')).rows[0].ok, true, 'Sperre aus dem SQL-Panel hängt noch');
+      await pc.query('SELECT pg_advisory_unlock(770001)');
+    } finally {
+      await pc.end();
+    }
     // Auswertungen bleiben möglich: nur die heiklen Spalten fehlen, der Rest der Tabelle ist lesbar
     for (const ok of [
       'SELECT count(*), sum(amount) FROM bank_statement_lines',

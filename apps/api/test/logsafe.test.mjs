@@ -51,3 +51,31 @@ test('LDAP: Hinweis bei unverschlüsselter Verbindung und ohne Zertifikatsprüfu
   assert.deepEqual(ldapTransportWarnings({ url: 'ldaps://dc1', startTls: false, tlsVerify: true }), []);
   assert.match(ldapTransportWarnings({ url: 'ldaps://dc1', startTls: false, tlsVerify: false })[0], /Zertifikat/);
 });
+
+test('Mail-Ausgang: abgelehnter Empfänger – im Protokoll Art und SMTP-Code, aber weder Adresse noch Antworttext', async () => {
+  const { SMTPServer } = req('smtp-server');
+  const nodemailer = req('nodemailer');
+  const { mailErrorKind } = req('../dist/notify/mailer.js');
+  const address = 'erika.mustermann@example.com';
+  // echter SMTP-Server, der den Empfänger ablehnt – so prüft der Test die Felder, die nodemailer wirklich setzt
+  const server = new SMTPServer({
+    authOptional: true,
+    disabledCommands: ['STARTTLS'],
+    logger: false,
+    onRcptTo: (a, _s, cb) => cb(Object.assign(new Error(`<${a.address}>: Recipient address rejected: User unknown`), { responseCode: 550 })),
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const transport = nodemailer.createTransport({ host: '127.0.0.1', port: server.server.address().port, secure: false, ignoreTLS: true });
+    const err = await transport.sendMail({ from: 'kraken@example.com', to: address, subject: 'x', text: 'x' }).then(() => null, (e) => e);
+    assert.ok(err, 'Versand hätte scheitern müssen');
+    assert.ok(String(err.message).includes(address), 'Voraussetzung: der Fehlertext nennt die Adresse');
+    const kind = mailErrorKind(err);
+    assert.match(kind, /SMTP 550/);
+    assert.ok(!kind.includes('@') && !kind.includes('mustermann'), kind);
+    assert.equal(mailErrorKind(new Error(`kaputt ${address}`)), 'Fehler');
+    assert.equal(mailErrorKind(null), 'Fehler');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

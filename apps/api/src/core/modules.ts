@@ -57,7 +57,6 @@ export const MODULES: ModuleDef[] = [
 const moduleOfModel = new Map(MODULES.flatMap((m) => m.models.map((n) => [n, m.code] as const)));
 let off = new Set<string>();
 
-export const moduleOf = (model: string) => moduleOfModel.get(model);
 export const isModuleOn = (code: string) => !off.has(code);
 /** Ist das Modell eingeschaltet? (Kernmodelle immer) */
 export const isModelOn = (model: string) => {

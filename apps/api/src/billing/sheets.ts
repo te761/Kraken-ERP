@@ -106,7 +106,6 @@ export async function uploadSheets(user: UserContext, files: { name: string; mim
 
 let chain: Promise<unknown> = Promise.resolve();
 const queued = new Set<number>();
-let idleWaiters: (() => void)[] = [];
 
 export function queueSheet(id: number) {
   if (queued.has(id)) return;
@@ -114,19 +113,7 @@ export function queueSheet(id: number) {
   chain = chain
     .then(() => processSheet(id))
     .catch((e) => log.error(`Blatt ${id}: ${errText(e)}`))
-    .finally(() => {
-      queued.delete(id);
-      if (!queued.size) {
-        const w = idleWaiters;
-        idleWaiters = [];
-        w.forEach((f) => f());
-      }
-    });
-}
-
-/** für Tests: warten, bis alle Blätter gelesen sind */
-export function sheetsIdle() {
-  return queued.size ? new Promise<void>((r) => idleWaiters.push(r)) : Promise.resolve();
+    .finally(() => queued.delete(id));
 }
 
 /** nach einem Neustart: liegengebliebene Blätter weiterlesen */
