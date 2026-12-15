@@ -52,7 +52,7 @@ import {
   Workflow,
   Wrench,
 } from 'lucide-react';
-import { krakenScene } from './krakenArt';
+import { KRAKEN_LOGO } from './krakenArt';
 
 /** Symbolnamen aus den Modellbeschreibungen (icon: '…') → Linien-Symbol */
 const GLYPHS: Record<string, LucideIcon> = {
@@ -151,7 +151,7 @@ export function KrakenMascot({ size = 120, title }: { size?: number; title?: str
       role={title ? 'img' : undefined}
       aria-hidden={title ? undefined : true}
       aria-label={title}
-      dangerouslySetInnerHTML={{ __html: krakenScene('kraken') }}
+      dangerouslySetInnerHTML={{ __html: KRAKEN_LOGO }}
     />
   );
 }
