@@ -1114,6 +1114,13 @@
       "when": 1796742906795,
       "tag": "0158_skonto_total_quote_variants_archived_measurements",
       "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1796742907795,
+      "tag": "0159_duplicate_name_trgm",
+      "breakpoints": true
     }
   ]
 }

@@ -54,7 +54,6 @@
     "@types/smtp-server": "^3.5.13",
     "drizzle-kit": "^0.31.11",
     "ldapjs": "3.0.7",
-    "tsx": "^4.23.15",
     "typescript": "~5.9"
   },
   "overrides": {

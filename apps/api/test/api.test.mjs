@@ -5543,6 +5543,25 @@ describe('Suche über alles und Dubletten-Hinweis', () => {
     assert.equal(meta.find((m) => m.name === 'partner').duplicateCheck, true);
     assert.equal(meta.find((m) => m.name === 'task').duplicateCheck, undefined);
   });
+
+  test('Dubletten: ähnlicher Name über den Trigramm-Index (gleicher Ausdruck wie in der Abfrage)', async () => {
+    // Die Prüfung läuft beim Tippen; mit similarity(…) >= 0.6 verglich sie jede Zeile (100 000 Kontakte: ~0,5 s je Prüfung).
+    // Der Index hilft nur, wenn sein Ausdruck genau zu kraken_norm(Spalte) % … passt.
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('pg_trgm.similarity_threshold', '0.6', true)`);
+      await c.query('SET LOCAL enable_seqscan = off');
+      for (const [table, col] of [['partners', 'name'], ['leads', 'company_name'], ['leads', 'contact_name']]) {
+        const { rows } = await c.query(`EXPLAIN SELECT id FROM ${table} WHERE kraken_norm(${table}.${col}) % kraken_norm($1)`, ['Bäckerei Müller']);
+        assert.match(rows.map((r) => r['QUERY PLAN']).join('\n'), new RegExp(`Index Scan on ${table}_${col}_trgm_idx`), `${table}.${col}`);
+      }
+    } finally {
+      await c.query('ROLLBACK');
+      await c.end();
+    }
+  });
 });
 
 describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit SQL (nur lesend)', () => {

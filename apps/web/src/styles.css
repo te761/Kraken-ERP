@@ -1330,29 +1330,6 @@ input[type='checkbox'] {
   color: var(--ink-2);
 }
 
-.launcher-groups {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  gap: 0.25rem 2rem;
-}
-
-.launcher-group h2 {
-  margin: 1.1rem 0 0.55rem;
-  font-family: var(--font);
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--ink-2);
-}
-
-.launcher-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, 96px);
-  gap: 0.9rem 0.4rem;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
 .launcher-tile {
   position: relative;
   display: flex;
@@ -1505,10 +1482,6 @@ input[type='checkbox'] {
   .launcher-panel {
     padding: 1.25rem 1rem;
     border-radius: 22px;
-  }
-
-  .launcher-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .dock {
@@ -1802,12 +1775,6 @@ input[type='checkbox'] {
 }
 
 /* ───────────── Plantafel ───────────── */
-
-.plan-range {
-  margin: 0.15rem 0 0;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-}
 
 .plan {
   background: var(--surface);
@@ -5519,17 +5486,6 @@ button.fb-badge {
 .schema-macros dd {
   margin: 0 0 0.35rem;
   color: var(--ink-3);
-}
-.data-model .schema-browser {
-  max-height: none;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--card-shadow);
-  padding: 1rem 1.25rem;
-  font-size: 0.92rem;
-}
-.data-model .schema-browser > input {
-  max-width: 28rem;
 }
 @media (max-width: 860px) {
   .pe-grid {
