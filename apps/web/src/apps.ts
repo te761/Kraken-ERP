@@ -103,6 +103,7 @@ export function useApps(): AppDef[] {
     if (has('lead')) app('Vertrieb').entries.push({ to: '/vertrieb/auswertung', label: 'Auswertung', icon: 'funnel' });
     if (has('bank_statement')) app('Faktura').entries.push({ to: '/bank', label: 'Bankabgleich', icon: 'bank' });
     if (has('invoice') && has('business_area')) app('Faktura').entries.push({ to: '/geschaeftsbereiche', label: 'Geschäftsbereiche', icon: 'sitemap' });
+    if (has('project') && (admin || me?.permissions.includes('project.costing') || me?.permissions.includes('project.*'))) app('Projekte').entries.push({ to: '/projekte/nachkalkulation', label: 'Nachkalkulation', icon: 'chart' });
     if (admin && apps.has('Einstellungen')) {
       app('Einstellungen').entries.push({ to: '/einstellungen/module', label: 'Module', icon: 'columns' });
       app('Einstellungen').entries.push({ to: '/einstellungen/system', label: 'System', icon: 'settings' });

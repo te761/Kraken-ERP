@@ -206,12 +206,14 @@ export class RecordsService {
         lookup.set(model, new Map((await this.displayNames(db, target, [...ids], user)).map((d) => [d.id, d.name])));
       }),
     );
-    // Felder mit Feldrecht bleiben auch im Verlauf verborgen (außer bei der eigenen Zeile)
-    const hidden = Object.entries(def.fields).filter(([, f]) => f.restricted && !canSeeField(user, f)).map(([k]) => k);
-    const ownRow = hidden.length && def.fields[hidden[0]].restricted?.self ? row[def.fields[hidden[0]].restricted!.self!] === user.id : false;
+    // Felder mit Feldrecht bleiben auch im Verlauf verborgen – außer bei der eigenen Zeile, je Feld (nicht jedes Feld kennt
+    // diese Ausnahme, z. B. der Kostensatz am Mitarbeiter)
+    const hidden = Object.entries(def.fields)
+      .filter(([, f]) => f.restricted && !canSeeField(user, f) && !(f.restricted.self && row[f.restricted.self] === user.id))
+      .map(([k]) => k);
     const audit = entries.map((e) => ({
       ...e,
-      changes: hidden.length && !ownRow && e.changes && typeof e.changes === 'object' ? Object.fromEntries(Object.entries(e.changes as Row).filter(([k]) => !hidden.includes(k))) : e.changes,
+      changes: hidden.length && e.changes && typeof e.changes === 'object' ? Object.fromEntries(Object.entries(e.changes as Row).filter(([k]) => !hidden.includes(k))) : e.changes,
     })).map((e) => ({ ...e, names: namesFor(def, e.changes, lookup) }));
     const merged = [
       ...audit,

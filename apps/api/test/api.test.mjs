@@ -11182,3 +11182,231 @@ describe('Logikprüfung (Rest): Feiertage am Arbeitsort, halbe Tage, Buchen in �
     assert.doesNotMatch(r.data.message, /DATEV/);
   });
 });
+
+describe('Nachkalkulation je Projekt: Erlöse, Lohn, Material, Fremdleistungen, Spesen, Obligo', () => {
+  let pgc, saved, project, other, empA, empB, empC, empD, faktura, viewer, monteur, monteurEmp;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const D1 = '2026-10-06'; // Dienstag, Einsätze
+  const D2 = '2026-10-07'; // Mittwoch, nur Bautagesbericht
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    saved = (await admin.get('/models/company/1')).data;
+    // Freigabegrenze hoch, damit der Admin Bestellungen und Rechnungen ohne zweite Person freigibt
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund', defaultHourlyCost: '50', purchaseApprovalThreshold: '100000' });
+    const customer = (await admin.post('/models/partner', { name: 'Stadtwerke Kalkulation', isCustomer: true, street: 'Am Werk 1', zip: '44135', city: 'Dortmund', email: 'rechnung@sw-kalk.example' })).data.id;
+    const supplier = (await admin.post('/models/partner', { name: 'Tiefbau Kalkulation GmbH', isCompany: true, isSupplier: true })).data.id;
+    project = (await admin.post('/models/project', { name: 'Kalkulation Glasfaser Süd', code: 'KGS', partnerId: customer, state: 'active' })).data;
+    other = (await admin.post('/models/project', { name: 'Kalkulation Nachbarprojekt', partnerId: customer, state: 'active' })).data;
+    const task = (await admin.post('/models/task', { name: 'Trasse Los 1', projectId: project.id })).data.id;
+
+    // Mitarbeiter: A mit eigenem Satz (60), B mit Vorgabe des Unternehmens (50), C nur im Bautagesbericht (40), D ohne Einsatz
+    empA = (await admin.post('/models/employee', { firstName: 'Anna', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01', hourlyCost: '60' })).data;
+    empB = (await admin.post('/models/employee', { firstName: 'Bernd', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    empC = (await admin.post('/models/employee', { firstName: 'Carla', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01', hourlyCost: '40' })).data;
+    empD = (await admin.post('/models/employee', { firstName: 'Dirk', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    // A: 8 Std. geplant, nicht gestempelt → geplante Zeit; B: halber Tag auf dem Projekt, halber Tag woanders, gestempelt
+    const asg = (employeeId, projectId, from, to) => admin.post('/models/assignment', { employeeId, projectId, start: `${D1}T${from}:00+02:00`, end: `${D1}T${to}:00+02:00` });
+    assert.equal((await asg(empA.id, project.id, '07:00', '15:00')).status, 201);
+    assert.equal((await asg(empB.id, project.id, '07:00', '11:00')).status, 201);
+    assert.equal((await asg(empB.id, other.id, '11:00', '15:00')).status, 201);
+    // geplant in der Zukunft: zählt nur als geplant
+    assert.equal((await admin.post('/models/assignment', { employeeId: empA.id, projectId: project.id, start: '2027-03-02T07:00:00+01:00', end: '2027-03-02T11:00:00+01:00' })).status, 201);
+    assert.equal((await admin.post('/models/attendance', { employeeId: empB.id, checkIn: `${D1}T07:00:00+02:00`, checkOut: `${D1}T14:30:00+02:00`, note: 'Test Kalkulation' })).status, 201);
+    // C: Bautagesbericht ohne Einsatz, 07:00–12:30 mit 30 Min. Pause = 5 Std.
+    const rep = await admin.post('/models/work_report', { taskId: task, date: D2, workStart: '07:00', workEnd: '12:30', breakMinutes: 30, crewIds: [empC.id] });
+    assert.equal(rep.status, 201, JSON.stringify(rep.data));
+
+    // Erlöse: Rechnung 3000 auf das Projekt; Rechnung 1000 storniert; Auftrag 2 × 500 über eine Sammelrechnung des Nachbarprojekts
+    const inv = async (amount) => {
+      const i = (await admin.post('/models/invoice', { partnerId: customer, projectId: project.id })).data.id;
+      await admin.post('/models/invoice_line', { invoiceId: i, description: 'Pauschale', quantity: '1', unitPrice: amount, taxRate: '19' });
+      const p = await act('invoice', i, 'post');
+      assert.equal(p.status, 200, JSON.stringify(p.data));
+      return i;
+    };
+    await inv('3000');
+    assert.equal((await act('invoice', await inv('1000'), 'reverse')).status, 200);
+    const order = async (projectId, qty, price) => {
+      const o = (await admin.post('/models/sale_order', { partnerId: customer, projectId, billingMethod: 'ordered' })).data.id;
+      await admin.post('/models/sale_order_line', { orderId: o, description: 'Leistung', quantity: qty, unitPrice: price, taxRate: '19' });
+      assert.equal((await act('sale_order', o, 'confirm')).status, 200);
+      return o;
+    };
+    const oP = await order(project.id, '2', '500');
+    const oQ = await order(other.id, '1', '700');
+    // dazu ein beauftragter, noch nicht berechneter Auftrag
+    await order(project.id, '1', '2500');
+    const sammel = await act('sale_order', oQ, 'invoice', { invoiceType: 'standard', basis: 'ordered', extraOrderIds: [oP] });
+    assert.equal(sammel.status, 200, JSON.stringify(sammel.data));
+    assert.equal((await act('invoice', sammel.data.open.id, 'post')).status, 200);
+    assert.equal((await admin.get(`/models/invoice/${sammel.data.open.id}`)).data.projectId, other.id, 'Sammelrechnung läuft über das Nachbarprojekt');
+
+    // Material: Lagerprodukt 12,50 €; 10 an den Einsatzort, 2 zurück
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    const stk = uoms.find((u) => u.symbol === 'Stk').id;
+    const rohr = (await admin.post('/models/product', { name: 'Schutzrohr Kalkulation', type: 'storable', uomId: stk, costPrice: '12.50' })).data.id;
+    const locs = (await admin.get('/models/stock_location?limit=100')).data.items;
+    const main = locs.find((l) => l.code === 'LAGER').id;
+    const site = locs.find((l) => l.kind === 'site').id;
+    const inventory = locs.find((l) => l.kind === 'inventory').id;
+    const move = async (from, to, quantity, projectId) => {
+      const m = (await admin.post('/models/stock_move', { productId: rohr, quantity, fromLocationId: from, toLocationId: to, projectId })).data.id;
+      assert.equal((await act('stock_move', m, 'book')).status, 200);
+    };
+    await move(inventory, main, '100', null);
+    await move(main, site, '10', project.id);
+    await move(site, main, '2', project.id);
+
+    // Eingangsrechnungen: Kopf mit Projekt (800) und Position mit Projekt auf fremder Rechnung (200); Entwurf zählt nicht
+    const bill = async (projectId, lines, approve = true) => {
+      const b = (await admin.post('/models/vendor_bill', { partnerId: supplier, vendorRef: `KALK-${Math.random()}`, invoiceDate: '2026-10-10', projectId })).data.id;
+      for (const l of lines) await admin.post('/models/vendor_bill_line', { billId: b, quantity: '1', taxRate: '19', ...l });
+      if (approve) { const a = await act('vendor_bill', b, 'approve', {}); assert.equal(a.status, 200, JSON.stringify(a.data)); }
+    };
+    await bill(project.id, [{ description: 'Minibagger Miete', unitPrice: '800' }]);
+    await bill(null, [{ description: 'Spülbohrung', unitPrice: '200', projectId: project.id }, { description: 'Anderes', unitPrice: '999' }]);
+    await bill(project.id, [{ description: 'noch in Prüfung', unitPrice: '5000' }], false);
+
+    // Obligo: bestellte Dienstleistung 300, noch ohne Eingangsrechnung
+    const po = (await admin.post('/models/purchase_order', { partnerId: supplier, projectId: project.id })).data.id;
+    await admin.post('/models/purchase_order_line', { orderId: po, description: 'Verkehrssicherung', quantity: '1', unitPrice: '300' });
+    const sub = await act('purchase_order', po, 'submit');
+    assert.equal(sub.status, 200, JSON.stringify(sub.data));
+    if (sub.data.record.state !== 'approved') assert.equal((await act('purchase_order', po, 'approve')).status, 200);
+    assert.equal((await act('purchase_order', po, 'send', {})).status, 200);
+
+    // Spesen: Beleg mit Projekt, genehmigt
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const uMon = (await admin.post('/models/user', { name: 'Mona Kalk', login: 'mona.kalk@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Monteur')] })).data;
+    monteurEmp = (await admin.post('/models/employee', { firstName: 'Mona', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01', userId: uMon.id })).data;
+    monteur = await login('mona.kalk@example.com', 'geheim-1234');
+    const day = new Date(Date.now() - 3 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    const ex = await monteur.post('/expenses/self', { kind: 'receipt', day, category: 'material', receiptAmount: 45.5, merchant: 'Baumarkt', projectId: project.id, files: [{ name: 'bon.png', mimeType: 'image/png', data: PNG }] });
+    assert.equal(ex.status, 201, JSON.stringify(ex.data));
+    const ap = await admin.post(`/expenses/approvals/${ex.data.id}`, { decision: 'approve' });
+    assert.equal(ap.status, 200, JSON.stringify(ap.data));
+
+    await admin.post('/models/user', { name: 'Fritzi Faktura', login: 'fritzi.kalk@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Faktura')] });
+    faktura = await login('fritzi.kalk@example.com', 'geheim-1234');
+    await admin.post('/models/user', { name: 'Paul Projekte', login: 'paul.kalk@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Disposition')] });
+    viewer = await login('paul.kalk@example.com', 'geheim-1234');
+  });
+  after(async () => {
+    await admin.patch('/models/company/1', { defaultHourlyCost: saved.defaultHourlyCost ?? null, purchaseApprovalThreshold: saved.purchaseApprovalThreshold ?? null });
+    await pgc.end();
+  });
+
+  test('Erlöse je Position: Sammelrechnung zählt beim Projekt des Auftrags, Storno hebt sich auf', async () => {
+    const r = await admin.get(`/projects/${project.id}/costing`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const s = r.data.summary;
+    assert.equal(s.revenue, 4000, '3000 + 1000 − 1000 (Storno) + 2 × 500 aus der Sammelrechnung');
+    assert.equal(s.orderValue, 3500);
+    assert.equal(s.unbilled, 2500);
+    assert.equal(r.data.invoices.length, 4);
+    const other_ = (await admin.get(`/projects/${other.id}/costing`)).data.summary;
+    assert.equal(other_.revenue, 700, 'das Nachbarprojekt behält nur seine eigene Position');
+  });
+
+  test('Lohn: gestempelte Zeit verteilt auf die Einsätze, sonst geplante Zeit, Bautagesbericht an Tagen ohne Einsatz', async () => {
+    const d = (await admin.get(`/projects/${project.id}/costing`)).data;
+    const by = Object.fromEntries(d.labour.map((l) => [l.employeeId, l]));
+    // A: nicht gestempelt → 8 Std. aus dem Einsatz; die 4 Std. im März 2027 sind nur geplant
+    assert.deepEqual([by[empA.id].hours, by[empA.id].unclockedHours, by[empA.id].plannedHours, by[empA.id].rate, by[empA.id].cost], [8, 8, 12, 60, 480]);
+    // B: gestempelte Arbeitszeit des Tages zur Hälfte (4 von 8 geplanten Stunden) auf dem Projekt, Satz des Unternehmens
+    const net = Number((await pgc.query('SELECT net_minutes FROM attendance_days WHERE employee_id = $1 AND day = $2', [empB.id, D1])).rows[0].net_minutes);
+    assert.ok(net > 0);
+    assert.equal(by[empB.id].clockedHours, Math.round((net / 2 / 60) * 100) / 100);
+    assert.equal(by[empB.id].rate, 50);
+    assert.equal(by[empB.id].ownRate, false);
+    // C: 5 Std. laut Bautagesbericht
+    assert.deepEqual([by[empC.id].reportHours, by[empC.id].cost], [5, 200]);
+    assert.equal(by[empD.id], undefined);
+    const labour = 480 + Math.round((net / 2 / 60) * 50 * 100) / 100 + 200;
+    assert.equal(d.summary.labour, Math.round(labour * 100) / 100);
+  });
+
+  test('Material, Fremdleistungen, Spesen, Obligo und Ergebnis', async () => {
+    const d = (await admin.get(`/projects/${project.id}/costing`)).data;
+    const s = d.summary;
+    assert.equal(s.material, 100, '8 × 12,50 €');
+    assert.deepEqual(d.material.map((m) => [m.name, m.qty]), [['Schutzrohr Kalkulation', 8]]);
+    assert.equal(s.vendor, 1000, '800 (Kopf) + 200 (Position); Entwurf und fremde Position zählen nicht');
+    assert.equal(s.expenses, 45.5);
+    assert.equal(s.commitments, 300);
+    assert.equal(s.costs, Math.round((s.labour + s.material + s.vendor + s.expenses + s.bonus) * 100) / 100);
+    assert.equal(s.result, Math.round((s.revenue - s.costs) * 100) / 100);
+    assert.equal(s.margin, Math.round((s.result / s.revenue) * 1000) / 10);
+  });
+
+  test('Lagerware aus einer Bestellung zählt einmal: beim Ausgeben, nicht noch einmal mit der Eingangsrechnung', async () => {
+    const before = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    const supplier = (await admin.post('/models/partner', { name: 'Kabelhandel Kalk', isCompany: true, isSupplier: true })).data.id;
+    const stk = (await admin.get('/models/uom?limit=50')).data.items.find((u) => u.symbol === 'Stk').id;
+    const muffe = (await admin.post('/models/product', { name: 'Muffe Kalkulation', type: 'storable', uomId: stk, costPrice: '20' })).data.id;
+    const po = (await admin.post('/models/purchase_order', { partnerId: supplier, projectId: project.id })).data.id;
+    await admin.post('/models/purchase_order_line', { orderId: po, productId: muffe, quantity: '5', unitPrice: '20' });
+    const sub = await act('purchase_order', po, 'submit');
+    if (sub.data.record.state !== 'approved') await act('purchase_order', po, 'approve');
+    await act('purchase_order', po, 'send', {});
+    assert.equal((await admin.get(`/projects/${project.id}/costing`)).data.summary.commitments, before.commitments + 100, 'Lagerware bis zum Wareneingang im Obligo');
+    assert.equal((await act('purchase_order', po, 'receive', { mode: 'all' })).status, 200);
+    const b = (await act('purchase_order', po, 'bill', { vendorRef: 'KALK-MUFFE-1', invoiceDate: '2026-10-12' })).data;
+    const billId = b.open?.id ?? (await admin.get(`/models/vendor_bill?f.purchaseOrderId=${po}`)).data.items[0]?.id;
+    assert.ok(billId, JSON.stringify(b));
+    assert.equal((await act('vendor_bill', billId, 'approve', {})).status, 200);
+    let s = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    assert.equal(s.vendor, before.vendor, 'Wareneingang ins Lager: Eingangsrechnung zählt nicht');
+    assert.equal(s.material, before.material, 'noch im Lager');
+    assert.equal(s.commitments, before.commitments);
+    const locs = (await admin.get('/models/stock_location?limit=100')).data.items;
+    const m = (await admin.post('/models/stock_move', { productId: muffe, quantity: '3', fromLocationId: locs.find((l) => l.code === 'LAGER').id, toLocationId: locs.find((l) => l.kind === 'site').id, projectId: project.id })).data.id;
+    assert.equal((await act('stock_move', m, 'book')).status, 200);
+    s = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    assert.equal(s.material, before.material + 60, 'beim Ausgeben: 3 × 20 €');
+  });
+
+  test('Übersicht: Filter wie in der Projektliste, Summen wie im Einzelprojekt', async () => {
+    const r = await admin.get('/projects/costing?f.state=active&q=Kalkulation');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const row = r.data.items.find((p) => p.id === project.id);
+    const detail = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    assert.equal(row.name, 'Kalkulation Glasfaser Süd');
+    assert.equal(row.partner, 'Stadtwerke Kalkulation');
+    for (const k of ['revenue', 'costs', 'result', 'labour', 'material', 'vendor', 'expenses', 'commitments', 'hours']) assert.equal(row[k], detail[k], k);
+    assert.ok(r.data.items.some((p) => p.id === other.id));
+    assert.ok(!(await admin.get('/projects/costing?f.state=done&q=Kalkulation')).data.items.some((p) => p.id === project.id));
+  });
+
+  test('Rechte: Faktura darf, Disposition nicht; Kostensatz nur mit dem Recht sichtbar, auch nicht im eigenen Verlauf', async () => {
+    assert.equal((await faktura.get(`/projects/${project.id}/costing`)).status, 200);
+    assert.equal((await faktura.get('/projects/costing')).status, 200);
+    assert.equal((await viewer.get(`/projects/${project.id}/costing`)).status, 403);
+    assert.equal((await viewer.get('/projects/costing')).status, 403);
+    // Knopf am Projekt nur mit dem Recht
+    const meta = async (who) => (await who.get('/meta')).data.find((m) => m.name === 'project').actions.map((a) => a.key);
+    assert.ok((await meta(faktura)).includes('costing'));
+    assert.ok(!(await meta(viewer)).includes('costing'));
+    const open = await act('project', project.id, 'costing');
+    assert.equal(open.data.url, `/projekte/nachkalkulation/${project.id}`);
+    // Feldrecht: Disposition liest Mitarbeiter, sieht den Satz aber nicht und kann ihn nicht ändern
+    assert.equal((await viewer.get(`/models/employee/${empA.id}`)).data.hourlyCost, null);
+    assert.equal((await viewer.get(`/models/company/1`)).data.defaultHourlyCost ?? null, null);
+    assert.equal((await admin.get(`/models/employee/${empA.id}`)).data.hourlyCost, '60.00');
+    // die eigene Zeile: Privatdaten sichtbar, der Kostensatz nicht – auch nicht im Verlauf
+    await admin.patch(`/models/employee/${monteurEmp.id}`, { hourlyCost: '55', privateCity: 'Hagen' });
+    const own = (await monteur.get(`/models/employee/${monteurEmp.id}`)).data;
+    assert.equal(own.privateCity, 'Hagen');
+    assert.equal(own.hourlyCost, null);
+    const hist = (await monteur.get(`/models/employee/${monteurEmp.id}/history`)).data;
+    assert.ok(hist.some((h) => h.changes && 'privateCity' in h.changes), 'eigene Privatdaten im Verlauf');
+    assert.ok(!hist.some((h) => h.changes && 'hourlyCost' in h.changes), 'Kostensatz nicht im Verlauf');
+    assert.equal((await pgc.query(`SELECT 1 FROM roles WHERE name = 'Faktura' AND permissions @> ARRAY['project.costing']`)).rowCount, 1);
+    // nicht negativ
+    assert.equal((await admin.patch(`/models/employee/${empA.id}`, { hourlyCost: '-1' })).status >= 400, true);
+  });
+});

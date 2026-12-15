@@ -6,4 +6,5 @@
 - Wie die Odoo-Automatisierungen: Ein Einsatz übernimmt das Projekt seiner Aufgabe und die Kurzbezeichnung des Projekts als Label; wird das Projekt gewechselt, zieht ein automatisches Label mit, ein selbst eingetragenes bleibt.
 - **Fahrzeuge** als Grundlage; Wartung, Karten und Übergaben folgen in Stufe 7.
 - Rolle **Disposition**: plant Projekte, Aufgaben und Einsätze, sieht Stammdaten nur lesend.
+- **Nachkalkulation:** Erlöse gegen Lohn, Material, Fremdleistungen und Spesen je Projekt, siehe [Nachkalkulation je Projekt](nachkalkulation.md).
 

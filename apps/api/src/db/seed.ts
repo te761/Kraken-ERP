@@ -92,7 +92,7 @@ export async function seed() {
       },
       {
         name: 'Faktura',
-        description: 'Aufträge, Aufmaße prüfen und freigeben, Rechnungen erstellen, buchen und stornieren',
+        description: 'Aufträge, Aufmaße prüfen und freigeben, Rechnungen erstellen, buchen und stornieren; Nachkalkulation der Projekte',
         permissions: ['sale_order', 'sale_order_line', 'measurement', 'measurement_line', 'invoice', 'invoice_line', 'vendor_bill', 'vendor_bill_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
           .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'vendor_bill_payment.read', 'vendor_bill_payment.create', 'vendor_bill_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete', 'datev_payment_export.read', 'datev_payment_export.create'])
@@ -100,7 +100,8 @@ export async function seed() {
           .concat(['service_contract', 'service_contract_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]).concat(['service_contract_line.delete']))
           .concat(['debit_run', 'debit_run_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
-          .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read']),
+          .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read'])
+          .concat(['project.costing']),
       },
       {
         name: 'Vertrieb',

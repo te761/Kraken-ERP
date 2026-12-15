@@ -4297,6 +4297,203 @@ button.fb-badge {
   max-width: 22rem;
 }
 
+/* ───────────── Nachkalkulation je Projekt ───────────── */
+
+/* Kostenarten in fester Reihenfolge (Lohn, Boni, Material, Fremdleistungen, Spesen); geprüft auf Farbfehlsichtigkeit
+   gegen die helle Fläche (#fff) und die dunkle (#141c31) – die Namen und Beträge stehen immer daneben */
+.costing {
+  --cost-1: #257de0;
+  --cost-2: #f47230;
+  --cost-3: #00b894;
+  --cost-4: #f2a600;
+  --cost-5: #ee7fac;
+}
+:root:not([data-theme='light']) .costing {
+  @media (prefers-color-scheme: dark) {
+    --cost-1: #338ced;
+    --cost-2: #e76624;
+    --cost-3: #00a888;
+    --cost-4: #d28e05;
+    --cost-5: #e24d8b;
+  }
+}
+:root[data-theme='dark'] .costing {
+  --cost-1: #338ced;
+  --cost-2: #e76624;
+  --cost-3: #00a888;
+  --cost-4: #d28e05;
+  --cost-5: #e24d8b;
+}
+.costing .neg {
+  color: var(--danger);
+}
+.costing .strong {
+  font-weight: 700;
+}
+.cost-table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.cost-table-wrap.busy {
+  opacity: 0.7;
+}
+.cost-table th.plain {
+  padding: 0.5rem 0.75rem;
+}
+.cost-table td {
+  vertical-align: middle;
+}
+.cost-table tfoot td {
+  padding: 0.5rem 0.75rem;
+  font-weight: 700;
+  border-top: 2px solid var(--line-strong);
+}
+.cost-sub {
+  display: block;
+  color: var(--ink-3);
+  font-size: 0.78rem;
+}
+.cost-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+  margin: 0 0 0.75rem;
+}
+.cost-tile {
+  display: grid;
+  align-content: start;
+  gap: 0.15rem;
+  padding: 0.85rem 1rem;
+  background: var(--surface);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.cost-tile-label {
+  color: var(--ink-2);
+  font-size: 0.85rem;
+}
+.cost-tile-value {
+  font-size: 1.6rem;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.cost-tiles.small .cost-tile-value {
+  font-size: 1.15rem;
+}
+.cost-tile-note {
+  color: var(--ink-3);
+  font-size: 0.8rem;
+}
+.cost-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: 0 0.75rem;
+}
+.cost-card {
+  min-width: 0;
+  margin: 0 0 0.75rem;
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+.cost-card h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.02rem;
+}
+.cost-card > .muted {
+  margin: 0;
+}
+.cost-scroll {
+  overflow-x: auto;
+}
+.cost-list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.cost-list th,
+.cost-list td {
+  padding: 0.4rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+.cost-list th {
+  font-family: var(--font-cond);
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.cost-list .right {
+  text-align: right;
+}
+.cost-list td.num {
+  white-space: nowrap;
+}
+.cost-list tfoot td {
+  font-weight: 700;
+  border-top: 2px solid var(--line-strong);
+  border-bottom: 0;
+}
+/* schmaler Anteilsbalken: 8 px, runde Enden, 2 px Fläche zwischen den Teilen, kein Text */
+.cost-split {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin: 0.25rem 0 0.75rem;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.cost-split span {
+  flex-basis: 0;
+  min-width: 2px;
+}
+.cost-swatch {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-right: 0.45rem;
+  border-radius: 3px;
+  vertical-align: -0.05rem;
+}
+.cost-slot-1 {
+  background: var(--cost-1);
+}
+.cost-slot-2 {
+  background: var(--cost-2);
+}
+.cost-slot-3 {
+  background: var(--cost-3);
+}
+.cost-slot-4 {
+  background: var(--cost-4);
+}
+.cost-slot-5 {
+  background: var(--cost-5);
+}
+.cost-warnings {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+.cost-foot {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+}
+.cost-rules {
+  max-width: 60rem;
+  margin-top: 1rem;
+  font-size: 0.85rem;
+}
+.cost-rules summary {
+  cursor: pointer;
+}
+.cost-rules li {
+  margin-bottom: 0.3rem;
+}
+
 /* ───────────── Hauptmenü (Apps wie in Odoo) ───────────── */
 
 .launcher-search {

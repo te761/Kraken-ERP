@@ -171,6 +171,13 @@ export const companyModel = defineModel({
       group: 'legal',
       help: 'Vorgabe für Fremdkosten aus Eingangsrechnungen, die an Kunden weiterberechnet werden; je Position änderbar',
     },
+    defaultHourlyCost: {
+      restricted: { perm: 'project.costing' },
+      label: 'Kostensatz je Stunde (Vorgabe)',
+      type: 'money',
+      group: 'legal',
+      help: 'Nachkalkulation: Lohnkosten je Arbeitsstunde für Mitarbeiter ohne eigenen Kostensatz (am Mitarbeiter unter „Beschäftigung“)',
+    },
   },
   hooks: {
     beforeCreate: normalizeIban,

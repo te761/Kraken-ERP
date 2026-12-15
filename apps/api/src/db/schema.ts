@@ -92,6 +92,8 @@ export const companies = pgTable('companies', {
     supportInbox: varchar('support_inbox', { length: 200 }).unique(),
     /** Zuschlag beim Weiterberechnen von Fremdkosten an Kunden, in % */
     rebillMarkup: numeric('rebill_markup', { precision: 6, scale: 2 }).notNull().default('10'),
+    /** Nachkalkulation: Kostensatz je Stunde für Mitarbeiter ohne eigenen Satz */
+    defaultHourlyCost: numeric('default_hourly_cost', { precision: 10, scale: 2 }),
     /** Bundesland für die Feiertage (ISO 3166-2 ohne „DE-“, z. B. NW) */
     holidayState: varchar('holiday_state', { length: 2 }).notNull().default('NW'),
     /** Anmeldungen vor dieser Uhrzeit werden markiert (Stunde, Ortszeit) */
@@ -431,6 +433,8 @@ export const employees = pgTable(
     vacationDaysLeft: numeric('vacation_days_left', { precision: 5, scale: 1 }).notNull().default('0'),
     /** Entlohnung: hourly = Stundenlohn (Stunden gehen an die Lohnabrechnung), salary = Gehalt (nur Abwesenheiten) */
     wageType: varchar('wage_type', { length: 10 }).notNull().default('hourly'),
+    /** Kostensatz je Stunde für die Nachkalkulation (Lohn mit Nebenkosten; leer = Vorgabe des Unternehmens) */
+    hourlyCost: numeric('hourly_cost', { precision: 10, scale: 2 }),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
@@ -1945,6 +1949,7 @@ export const vendorBillLines = pgTable(
     index('vendor_bill_lines_bill_idx').on(t.billId),
     index('vendor_bill_lines_po_line_idx').on(t.purchaseLineId),
     index('vendor_bill_lines_rebill_idx').on(t.projectId).where(sql`rebill AND rebill_invoice_id IS NULL`),
+    index('vendor_bill_lines_project_idx').on(t.projectId).where(sql`project_id IS NOT NULL`),
     index('vendor_bill_lines_product_idx').on(t.productId),
     index('vendor_bill_lines_rebill_invoice_idx').on(t.rebillInvoiceId),
   ],

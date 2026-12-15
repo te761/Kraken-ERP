@@ -6,6 +6,8 @@ import { HOLIDAY_STATES } from './base';
 
 /** Privatdaten: nur mit dem Recht „employee.private“ – die eigene Zeile sieht die Person selbst */
 const PRIV = { perm: 'employee.private', self: 'userId' } as const;
+/** Kostensatz für die Nachkalkulation: nur mit dem Recht „project.costing“ – auch nicht in der eigenen Zeile */
+const COSTING = { perm: 'project.costing' } as const;
 
 export const departmentModel = defineModel({
   name: 'department',
@@ -132,6 +134,13 @@ export const employeeModel = defineModel({
         ['salary', 'Gehalt (nur Abwesenheiten an die Lohnabrechnung)'],
       ],
       group: 'time',
+    },
+    hourlyCost: {
+      restricted: COSTING,
+      label: 'Kostensatz je Stunde',
+      type: 'money',
+      group: 'contract',
+      help: 'Für die Nachkalkulation der Projekte: Lohn mit Lohnnebenkosten je Arbeitsstunde. Leer = Vorgabe des Unternehmens.',
     },
     vacationDays: { restricted: PRIV, label: 'Urlaubstage im Jahr', type: 'decimal', group: 'leave', help: 'Leer = Wert des Unternehmens, anteilig nach Arbeitstagen' },
     vacationDaysLeft: { restricted: PRIV, label: 'Resturlaub (dieses Jahr)', type: 'decimal', readonly: true, list: true, group: 'leave', help: 'Anspruch + Übertrag + Korrekturen − genommen (genehmigt)' },

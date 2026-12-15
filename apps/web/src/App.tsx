@@ -38,6 +38,7 @@ const pages = {
   Scan: () => import('./pages/Scan'),
   BankReconcile: () => import('./pages/BankReconcile'),
   AreaReport: () => import('./pages/AreaReport'),
+  ProjectCosting: () => import('./pages/ProjectCosting'),
   LeadReport: () => import('./pages/LeadReport'),
   Packages: () => import('./pages/Packages'),
   Modules: () => import('./pages/Modules'),
@@ -95,6 +96,8 @@ const Notifications = page(pages.Notifications, 'Notifications');
 const Scan = page(pages.Scan, 'Scan');
 const BankReconcile = page(pages.BankReconcile, 'BankReconcile');
 const AreaReport = page(pages.AreaReport, 'AreaReport');
+const ProjectCosting = page(pages.ProjectCosting, 'ProjectCosting');
+const ProjectCostingDetail = page(pages.ProjectCosting, 'ProjectCostingDetail');
 const LeadReport = page(pages.LeadReport, 'LeadReport');
 const Packages = page(pages.Packages, 'Packages');
 const Modules = page(pages.Modules, 'Modules');
@@ -171,6 +174,8 @@ function AppRoutes() {
         <Route path="scan" element={<Scan />} />
         <Route path="bank" element={<BankReconcile />} />
         <Route path="geschaeftsbereiche" element={<AreaReport />} />
+        <Route path="projekte/nachkalkulation" element={<ProjectCosting />} />
+        <Route path="projekte/nachkalkulation/:id" element={<ProjectCostingDetail />} />
         <Route path="vertrieb/auswertung" element={<LeadReport />} />
         <Route path="einstellungen/pakete" element={<Packages />} />
         <Route path="einstellungen/system" element={<SystemStatus />} />

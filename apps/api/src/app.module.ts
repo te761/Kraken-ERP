@@ -34,6 +34,7 @@ import { AreasController } from './billing/areas.controller';
 import { LeadsController } from './sales/leads.controller';
 import { PackagesController } from './packages/packages.controller';
 import { ModulesController } from './core/modules.controller';
+import { ProjectCostingController } from './projects/costing.controller';
 
 @Controller('health')
 class HealthController {
@@ -46,7 +47,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController, ProjectCostingController],
   providers: [
     RecordsService,
     EventsService,
