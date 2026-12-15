@@ -98,7 +98,9 @@ export async function seed() {
           .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'vendor_bill_payment.read', 'vendor_bill_payment.create', 'vendor_bill_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete', 'datev_payment_export.read', 'datev_payment_export.create'])
           .concat(['business_area.read', 'project_template.read', 'device.read', 'lead.read', 'lead_stage.read', 'lead_source.read', 'lead_lost_reason.read'])
           .concat(['service_contract', 'service_contract_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]).concat(['service_contract_line.delete']))
-          .concat(['debit_run', 'debit_run_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))
+          .concat(['debit_run', 'debit_run_line', 'payment_run'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))
+          // Überweisungen entstehen nur durch „Fällige einsammeln“; vor dem Verbuchen lässt sich eine Zeile löschen
+          .concat(['payment_run_line.read', 'payment_run_line.delete'])
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read'])
           .concat(['project.costing']),
@@ -156,7 +158,7 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill', 'vendor_bill_payment',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'payment_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
         ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
       },
       {
@@ -193,6 +195,7 @@ export async function seed() {
       { code: 'lead', name: 'Lead', prefix: 'LD-', padding: 5, nextNumber: 1 },
       { code: 'service_contract', name: 'Servicevertrag', prefix: 'SV-', padding: 5, nextNumber: 1 },
       { code: 'debit_run', name: 'Lastschrift-Lauf', prefix: 'LL-', padding: 5, nextNumber: 1 },
+      { code: 'payment_run', name: 'Zahlungslauf', prefix: 'UL-', padding: 5, nextNumber: 1 },
       { code: 'ticket', name: 'Ticket', prefix: 'TK-', padding: 5, nextNumber: 1 },
       { code: 'form_entry', name: 'Außendienst-Formular', prefix: 'FB-', padding: 5, nextNumber: 1 },
       { code: 'measurement', name: 'Aufmaß', prefix: 'AM-', padding: 5, nextNumber: 1 },

@@ -2538,6 +2538,72 @@ export const debitRunLines = pgTable(
   ],
 );
 
+/** Zahlungslauf (SEPA-Überweisung, pain.001): fällige Eingangsrechnungen an Lieferanten bezahlen */
+export const paymentRuns = pgTable(
+  'payment_runs',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    /** draft = zusammenstellen, done = Datei erzeugt und Zahlungen verbucht, cancelled = storniert (Zahlungen zurückgenommen) */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    cancelReason: varchar('cancel_reason', { length: 300 }),
+    /** Tag, an dem die Bank überweist */
+    executionDate: date('execution_date').notNull(),
+    /** Rechnungen, die bis hierhin fällig werden oder deren Skontofrist bis hierhin abläuft (bis zum nächsten Lauf) */
+    dueUntil: date('due_until').notNull(),
+    amountTotal: amount('amount_total'),
+    /** genutztes Skonto aller Überweisungen */
+    discountTotal: amount('discount_total'),
+    lineCount: integer('line_count').notNull().default(0),
+    /** erzeugte pain.001-Datei */
+    fileId: integer('file_id').references((): AnyPgColumn => attachments.id),
+    notes: text('notes'),
+    companyId: integer('company_id')
+      .notNull()
+      .references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('payment_runs_state_idx').on(t.state),
+    index('payment_runs_file_idx').on(t.fileId),
+    index('payment_runs_company_idx').on(t.companyId),
+  ],
+);
+
+/** eine Überweisung je Eingangsrechnung */
+export const paymentRunLines = pgTable(
+  'payment_run_lines',
+  {
+    id: serial('id').primaryKey(),
+    runId: integer('run_id')
+      .notNull()
+      .references(() => paymentRuns.id, { onDelete: 'cascade' }),
+    billId: integer('bill_id')
+      .notNull()
+      .references(() => vendorBills.id),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** überwiesener Betrag */
+    amount: amount('amount'),
+    /** genutztes Skonto (gilt mit der Überweisung als ausgeglichen) */
+    discount: amount('discount'),
+    iban: varchar('iban', { length: 34 }).notNull(),
+    bic: varchar('bic', { length: 11 }),
+    accountHolder: varchar('account_holder', { length: 70 }).notNull(),
+    /** Verwendungszweck (Rechnungsnummer des Lieferanten) */
+    remittance: varchar('remittance', { length: 140 }).notNull(),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('payment_run_lines_uq').on(t.runId, t.billId),
+    index('payment_run_lines_bill_idx').on(t.billId),
+    index('payment_run_lines_partner_idx').on(t.partnerId),
+  ],
+);
+
 export const invoicePayments = pgTable(
   'invoice_payments',
   {
@@ -2588,6 +2654,8 @@ export const vendorBillPayments = pgTable(
     note: varchar('note', { length: 300 }),
     /** Rückbuchung nach der DATEV-Übergabe: hebt diese Zahlung mit umgekehrten Beträgen auf */
     reversalOfId: integer('reversal_of_id').references((): AnyPgColumn => vendorBillPayments.id),
+    /** Überweisung aus einem Zahlungslauf (der Kontoumsatz wird nur verknüpft) */
+    paymentRunLineId: integer('payment_run_line_id').references((): AnyPgColumn => paymentRunLines.id),
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
@@ -2595,6 +2663,7 @@ export const vendorBillPayments = pgTable(
     index('vendor_bill_payments_bill_idx').on(t.billId),
     index('vendor_bill_payments_bank_idx').on(t.bankLineId),
     uniqueIndex('vendor_bill_payments_reversal_uq').on(t.reversalOfId),
+    uniqueIndex('vendor_bill_payments_run_line_uq').on(t.paymentRunLineId).where(sql`reversal_of_id IS NULL`),
   ],
 );
 

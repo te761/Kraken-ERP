@@ -110,3 +110,8 @@ Sonderfälle, bewusst geprüft:
 | EN-16931-Validierungsartefakte (CEN/TC 434, ConnectingEurope/eInvoicing-EN16931) | CII-Schema D16B und Geschäftsregeln – werden beim ersten Lauf geklont, nicht mitgeliefert | EUPL-1.2 |
 | XRechnung-Schematron (KoSIT, itplr-kosit/xrechnung-schematron) | XRechnung-3.0-Regeln – werden beim ersten Lauf geklont, nicht mitgeliefert | Apache-2.0 |
 
+## Testdaten SEPA (nur Tests, `apps/api/test/fixtures/sepa`, nicht im Docker-Image)
+
+| Datei | Zweck | Herkunft und Lizenz |
+| --- | --- | --- |
+| pain.001.001.09.xsd, pain.008.001.08.xsd | Schema-Prüfung der Überweisungs- und Lastschriftdateien | ISO-20022-Nachrichtenschemas (frei veröffentlicht von der ISO 20022 Registration Authority), unverändert aus dem Python-Paket sepaxml 2.7.0 (MIT) |

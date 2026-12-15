@@ -11543,3 +11543,236 @@ describe('Projektzeit: Stempelzeit auf Projekte buchen – App, Lohnexport je Ko
     assert.ok(r.data.fields?.projectId || /keine Zeit buchen/.test(r.data.message), JSON.stringify(r.data));
   });
 });
+
+describe('SEPA-Überweisung: Zahlungslauf mit Skonto, pain.001, Bankabgleich, Storno', () => {
+  // eigenes Unternehmen: offene Eingangsrechnungen anderer Testteile bleiben außen vor
+  const OWN = 'DE44500105175407324931';
+  let c, token, mueller, kies, ohneKonto, run;
+  let n = 0;
+  const today = (d = 0) => new Date(Date.now() + d * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const inC = async (method, url, body) => {
+    const res = await fetch(BASE + url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}), 'x-kraken-company': String(c), 'x-kraken-companies': String(c) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: res.status === 204 ? null : await res.json() };
+  };
+  const act = (model, id, key, body = {}) => inC('POST', `/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id) => (await inC('GET', `/models/${model}/${id}`)).data;
+  const bill = async (partnerId, net, invoiceDate) => {
+    const b = await inC('POST', '/models/vendor_bill', { partnerId, vendorRef: `ZL-${++n}`, invoiceDate });
+    assert.equal(b.status, 201, JSON.stringify(b.data));
+    assert.equal(b.data.companyId, c);
+    assert.equal((await inC('POST', '/models/vendor_bill_line', { billId: b.data.id, description: 'Material', quantity: '1', unitPrice: String(net), taxRate: '19' })).status, 201);
+    const a = await act('vendor_bill', b.data.id, 'approve');
+    assert.equal(a.status, 200, JSON.stringify(a.data));
+    return get('vendor_bill', b.data.id);
+  };
+  const linesOf = async (runId) => (await inC('GET', `/models/payment_run_line?f.runId=${runId}&limit=100`)).data.items;
+  const fileOf = async (id) => (await fetch(`${BASE}/attachments/${id}`, { headers: { authorization: `Bearer ${token}` } })).text();
+  const camt = (id, entries) => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>${id}</MsgId><CreDtTm>${today()}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>ZL-${id}</Id><ElctrncSeqNb>1</ElctrncSeqNb><Acct><Id><IBAN>${OWN}</IBAN></Id></Acct>
+${entries.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${e.date}</Dt></BookgDt><ValDt><Dt>${e.date}</Dt></ValDt><AcctSvcrRef>ZL-${id}-${i}</AcctSvcrRef>
+<NtryDtls><TxDtls><Refs><EndToEndId>${e.e2e ?? 'NOTPROVIDED'}</EndToEndId></Refs><RltdPties><Cdtr><Pty><Nm>${e.name}</Nm></Pty></Cdtr>${e.iban ? `<CdtrAcct><Id><IBAN>${e.iban}</IBAN></Id></CdtrAcct>` : ''}</RltdPties>
+<RmtInf><Ustrd>${e.text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>`).join('\n')}
+</Stmt></BkToCstmrStmt></Document>`;
+  const upload = (xml) => inC('POST', '/bank/statements', { name: 'auszug.xml', data: Buffer.from(xml).toString('base64') });
+  const bankLines = async (statementId) => (await inC('GET', `/bank/lines?state=all&statementId=${statementId}`)).data.items;
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const r = await admin.post('/models/company', { name: 'Zahlungslauf Tiefbau GmbH', iban: OWN, bic: 'INGDDEFFXXX', purchaseApprovalThreshold: '100000' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    c = r.data.id;
+    mueller = (await inC('POST', '/models/partner', { name: 'Baustoffe Müller & Co. KG', isSupplier: true, paymentTermDays: 30, skontoDays: 10, skontoPercent: '2' })).data;
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: mueller.id, iban: 'DE02 3704 0044 0532 0131 11', bic: 'COBADEFFXXX', accountHolder: 'Baustoffe Müller & Co. KG' })).status, 201);
+    kies = (await inC('POST', '/models/partner', { name: 'Kies Ruhr GmbH', isSupplier: true, paymentTermDays: 14 })).data;
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: kies.id, iban: 'DE75120300001020304050' })).status, 201);
+    ohneKonto = (await inC('POST', '/models/partner', { name: 'Ohne Konto GmbH', isSupplier: true })).data;
+  });
+
+  test('Zahlungslauf: Fälliges und Skonto einsammeln, Datei erzeugen, Zahlungen mit Skonto verbucht, danach unveränderlich', async () => {
+    const sk = await bill(mueller.id, 1000, today(-3)); // fällig in 27 Tagen, Skonto 2 % noch 7 Tage
+    const ueber = await bill(kies.id, 100, today(-20)); // seit 6 Tagen fällig, kein Skonto vereinbart
+    const spaeter = await bill(kies.id, 50, today()); // fällig in 14 Tagen – nächster Lauf
+    const teil = await bill(mueller.id, 200, today(-40)); // fällig, schon teilweise bezahlt – kein Skonto mehr
+    assert.equal((await act('vendor_bill', teil.id, 'pay', { paidAt: today(-5), amount: '100' })).status, 200);
+    const kein = await bill(ohneKonto.id, 10, today(-40));
+    const gut = await bill(kies.id, -20, today(-5)); // Gutschrift des Lieferanten
+    assert.equal(Number(gut.amountTotal), -23.8);
+
+    const rr = await inC('POST', '/models/payment_run', {});
+    assert.equal(rr.status, 201, JSON.stringify(rr.data));
+    run = rr.data;
+    assert.match(run.number, /^UL-\d{5}$/);
+    const { targetDayAfter, addDays } = createRequire(import.meta.url)('../dist/billing/target.js');
+    assert.equal(run.executionDate, targetDayAfter(today(), 1), 'nächster Bankarbeitstag');
+    assert.equal(run.dueUntil, addDays(run.executionDate, 7), 'bis zum nächsten Lauf in einer Woche');
+
+    let r = await act('payment_run', run.id, 'collect');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^3 Rechnungen übernommen/);
+    assert.match(r.data.message, /Skonto 23,80\s€/);
+    assert.match(r.data.message, new RegExp(`${kein.number} \\(ZL-\\d+\\) \\(Ohne Konto GmbH: kein Bankkonto beim Lieferanten\\)`));
+    const lines = await linesOf(run.id);
+    const line = (b) => lines.find((l) => l.billId === b.id);
+    assert.deepEqual(lines.map((l) => l.billId).sort(), [sk.id, ueber.id, teil.id].sort(), 'nicht fällig, ohne Konto und Gutschrift fehlen');
+    assert.ok(!line(spaeter) && !line(gut));
+    assert.deepEqual([line(sk).amount, line(sk).discount], ['1166.20', '23.80']);
+    assert.equal(line(sk).iban, 'DE02370400440532013111');
+    assert.equal(line(sk).accountHolder, 'Baustoffe Müller & Co. KG');
+    assert.match(line(sk).remittance, /^Rechnung ZL-\d+ vom \d\d\.\d\d\.\d{4}, abzgl\. 23,80 EUR Skonto$/);
+    assert.deepEqual([line(teil).amount, line(teil).discount], ['138.00', '0.00']);
+    assert.equal(line(ueber).amount, '119.00');
+    let cur = await get('payment_run', run.id);
+    assert.deepEqual([cur.amountTotal, cur.discountTotal, cur.lineCount], ['1423.20', '23.80', 3]);
+
+    // nichts doppelt: ein zweiter Lauf findet nichts, ein Entwurf lässt sich löschen
+    const run2 = (await inC('POST', '/models/payment_run', {})).data;
+    assert.match((await act('payment_run', run2.id, 'collect')).data.message, /^0 Rechnungen/);
+    assert.equal((await inC('DELETE', `/models/payment_run/${run2.id}`)).status, 204);
+
+    // Teilzahlung zwischendurch: die Überweisung schrumpft beim Verbuchen
+    assert.equal((await act('vendor_bill', ueber.id, 'pay', { paidAt: today(), amount: '19' })).status, 200);
+    r = await act('payment_run', run.id, 'execute');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^3 Überweisung\(en\) über 1\.404,20\s€ verbucht \(Skonto 23,80\s€\)/);
+    cur = await get('payment_run', run.id);
+    assert.equal(cur.state, 'done');
+    assert.deepEqual([cur.amountTotal, cur.discountTotal], ['1404.20', '23.80']);
+    assert.equal(r.data.download, cur.fileId, 'Datei wird gleich heruntergeladen');
+    assert.equal((await act('payment_run', run.id, 'download')).data.download, cur.fileId);
+
+    const xml = await fileOf(cur.fileId);
+    assert.match(xml, /urn:iso:std:iso:20022:tech:xsd:pain\.001\.001\.09/);
+    assert.equal(xml.match(/<CtrlSum>1404\.20<\/CtrlSum>/g)?.length, 2);
+    assert.equal(xml.match(/<CdtTrfTxInf>/g)?.length, 3);
+    assert.match(xml, new RegExp(`<ReqdExctnDt><Dt>${run.executionDate}</Dt></ReqdExctnDt>`));
+    assert.match(xml, new RegExp(`<DbtrAcct><Id><IBAN>${OWN}</IBAN>`));
+    assert.match(xml, /<Nm>Baustoffe Mueller \+ Co\. KG<\/Nm>/, 'SEPA-Zeichensatz');
+    assert.match(xml, /<CdtrAgt><FinInstnId><BICFI>COBADEFFXXX<\/BICFI>/);
+    assert.match(xml, new RegExp(`<EndToEndId>${run.number}-${line(sk).id}</EndToEndId>`));
+    assert.match(xml, /<InstdAmt Ccy="EUR">100\.00<\/InstdAmt>/, 'Teilzahlung abgezogen');
+
+    // Rechnungen bezahlt, Skonto gebucht; die Zahlung kennt ihre Laufzeile
+    const paid = await get('vendor_bill', sk.id);
+    assert.deepEqual([paid.state, paid.amountPaid, paid.discount, paid.amountResidual, paid.paidAt], ['paid', '1166.20', '23.80', '0.00', run.executionDate]);
+    const pays = (await inC('GET', `/models/vendor_bill_payment?f.billId=${sk.id}`)).data.items;
+    assert.equal(pays.length, 1);
+    assert.equal(pays[0].note, `Überweisung ${run.number}`);
+    assert.equal(pays[0].date, run.executionDate);
+    assert.equal((await get('vendor_bill', ueber.id)).state, 'paid');
+    assert.equal((await get('vendor_bill', spaeter.id)).state, 'approved');
+
+    // unveränderlich
+    assert.equal((await inC('PATCH', `/models/payment_run/${run.id}`, { executionDate: addDays(run.executionDate, 7) })).status, 409);
+    assert.equal((await inC('DELETE', `/models/payment_run_line/${lines[0].id}`)).status, 409);
+    assert.equal((await inC('DELETE', `/models/payment_run/${run.id}`)).status, 409);
+  });
+
+  test('Bankabgleich: Sammelbuchung und End-to-End-ID belegen die gebuchten Zahlungen – keine zweite Zahlung, Lösen lässt sie stehen', async () => {
+    const day = run.executionDate;
+    let r = await upload(camt('A', [{ amount: '1404.20', date: day, name: 'Sammler', text: `SEPA-Sammelueberweisung ${run.number}` }]));
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 1, 'Sammelbuchung automatisch erkannt');
+    const [bl] = await bankLines(r.data.statements[0].id);
+    assert.equal(bl.state, 'matched');
+    assert.equal(bl.assigned.length, 3);
+    const runPays = async () =>
+      (await Promise.all((await linesOf(run.id)).map(async (l) => (await inC('GET', `/models/vendor_bill_payment?f.billId=${l.billId}`)).data.items))).flat().filter((p) => p.note === `Überweisung ${run.number}`);
+    assert.ok((await runPays()).every((p) => p.bankLineId === bl.id));
+    assert.equal((await runPays()).length, 3, 'keine weitere Zahlung');
+
+    // Lösen: die Zahlungen bleiben, nur die Verknüpfung geht
+    assert.equal((await inC('POST', `/bank/lines/${bl.id}/unassign`, {})).status, 200);
+    assert.ok((await runPays()).every((p) => p.bankLineId === null));
+    assert.equal((await get('vendor_bill', (await linesOf(run.id))[0].billId)).state, 'paid');
+    assert.equal((await bankLines(r.data.statements[0].id))[0].state, 'open');
+    // von Hand wieder zuordnen
+    const assigned = await inC('POST', `/bank/lines/${bl.id}/assign`, { items: [{ model: 'transfer_run', id: run.id }] });
+    assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
+    assert.ok((await runPays()).every((p) => p.bankLineId === bl.id));
+    assert.equal((await bankLines(r.data.statements[0].id))[0].state, 'matched');
+    const twice = await inC('POST', `/bank/lines/${bl.id}/assign`, { items: [{ model: 'transfer_run', id: run.id }] });
+    assert.equal(twice.status, 409, 'nichts mehr offen');
+
+    // einzelne Überweisung über die End-to-End-ID
+    const b = await bill(kies.id, 10, today(-30));
+    const run2 = (await inC('POST', '/models/payment_run', {})).data;
+    assert.match((await act('payment_run', run2.id, 'collect')).data.message, /^1 Rechnung übernommen/);
+    assert.equal((await act('payment_run', run2.id, 'execute')).status, 200);
+    const [l2] = await linesOf(run2.id);
+    r = await upload(camt('B', [{ amount: '11.90', date: run2.executionDate, name: 'Kies Ruhr GmbH', iban: 'DE75120300001020304050', e2e: `${run2.number}-${l2.id}`, text: 'Rechnung' }]));
+    assert.equal(r.data.statements[0].matched, 1);
+    const [pay] = (await inC('GET', `/models/vendor_bill_payment?f.billId=${b.id}`)).data.items;
+    assert.ok(pay.bankLineId, 'mit dem Umsatz verknüpft');
+    assert.equal((await inC('GET', `/models/vendor_bill_payment?f.billId=${b.id}`)).data.items.length, 1);
+  });
+
+  test('Storno: nur solange kein Kontoumsatz die Überweisung belegt; Zahlungen zurück, Rechnungen wieder offen und im nächsten Lauf', async () => {
+    let r = await act('payment_run', run.id, 'cancel', { reason: 'Test' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /schon überwiesen/);
+
+    const b = await bill(mueller.id, 300, today(-35));
+    const run3 = (await inC('POST', '/models/payment_run', {})).data;
+    await act('payment_run', run3.id, 'collect');
+    assert.equal((await act('payment_run', run3.id, 'execute')).status, 200);
+    assert.equal((await get('vendor_bill', b.id)).state, 'paid');
+    r = await act('payment_run', run3.id, 'cancel', { reason: 'Datei von der Bank abgelehnt' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /1 Zahlung\(en\) zurückgenommen/);
+    const back = await get('vendor_bill', b.id);
+    assert.deepEqual([back.state, back.amountResidual], ['approved', '357.00']);
+    const cancelled = await get('payment_run', run3.id);
+    assert.deepEqual([cancelled.state, cancelled.cancelReason], ['cancelled', 'Datei von der Bank abgelehnt']);
+    assert.equal((await act('payment_run', run3.id, 'cancel', { reason: 'noch mal' })).status, 409);
+    const run4 = (await inC('POST', '/models/payment_run', {})).data;
+    assert.match((await act('payment_run', run4.id, 'collect')).data.message, /^1 Rechnung übernommen/);
+  });
+
+  test('Regeln: Ausführungstag ein Bankarbeitstag und nicht vorbei, „fällig bis“ nicht davor; ohne IBAN des Unternehmens keine Datei', async () => {
+    const { targetDayAfter, addDays } = createRequire(import.meta.url)('../dist/billing/target.js');
+    let sat = today(1);
+    while (new Date(`${sat}T12:00:00Z`).getUTCDay() !== 6) sat = addDays(sat, 1);
+    let r = await inC('POST', '/models/payment_run', { executionDate: sat });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.executionDate, JSON.stringify(r.data));
+    r = await inC('POST', '/models/payment_run', { executionDate: today(-1) });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.executionDate, JSON.stringify(r.data));
+    const exec = targetDayAfter(today(), 2);
+    r = await inC('POST', '/models/payment_run', { executionDate: exec, dueUntil: today() });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.dueUntil, JSON.stringify(r.data));
+
+    const open = (await inC('GET', '/models/payment_run?f.state=draft')).data.items[0];
+    assert.ok(open && open.lineCount > 0, 'Entwurf aus dem Storno-Test');
+    await admin.patch(`/models/company/${c}`, { iban: null });
+    r = await act('payment_run', open.id, 'execute');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /IBAN/);
+    await admin.patch(`/models/company/${c}`, { iban: OWN });
+    // Zeilen entstehen nur durch „Fällige einsammeln“; eine Rechnung steht höchstens in einem offenen Lauf (prüft die Datenbank)
+    const [l] = await linesOf(open.id);
+    const other = (await inC('POST', '/models/payment_run', {})).data;
+    r = await inC('POST', '/models/payment_run_line', { runId: other.id, billId: l.billId, amount: '1', iban: l.iban, accountHolder: 'x', remittance: 'x' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    const pgc = new pg.Client(DB);
+    await pgc.connect();
+    await assert.rejects(
+      pgc.query(`INSERT INTO payment_run_lines (run_id, bill_id, partner_id, amount, iban, account_holder, remittance) VALUES ($1, $2, $3, 1, $4, 'x', 'x')`, [other.id, l.billId, l.partnerId, l.iban]),
+      /schon im offenen Zahlungslauf/,
+    );
+    await pgc.end();
+    // Faktura darf, Monteur sieht keine Zahlungsläufe
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const faktura = roles.find((x) => x.name === 'Faktura').permissions;
+    assert.ok(faktura.includes('payment_run.create'));
+    // Zeilen nur lesen und aus dem Entwurf entfernen – angelegt werden sie allein vom Einsammeln
+    assert.ok(faktura.includes('payment_run_line.delete') && !faktura.includes('payment_run_line.create'));
+    assert.ok(!roles.find((x) => x.name === 'Monteur').permissions.some((p) => p.startsWith('payment_run')));
+  });
+});

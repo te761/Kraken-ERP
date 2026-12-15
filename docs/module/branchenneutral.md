@@ -13,7 +13,7 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - Installieren legt nur Fehlendes an und lässt sich wiederholen; Voraussetzungen werden mit installiert.
   - Mitgeliefert: „Außendienst: Grundformulare“ und „Energie & Netzbau“.
   - Kommandozeile: `node dist/packages/cli.js install <paket>`; beim Odoo-Import: `--package <paket>`.
-- **Module** (Einstellungen › Module): Vertrieb, Geschäftsbereiche/Vorlagen, Einsatzplanung, Tagesberichte, Formulare, Aufmaß, Bankabgleich, Geräte, Lager, Reststücke, Einkauf, Eingangsrechnungen, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Abwesenheiten, Serviceverträge, SEPA-Lastschrift, Tickets und Lohnexport lassen sich ausschalten.
+- **Module** (Einstellungen › Module): Vertrieb, Geschäftsbereiche/Vorlagen, Einsatzplanung, Tagesberichte, Formulare, Aufmaß, Bankabgleich, Geräte, Lager, Reststücke, Einkauf, Eingangsrechnungen, Fuhrpark, Arbeitssicherheit, Zeiterfassung, Abwesenheiten, Serviceverträge, SEPA-Lastschrift, SEPA-Überweisung, Tickets und Lohnexport lassen sich ausschalten.
   - Ausgeschaltet heißt: nicht im Menü, Verweise ausgeblendet, API antwortet 404. Die Daten bleiben erhalten.
   - Abhängigkeiten werden geprüft (z. B. Einkauf braucht Lager).
 - **Nachschlagetabellen statt fester Listen:** Geräte-Arten (mit „Leistung zusammenzählen“ für die installierte Leistung am Projekt) und Steuerhinweise (Pflichttext auf der Rechnung für Positionen mit passendem Satz).

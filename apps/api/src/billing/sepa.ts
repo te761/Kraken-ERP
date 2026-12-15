@@ -1,8 +1,10 @@
 /**
- * SEPA-Basislastschrift als pain.008.001.08 (ISO 20022, Deutsche Kreditwirtschaft ab Nov. 2025).
- * Eine Datei je Einzugslauf: je Sequenztyp ein Sammler (CORE; FRST = erster Einzug eines Mandats, RCUR = Folgelastschrift)
- * mit allen Einzügen zum Einzugstag.
- * Die Datei wird beim Onlinebanking bzw. über EBICS eingereicht.
+ * SEPA-Dateien nach ISO 20022 in den Versionen der Deutschen Kreditwirtschaft (DFÜ-Abkommen Anlage 3, ab Nov. 2025):
+ *  - Basislastschrift als pain.008.001.08: eine Datei je Einzugslauf, je Sequenztyp ein Sammler (CORE; FRST = erster Einzug
+ *    eines Mandats, RCUR = Folgelastschrift) mit allen Einzügen zum Einzugstag.
+ *  - Überweisung als pain.001.001.09: eine Datei je Zahlungslauf, ein Sammler mit allen Überweisungen zum Ausführungstag.
+ * Die Dateien werden beim Onlinebanking bzw. über EBICS eingereicht. Anschriften lassen wir weg (im SEPA-Raum freiwillig) –
+ * so gilt auch die Pflicht zu strukturierten Anschriften ab Nov. 2026 nicht.
  */
 import { UserError } from '../core/errors';
 import { isValidIban } from '../models/iban';
@@ -126,3 +128,71 @@ ${pmtInf}
 `;
 }
 
+
+export interface TransferTransaction {
+  endToEndId: string;
+  amount: number;
+  creditorName: string;
+  iban: string;
+  bic?: string | null;
+  /** Verwendungszweck, z. B. Rechnungsnummer des Lieferanten */
+  remittance: string;
+}
+
+export interface TransferFile {
+  debtor: { name: string; iban: string; bic?: string | null };
+  /** Tag, an dem die Bank überweist */
+  executionDate: string;
+  messageId: string;
+  transactions: TransferTransaction[];
+}
+
+export function buildPain001(f: TransferFile): string {
+  if (!f.transactions.length) throw new UserError('Keine Überweisungen im Lauf', 400);
+  if (!isValidIban(f.debtor.iban)) throw new UserError('Die IBAN des Unternehmens ist ungültig (Einstellungen › Unternehmen)', 400);
+  const amt = (n: number) => n.toFixed(2);
+  const iban = (s: string) => s.replace(/\s+/g, '').toUpperCase();
+  const name = sepaText(f.debtor.name, 70);
+  const txXml = (t: TransferTransaction) => {
+    if (!isValidIban(t.iban)) throw new UserError(`Ungültige IBAN bei ${t.creditorName}`, 400);
+    if (!(t.amount > 0)) throw new UserError(`Betrag bei ${t.creditorName} muss größer 0 sein`, 400);
+    // ohne BIC kein Kreditinstitut des Empfängers (im SEPA-Raum reicht die IBAN)
+    const bic = t.bic && /^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(t.bic.toUpperCase()) ? `\n        <CdtrAgt>${agent(t.bic)}</CdtrAgt>` : '';
+    return `      <CdtTrfTxInf>
+        <PmtId><EndToEndId>${esc(sepaText(t.endToEndId, 35))}</EndToEndId></PmtId>
+        <Amt><InstdAmt Ccy="EUR">${amt(t.amount)}</InstdAmt></Amt>${bic}
+        <Cdtr><Nm>${esc(sepaText(t.creditorName, 70))}</Nm></Cdtr>
+        <CdtrAcct><Id><IBAN>${iban(t.iban)}</IBAN></Id></CdtrAcct>
+        <RmtInf><Ustrd>${esc(sepaText(t.remittance, 140))}</Ustrd></RmtInf>
+      </CdtTrfTxInf>`;
+  };
+  // Summe in Cent, damit CtrlSum von Sammler und Kopf exakt zusammenpassen
+  const total = f.transactions.reduce((a, t) => a + Math.round(t.amount * 100), 0) / 100;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>${esc(sepaText(f.messageId, 35))}</MsgId>
+      <CreDtTm>${new Date().toISOString().slice(0, 19)}</CreDtTm>
+      <NbOfTxs>${f.transactions.length}</NbOfTxs>
+      <CtrlSum>${amt(total)}</CtrlSum>
+      <InitgPty><Nm>${esc(name)}</Nm></InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>${esc(sepaText(f.messageId, 35))}</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <BtchBookg>true</BtchBookg>
+      <NbOfTxs>${f.transactions.length}</NbOfTxs>
+      <CtrlSum>${amt(total)}</CtrlSum>
+      <PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf>
+      <ReqdExctnDt><Dt>${f.executionDate}</Dt></ReqdExctnDt>
+      <Dbtr><Nm>${esc(name)}</Nm></Dbtr>
+      <DbtrAcct><Id><IBAN>${iban(f.debtor.iban)}</IBAN></Id></DbtrAcct>
+      <DbtrAgt>${agent(f.debtor.bic)}</DbtrAgt>
+      <ChrgBr>SLEV</ChrgBr>
+${f.transactions.map(txXml).join('\n')}
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>
+`;
+}

@@ -459,9 +459,11 @@ export interface Suggestion {
    * return = Rücklastschrift: die Zahlung (id = Zahlung) wird zurückgenommen, die Rechnung ist wieder offen.
    * debit = Einzug eines Lastschrift-Laufs (id = Zahlung), debit_run = Sammelgutschrift eines Laufs (id = Lauf):
    * die schon gebuchten Zahlungen werden mit dem Umsatz verknüpft, es entsteht keine neue Zahlung.
+   * transfer = Überweisung eines Zahlungslaufs (id = Zahlung an den Lieferanten), transfer_run = Sammelbuchung eines Zahlungslaufs
+   * (id = Lauf): ebenso nur verknüpfen.
    * set = Verrechnung: mehrere Belege in beide Richtungen auf einmal (`items`, z. B. Rechnung minus Gutschrift); id ist 0.
    */
-  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'set';
+  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'transfer' | 'transfer_run' | 'set';
   id: number;
   label: string;
   /** Betrag, der zugeordnet würde (bei set: netto) */
@@ -501,7 +503,16 @@ export async function suggestionsFor(tx: Tx, line: Line): Promise<{ items: Sugge
   // Gutschrift aus einem eigenen Lastschrift-Lauf: die Zahlungen sind schon gebucht – verknüpfen, nie eine andere Rechnung bezahlen
   const debit = !line.reversal && num(line.amount) > 0 ? await debitSuggestions(tx, line) : null;
   if (debit?.items.length) return { items: debit.items, partnerId: debit.partnerId };
+  // Abbuchung aus einem eigenen Zahlungslauf: ebenso schon gebucht – verknüpfen, nie eine weitere Eingangsrechnung bezahlen
+  const transfer = !line.reversal && num(line.amount) < 0 ? await transferSuggestions(tx, line) : null;
+  if (transfer?.items.length) return { items: transfer.items, partnerId: transfer.partnerId };
   const res = await matchSuggestions(tx, line);
+  if (transfer?.known) {
+    for (const i of res.items) {
+      i.sure = false;
+      i.reason = `${i.reason} · Achtung: Überweisung aus dem Zahlungslauf, deren Zahlung nicht mehr offen ist`;
+    }
+  }
   if (debit?.known) {
     for (const i of res.items) {
       i.sure = false;
@@ -597,6 +608,90 @@ async function debitSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion
       AND EXISTS (SELECT 1 FROM partner_banks pb WHERE pb.partner_id = i.partner_id AND pb.active AND upper(replace(pb.iban, ' ', '')) = ${line.counterpartyIban})`);
     if (rows.length) {
       return { items: rows.slice(0, 5).map((r) => toItem(r, 'Kunde (IBAN) und Betrag eines Lastschrift-Einzugs passen – die Zahlung ist schon gebucht', rows.length === 1)), partnerId: rows[0].partner_id, known: false };
+    }
+  }
+  return { items: [], partnerId: null, known: false };
+}
+
+/**
+ * Abbuchung aus einem eigenen Zahlungslauf (SEPA-Überweisung)? Die Zahlungen bucht der Lauf schon zum Ausführungstag; der
+ * Kontoumsatz belegt sie nur. Erkannt an
+ *  1. der End-to-End-ID der Laufzeile („UL-00003-17“ = Lauf und Zeile),
+ *  2. der Sammelbuchung: Betrag = Summe der noch nicht verknüpften Überweisungen eines Laufs (die Datei bittet um eine
+ *     Sammelbuchung; sicher, wenn die Laufnummer im Text steht oder nur ein Lauf passt),
+ *  3. Lieferant (IBAN) und Betrag einer noch nicht verknüpften Überweisung um den Ausführungstag.
+ * `known`: die End-to-End-ID gehört zu einem eigenen Lauf, auch wenn es nichts mehr zu verknüpfen gibt – dann nie automatisch zuordnen.
+ */
+async function transferSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestion[]; partnerId: number | null; known: boolean }> {
+  const free = r2(Math.abs(num(line.amount)) - num(line.matchedAmount));
+  if (free <= 0) return { items: [], partnerId: null, known: false };
+  const unlinked = sql`p.reversal_of_id IS NULL AND p.bank_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM vendor_bill_payments rv WHERE rv.reversal_of_id = p.id)`;
+  const own = sql`r.state = 'done' AND r.company_id IS NOT DISTINCT FROM ${line.companyId}`;
+  type Row = { id: number; amount: number; number: string; vendor_ref: string | null; partner_id: number; partner: string; run: string; day: string };
+  const single = async (where: ReturnType<typeof sql>) =>
+    (
+      await tx.execute(sql`
+        SELECT p.id, p.amount::float8 AS amount, b.number, b.vendor_ref, b.partner_id, pa.name AS partner, r.number AS run, r.execution_date::text AS day
+        FROM vendor_bill_payments p JOIN payment_run_lines rl ON rl.id = p.payment_run_line_id JOIN payment_runs r ON r.id = rl.run_id
+          JOIN vendor_bills b ON b.id = p.bill_id JOIN partners pa ON pa.id = b.partner_id
+        WHERE ${own} AND ${unlinked} AND abs(p.amount - ${free}) < 0.005 AND ${where}
+        ORDER BY r.execution_date DESC, p.id`)
+    ).rows as Row[];
+  const toItem = (r: Row, reason: string, sure: boolean): Suggestion => ({
+    model: 'transfer',
+    id: Number(r.id),
+    label: `Überweisung ${r.run}: ${r.number}${r.vendor_ref ? ` (Rg. ${r.vendor_ref})` : ''} · ${r.partner} · ${eur(Number(r.amount))} (ausgeführt ${de(r.day)})`,
+    amount: Number(r.amount),
+    reason,
+    sure,
+  });
+
+  // 1. End-to-End-ID der Laufzeile
+  if (line.endToEndId) {
+    const [hit] = (
+      await tx.execute(sql`SELECT rl.id FROM payment_run_lines rl JOIN payment_runs r ON r.id = rl.run_id
+                           WHERE r.number || '-' || rl.id = ${line.endToEndId} AND r.company_id IS NOT DISTINCT FROM ${line.companyId} LIMIT 1`)
+    ).rows as { id: number }[];
+    if (hit) {
+      const rows = await single(sql`rl.id = ${hit.id}`);
+      return { items: rows.slice(0, 1).map((r) => toItem(r, 'Überweisung aus dem Zahlungslauf (End-to-End-ID) – die Zahlung ist schon gebucht', true)), partnerId: rows[0]?.partner_id ?? null, known: true };
+    }
+  }
+
+  // 2. Sammelbuchung: ein Umsatz für alle noch nicht verknüpften Überweisungen eines Laufs
+  const text = norm(`${line.remittance ?? ''} ${line.endToEndId ?? ''}`);
+  const runs = (
+    await tx.execute(sql`
+      SELECT r.id, r.number, r.execution_date::text AS day, sum(p.amount)::float8 AS total, count(*)::int AS n
+      FROM payment_runs r JOIN payment_run_lines rl ON rl.run_id = r.id JOIN vendor_bill_payments p ON p.payment_run_line_id = rl.id
+      WHERE ${own} AND ${unlinked} AND r.execution_date BETWEEN ${line.bookingDate}::date - 10 AND ${line.bookingDate}::date + 3
+      GROUP BY r.id
+      HAVING abs(sum(p.amount) - ${free}) < 0.005 AND count(*) > 1
+      ORDER BY r.execution_date DESC`)
+  ).rows as { id: number; number: string; day: string; total: number; n: number }[];
+  if (runs.length) {
+    const named = runs.filter((r) => text.includes(norm(r.number)));
+    const list = named.length ? named : runs;
+    return {
+      items: list.slice(0, 3).map((r) => ({
+        model: 'transfer_run' as const,
+        id: Number(r.id),
+        label: `Zahlungslauf ${r.number}: ${r.n} Überweisungen über ${eur(Number(r.total))} (ausgeführt ${de(r.day)})`,
+        amount: Number(r.total),
+        reason: named.length ? 'Sammelbuchung, Laufnummer im Text – die Zahlungen sind schon gebucht' : 'Sammelbuchung, Summe des Laufs passt – die Zahlungen sind schon gebucht',
+        sure: list.length === 1,
+      })),
+      partnerId: null,
+      known: false,
+    };
+  }
+
+  // 3. Lieferant über die IBAN und Betrag einer Überweisung um den Ausführungstag
+  if (line.counterpartyIban) {
+    const rows = await single(sql`r.execution_date BETWEEN ${line.bookingDate}::date - 10 AND ${line.bookingDate}::date + 3
+      AND upper(replace(rl.iban, ' ', '')) = ${line.counterpartyIban}`);
+    if (rows.length) {
+      return { items: rows.slice(0, 5).map((r) => toItem(r, 'Lieferant (IBAN) und Betrag einer Überweisung aus dem Zahlungslauf passen – die Zahlung ist schon gebucht', rows.length === 1)), partnerId: rows[0].partner_id, known: false };
     }
   }
   return { items: [], partnerId: null, known: false };
@@ -965,7 +1060,7 @@ export async function bookReturn(tx: Tx, user: UserContext, lineId: number, paym
 }
 
 /** Zuordnung ausführen: Zahlungen anlegen bzw. Eingangsrechnungen als bezahlt markieren. */
-type AssignItem = { model: 'invoice' | 'vendor_bill' | 'debit' | 'debit_run'; id: number; amount?: number; writeoff?: number; writeoffReason?: PaymentInput['writeoffReason'] };
+type AssignItem = { model: 'invoice' | 'vendor_bill' | 'debit' | 'debit_run' | 'transfer' | 'transfer_run'; id: number; amount?: number; writeoff?: number; writeoffReason?: PaymentInput['writeoffReason'] };
 
 export async function assignLine(tx: Tx, user: UserContext, lineId: number, items: AssignItem[]) {
   const [line] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, lineId)).for('update');
@@ -980,6 +1075,10 @@ export async function assignLine(tx: Tx, user: UserContext, lineId: number, item
   for (const it of ordered) {
     if (it.model === 'debit' || it.model === 'debit_run') {
       done += await linkDebit(tx, user, line, it.model, it.id);
+      continue;
+    }
+    if (it.model === 'transfer' || it.model === 'transfer_run') {
+      done += await linkTransfer(tx, user, line, it.model, it.id);
       continue;
     }
     if (it.model === 'vendor_bill') {
@@ -1036,6 +1135,7 @@ export async function assignLine(tx: Tx, user: UserContext, lineId: number, item
 /** Fließt mit dem Beleg Geld auf das Konto? Kundenrechnung und Gutschrift des Lieferanten ja; Erstattung an Kunden und Eingangsrechnung nein. */
 async function itemInflow(tx: Tx, it: { model: string; id: number }) {
   if (it.model === 'debit' || it.model === 'debit_run') return true;
+  if (it.model === 'transfer' || it.model === 'transfer_run') return false;
   if (it.model === 'vendor_bill') {
     const [b] = await tx.select({ total: vendorBills.amountTotal }).from(vendorBills).where(eq(vendorBills.id, it.id));
     return !!b && num(b.total) < 0;
@@ -1071,6 +1171,33 @@ async function linkDebit(tx: Tx, user: UserContext, line: Line, model: 'debit' |
   return pays.length;
 }
 
+/**
+ * Überweisungen eines Zahlungslaufs mit dem Kontoumsatz verknüpfen (transfer = eine Zahlung, transfer_run = alle noch nicht
+ * verknüpften Überweisungen des Laufs). Es entsteht keine neue Zahlung; Richtung, Unternehmen und freien Betrag prüft die Datenbank.
+ */
+async function linkTransfer(tx: Tx, user: UserContext, line: Line, model: 'transfer' | 'transfer_run', id: number) {
+  const pays = (
+    await tx.execute(sql`
+      SELECT p.id, p.bill_id, p.amount::float8 AS amount, r.number AS run
+      FROM vendor_bill_payments p JOIN payment_run_lines rl ON rl.id = p.payment_run_line_id JOIN payment_runs r ON r.id = rl.run_id
+      WHERE ${model === 'transfer' ? sql`p.id = ${id}` : sql`r.id = ${id}`} AND r.state = 'done'
+        AND p.reversal_of_id IS NULL AND p.bank_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM vendor_bill_payments rv WHERE rv.reversal_of_id = p.id)
+        AND (p.company_id IS NULL OR p.company_id = ANY(${`{${user.companyIds.filter(Number.isInteger).join(',')}}`}::int[]))
+      ORDER BY p.id`)
+  ).rows as { id: number; bill_id: number; amount: number; run: string }[];
+  if (!pays.length) throw new UserError(model === 'transfer' ? 'Die Überweisung ist nicht (mehr) offen oder schon mit einem Umsatz verknüpft' : 'Der Zahlungslauf hat keine offenen Überweisungen mehr', 409);
+  for (const p of pays) {
+    await tx.update(vendorBillPayments).set({ bankLineId: line.id, updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBillPayments.id, Number(p.id)));
+    await tx.insert(messages).values({
+      model: 'vendor_bill',
+      recordId: Number(p.bill_id),
+      body: `Überweisung über ${eur(Number(p.amount))} (${p.run}) laut Kontoauszug am ${de(line.bookingDate)} abgebucht.`,
+      createdBy: user.id,
+    });
+  }
+  return pays.length;
+}
+
 export async function unassignLine(tx: Tx, user: UserContext, lineId: number) {
   const pays = await tx.select({ id: invoicePayments.id, debitRunLineId: invoicePayments.debitRunLineId, reversalOfId: invoicePayments.reversalOfId, invoiceId: invoicePayments.invoiceId }).from(invoicePayments).where(eq(invoicePayments.bankLineId, lineId));
   for (const p of pays) {
@@ -1081,8 +1208,17 @@ export async function unassignLine(tx: Tx, user: UserContext, lineId: number) {
     } else await removePayment(tx, user, p.id);
   }
   // Zahlungen an Lieferanten: schon an DATEV übergebene lehnt die Datenbank ab (Rückbuchung an der Zahlung)
-  const vpays = await tx.select({ id: vendorBillPayments.id }).from(vendorBillPayments).where(eq(vendorBillPayments.bankLineId, lineId));
-  for (const p of vpays) await removeVendorPayment(tx, user, p.id);
+  const vpays = await tx
+    .select({ id: vendorBillPayments.id, billId: vendorBillPayments.billId, runLineId: vendorBillPayments.paymentRunLineId, reversalOfId: vendorBillPayments.reversalOfId })
+    .from(vendorBillPayments)
+    .where(eq(vendorBillPayments.bankLineId, lineId));
+  for (const p of vpays) {
+    if (p.runLineId && !p.reversalOfId) {
+      // Überweisung eines Zahlungslaufs: nur die Verknüpfung lösen, die Zahlung hat der Lauf gebucht
+      await tx.update(vendorBillPayments).set({ bankLineId: null, updatedBy: user.id, updatedAt: new Date() }).where(eq(vendorBillPayments.id, p.id));
+      await tx.insert(messages).values({ model: 'vendor_bill', recordId: p.billId, body: 'Verknüpfung der Überweisung mit dem Kontoumsatz gelöst – die Zahlung bleibt gebucht.', createdBy: user.id });
+    } else await removeVendorPayment(tx, user, p.id);
+  }
   return pays.length + vpays.length;
 }
 

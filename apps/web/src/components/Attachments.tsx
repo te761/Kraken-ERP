@@ -91,12 +91,16 @@ function FileTile({ a }: { a: AttachmentMeta }) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [a.id, isImage]);
-  // XML (XRechnung/ZUGFeRD): lesbare Ansicht öffnen; ist es keine E-Rechnung, die Datei herunterladen
+  // XML (XRechnung/ZUGFeRD): lesbare Ansicht öffnen; ist es keine E-Rechnung, die Datei herunterladen.
+  // SEPA-Dateien der Lastschrift- und Zahlungsläufe sind XML, aber keine E-Rechnung: gleich herunterladen
   const isXml = /\.xml$/i.test(a.name) || /xml/.test(a.mimeType);
+  const sepa = a.purpose === 'sepa';
+  const einvoice = isXml && !sepa;
   const [viewError, setViewError] = useState('');
   const open = async () => {
     setViewError('');
-    if (isXml) {
+    if (sepa) return download();
+    if (einvoice) {
       try {
         window.open(await fileUrl(`/attachments/${a.id}/view`), '_blank');
         return;
@@ -118,12 +122,12 @@ function FileTile({ a }: { a: AttachmentMeta }) {
         type="button"
         className={`file-tile${a.purpose === 'signature' ? ' sig-tile' : ''}${isXml ? ' einvoice-tile' : ''}`}
         onClick={open}
-        title={isXml ? `${a.name} – Ansicht öffnen` : a.name}
+        title={einvoice ? `${a.name} – Ansicht öffnen` : sepa ? `${a.name} – herunterladen` : a.name}
       >
         {isImage ? (
           src ? <img src={src} alt={a.name} /> : <span className="file-ph" />
         ) : (
-          <span className="file-ext">{isXml ? 'E-Rechnung' : a.name.split('.').pop()?.toUpperCase()}</span>
+          <span className="file-ext">{sepa ? 'SEPA-Datei' : isXml ? 'E-Rechnung' : a.name.split('.').pop()?.toUpperCase()}</span>
         )}
         <span className="file-name">{a.purpose === 'signature' ? 'Unterschrift' : a.name}</span>
       </button>

@@ -13,9 +13,10 @@ interface Suggestion {
    * return = Rücklastschrift: id ist die Zahlung, die zurückgenommen wird.
    * debit = Einzug eines Lastschrift-Laufs (id = Zahlung), debit_run = Sammelgutschrift eines Laufs (id = Lauf):
    * die Zahlung ist schon gebucht, die Zuordnung verknüpft sie nur mit dem Umsatz.
+   * transfer / transfer_run = ebenso eine Überweisung bzw. die Sammelbuchung eines Zahlungslaufs (Lieferanten).
    * set = Verrechnung (Rechnung minus Gutschrift): alle `items` zusammen zuordnen.
    */
-  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'set';
+  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'transfer' | 'transfer_run' | 'set';
   id: number;
   label: string;
   amount: number;
@@ -242,7 +243,7 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
                 if (s.model === 'return') {
                   if (window.confirm('Die Zahlung an der Rechnung zurücknehmen? Die Rechnung ist danach wieder offen.')) run.mutate({ url: `/bank/lines/${line.id}/return`, body: { paymentId: s.id } });
                 } else if (s.model === 'set') assign(s.items ?? []);
-                else if (s.model === 'debit' || s.model === 'debit_run') assign([{ model: s.model, id: s.id }]);
+                else if (s.model === 'debit' || s.model === 'debit_run' || s.model === 'transfer' || s.model === 'transfer_run') assign([{ model: s.model, id: s.id }]);
                 else assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }]);
               }}>
               <span className="bank-sugg-label">{s.label}</span>

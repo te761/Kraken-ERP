@@ -23,6 +23,8 @@ export interface VendorPaymentInput {
   discount?: number;
   bankLineId?: number | null;
   note?: string | null;
+  /** Überweisung aus einem Zahlungslauf */
+  paymentRunLineId?: number | null;
 }
 
 /** Zahlung zur Eingangsrechnung erfassen; liefert Zahlung und Rechnung danach. Grenzen (offen, Skonto, Kontoumsatz) prüft die Datenbank. */
@@ -41,6 +43,7 @@ export async function addVendorPayment(tx: Tx, user: UserContext, billId: number
       discount: String(r2(p.discount ?? 0)),
       bankLineId: p.bankLineId ?? null,
       note: p.note?.slice(0, 300) ?? null,
+      paymentRunLineId: p.paymentRunLineId ?? null,
       createdBy: user.id,
       updatedBy: user.id,
     })
@@ -53,7 +56,7 @@ export async function addVendorPayment(tx: Tx, user: UserContext, billId: number
   await tx.insert(messages).values({
     model: 'vendor_bill',
     recordId: billId,
-    body: `${what} vom ${dmy(row.date)}: ${parts.join(', ')}${p.bankLineId ? ' (Kontoauszug)' : ''} – ${state}.`,
+    body: `${what} vom ${dmy(row.date)}: ${parts.join(', ')}${p.bankLineId ? ' (Kontoauszug)' : p.note && p.paymentRunLineId ? ` (${p.note})` : ''} – ${state}.`,
     createdBy: user.id,
   });
   return { payment: row, bill: after };

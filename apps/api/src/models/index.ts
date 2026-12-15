@@ -24,6 +24,7 @@ import { customFieldModel } from './customFields';
 import { deviceKindModel, taxNoteModel } from './lookups';
 import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
+import { paymentRunLineModel, paymentRunModel } from './transfer';
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
 import {
@@ -56,6 +57,8 @@ export function registerAllModels() {
     serviceContractModel,
   debitRunModel,
   debitRunLineModel,
+  paymentRunModel,
+  paymentRunLineModel,
   ticketModel,
   ticketTeamModel,
   qmDocumentModel,
