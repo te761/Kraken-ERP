@@ -105,7 +105,6 @@ export class RecordsService {
   }
 
   async list(def: ModelDef, user: UserContext, p: ListParams) {
-    const cols = columns(def);
     const where = this.conditions(def, user, p);
     const cond = where.length ? and(...where) : undefined;
     const rows = await db
@@ -173,7 +172,7 @@ export class RecordsService {
   }
 
   async history(def: ModelDef, user: UserContext, id: number) {
-    await this.fetchRow(db, def, user, id); // Zugriff prüfen
+    const row = await this.fetchRow(db, def, user, id); // Zugriff prüfen
     const entries = await db
       .select({
         id: auditLog.id,
@@ -209,7 +208,7 @@ export class RecordsService {
     );
     // Felder mit Feldrecht bleiben auch im Verlauf verborgen (außer bei der eigenen Zeile)
     const hidden = Object.entries(def.fields).filter(([, f]) => f.restricted && !canSeeField(user, f)).map(([k]) => k);
-    const ownRow = hidden.length && def.fields[hidden[0]].restricted?.self ? (await this.fetchRow(db, def, user, id))[def.fields[hidden[0]].restricted!.self!] === user.id : false;
+    const ownRow = hidden.length && def.fields[hidden[0]].restricted?.self ? row[def.fields[hidden[0]].restricted!.self!] === user.id : false;
     const audit = entries.map((e) => ({
       ...e,
       changes: hidden.length && !ownRow && e.changes && typeof e.changes === 'object' ? Object.fromEntries(Object.entries(e.changes as Row).filter(([k]) => !hidden.includes(k))) : e.changes,
@@ -422,18 +421,11 @@ export class RecordsService {
 
     const { values, m2m } = await this.split(def, data, 'update');
     Object.assign(values, system);
-    const cols = columns(def);
-    if (Object.keys(values).length) {
-      await tx
-        .update(def.table)
-        .set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any)
-        .where(eq(cols.id, id));
-    } else {
-      await tx
-        .update(def.table)
-        .set({ updatedBy: user.id, updatedAt: new Date() } as any)
-        .where(eq(cols.id, id));
-    }
+    // auch ohne Spaltenwerte (nur many2many geändert): Bearbeiter und Zeitpunkt nachführen
+    await tx
+      .update(def.table)
+      .set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any)
+      .where(eq(columns(def).id, id));
     for (const [key, ids] of Object.entries(m2m)) await this.writeM2m(tx, def.fields[key], id, ids);
 
     const action = Object.keys(changes).length === 1 && 'active' in changes

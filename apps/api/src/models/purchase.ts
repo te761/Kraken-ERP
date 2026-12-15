@@ -18,7 +18,6 @@ import {
   purchaseOrders,
   stockLocations,
   stockMoves,
-  stockQuants,
   tasks,
   uoms,
 } from '../db/schema';

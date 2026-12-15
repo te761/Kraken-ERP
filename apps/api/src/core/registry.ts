@@ -145,7 +145,6 @@ export const PERMISSION_ACTIONS = [
   ['delete', 'Löschen'],
 ] as const;
 
-/** Alle vergebbaren Rechte, z. B. "partner.read" → "Kontakt: Lesen". */
 /** Rechte, die an keinem Modell hängen (z. B. für den Prozess-Editor Node-RED) */
 export const EXTRA_PERMISSIONS: [string, string][] = [
   ['employee.private', 'Mitarbeiter: Privatdaten sehen und ändern (Anschrift, Geburtsdatum, Notizen, Ausweisnummer, Entlohnung, Urlaubsanspruch und -rest, Überstunden-Saldo) – alle anderen sehen nur ihre eigenen'],
@@ -173,6 +172,7 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['dashboard.sql', 'Dashboards: SQL-Abfragen schreiben und Datenmodell ansehen (nur lesend)'],
 ];
 
+/** Alle vergebbaren Rechte, z. B. "partner.read" → "Kontakt: Lesen". */
 export function permissionOptions(): [string, string][] {
   const opts: [string, string][] = [['*', 'Vollzugriff (Administrator)'], ...EXTRA_PERMISSIONS];
   for (const m of models.values()) {

@@ -4,7 +4,7 @@
  * gebuchte Bewegungen bleiben unverändert (Korrektur per Gegenbuchung). Jedes Fahrzeug ist ein Lagerort.
  */
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { cableCuts, cablePieces, products, stockInventories, stockInventoryLines, stockLocations, stockMoves, stockQuants, tasks } from '../db/schema';
+import { cableCuts, cablePieces, stockInventories, stockInventoryLines, stockLocations, stockMoves, stockQuants, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { renderLabels } from '../core/pdf';
