@@ -3,7 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import { api, AttachmentMeta, fileToUpload, fileUrl } from '../api';
 
 /** Fotos und Dateien am Datensatz. Fotos werden vor dem Hochladen verkleinert. */
-export function Attachments({ model, id, canWrite }: { model: string; id: number; canWrite: boolean }) {
+const DEFAULT_ACCEPT = 'image/*,application/pdf,.xml,application/xml,text/xml,.x81,.x82,.x83,.x84,.x85,.x86';
+
+/** `accept` = Dateiauswahl des Modells ('' = jede Datei, z. B. DATANORM.001) */
+export function Attachments({ model, id, canWrite, accept }: { model: string; id: number; canWrite: boolean; accept?: string }) {
   const qc = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +52,7 @@ export function Attachments({ model, id, canWrite }: { model: string; id: number
             <input
               ref={input}
               type="file"
-              accept="image/*,application/pdf,.xml,application/xml,text/xml,.x81,.x82,.x83,.x84,.x85,.x86"
+              accept={(accept ?? DEFAULT_ACCEPT) || undefined}
               multiple
               hidden
               onChange={(e) => upload(e.target.files)}

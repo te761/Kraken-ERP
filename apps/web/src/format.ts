@@ -39,7 +39,10 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
     case 'bool':
       return value ? 'Ja' : 'Nein';
     case 'money':
-      return money.format(Number(value));
+      // Einkaufspreise je Einheit mit bis zu 4 Nachkommastellen (0,4530 €/m)
+      return f.digits && f.digits > 2
+        ? Number(value).toLocaleString('de-DE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: f.digits })
+        : money.format(Number(value));
     case 'decimal':
       return Number(value).toLocaleString('de-DE', { maximumFractionDigits: f.digits ?? 2 });
     case 'minutes':

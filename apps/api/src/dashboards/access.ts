@@ -39,7 +39,7 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
 /** lesbar (ohne die Spalten aus HIDDEN_COLUMNS) – alles andere bleibt gesperrt */
 export const READABLE_TABLES = [
   'assignments', 'attendance_days', 'attendances', 'backup_log', 'bank_statement_lines', 'bank_statements', 'body_parts', 'business_areas',
-  'cable_cuts', 'cable_pieces', 'companies', 'custom_fields', 'dashboards', 'datev_doc_exports', 'datev_payment_exports', 'datev_payment_items',
+  'cable_cuts', 'cable_pieces', 'companies', 'custom_fields', 'dashboards', 'datanorm_imports', 'datev_doc_exports', 'datev_payment_exports', 'datev_payment_items',
   'debit_run_lines', 'debit_runs', 'departments', 'device_kinds', 'devices', 'employee_function_links', 'employee_functions', 'employees',
   'expense_advances', 'expense_countries', 'expense_rates', 'expense_reminders', 'expense_trips', 'expenses', 'finding_stages', 'findings',
   'form_entries', 'form_template_versions', 'form_templates', 'geocode_cache', 'injury_stages', 'inspections', 'installed_packages',
@@ -52,7 +52,7 @@ export const READABLE_TABLES = [
   'qm_doc_types', 'qm_doc_versions', 'qm_document_chapters', 'qm_document_departments', 'qm_document_roles', 'qm_documents', 'qm_hazards',
   'qm_measures', 'qm_process_courses', 'qm_process_documents', 'qm_process_snapshots', 'qm_processes', 'qm_read_receipts', 'roles',
   'sale_order_lines', 'sale_orders', 'sequences', 'service_contract_devices', 'service_contract_lines', 'service_contracts',
-  'stock_inventories', 'stock_inventory_lines', 'stock_locations', 'stock_moves', 'stock_quants', 'task_assignees', 'task_stages', 'tasks',
+  'stock_inventories', 'stock_inventory_lines', 'stock_locations', 'stock_moves', 'stock_quants', 'supplier_discounts', 'supplier_items', 'task_assignees', 'task_stages', 'tasks',
   'tax_notes', 'terms', 'ticket_categories', 'ticket_stages', 'ticket_team_members', 'ticket_teams', 'tickets', 'uoms', 'user_companies',
   'user_roles', 'users', 'vacation_notices', 'vehicle_accidents', 'vehicle_cards', 'vehicle_contract_types', 'vehicle_contracts', 'vehicle_fuelings',
   'vehicle_maintenance_tags', 'vehicle_maintenances', 'vehicle_odometer', 'vehicle_reminders', 'vehicle_service_plans', 'vehicles',

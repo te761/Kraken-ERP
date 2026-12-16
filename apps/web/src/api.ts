@@ -162,6 +162,8 @@ export interface ModelMeta {
   defaultView: 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
   /** Speichern ändert die Modellbeschreibung (eigene Felder) */
   reloadsMeta?: boolean;
+  /** Dateiauswahl unter „Fotos und Dateien“; '' = jede Datei, fehlt = Standard */
+  attachAccept?: string;
   /** beim Anlegen auf Dubletten prüfen (Kontakte, Leads) */
   duplicateCheck?: boolean;
   kanban?: { groupBy: string; fields: string[]; date?: string; people?: string; doneIf?: Record<string, unknown> };
@@ -205,6 +207,8 @@ export interface ActionMeta {
   visibleIf?: Record<string, unknown>;
   confirm?: string;
   primary: boolean;
+  /** auch für mehrere ausgewählte Datensätze in der Liste */
+  bulk?: boolean;
   hasDefaults?: boolean;
   input: FieldMeta[];
 }

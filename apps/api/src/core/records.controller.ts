@@ -53,6 +53,7 @@ export class RecordsController {
         hideInMenu: !!m.hideInMenu,
         defaultView: m.defaultView ?? 'list',
         reloadsMeta: m.reloadsMeta ? true : undefined,
+        attachAccept: m.attachAccept === undefined ? undefined : (m.attachAccept ?? ''),
         duplicateCheck: hasDuplicateCheck(m.name) || undefined,
         readonlyIf: m.readonlyIf,
         actions: (m.actions ?? [])
@@ -63,6 +64,7 @@ export class RecordsController {
             visibleIf: a.visibleIf,
             confirm: a.confirm,
             primary: !!a.primary,
+            bulk: a.bulk || undefined,
             hasDefaults: !!a.defaults,
             input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
@@ -156,6 +158,24 @@ export class RecordsController {
       const r = (err as { getResponse?: () => { message?: string } }).getResponse?.();
       const pgCode = (err as { cause?: { code?: string } }).cause?.code;
       return { id, message: r?.message ?? (pgCode === '23503' ? 'Wird noch verwendet' : 'Fehler') };
+    });
+    return { done, errors };
+  }
+
+  /** Eine Aktion (bulk) für mehrere ausgewählte Datensätze, jeden für sich – was scheitert, wird gemeldet */
+  @Post('models/:model/bulk-action')
+  @HttpCode(200)
+  async bulkAction(@CurrentUser() user: UserContext, @Param('model') model: string, @Body() body: unknown) {
+    const { ids, key, input } = bulkActionSchema.parse(body);
+    const def = this.model(model, user, 'read');
+    const action = def.actions?.find((a) => a.key === key && a.bulk);
+    if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht für mehrere Datensätze` });
+    this.model(model, user, action.permission ?? 'write');
+    if (!requiresOk(user, action.requires)) throw new ForbiddenException({ message: 'Keine Berechtigung' });
+    const { done, failed } = await this.records.bulkAction(def, user, ids, key, input ?? {});
+    const errors = failed.map(({ id, error: err }) => {
+      const r = (err as { getResponse?: () => { message?: string } }).getResponse?.();
+      return { id, message: r?.message ?? 'Fehler' };
     });
     return { done, errors };
   }
@@ -351,6 +371,12 @@ function staticDefault(m: ModelDef, key: string): unknown {
 
 const EXPORT_LIMIT = 20_000;
 const MAX_FILE = 15 * 1024 * 1024;
+
+const bulkActionSchema = z.object({
+  ids: z.array(z.number().int().positive()).min(1).max(500),
+  key: z.string().min(1).max(50),
+  input: z.record(z.string(), z.unknown()).optional(),
+});
 
 const bulkSchema = z.object({
   ids: z.array(z.number().int().positive()).min(1).max(1000),

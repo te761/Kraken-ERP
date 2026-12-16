@@ -27,6 +27,7 @@ import { addressOf, positionsTable, totalsBlock } from '../billing/invoicing';
 import { formatDate, mm } from '../core/pdf';
 import type { Tx } from '../db/client';
 import { createBillAction } from './vendorbills';
+import { bestSupplierItem } from '../stock/datanorm';
 
 const TAX: Options = [
   ['19', '19 %'],
@@ -73,8 +74,11 @@ async function defaultLocation(tx: Tx, companyId: number | null | undefined) {
 async function purchaseDocument(tx: Tx, id: number) {
   const [o] = await tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, id));
   const [partner] = await tx.select().from(partners).where(eq(partners.id, o.partnerId));
+  // Artikelnummer des Lieferanten, sonst die eigene Referenz
+  const supplierCode = sql<string | null>`(SELECT si.code FROM supplier_items si WHERE si.product_id = ${purchaseOrderLines.productId}
+    AND si.partner_id = ${o.partnerId} AND si.active AND si.code IS NOT NULL ORDER BY si.sequence, si.price NULLS LAST, si.id LIMIT 1)`;
   const lines = await tx
-    .select({ l: purchaseOrderLines, uom: uoms.symbol, code: products.defaultCode })
+    .select({ l: purchaseOrderLines, uom: uoms.symbol, code: sql<string | null>`coalesce(${supplierCode}, ${products.defaultCode})` })
     .from(purchaseOrderLines)
     .leftJoin(uoms, eq(uoms.id, purchaseOrderLines.uomId))
     .leftJoin(products, eq(products.id, purchaseOrderLines.productId))
@@ -363,7 +367,7 @@ export const purchaseOrderLineModel = defineModel({
     description: { label: 'Beschreibung', type: 'char', maxLength: 500, list: true, search: true, help: 'Leer = Produktname' },
     quantity: { label: 'Menge', type: 'decimal', required: true, list: true },
     uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true },
-    unitPrice: { label: 'Einzelpreis (netto)', type: 'money', list: true, help: 'Leer = Einkaufspreis des Produkts' },
+    unitPrice: { label: 'Einzelpreis (netto)', type: 'money', digits: 4, list: true, help: 'Leer = Preis des Lieferanten (Lieferantenpreis), sonst Einkaufspreis des Produkts' },
     taxRate: { label: 'Umsatzsteuer', type: 'selection', options: TAX },
     subtotal: { label: 'Betrag', type: 'money', readonly: true, list: true },
     qtyReceived: { label: 'Erhalten', type: 'decimal', readonly: true, list: true },
@@ -377,19 +381,25 @@ export const purchaseOrderLineModel = defineModel({
     async beforeCreate(data, ctx) {
       await purchaseLineDefaults(data, ctx);
     },
-    async beforeWrite(data, _old, ctx) {
-      if (data.productId) await purchaseLineDefaults(data, ctx);
+    async beforeWrite(data, old, ctx) {
+      if (data.productId) await purchaseLineDefaults(data, ctx, old);
     },
   },
 });
 
-async function purchaseLineDefaults(data: Record<string, unknown>, ctx: HookContext) {
+async function purchaseLineDefaults(data: Record<string, unknown>, ctx: HookContext, old: Record<string, unknown> = {}) {
   if (data.productId) {
     const [p] = await ctx.tx.select().from(products).where(eq(products.id, data.productId as number));
     if (p) {
       if (!data.description) data.description = p.name;
       if (!data.uomId) data.uomId = p.uomId;
-      if (data.unitPrice === undefined || data.unitPrice === null) data.unitPrice = p.costPrice;
+      if (data.unitPrice === undefined || data.unitPrice === null) {
+        // Preis des Lieferanten dieser Bestellung, sonst Einkaufspreis des Produkts
+        const orderId = (data.orderId ?? old.orderId) as number | undefined;
+        const [o] = orderId ? await ctx.tx.select({ partnerId: purchaseOrders.partnerId }).from(purchaseOrders).where(eq(purchaseOrders.id, orderId)) : [];
+        const item = o ? await bestSupplierItem(ctx.tx, p.id, o.partnerId) : null;
+        data.unitPrice = item?.price ?? p.costPrice;
+      }
       if (!data.taxRate) data.taxRate = p.taxRate;
     }
   }
@@ -610,17 +620,20 @@ async function procure(ctx: HookContext, requestId: number) {
     }
     need -= openPo;
     if (need <= 0 || !p.canBePurchased) continue;
-    if (!p.supplierId) {
+    // beim Hauptlieferanten bestellen, sonst beim günstigsten Lieferanten mit Preis
+    const item = p.supplierId ? await bestSupplierItem(ctx.tx, p.id, p.supplierId) : await bestSupplierItem(ctx.tx, p.id);
+    const supplierId = p.supplierId ?? item?.partnerId;
+    if (!supplierId) {
       noSupplier.push(p.name);
       continue;
     }
-    let po = orders.get(p.supplierId);
+    let po = orders.get(supplierId);
     if (!po) {
       const [existing] = await ctx.tx
         .select({ id: purchaseOrders.id, number: purchaseOrders.number })
         .from(purchaseOrders)
         // nur einen eigenen Entwurf ergänzen – den Entwurf einer anderen Person für etwas anderes nicht still erweitern (Issue #21)
-        .where(and(eq(purchaseOrders.partnerId, p.supplierId), eq(purchaseOrders.state, 'draft'), eq(purchaseOrders.active, true), eq(purchaseOrders.createdBy, ctx.user.id), sql`${purchaseOrders.projectId} is not distinct from ${req.projectId}`, sql`${purchaseOrders.companyId} is not distinct from ${req.companyId}`))
+        .where(and(eq(purchaseOrders.partnerId, supplierId), eq(purchaseOrders.state, 'draft'), eq(purchaseOrders.active, true), eq(purchaseOrders.createdBy, ctx.user.id), sql`${purchaseOrders.projectId} is not distinct from ${req.projectId}`, sql`${purchaseOrders.companyId} is not distinct from ${req.companyId}`))
         .limit(1);
       if (existing) po = { id: existing.id, number: existing.number! };
       else {
@@ -629,7 +642,7 @@ async function procure(ctx: HookContext, requestId: number) {
           .insert(purchaseOrders)
           .values({
             number,
-            partnerId: p.supplierId,
+            partnerId: supplierId,
             projectId: req.projectId,
             locationId: source,
             expectedDate: req.neededBy,
@@ -641,7 +654,7 @@ async function procure(ctx: HookContext, requestId: number) {
           .returning({ id: purchaseOrders.id, number: purchaseOrders.number });
         po = { id: created.id, number: created.number! };
       }
-      orders.set(p.supplierId, po);
+      orders.set(supplierId, po);
     }
     await ctx.tx.insert(purchaseOrderLines).values({
       orderId: po.id,
@@ -649,7 +662,7 @@ async function procure(ctx: HookContext, requestId: number) {
       description: p.name,
       quantity: String(need),
       uomId: p.uomId,
-      unitPrice: p.costPrice,
+      unitPrice: item?.price ?? p.costPrice,
       taxRate: p.taxRate,
       projectId: req.projectId,
       requestLineId: l.id,

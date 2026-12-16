@@ -78,7 +78,7 @@ export interface FieldDef {
    * Nur Komfort in der Oberfläche – die Regel selbst prüft die Datenbank.
    */
   domain?: Record<string, string>;
-  /** decimal: Nachkommastellen (Standard 2), z. B. 3 für Leistung in kW */
+  /** decimal: Nachkommastellen (Standard 2), z. B. 3 für Leistung in kW; money: bis zu so viele (z. B. 4 für Einkaufspreise je Meter) */
   digits?: number;
   /**
    * Nur mit diesem Recht (z. B. „employee.private“) lesen und schreiben; ohne das Recht liefert die API leer, Filter,
@@ -140,6 +140,8 @@ export interface ActionDef {
   /** nur, wenn dieses Modul eingeschaltet ist (z. B. „Aufmaß anlegen“ am Auftrag) */
   module?: string;
   primary?: boolean;
+  /** auch für mehrere in der Liste ausgewählte Datensätze auf einmal (jeder für sich; Eingaben gelten für alle) */
+  bulk?: boolean;
   /** Vorbelegung des Dialogs aus dem Datensatz (z. B. Abrechnungsart des Auftrags) */
   defaults?: (record: Record<string, unknown>, ctx: HookContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
   /** Rückgabe = Meldung für den Benutzer, optional mit Datensatz, der danach geöffnet wird */
@@ -193,6 +195,8 @@ export interface ModelDef {
   groups?: { key: string; label: string }[];
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */
   hideInMenu?: boolean;
+  /** Dateiauswahl unter „Fotos und Dateien“ (accept-Attribut); null = jede Datei (z. B. DATANORM.001). Standard: Bilder, PDF, XML, GAEB */
+  attachAccept?: string | null;
   actions?: ActionDef[];
   listActions?: ListActionDef[];
   /** Formular schreibgeschützt anzeigen, wenn der Datensatz diese Werte hat (z. B. { state: 'signed' } oder { state: ['posted', 'paid'] }). */

@@ -8,6 +8,7 @@ import { assignmentModel } from './planning';
 import { maintenanceTagModel, vehicleAccidentModel, vehicleCardModel, vehicleContractModel, vehicleContractTypeModel, vehicleFuelingModel, vehicleMaintenanceModel, vehicleModel, vehicleOdometerModel, vehicleServicePlanModel } from './fleet';
 import { cableCutModel, cablePieceModel, stockInventoryLineModel, stockInventoryModel, stockLocationModel, stockMoveModel, stockQuantModel } from './stock';
 import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel, purchaseOrderModel } from './purchase';
+import { datanormImportModel, supplierDiscountModel, supplierItemModel } from './supplier';
 import { inboxMessageModel, vendorBillLineModel, vendorBillModel, vendorBillPaymentModel } from './vendorbills';
 import { attendanceDayModel, attendanceModel } from './attendance';
 import { expenseAdvanceModel, expenseCountryModel, expenseModel, expenseRateModel, expenseTripModel } from './expense';
@@ -110,6 +111,9 @@ export function registerAllModels() {
     materialRequestLineModel,
     purchaseOrderModel,
     purchaseOrderLineModel,
+    supplierItemModel,
+    supplierDiscountModel,
+    datanormImportModel,
     vendorBillModel,
     vendorBillLineModel,
     vendorBillPaymentModel,

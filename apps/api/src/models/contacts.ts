@@ -87,6 +87,7 @@ export const partnerModel = defineModel({
     vatId: { label: 'USt-IdNr.', type: 'char', maxLength: 30, search: true, group: 'sales' },
     debitorNumber: { label: 'Debitorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Kunden automatisch vergeben' },
     creditorNumber: { label: 'Kreditorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Lieferanten automatisch vergeben' },
+    supplierDiscountIds: { label: 'Rabattgruppen (Einkauf)', type: 'one2many', relation: 'supplier_discount', inverse: 'partnerId', group: 'sales', showIf: { isSupplier: true } },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'sales' },
     skontoDays: { label: 'Skonto bei Zahlung binnen (Tage)', type: 'int', group: 'sales', help: 'z. B. 10 Tage ab Rechnungsdatum – gilt für neue Rechnungen; bei Lieferanten zieht der Zahlungslauf das Skonto ab, solange die Frist läuft' },
     skontoPercent: { label: 'Skonto (%)', type: 'decimal', group: 'sales', help: 'z. B. 2' },

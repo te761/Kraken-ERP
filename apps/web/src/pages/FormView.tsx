@@ -314,7 +314,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
           ))}
           {!isNew && id && (
             <div className="sheet-section full">
-              <Attachments model={def.name} id={id} canWrite={def.access.write && !locked} />
+              <Attachments model={def.name} id={id} canWrite={def.access.write && !locked} accept={def.attachAccept} />
             </div>
           )}
         </form>

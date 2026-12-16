@@ -498,7 +498,8 @@ export const products = pgTable(
       .notNull()
       .references(() => uoms.id),
     salePrice: numeric('sale_price', { precision: 14, scale: 2 }).notNull().default('0'),
-    costPrice: numeric('cost_price', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** Einkaufspreis je Einheit; mit Lieferantenpreisen hält ihn die Datenbank beim Preis des Hauptlieferanten */
+    costPrice: numeric('cost_price', { precision: 14, scale: 4 }).notNull().default('0'),
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
     /** Art des Geräts beim Kunden (Nachschlagetabelle device_kinds) */
     deviceKindId: integer('device_kind_id').references((): AnyPgColumn => deviceKinds.id),
@@ -1747,6 +1748,115 @@ export const purchaseOrderLines = pgTable(
     index('purchase_order_lines_request_idx').on(t.requestLineId),
     index('purchase_order_lines_product_idx').on(t.productId),
     index('purchase_order_lines_project_idx').on(t.projectId),
+  ],
+);
+
+/* ───────────── Lieferantenpreise und Datanorm ───────────── */
+
+/** Rabattgruppe eines Lieferanten (Konditionen; aus DATANORM.RAB oder von Hand). Rabatt in %, negativ = Zuschlag. */
+export const supplierDiscounts = pgTable(
+  'supplier_discounts',
+  {
+    id: serial('id').primaryKey(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id, { onDelete: 'cascade' }),
+    code: varchar('code', { length: 20 }).notNull(),
+    name: varchar('name', { length: 100 }),
+    discount: numeric('discount', { precision: 9, scale: 5 }).notNull().default('0'),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('supplier_discounts_uq').on(t.partnerId, t.code)],
+);
+
+/** Eine Datanorm-Lieferung des Großhändlers: Dateien als Anhang, Optionen, Zähler nach dem Einlesen. */
+export const datanormImports = pgTable(
+  'datanorm_imports',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    createProducts: boolean('create_products').notNull().default(false),
+    productType: varchar('product_type', { length: 20 }).notNull().default('consu'),
+    categoryId: integer('category_id').references(() => productCategories.id),
+    /** Aufschlag in % auf den Einkaufspreis für den Verkaufspreis neuer Produkte; leer = Listenpreis */
+    markup: numeric('markup', { precision: 7, scale: 2 }),
+    /** aus dem Vorlaufsatz */
+    fileDate: date('file_date'),
+    info: varchar('info', { length: 300 }),
+    version: varchar('version', { length: 5 }),
+    files: varchar('files', { length: 500 }),
+    articleCount: integer('article_count').notNull().default(0),
+    newCount: integer('new_count').notNull().default(0),
+    changedCount: integer('changed_count').notNull().default(0),
+    deletedCount: integer('deleted_count').notNull().default(0),
+    priceCount: integer('price_count').notNull().default(0),
+    discountCount: integer('discount_count').notNull().default(0),
+    linkedCount: integer('linked_count').notNull().default(0),
+    productCount: integer('product_count').notNull().default(0),
+    /** Artikel mit Listenpreis ohne Rabatt (Rabattgruppe fehlt) */
+    listOnlyCount: integer('list_only_count').notNull().default(0),
+    importedAt: timestamp('imported_at', { withTimezone: true }),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('datanorm_imports_partner_idx').on(t.partnerId), index('datanorm_imports_company_idx').on(t.companyId)],
+);
+
+/**
+ * Artikel eines Lieferanten mit Preis. Mit Produkt = Lieferantenpreis des Produkts, ohne = Katalogartikel (Datanorm).
+ * price (je Einheit), discount und priceBasis rechnet die Datenbank aus Netto- oder Listenpreis, Rabatt und Preiseinheit.
+ */
+export const supplierItems = pgTable(
+  'supplier_items',
+  {
+    id: serial('id').primaryKey(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id, { onDelete: 'cascade' }),
+    code: varchar('code', { length: 50 }),
+    name: varchar('name', { length: 200 }),
+    longText: text('long_text'),
+    productId: integer('product_id').references(() => products.id, { onDelete: 'set null' }),
+    /** Mengeneinheit des Lieferanten (Text aus Datanorm) */
+    uom: varchar('uom', { length: 10 }),
+    /** Preise gelten je 1, 10, 100 oder 1000 Einheiten */
+    priceUnit: integer('price_unit').notNull().default(1),
+    listPrice: numeric('list_price', { precision: 14, scale: 2 }),
+    netPrice: numeric('net_price', { precision: 14, scale: 4 }),
+    /** Rabatt des Artikels aus dem Preissatz (P), % */
+    itemDiscount: numeric('item_discount', { precision: 9, scale: 5 }),
+    discountGroup: varchar('discount_group', { length: 20 }),
+    discount: numeric('discount', { precision: 9, scale: 5 }),
+    price: numeric('price', { precision: 14, scale: 4 }),
+    priceBasis: varchar('price_basis', { length: 10 }),
+    ean: varchar('ean', { length: 20 }),
+    matchcode: varchar('matchcode', { length: 30 }),
+    mainGroup: varchar('main_group', { length: 10 }),
+    productGroup: varchar('product_group', { length: 20 }),
+    groupName: varchar('group_name', { length: 200 }),
+    packQty: numeric('pack_qty', { precision: 14, scale: 3 }),
+    minQty: numeric('min_qty', { precision: 14, scale: 3 }),
+    leadDays: integer('lead_days'),
+    sequence: integer('sequence').notNull().default(10),
+    validFrom: date('valid_from'),
+    source: varchar('source', { length: 10 }).notNull().default('manual'),
+    importId: integer('import_id').references(() => datanormImports.id, { onDelete: 'set null' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('supplier_items_code_uq').on(t.partnerId, t.code),
+    index('supplier_items_product_idx').on(t.productId),
+    index('supplier_items_import_idx').on(t.importId),
+    index('supplier_items_ean_idx').on(t.ean),
+    index('supplier_items_group_idx').on(t.partnerId, t.discountGroup),
   ],
 );
 

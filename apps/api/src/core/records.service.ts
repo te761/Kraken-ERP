@@ -7,7 +7,7 @@ import { attachments, auditLog, messages, users } from '../db/schema';
 import { encryptSecret } from './secrets';
 import { hashPassword } from '../auth/password';
 import { UserError } from './errors';
-import { ActionContext, ActionResult, FieldDef, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
+import { ActionContext, ActionDef, ActionResult, FieldDef, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
 import { canSeeField, columns, getModel } from './registry';
 import { nextSequence } from './sequences';
 import { isModuleOn } from './modules';
@@ -295,40 +295,66 @@ export class RecordsService {
     const data: Row = actionSchema(action.input).parse(input ?? {});
     let result: ActionResult | string | void = undefined;
     await db.transaction(async (tx) => {
-      const row = await this.fetchRow(tx, def, user, id, true);
-      await this.checkReferences(tx, action.input ?? {}, data, user);
-      if (!matchesCondition(action.visibleIf, row)) {
-        throw new UserError(`„${action.label}“ ist in diesem Zustand nicht möglich`, 409);
-      }
-      const cols = columns(def);
-      const ctx: ActionContext = {
-        ...this.hookContext(tx, user),
-        set: async (values) => {
-          const changes: Record<string, [unknown, unknown]> = {};
-          for (const [k, v] of Object.entries(values)) if (!same(row[k], v)) changes[k] = [row[k] ?? null, v];
-          await tx.update(def.table).set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any).where(eq(cols.id, id));
-          Object.assign(row, values);
-          if (Object.keys(changes).length) await this.audit(tx, def, id, 'write', user, changes);
-        },
-        attach: async (file) => {
-          const [a] = await tx
-            .insert(attachments)
-            .values({ model: def.name, recordId: id, name: file.name, mimeType: file.mimeType, size: file.data.length, purpose: file.purpose, data: file.data, createdBy: user.id })
-            .returning({ id: attachments.id });
-          return a.id;
-        },
-        note: async (text) => {
-          await tx.insert(messages).values({ model: def.name, recordId: id, body: text, createdBy: user.id });
-        },
-      };
-      result = await action.run(row, data, ctx);
-      await this.audit(tx, def, id, 'action', user, { action: action.label });
+      result = await this.runActionIn(tx, def, user, id, action, data);
     });
     const r = result as ActionResult | string | void;
     const message = typeof r === 'string' ? r : (r?.message ?? `„${action.label}“ ausgeführt`);
     // die Aktion darf den Datensatz auch entfernen (z. B. „Zahlung zurücknehmen“)
     const record = await this.read(def, user, id).catch((e) => (e instanceof NotFoundException ? null : Promise.reject(e)));
     return { message, open: typeof r === 'object' ? r.open : undefined, url: typeof r === 'object' ? r.url : undefined, download: typeof r === 'object' ? r.download : undefined, record };
+  }
+
+  /** Aktion an einem Datensatz innerhalb einer Transaktion: Sichtbarkeit, Zustand, Verweise prüfen, ausführen, protokollieren */
+  private async runActionIn(tx: Tx, def: ModelDef, user: UserContext, id: number, action: ActionDef, data: Row) {
+    const row = await this.fetchRow(tx, def, user, id, true);
+    await this.checkReferences(tx, action.input ?? {}, data, user);
+    if (!matchesCondition(action.visibleIf, row)) {
+      throw new UserError(`„${action.label}“ ist in diesem Zustand nicht möglich`, 409);
+    }
+    const cols = columns(def);
+    const ctx: ActionContext = {
+      ...this.hookContext(tx, user),
+      set: async (values) => {
+        const changes: Record<string, [unknown, unknown]> = {};
+        for (const [k, v] of Object.entries(values)) if (!same(row[k], v)) changes[k] = [row[k] ?? null, v];
+        await tx.update(def.table).set({ ...values, updatedBy: user.id, updatedAt: new Date() } as any).where(eq(cols.id, id));
+        Object.assign(row, values);
+        if (Object.keys(changes).length) await this.audit(tx, def, id, 'write', user, changes);
+      },
+      attach: async (file) => {
+        const [a] = await tx
+          .insert(attachments)
+          .values({ model: def.name, recordId: id, name: file.name, mimeType: file.mimeType, size: file.data.length, purpose: file.purpose, data: file.data, createdBy: user.id })
+          .returning({ id: attachments.id });
+        return a.id;
+      },
+      note: async (text) => {
+        await tx.insert(messages).values({ model: def.name, recordId: id, body: text, createdBy: user.id });
+      },
+    };
+    const result = await action.run(row, data, ctx);
+    await this.audit(tx, def, id, 'action', user, { action: action.label });
+    return result;
+  }
+
+  /** Aktion (bulk) für mehrere Datensätze in einer Transaktion, jeder in einem Sicherungspunkt – wie bulk() */
+  async bulkAction(def: ModelDef, user: UserContext, ids: number[], key: string, input: unknown) {
+    const action = def.actions?.find((a) => a.key === key && a.bulk && (!a.module || isModuleOn(a.module)));
+    if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
+    const data: Row = actionSchema(action.input).parse(input ?? {});
+    const failed: { id: number; error: unknown }[] = [];
+    let done = 0;
+    await db.transaction(async (tx) => {
+      for (const id of ids) {
+        try {
+          await tx.transaction((sp) => this.runActionIn(sp, def, user, id, action, data).then(() => undefined));
+          done++;
+        } catch (error) {
+          failed.push({ id, error });
+        }
+      }
+    });
+    return { done, failed };
   }
 
   async runListAction(def: ModelDef, user: UserContext, key: string, input: unknown) {

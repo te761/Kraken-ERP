@@ -232,7 +232,7 @@ describe('Mitarbeiter und Produkte', () => {
     const r = await admin.post('/models/product', { name: 'Hauseinführung', uomId: units.items[0].id, salePrice: '189,5' });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.equal(r.data.salePrice, '189.50');
-    assert.equal(r.data.costPrice, '0.00');
+    assert.equal(r.data.costPrice, '0.0000', 'Einkaufspreis mit 4 Nachkommastellen (Preise je Meter)');
     assert.equal(r.data.taxRate, '19');
     assert.equal(r.data.type, 'consu');
     assert.equal(r.data.canBeSold, true);
@@ -12287,5 +12287,214 @@ describe('Gegliederte Angebote und GAEB: Überschriften, Hinweistexte, OZ, LV ei
     await line(o.id, { description: 'x', quantity: '1', unitPrice: '1' });
     await act('sale_order', o.id, 'send');
     assert.equal((await act('sale_order', o.id, 'gaebImport')).status, 409, 'nur im Entwurf');
+  });
+});
+
+describe('Lieferantenpreise und Datanorm: Katalog, Rabattgruppen, Einkaufspreis des Hauptlieferanten, Produkte übernehmen, Bestellung', () => {
+  const { zipSync } = createRequire(import.meta.url)('fflate');
+  const file = (name) => readFileSync(path.join(import.meta.dirname, 'fixtures', 'datanorm', name));
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const attach = (id, name, data) => admin.post(`/models/datanorm_import/${id}/attachments`, { name, mimeType: 'application/octet-stream', data: Buffer.from(data).toString('base64') });
+  const items = async (q) => (await admin.get(`/models/supplier_item?limit=100&${q}`)).data.items;
+  const item = async (partnerId, code) => (await items(`f.partnerId=${partnerId}&f.code=${code}`))[0];
+  const product = async (id) => (await admin.get(`/models/product/${id}`)).data;
+  let grosshandel, zweiter, m, stk, kabel;
+
+  before(async () => {
+    grosshandel = (await admin.post('/models/partner', { name: 'Elektro-Großhandel Muster KG', isCompany: true, isSupplier: true })).data.id;
+    zweiter = (await admin.post('/models/partner', { name: 'Kabel-Discount Nord GmbH', isCompany: true, isSupplier: true })).data.id;
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    m = uoms.find((u) => u.symbol === 'm').id;
+    stk = uoms.find((u) => u.symbol === 'Stk').id;
+    // vorhandenes Produkt mit der EAN des Großhändlers, noch ohne Lieferant
+    kabel = (await admin.post('/models/product', { name: 'Mantelleitung NYM-J 3x1,5', barcode: '4012345000017', type: 'storable', uomId: m, costPrice: '0.40' })).data.id;
+  });
+
+  test('Datanorm 4 einlesen (ZIP und Einzeldatei): DOS-Umlaute, Preiseinheit, Rabattgruppen, Preissätze, Langtexte, Warengruppen, EAN-Verknüpfung', async () => {
+    const imp = (await admin.post('/models/datanorm_import', { partnerId: grosshandel })).data;
+    assert.match(imp.number, /^DN-\d{5}$/);
+    assert.equal(imp.state, 'draft');
+    // ohne Dateien: klare Meldung
+    let r = await act('datanorm_import', imp.id, 'run');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Datanorm-Dateien des Lieferanten/);
+    const zip = zipSync({ 'DATANORM.001': file('DATANORM.001'), 'DATANORM.WRG': file('DATANORM.WRG'), 'DATANORM.RAB': file('DATANORM.RAB'), 'liesmich.pdf': Buffer.from('%PDF-1.4') });
+    assert.equal((await attach(imp.id, 'Muster_KG_Datanorm.zip', zip)).status, 201);
+    assert.equal((await attach(imp.id, 'DATPREIS.001', file('DATPREIS.001'))).status, 201);
+    r = await act('datanorm_import', imp.id, 'run');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /6 Artikel, 5 neu, 5 Preise, 2 Rabattgruppen, 1 Artikel per EAN mit Produkten verknüpft/);
+    assert.match(r.data.message, /1 Artikel steht ohne Rabatt zum Listenpreis – Rabatt für die Rabattgruppe XYZ beim Lieferanten eintragen/);
+    assert.match(r.data.message, /2 Preise für Artikel, die es noch nicht gibt, übergangen/);
+    const done = r.data.record;
+    assert.equal(done.state, 'done');
+    assert.equal(done.fileDate, '2026-12-15');
+    assert.equal(done.info, 'Elektro-Großhandel Muster KG · Kundenstamm 4711 · Ansprechpartner Tel. 0123 4567');
+    assert.equal(done.files, 'Muster_KG_Datanorm.zip/DATANORM.001, Muster_KG_Datanorm.zip/DATANORM.WRG, Muster_KG_Datanorm.zip/DATANORM.RAB, DATPREIS.001');
+    assert.deepEqual([done.articleCount, done.newCount, done.changedCount, done.deletedCount, done.discountCount, done.linkedCount, done.listOnlyCount], [6, 5, 0, 0, 2, 1, 1]);
+
+    // Kabel je 100 m: 89,50 € Liste, Rabattgruppe KAB1 45 % → 0,4923 €/m
+    const nym = await item(grosshandel, '100200');
+    assert.equal(nym.name, 'NYM-J 3x1,5 mm² Mantelleitung grau Ring 100 m');
+    assert.deepEqual([nym.priceUnit, nym.listPrice, nym.discountGroup, nym.discount, nym.price, nym.priceBasis, nym.uom], [100, '89.50', 'KAB1', '45.00000', '0.4923', 'group', 'm']);
+    assert.equal(nym.groupName, 'Kabel und Leitungen › Mantelleitungen');
+    assert.equal(nym.longText, 'Mantelleitung für feste Verlegung\nüber, auf, im und unter Putz\nin trockenen, feuchten und nassen Räumen');
+    assert.equal(nym.validFrom, '2026-12-15');
+    assert.equal(nym.productId, kabel, 'per EAN verknüpft');
+    // der erste Lieferant wird Hauptlieferant, sein Preis der Einkaufspreis
+    let p = await product(kabel);
+    assert.equal(p.supplierId, grosshandel);
+    assert.equal(p.costPrice, '0.4923');
+    // Preissatz ersetzt den Preis der Artikeldatei; Multiplikator 0,700 = 30 % Rabatt
+    const dose = await item(grosshandel, '100300');
+    assert.deepEqual([dose.listPrice, dose.discount, dose.price, dose.longText], ['4.80', '30.00000', '3.3600', 'Maße 85 x 85 x 50 mm']);
+    // Nettopreis; Textkennzeichen 01 = nur Kurztext 1
+    const binder = await item(grosshandel, '100400');
+    assert.deepEqual([binder.name, binder.netPrice, binder.price, binder.priceBasis], ['Kabelbinder 200x4,8 schwarz', '3.9000', '3.9000', 'net']);
+    // Rabatt des Artikels aus dem Preissatz statt Rabattgruppe
+    const rohr = await item(grosshandel, '100500');
+    assert.deepEqual([rohr.name, rohr.listPrice, rohr.itemDiscount, rohr.price, rohr.priceBasis], ['Schutzrohr DN 50 Übergröße Länge 6 m', '13.00', '20.00000', '10.4000', 'item']);
+    const band = await item(grosshandel, '100600');
+    assert.deepEqual([band.price, band.priceBasis], ['7.8000', 'list']);
+    // Rabattgruppen am Lieferanten
+    const groups = (await admin.get(`/models/supplier_discount?f.partnerId=${grosshandel}`)).data.items;
+    assert.deepEqual(groups.map((g) => [g.code, g.discount]).sort(), [['INS', '30.00000'], ['KAB1', '45.00000']]);
+    assert.equal(await item(grosshandel, '999999'), undefined, 'Löschsatz für unbekannten Artikel legt nichts an');
+
+    // eingelesen: nicht noch einmal, nicht löschen, Optionen gesperrt
+    assert.equal((await act('datanorm_import', imp.id, 'run')).status, 409);
+    assert.equal((await admin.del(`/models/datanorm_import/${imp.id}`)).status, 409);
+    assert.equal((await admin.patch(`/models/datanorm_import/${imp.id}`, { createProducts: true })).status, 409);
+    const link = await act('datanorm_import', imp.id, 'items');
+    assert.equal(link.data.url, `/m/supplier_item?f.importId=${imp.id}`);
+  });
+
+  test('Rabatt der Rabattgruppe ändern, Preisdatei nachliefern, Löschsatz: Preise und Einkaufspreis des Produkts ziehen mit', async () => {
+    const kab = (await admin.get(`/models/supplier_discount?f.partnerId=${grosshandel}&f.code=KAB1`)).data.items[0];
+    assert.equal((await admin.patch(`/models/supplier_discount/${kab.id}`, { discount: '50' })).status, 200);
+    assert.equal((await item(grosshandel, '100200')).price, '0.4475');
+    assert.equal((await product(kabel)).costPrice, '0.4475');
+    // fehlende Rabattgruppe nachtragen: Listenpreis-Artikel bekommen ihren Rabatt
+    assert.equal((await admin.post('/models/supplier_discount', { partnerId: grosshandel, code: 'XYZ', discount: '10' })).status, 201);
+    const band = await item(grosshandel, '100600');
+    assert.deepEqual([band.price, band.priceBasis, band.discount], ['7.0200', 'group', '10.00000']);
+
+    // nur eine Preisdatei: ändert vorhandene Artikel (95,00 € je 100 m, Rabatt 50 %)
+    const imp = (await admin.post('/models/datanorm_import', { partnerId: grosshandel })).data;
+    await attach(imp.id, 'DATPREIS.002', file('DATPREIS.002'));
+    const r = await act('datanorm_import', imp.id, 'run');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Eingelesen: 1 Preis$/);
+    const nym = await item(grosshandel, '100200');
+    assert.deepEqual([nym.listPrice, nym.price, nym.importId, nym.validFrom], ['95.00', '0.4750', imp.id, '2027-01-02']);
+    assert.equal((await product(kabel)).costPrice, '0.4750');
+
+    // Änderungsdatei mit Löschsatz: Artikel entfällt (archiviert), Verknüpfung bleibt
+    const del = (await admin.post('/models/datanorm_import', { partnerId: grosshandel })).data;
+    await attach(del.id, 'DATANORM.002', Buffer.from('V 020127Elektro-Großhandel Muster KG\r\nA;L;100600;00;Erdungsband;;1;0;kg;780;XYZ;03;;\r\n', 'latin1'));
+    const d = await act('datanorm_import', del.id, 'run');
+    assert.equal(d.status, 200, JSON.stringify(d.data));
+    assert.match(d.data.message, /1 entfallen/);
+    assert.equal(await item(grosshandel, '100600'), undefined);
+    assert.equal((await items(`f.partnerId=${grosshandel}&f.code=100600&active=false`))[0].active, false);
+  });
+
+  test('Zweiter Lieferant und Hauptlieferant: Einkaufspreis folgt dem Hauptlieferanten; 4 Nachkommastellen', async () => {
+    // Lieferantenpreis von Hand (ohne Artikelnummer, Bezeichnung vom Produkt)
+    const own = await admin.post('/models/supplier_item', { partnerId: zweiter, productId: kabel, netPrice: '39', priceUnit: 100, uom: 'm' });
+    assert.equal(own.status, 201, JSON.stringify(own.data));
+    assert.deepEqual([own.data.name, own.data.price, own.data.source], ['Mantelleitung NYM-J 3x1,5', '0.3900', 'manual']);
+    assert.equal((await product(kabel)).costPrice, '0.4750', 'Hauptlieferant bleibt');
+    assert.equal((await admin.patch(`/models/product/${kabel}`, { supplierId: zweiter })).status, 200);
+    assert.equal((await product(kabel)).costPrice, '0.3900', 'Preis des neuen Hauptlieferanten');
+    assert.equal((await admin.post('/models/supplier_item', { partnerId: zweiter, netPrice: '1' })).status, 400, 'ohne Produkt Artikelnummer und Bezeichnung nötig');
+    assert.equal((await admin.post('/models/supplier_item', { partnerId: zweiter, productId: kabel, netPrice: '1', priceUnit: 12 })).status, 400);
+    // Einkaufspreis mit 4 Nachkommastellen, mehr nicht
+    assert.equal((await admin.patch(`/models/product/${kabel}`, { costPrice: '0,4531' })).data.costPrice, '0.4531');
+    assert.equal((await admin.patch(`/models/product/${kabel}`, { costPrice: '0.45311' })).status, 400);
+    // Produktformular zeigt die Lieferantenpreise
+    const meta = (await admin.get('/meta')).data.find((x) => x.name === 'product');
+    assert.ok(meta.fields.find((f) => f.key === 'supplierItemIds'));
+    assert.equal(meta.fields.find((f) => f.key === 'costPrice').digits, 4);
+    const dn = (await admin.get('/meta')).data.find((x) => x.name === 'datanorm_import');
+    assert.equal(dn.attachAccept, '', 'jede Datei (DATANORM.001 hat keine bekannte Endung)');
+  });
+
+  test('Als Produkt übernehmen (mehrere auf einmal): Einheit des Lieferanten, EAN, Aufschlag; Bestellung mit Lieferantenpreis und Artikelnummer', async () => {
+    const binder = await item(grosshandel, '100400');
+    const dose = await item(grosshandel, '100300');
+    const meta = (await admin.get('/meta')).data.find((x) => x.name === 'supplier_item');
+    assert.equal(meta.actions.find((a) => a.key === 'toProduct').bulk, true);
+    const r = await admin.post('/models/supplier_item/bulk-action', { ids: [binder.id, dose.id], key: 'toProduct', input: { productType: 'storable', markup: '30' } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data, { done: 2, errors: [] });
+    const pb = await product((await item(grosshandel, '100400')).productId);
+    assert.deepEqual([pb.name, pb.defaultCode, pb.barcode, pb.type, pb.costPrice, pb.salePrice, pb.supplierId], ['Kabelbinder 200x4,8 schwarz', '100400', null, 'storable', '3.9000', '5.07', grosshandel]);
+    assert.equal(pb._display.uomId, 'Btl', 'Einheit „Beutel“ angelegt');
+    assert.equal((await admin.get(`/models/uom/${pb.uomId}`)).data.name, 'Beutel');
+    const pd = await product((await item(grosshandel, '100300')).productId);
+    assert.deepEqual([pd.barcode, pd.costPrice, pd.salePrice, pd._display.uomId, pd.description], ['4012345000024', '3.3600', '4.37', 'Stk', 'Maße 85 x 85 x 50 mm']);
+    // schon verknüpft: wird je Artikel gemeldet, die übrigen laufen
+    const klemme = (await admin.post('/models/supplier_item', { partnerId: zweiter, code: 'KD-1', name: 'Verbindungsklemme 3-fach', netPrice: '0.2875', uom: 'Stk' })).data;
+    assert.equal(klemme.price, '0.2875');
+    const again = await admin.post('/models/supplier_item/bulk-action', { ids: [binder.id, klemme.id], key: 'toProduct', input: { productType: 'consu' } });
+    assert.deepEqual(again.data, { done: 1, errors: [{ id: binder.id, message: '„Als Produkt übernehmen“ ist in diesem Zustand nicht möglich' }] });
+    assert.equal((await admin.post('/models/supplier_item/bulk-action', { ids: [binder.id], key: 'nope' })).status, 404);
+    // Listenpreis als Verkaufspreis ohne Aufschlag
+    const rohr = await item(grosshandel, '100500');
+    const one = await act('supplier_item', rohr.id, 'toProduct', { productType: 'consu' });
+    assert.equal(one.status, 200, JSON.stringify(one.data));
+    const pr = await product(one.data.open.id);
+    assert.deepEqual([pr.salePrice, pr.costPrice, pr._display.uomId], ['13.00', '10.4000', 'Stk']);
+
+    // Bestellung beim Großhändler: Preis des Lieferanten, Artikelnummer des Lieferanten im PDF
+    const po = (await admin.post('/models/purchase_order', { partnerId: grosshandel, date: '2026-12-16' })).data;
+    const line = await admin.post('/models/purchase_order_line', { orderId: po.id, productId: pd.id, quantity: '20' });
+    assert.equal(line.status, 201, JSON.stringify(line.data));
+    assert.deepEqual([line.data.unitPrice, line.data.subtotal], ['3.3600', '67.20']);
+    // beim anderen Lieferanten (ohne Lieferantenpreis): Einkaufspreis des Produkts
+    const po2 = (await admin.post('/models/purchase_order', { partnerId: zweiter, date: '2026-12-16' })).data;
+    await admin.patch(`/models/product/${pd.id}`, { costPrice: '3.5' });
+    assert.equal((await admin.post('/models/purchase_order_line', { orderId: po2.id, productId: pd.id, quantity: '1' })).data.unitPrice, '3.5000');
+    const pdf = await fetch(`${BASE}/models/purchase_order/${po.id}/pdf`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token}` } });
+    assert.equal(pdf.status, 200);
+    const text = await pdfText(Buffer.from(await pdf.arrayBuffer()));
+    assert.match(text, /\[100300\] Abzweigdose AP IP54 grau/);
+  });
+
+  test('Beschaffen ohne Hauptlieferant: beim günstigsten Lieferanten mit seinem Preis bestellen', async () => {
+    const erde = (await admin.post('/models/product', { name: 'Erder Kreuzprofil 1,5 m', type: 'consu', uomId: stk, costPrice: '30' })).data.id;
+    await admin.post('/models/supplier_item', { partnerId: grosshandel, productId: erde, code: 'ER150', netPrice: '24.90' });
+    await admin.post('/models/supplier_item', { partnerId: zweiter, productId: erde, code: 'KD-77', netPrice: '22.40' });
+    // der erste Lieferant wurde Hauptlieferant – für den Test wieder ohne
+    await admin.patch(`/models/product/${erde}`, { supplierId: null });
+    const site = (await admin.get('/models/stock_location?limit=100')).data.items.find((l) => l.kind === 'site').id;
+    const req = (await admin.post('/models/material_request', { name: 'Erdung Trafostation', locationId: site })).data;
+    await admin.post('/models/material_request_line', { requestId: req.id, productId: erde, quantity: '4' });
+    assert.equal((await act('material_request', req.id, 'submit')).data.record.state, 'approved');
+    const r = await act('material_request', req.id, 'procure');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const pl = (await admin.get(`/models/purchase_order_line?f.productId=${erde}`)).data.items[0];
+    assert.equal(pl.unitPrice, '22.4000');
+    assert.equal((await admin.get(`/models/purchase_order/${pl.orderId}`)).data.partnerId, zweiter);
+  });
+
+  test('Dateien, die nicht gehen: Datanorm 5, Datanorm 3, fremde Währung, keine Datanorm-Datei – mit Meldung, Entwurf bleibt', async () => {
+    const pad = (s) => s.padEnd(123, ' ');
+    const cases = [
+      ['DATANORM.001', 'V;050;20261215;EUR;Muster\r\n', /Datanorm 5/],
+      ['DATANORM.001', `${pad('V 151226Muster')}03EUR\r\n`, /Datanorm 3/],
+      ['DATANORM.001', `${pad('V 151226Muster')}04DEM\r\nA;N;1;00;x;;1;0;Stk;100;;;;\r\n`, /in DEM/],
+      ['preise.csv.001', 'Artikel;Preis\r\n1;2\r\n', /keine Datanorm-Datei/],
+    ];
+    for (const [name, body, msg] of cases) {
+      const imp = (await admin.post('/models/datanorm_import', { partnerId: zweiter })).data;
+      await attach(imp.id, name, Buffer.from(body, 'latin1'));
+      const r = await act('datanorm_import', imp.id, 'run');
+      assert.equal(r.status, 400, `${msg}: ${JSON.stringify(r.data)}`);
+      assert.match(r.data.message, msg);
+      assert.equal((await admin.get(`/models/datanorm_import/${imp.id}`)).data.state, 'draft');
+      assert.equal((await admin.del(`/models/datanorm_import/${imp.id}`)).status, 204, 'Entwurf löschbar');
+    }
   });
 });

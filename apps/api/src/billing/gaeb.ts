@@ -16,6 +16,7 @@ import type { Tx } from '../db/client';
 import { companies, saleOrderLines, saleOrders, uoms, type GaebBreakdown, type GaebLineInfo, type GaebOrderInfo } from '../db/schema';
 import { UserError } from '../core/errors';
 import { lvStructure } from './structure';
+import { unitMatcher } from '../core/units';
 
 /* ───────────── XML lesen ───────────── */
 
@@ -300,44 +301,6 @@ export function parseGaeb(data: Buffer, fileName = ''): GaebDocument {
   if (top) body(top, [], 0);
   if (!lines.some((l) => l.displayType === 'item')) throw new UserError('Das Leistungsverzeichnis enthält keine Positionen', 400);
   return { info, lines, markups };
-}
-
-/** Einheiten aus dem LV, wie sie in Leistungsverzeichnissen üblich sind, auf die Einheiten in Kraken abbilden */
-const UNIT_ALIASES: Record<string, string> = {
-  st: 'stk',
-  stck: 'stk',
-  'stück': 'stk',
-  stueck: 'stk',
-  std: 'h',
-  stunde: 'h',
-  m2: 'm²',
-  qm: 'm²',
-  m3: 'm³',
-  cbm: 'm³',
-  lfm: 'm',
-  lfdm: 'm',
-  lm: 'm',
-  pa: 'psch',
-  pau: 'psch',
-  pausch: 'psch',
-  pauschal: 'psch',
-  ps: 'psch',
-  to: 't',
-  tg: 'tag',
-  ltr: 'l',
-};
-
-export function unitMatcher(list: { id: number; symbol: string; name: string }[]) {
-  const index = new Map<string, number>();
-  for (const u of list) {
-    index.set(u.name.toLowerCase(), u.id);
-    index.set(u.symbol.toLowerCase(), u.id);
-  }
-  return (unit: string | null) => {
-    if (!unit) return null;
-    const k = unit.trim().toLowerCase().replace(/\.$/, '');
-    return index.get(k) ?? index.get(UNIT_ALIASES[k] ?? '') ?? null;
-  };
 }
 
 export interface GaebImportResult {

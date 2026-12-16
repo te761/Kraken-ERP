@@ -1156,6 +1156,13 @@
       "when": 1797088508795,
       "tag": "0164_quote_structure_gaeb",
       "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1797174908795,
+      "tag": "0165_supplier_prices_datanorm",
+      "breakpoints": true
     }
   ]
 }
