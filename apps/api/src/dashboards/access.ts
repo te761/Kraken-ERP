@@ -17,7 +17,7 @@ export const HIDDEN_TABLES = [
 
 /** Spalten, die fehlen (Rest der Tabelle lesbar): Kennwörter, private Anschrift, Bankverbindungen, Kartennummern, Freitexte zu Abwesenheiten, Kostensätze */
 export const HIDDEN_COLUMNS: Record<string, string[]> = {
-  users: ['password_hash', 'notify_email', 'last_login_at', 'external_id', 'sessions_valid_from'],
+  users: ['password_hash', 'notify_email', 'last_login_at', 'external_id', 'sessions_valid_from', 'totp_secret_enc', 'totp_enabled_at', 'totp_pending_enc', 'totp_last_step', 'totp_recovery'],
   // alle Felder mit Feldrecht „employee.private“ oder „project.costing“ (models/hr.ts) – test/dashboard-access.test.mjs prüft das
   employees: [
     'private_street', 'private_house_number', 'private_zip', 'private_city', 'birthday', 'notes', 'badge',

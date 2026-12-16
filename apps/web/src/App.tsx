@@ -35,6 +35,7 @@ const pages = {
   ProcessMap: () => import('./pages/ProcessMap'),
   RiskOverview: () => import('./pages/RiskOverview'),
   Notifications: () => import('./pages/Notifications'),
+  Security: () => import('./pages/Security'),
   Scan: () => import('./pages/Scan'),
   BankReconcile: () => import('./pages/BankReconcile'),
   AreaReport: () => import('./pages/AreaReport'),
@@ -93,6 +94,7 @@ const ProcessMap = page(pages.ProcessMap, 'ProcessMap');
 const ProcessView = page(pages.ProcessMap, 'ProcessView');
 const RiskOverview = page(pages.RiskOverview, 'RiskOverview');
 const Notifications = page(pages.Notifications, 'Notifications');
+const Security = page(pages.Security, 'Security');
 const Scan = page(pages.Scan, 'Scan');
 const BankReconcile = page(pages.BankReconcile, 'BankReconcile');
 const AreaReport = page(pages.AreaReport, 'AreaReport');
@@ -171,6 +173,7 @@ function AppRoutes() {
         <Route path="schulungen/termin/:id" element={<TrainingSession />} />
         <Route path="schulungen/matrix" element={<TrainingMatrix />} />
         <Route path="benachrichtigungen" element={<Notifications />} />
+        <Route path="sicherheit" element={<Security />} />
         <Route path="scan" element={<Scan />} />
         <Route path="bank" element={<BankReconcile />} />
         <Route path="geschaeftsbereiche" element={<AreaReport />} />

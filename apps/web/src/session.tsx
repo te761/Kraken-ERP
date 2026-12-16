@@ -2,6 +2,16 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, getToken, Me, ModelMeta, setToken } from './api';
 import { clearOffline, pendingCount, setOfflineOwner } from './offline';
+import type { TotpSetup } from './components/TwoFactor';
+
+/**
+ * Antwort der Anmeldung: angemeldet (bei frisch eingerichtetem zweiten Faktor mit Wiederherstellungscodes, die erst noch gezeigt
+ * werden) oder es fehlt noch der zweite Faktor – `code` = Code aus der App eingeben, `setup` = Pflicht laut Rolle, jetzt einrichten.
+ */
+export type LoginResult =
+  | { token: string; user: Me; recoveryCodes?: string[]; recoveryLeft?: number }
+  | { twoFactor: 'code' }
+  | { twoFactor: 'setup'; setup: TotpSetup };
 
 /** Rückkehr vom Anmeldedienst (OIDC): Sitzung oder Fehler steht im Adress-Fragment; danach aus der Adresse entfernen */
 export let ssoError: string | null = null;
@@ -17,7 +27,9 @@ export let ssoError: string | null = null;
 interface Session {
   me: Me | null;
   loading: boolean;
-  login: (login: string, password: string) => Promise<void>;
+  /** meldet an, sobald alles da ist – außer es sind noch Wiederherstellungscodes zu zeigen (dann `accept`) */
+  login: (login: string, password: string, code?: string) => Promise<LoginResult>;
+  accept: (res: { token: string; user: Me }) => void;
   /** expired: Sitzung abgelaufen (eigene Vormerkungen bleiben); sonst bewusstes Abmelden (alles Offline-Gespeicherte wird gelöscht) */
   logout: (opts?: { expired?: boolean }) => void;
 }
@@ -69,14 +81,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('erp:logout', onLogout);
   }, [logout]);
 
-  const login = useCallback(async (login: string, password: string) => {
-    const res = await api<{ token: string; user: Me }>('/auth/login', { method: 'POST', body: { login, password } });
+  const accept = useCallback((res: { token: string; user: Me }) => {
     setToken(res.token);
     setOfflineOwner(res.user.id);
     setMe(res.user);
   }, []);
 
-  const value = useMemo(() => ({ me, loading, login, logout }), [me, loading, login, logout]);
+  const login = useCallback(
+    async (login: string, password: string, code?: string) => {
+      const res = await api<LoginResult>('/auth/login', { method: 'POST', body: { login, password, ...(code ? { code } : {}) } });
+      if ('token' in res && !res.recoveryCodes?.length) accept(res);
+      return res;
+    },
+    [accept],
+  );
+
+  const value = useMemo(() => ({ me, loading, login, accept, logout }), [me, loading, login, accept, logout]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

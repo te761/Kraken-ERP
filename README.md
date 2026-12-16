@@ -23,7 +23,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 
 **Betrieb und Einrichtung**
 - [Betrieb: Sicherung, Wiederherstellung, Update, Prozess-Editor absichern](docs/betrieb.md)
-- [Einrichtung: E-Mail-Eingang, Stempel-Kiosk, Benachrichtigungen, Anmeldung über AD/LDAP/Entra](docs/einrichtung.md)
+- [Einrichtung: E-Mail-Eingang, Stempel-Kiosk, Benachrichtigungen, Anmeldung über AD/LDAP/Entra, Zwei-Faktor-Anmeldung](docs/einrichtung.md)
 - [Daten aus Odoo übernehmen](docs/odoo-import.md) · [Demodaten](docs/demodaten.md)
 
 **Entwicklung**
@@ -55,7 +55,7 @@ interface and the documentation are **in German**, and several features are buil
 - Purchasing and stock (locations, cable pieces, inventory), fleet, time tracking (app and kiosk), leave, expenses,
   payroll export (DATEV LODAS)
 - Quality management, training (LMS, SCORM), helpdesk tickets, dashboards, custom fields and industry template packages
-- Sign-in via Active Directory/LDAP or OpenID Connect (e.g. Microsoft Entra), optional modules per company
+- Sign-in via Active Directory/LDAP or OpenID Connect (e.g. Microsoft Entra), two-factor sign-in with an authenticator app (TOTP, recovery codes, required per role), optional modules per company
 - Import from Odoo (API or CSV), with a mapping file for your own Studio fields ([docs/odoo-import.md](docs/odoo-import.md))
 - Process automation without code in an embedded Node-RED editor
 - Native Android and iOS apps (to be published separately)

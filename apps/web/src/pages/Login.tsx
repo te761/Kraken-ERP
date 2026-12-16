@@ -1,6 +1,11 @@
 import { KrakenMascot } from '../components/AppIcon';
 import { FormEvent, useEffect, useState } from 'react';
+import { CodeInput, RecoveryCodes, SetupSteps, TotpSetup } from '../components/TwoFactor';
+import type { Me } from '../api';
 import { ssoError, useSession } from '../session';
+
+/** Schritte: Passwort → (Code | App einrichten → Wiederherstellungscodes) */
+type Step = { kind: 'password' } | { kind: 'code' } | { kind: 'setup'; setup: TotpSetup } | { kind: 'recovery'; codes: string[]; res: { token: string; user: Me } };
 
 interface LoginProvider {
   id: number;
@@ -9,7 +14,9 @@ interface LoginProvider {
 }
 
 export function Login() {
-  const { login } = useSession();
+  const { login, accept } = useSession();
+  const [step, setStep] = useState<Step>({ kind: 'password' });
+  const [code, setCode] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState(ssoError ?? '');
@@ -29,24 +36,78 @@ export function Login() {
     setBusy(true);
     setError('');
     try {
-      await login(email, password);
+      const res = await login(email, password, step.kind === 'password' ? undefined : code.trim());
+      if ('twoFactor' in res) {
+        setCode('');
+        setStep(res.twoFactor === 'code' ? { kind: 'code' } : { kind: 'setup', setup: res.setup });
+      } else if (res.recoveryCodes?.length) {
+        setStep({ kind: 'recovery', codes: res.recoveryCodes, res });
+      }
     } catch (err) {
       setError((err as Error).message);
+      if (step.kind !== 'password') setCode('');
     } finally {
       setBusy(false);
     }
   }
 
+  const back = () => {
+    setStep({ kind: 'password' });
+    setPassword('');
+    setCode('');
+    setError('');
+  };
+  const brand = (sub: string) => (
+    <div className="login-brand">
+      <KrakenMascot size={84} />
+      <div>
+        <strong>Kraken</strong>
+        <span>{sub}</span>
+      </div>
+    </div>
+  );
+
+  if (step.kind === 'recovery') {
+    return (
+      <div className="login">
+        <div className="login-card is-wide">
+          {brand('Zweiter Faktor eingerichtet')}
+          <RecoveryCodes codes={step.codes} account={step.res.user.login} onDone={() => accept(step.res)} doneLabel="Weiter zu Kraken" />
+        </div>
+      </div>
+    );
+  }
+
+  if (step.kind !== 'password') {
+    return (
+      <div className="login">
+        <form className={`login-card${step.kind === 'setup' ? ' is-wide' : ''}`} onSubmit={submit}>
+          {brand(step.kind === 'code' ? 'Bestätigen Sie die Anmeldung' : 'Zweiten Faktor einrichten')}
+          {step.kind === 'code' ? (
+            <p className="login-hint">Bitte den sechsstelligen Code aus Ihrer Authenticator-App eingeben. Handy nicht zur Hand? Dann einen Ihrer Wiederherstellungscodes.</p>
+          ) : (
+            <>
+              <p className="login-hint">Ihr Zugang ist durch eine Authenticator-App geschützt: Nach dem Passwort fragt Kraken künftig nach einem Code vom Handy. Bitte jetzt einmal einrichten.</p>
+              <SetupSteps setup={step.setup} />
+            </>
+          )}
+          <CodeInput value={code} onChange={setCode} recovery={step.kind === 'code'} autoFocus={step.kind === 'code'} />
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <button className="btn primary wide" disabled={busy || !code.trim()}>
+            {busy ? 'Prüfen …' : step.kind === 'code' ? 'Anmelden' : 'Einrichten und anmelden'}
+          </button>
+          <button type="button" className="link-btn" onClick={back}>
+            Zurück zur Anmeldung
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="login">
       <form className="login-card" onSubmit={submit}>
-        <div className="login-brand">
-          <KrakenMascot size={84} />
-          <div>
-            <strong>Kraken</strong>
-            <span>Bitte anmelden</span>
-          </div>
-        </div>
+        {brand('Bitte anmelden')}
         {buttons.length > 0 && (
           <div className="login-sso">
             {buttons.map((p) => (

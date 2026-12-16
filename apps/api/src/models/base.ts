@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { API_KEY_PREFIX, endSessions, hashApiKey } from '../auth/auth';
+import { clearTwoFactor } from '../auth/two-factor';
 import { apiKeys, companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
@@ -224,6 +225,14 @@ export const userModel = defineModel({
     },
     externalId: { label: 'Kennung im Verzeichnis', type: 'char', readonly: true, group: 'main' },
     lastLoginAt: { label: 'Letzte Anmeldung', type: 'datetime', readonly: true, list: true, group: 'main' },
+    totpEnabledAt: {
+      label: 'Zwei-Faktor seit',
+      type: 'datetime',
+      readonly: true,
+      list: true,
+      group: 'main',
+      help: 'Code aus einer Authenticator-App nach dem Passwort. Richtet jeder selbst ein (Menü oben rechts › Anmeldung & Sicherheit); Pflicht über die Rolle.',
+    },
     notifyChannel: {
       label: 'Benachrichtigen',
       type: 'selection',
@@ -286,6 +295,19 @@ export const userModel = defineModel({
       },
     },
     {
+      key: 'resetTwoFactor',
+      label: 'Zwei-Faktor zurücksetzen',
+      confirm:
+        'Zweiten Faktor dieses Benutzers zurücksetzen (z. B. Handy verloren)? Danach meldet er sich nur mit Passwort an – verlangt eine seiner Rollen den zweiten Faktor, richtet er die App bei der nächsten Anmeldung neu ein.',
+      async run(record, _input, ctx) {
+        if (!ctx.user.permissions.has('*')) throw new UserError('Nur Administratoren setzen den zweiten Faktor zurück', 403);
+        if (!record.totpEnabledAt) return 'Der zweite Faktor ist nicht eingerichtet';
+        await clearTwoFactor(ctx.tx, record.id as number);
+        await ctx.note('Zwei-Faktor zurückgesetzt.');
+        return 'Zwei-Faktor zurückgesetzt';
+      },
+    },
+    {
       key: 'revokeKeys',
       label: 'API-Schlüssel sperren',
       confirm: 'Alle API-Schlüssel dieses Benutzers sperren? Verbundene Dienste verlieren sofort den Zugang.',
@@ -333,6 +355,12 @@ export const roleModel = defineModel({
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true },
     description: { label: 'Beschreibung', type: 'text', list: true },
+    requireTwoFactor: {
+      label: 'Zwei-Faktor verlangen',
+      type: 'bool',
+      list: true,
+      help: 'Wer diese Rolle hat, meldet sich mit Passwort nur noch mit Code aus einer Authenticator-App an und richtet sie bei der nächsten Anmeldung ein. Bestehende Sitzungen laufen weiter („Überall abmelden“ beendet sie). Anmeldung über Microsoft & Co.: dort einstellen.',
+    },
     permissions: {
       label: 'Rechte',
       type: 'multiselect',

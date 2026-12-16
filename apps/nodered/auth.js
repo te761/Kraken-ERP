@@ -9,6 +9,9 @@
  *                                    Serverzugang (Befehle im Container) – das bleibt Administratoren vorbehalten.
  *   „prozesse.view“                → nur ansehen
  *
+ * Zwei-Faktor-Anmeldung: Wer sie in Kraken eingerichtet hat, gibt im Passwortfeld das Passwort und direkt dahinter den
+ * sechsstelligen Code aus der App ein (z. B. „Geheim!2024 123456“; das Leerzeichen ist erlaubt, aber nicht nötig).
+ *
  * Sitzungen werden regelmäßig bei Kraken nachgeprüft (`/api/auth/me` mit dem Token der Anmeldung): wird das Konto deaktiviert oder
  * verliert es das Recht, endet der Zugang nach spätestens `recheckMs` – nicht erst nach Ablauf der Sitzung (8 Stunden).
  */
@@ -36,7 +39,8 @@ function createAuth({ krakenUrl, emergencyUser, emergencyPassword, bcrypt, allow
     const res = await fetchImpl(base + '/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ login: username, password }),
+      // zweiter Faktor: Node-RED hat nur ein Passwortfeld – Kraken liest den Code aus den letzten sechs Ziffern
+      body: JSON.stringify({ login: username, password, codeInPassword: true }),
     });
     if (!res.ok) return null;
     const { token, user } = await res.json();

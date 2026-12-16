@@ -61,6 +61,7 @@ Unter den indirekten Abhängigkeiten von Node-RED stehen außerdem `npm` (Artist
 | vis-timeline (Standalone) | Plantafel der Einsatzplanung; bündelt moment, hammer.js, xss, uuid, vis-data (alle MIT bzw. Apache-2.0/MIT) | Apache-2.0 oder MIT |
 | barcode-detector 3.2.3 | Barcode-/QR-Leser der Kamera, wo der Browser keinen eigenen hat (iPhone, Firefox, Linux); wird erst beim Einschalten der Kamera geladen | MIT |
 | zxing-wasm 3.1.6 | ZXing-C++ als WebAssembly (bringt barcode-detector mit); die .wasm-Datei liefern wir selbst aus | MIT (ZXing-C++: Apache-2.0) |
+| qrcode-generator 2.0.4 (Kazuhiko Arase) | QR-Code zum Einrichten der Authenticator-App (Zwei-Faktor-Anmeldung); ohne Abhängigkeiten, gezeichnet als SVG-Pfad | MIT |
 | @fontsource/barlow, barlow-semi-condensed | Schrift, selbst gehostet (kein Google-Abruf, DSGVO) | OFL-1.1 |
 
 ## Indirekte Abhängigkeiten (Stand der Prüfung)

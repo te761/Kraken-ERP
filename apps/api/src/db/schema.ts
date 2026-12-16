@@ -145,6 +145,15 @@ export const users = pgTable(
   notifyEmail: varchar('notify_email', { length: 200 }),
   /** Sitzungen, die vorher begonnen haben, gelten nicht mehr (Passwort geändert, „überall abmelden“, archiviert) */
   sessionsValidFrom: timestamp('sessions_valid_from', { withTimezone: true }),
+  /** Zwei-Faktor (TOTP, Migration 0163): Geheimnis verschlüsselt, nie über die API */
+  totpSecretEnc: text('totp_secret_enc'),
+  totpEnabledAt: timestamp('totp_enabled_at', { withTimezone: true }),
+  /** neues Gerät in Einrichtung – gilt erst nach dem ersten richtigen Code */
+  totpPendingEnc: text('totp_pending_enc'),
+  /** zuletzt angenommener Zeitschritt (jeder Code gilt nur einmal) */
+  totpLastStep: bigint('totp_last_step', { mode: 'number' }),
+  /** Wiederherstellungscodes als SHA-256 (hex); benutzte werden entfernt */
+  totpRecovery: text('totp_recovery').array(),
   ...tracking,
   },
   (t) => [uniqueIndex('users_external_uq').on(t.authProviderId, t.externalId)],
@@ -258,6 +267,8 @@ export const roles = pgTable('roles', {
   name: varchar('name', { length: 100 }).notNull().unique(),
   description: text('description'),
   permissions: text('permissions').array().notNull().default(sql`'{}'::text[]`),
+  /** Benutzer mit dieser Rolle melden sich mit Passwort nur mit zweitem Faktor an (Migration 0163) */
+  requireTwoFactor: boolean('require_two_factor').notNull().default(false),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });

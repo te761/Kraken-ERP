@@ -11776,3 +11776,219 @@ ${entries.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>DBIT</
     assert.ok(!roles.find((x) => x.name === 'Monteur').permissions.some((p) => p.startsWith('payment_run')));
   });
 });
+
+describe('Zwei-Faktor-Anmeldung: Einrichten, Code, Wiederherstellung, Pflicht je Rolle, eigenes Passwort', () => {
+  // eigene TOTP-Berechnung (RFC 6238) – prüft den Server gegen eine unabhängige Umsetzung
+  const { createHmac } = createRequire(import.meta.url)('node:crypto');
+  const b32 = (s) => {
+    let bits = 0, v = 0;
+    const out = [];
+    for (const ch of s) {
+      v = (v << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch);
+      bits += 5;
+      if (bits >= 8) out.push((v >>> (bits -= 8)) & 255);
+    }
+    return Buffer.from(out);
+  };
+  const stepNow = () => Math.floor(Date.now() / 30000);
+  const codeAt = (secret, step) => {
+    const c = Buffer.alloc(8);
+    c.writeBigUInt64BE(BigInt(step));
+    const h = createHmac('sha1', b32(secret)).update(c).digest();
+    const o = h[19] & 15;
+    return String((((h[o] & 127) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1e6).padStart(6, '0');
+  };
+  // Codes eines Tests im selben 30-Sekunden-Fenster: kurz vor dem Wechsel lieber auf den nächsten Schritt warten
+  const stableWindow = async () => {
+    while (Date.now() % 30000 > 22000) await new Promise((r) => setTimeout(r, 250));
+    return stepNow();
+  };
+  const PW_A = 'Anna-Passwort-1';
+  const PW_B = 'Bernd-Passwort-1';
+  const raw = (body) => call(null, 'POST', '/auth/login', body);
+  let a, b, roleId, pgc, secretA, recoveryA, aSelf;
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    roleId = (await admin.post('/models/role', { name: 'Zwei-Faktor-Pflicht (Test)', permissions: ['partner.read'], requireTwoFactor: true })).data.id;
+    a = (await admin.post('/models/user', { name: 'Anna Zweifaktor', login: 'anna.2fa@example.com', password: PW_A, companyId: 1 })).data;
+    b = (await admin.post('/models/user', { name: 'Bernd Pflicht', login: 'bernd.2fa@example.com', password: PW_B, companyId: 1, roleIds: [roleId] })).data;
+    assert.ok(a.id && b.id && roleId);
+  });
+  after(() => pgc.end());
+
+  test('freiwillig einrichten: Passwort bestätigen, erster Code schaltet scharf, 10 Wiederherstellungscodes', async () => {
+    aSelf = await login('anna.2fa@example.com', PW_A);
+    let s = (await aSelf.get('/auth/security')).data;
+    assert.deepEqual(s, { method: 'password', provider: null, twoFactor: { available: true, enabled: false, enabledAt: null, recoveryLeft: 0, required: false } });
+    // falsches Passwort: 400 (nicht 401 – die Oberfläche meldete sonst ab)
+    let r = await aSelf.post('/auth/2fa/setup', { password: 'falsch' });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.password, 'Falsch');
+    r = await aSelf.post('/auth/2fa/setup', { password: PW_A });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    secretA = r.data.secret;
+    assert.match(secretA, /^[A-Z2-7]{32}$/);
+    assert.equal(r.data.uri, `otpauth://totp/Kraken%20(Testfirma%20GmbH):anna.2fa%40example.com?secret=${secretA}&issuer=Kraken%20(Testfirma%20GmbH)&algorithm=SHA1&digits=6&period=30`);
+    // noch nicht scharf: Anmeldung ohne Code geht weiter
+    assert.ok((await raw({ login: 'anna.2fa@example.com', password: PW_A })).data.token);
+    const step = await stableWindow();
+    r = await aSelf.post('/auth/2fa/enable', { code: codeAt(secretA, step + 5) });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.code, 'Falsch');
+    // Code des vorigen Schritts (Uhr am Handy etwas nach): zählt; danach gilt er nicht noch einmal
+    r = await aSelf.post('/auth/2fa/enable', { code: codeAt(secretA, step - 1) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    recoveryA = r.data.recoveryCodes;
+    assert.equal(recoveryA.length, 10);
+    assert.equal(new Set(recoveryA).size, 10);
+    for (const c of recoveryA) assert.match(c, /^[0-9a-hjkmnp-tv-z]{4}-[0-9a-hjkmnp-tv-z]{4}-[0-9a-hjkmnp-tv-z]{4}$/);
+    s = (await aSelf.get('/auth/security')).data.twoFactor;
+    assert.equal(s.enabled, true);
+    assert.equal(s.recoveryLeft, 10);
+    // Geheimnisse verschlüsselt, Codes nur als Hash, nichts davon über das Modell
+    const row = (await pgc.query('SELECT totp_secret_enc, totp_pending_enc, totp_recovery FROM users WHERE id = $1', [a.id])).rows[0];
+    assert.match(row.totp_secret_enc, /^v1:/);
+    assert.ok(!row.totp_secret_enc.includes(secretA));
+    assert.equal(row.totp_pending_enc, null);
+    assert.ok(row.totp_recovery.every((h) => /^[0-9a-f]{64}$/.test(h)) && !row.totp_recovery.includes(recoveryA[0]));
+    const viaModel = (await admin.get(`/models/user/${a.id}`)).data;
+    assert.ok(viaModel.totpEnabledAt);
+    assert.ok(!JSON.stringify(viaModel).includes('v1:'));
+    // Vermerk am Benutzer (Verlauf in der Verwaltung)
+    const notes = (await pgc.query(`SELECT body FROM messages WHERE model = 'user' AND record_id = $1`, [a.id])).rows.map((m) => m.body);
+    assert.ok(notes.includes('Zwei-Faktor eingerichtet.'), JSON.stringify(notes));
+  });
+
+  test('Anmeldung: ohne Code kein Token, jeder Code nur einmal, falscher Code meldet sich bei der Person', async () => {
+    const step = await stableWindow();
+    let r = await raw({ login: 'anna.2fa@example.com', password: PW_A });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data, { twoFactor: 'code' });
+    // falsches Passwort bleibt „Passwort falsch“ – ohne Hinweis auf den zweiten Faktor
+    r = await raw({ login: 'anna.2fa@example.com', password: 'falsch', code: codeAt(secretA, step) });
+    assert.equal(r.status, 401);
+    assert.equal(r.data.message, 'Anmeldename oder Passwort falsch');
+    // schon beim Einrichten benutzter Code: abgelehnt, die Person bekommt einen Hinweis
+    const before = Number((await pgc.query('SELECT v FROM auth_version')).rows[0].v);
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: codeAt(secretA, step - 1) });
+    assert.equal(r.status, 401);
+    assert.equal(r.data.fields.code, 'Falsch');
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: '000000' === codeAt(secretA, step) ? '111111' : '000000' });
+    assert.equal(r.status, 401);
+    const notes = (await pgc.query(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'security.code_failed'`, [a.id])).rows;
+    assert.equal(notes.length, 1, 'höchstens ein Hinweis je Viertelstunde');
+    assert.deepEqual(notes[0], { title: 'Falscher Code bei der Anmeldung', url: '/sicherheit' });
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: codeAt(secretA, step).replace(/^(\d{3})/, '$1 ') });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.token);
+    assert.equal(r.data.user.login, 'anna.2fa@example.com');
+    // der letzte Schritt ändert nichts an Rechten: Zwischenspeicher der Anmeldung bleibt gültig
+    assert.equal(Number((await pgc.query('SELECT v FROM auth_version')).rows[0].v), before);
+    // Prozess-Editor (Node-RED): Code hinter dem Passwort, mit oder ohne Leerzeichen
+    r = await raw({ login: 'anna.2fa@example.com', password: `${PW_A} ${codeAt(secretA, step + 1)}`, codeInPassword: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.token);
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, codeInPassword: true });
+    assert.deepEqual(r.data, { twoFactor: 'code' });
+    // Wiederherstellungscode: Schreibweise egal, nur einmal gültig, Hinweis mit Restzahl
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[0].toUpperCase().replaceAll('-', ' ') });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.recoveryLeft, 9);
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[0] });
+    assert.equal(r.status, 401);
+    const used = (await pgc.query(`SELECT body FROM notifications WHERE user_id = $1 AND topic = 'security.recovery_used'`, [a.id])).rows;
+    assert.equal(used.length, 1);
+    assert.match(used[0].body, /noch 9 übrig/);
+    // Datenbank: eingeschaltet nur mit Geheimnis
+    await assert.rejects(pgc.query('UPDATE users SET totp_secret_enc = NULL WHERE id = $1', [a.id]), /users_totp_ck/);
+  });
+
+  test('neue Wiederherstellungscodes, ausschalten, zu viele Fehlversuche', async () => {
+    const tok = (await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[1] })).data.token;
+    const me = as(tok);
+    let r = await me.post('/auth/2fa/recovery', { code: 'falsch' });
+    assert.equal(r.status, 400);
+    r = await me.post('/auth/2fa/recovery', { code: recoveryA[2] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const fresh = r.data.recoveryCodes;
+    assert.equal(fresh.length, 10);
+    assert.equal((await me.get('/auth/security')).data.twoFactor.recoveryLeft, 10);
+    // die alten gelten nicht mehr
+    assert.equal((await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[3] })).status, 401);
+    r = await me.post('/auth/2fa/disable', { code: fresh[0] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await me.get('/auth/security')).data.twoFactor.enabled, false);
+    const row = (await pgc.query('SELECT totp_secret_enc, totp_recovery, totp_last_step FROM users WHERE id = $1', [a.id])).rows[0];
+    assert.deepEqual(row, { totp_secret_enc: null, totp_recovery: null, totp_last_step: null });
+    assert.ok((await raw({ login: 'anna.2fa@example.com', password: PW_A })).data.token);
+    // wieder einrichten und Codes raten: nach 5 Fehlversuchen je Benutzer ist 15 Minuten Pause
+    const secret = (await me.post('/auth/2fa/setup', { password: PW_A })).data.secret;
+    assert.equal((await me.post('/auth/2fa/enable', { code: codeAt(secret, await stableWindow()) })).status, 200);
+    const statuses = [];
+    for (let i = 0; i < 6; i++) statuses.push((await raw({ login: 'anna.2fa@example.com', password: PW_A, code: `99999${i}` })).status);
+    assert.deepEqual(statuses, [401, 401, 401, 401, 401, 429]);
+  });
+
+  test('Pflicht laut Rolle: Einrichtung bei der Anmeldung, nicht abschaltbar, Verwaltung setzt zurück', async () => {
+    let r = await raw({ login: 'bernd.2fa@example.com', password: PW_B });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.twoFactor, 'setup');
+    assert.equal(r.data.token, undefined);
+    const secret = r.data.setup.secret;
+    assert.equal(r.data.setup.account, 'bernd.2fa@example.com');
+    // Seite neu geladen: derselbe QR-Code gilt weiter
+    assert.equal((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.setup.secret, secret);
+    // Node-RED kann nicht einrichten (ohne eingerichteten Faktor ist alles im Feld das Passwort)
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, codeInPassword: true });
+    assert.equal(r.status, 403);
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, (await stableWindow()) + 3) });
+    assert.equal(r.status, 401);
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, stepNow()) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.token);
+    assert.equal(r.data.recoveryCodes.length, 10);
+    const me = as(r.data.token);
+    const s = (await me.get('/auth/security')).data.twoFactor;
+    assert.equal(s.required, true);
+    assert.equal(s.enabled, true);
+    r = await me.post('/auth/2fa/disable', { code: r.data.recoveryCodes[0] });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Rolle verlangt/);
+    // Verwaltung: Handy verloren → zurücksetzen; bei der nächsten Anmeldung neu einrichten
+    assert.equal((await as((await raw({ login: 'anna.2fa@example.com', password: PW_A })).data.token ?? 'x').post(`/models/user/${b.id}/actions/resetTwoFactor`, {})).status, 401);
+    r = await admin.post(`/models/user/${b.id}/actions/resetTwoFactor`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.message, 'Zwei-Faktor zurückgesetzt');
+    assert.equal((await admin.get(`/models/user/${b.id}`)).data.totpEnabledAt, null);
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B });
+    assert.equal(r.data.twoFactor, 'setup');
+    assert.notEqual(r.data.setup.secret, secret);
+    // Rolle ohne Pflicht: Anmeldung wieder nur mit Passwort
+    assert.equal((await admin.patch(`/models/role/${roleId}`, { requireTwoFactor: false })).status, 200);
+    assert.ok((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.token);
+  });
+
+  test('eigenes Passwort ändern: altes prüfen, andere Sitzungen enden, diese geht weiter', async () => {
+    const first = (await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.token;
+    const second = as((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.token);
+    let r = await call(first, 'POST', '/auth/password', { current: 'falsch', password: 'Neues-Passwort-2' });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.current, 'Falsch');
+    r = await call(first, 'POST', '/auth/password', { current: PW_B, password: 'kurz' });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.password, 'Mindestens 8 Zeichen');
+    r = await call(first, 'POST', '/auth/password', { current: PW_B, password: 'Neues-Passwort-2' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await call(r.data.token, 'GET', '/auth/me')).status, 200);
+    assert.equal((await second.get('/auth/me')).status, 401);
+    assert.equal((await call(first, 'GET', '/auth/me')).status, 401);
+    assert.equal((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).status, 401);
+    assert.ok((await raw({ login: 'bernd.2fa@example.com', password: 'Neues-Passwort-2' })).data.token);
+    // Dienstzugang (API-Schlüssel) hat keinen eigenen Zugang zum Ändern
+    const key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${b.id}/actions/apiKey`, { name: 'Zwei-Faktor-Test' })).data.message)[1];
+    assert.equal((await call(key, 'GET', '/auth/security')).status, 403);
+    assert.equal((await call(key, 'POST', '/auth/2fa/setup', { password: 'Neues-Passwort-2' })).status, 403);
+  });
+});
