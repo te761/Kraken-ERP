@@ -12497,4 +12497,17 @@ describe('Lieferantenpreise und Datanorm: Katalog, Rabattgruppen, Einkaufspreis 
       assert.equal((await admin.del(`/models/datanorm_import/${imp.id}`)).status, 204, 'Entwurf löschbar');
     }
   });
+
+  test('neue Installation: die Rollen-Vorlagen enthalten die Rechte für Lieferantenpreise (die Testdatenbank ist frisch angelegt)', async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      const has = async (role, perm) => (await c.query('SELECT 1 FROM roles WHERE name = $1 AND $2 = ANY(permissions)', [role, perm])).rowCount === 1;
+      for (const role of ['Einkauf', 'Stammdatenpflege']) for (const perm of ['supplier_item.create', 'supplier_discount.write', 'datanorm_import.create']) assert.ok(await has(role, perm), `${role}: ${perm}`);
+      for (const role of ['Lager', 'Disposition', 'Faktura', 'Prozesse (Node-RED)']) assert.ok(await has(role, 'supplier_item.read'), `${role}: supplier_item.read`);
+      assert.ok(!(await has('Lager', 'supplier_item.write')), 'Lager nur lesen');
+    } finally {
+      await c.end();
+    }
+  });
 });
