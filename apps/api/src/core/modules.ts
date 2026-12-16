@@ -48,6 +48,12 @@ export const MODULES: ModuleDef[] = [
   { code: 'expenses', label: 'Spesen', description: 'Verpflegungspauschalen, Auslöse, Fahrtkosten und Belege mit Prüfung und Übergabe an die Lohnabrechnung', models: ['expense', 'expense_rate'], requires: ['attendance'] },
   { code: 'contracts', label: 'Serviceverträge', description: 'Wartungs- und Serviceverträge mit Laufzeit, wiederkehrenden Rechnungen und Terminen vor Ort', models: ['service_contract', 'service_contract_line'] },
   { code: 'debit', label: 'SEPA-Lastschrift', description: 'Mandate am Kunden, Einzugsläufe mit pain.008-Datei für die Bank', models: ['debit_run', 'debit_run_line'] },
+  {
+    code: 'securities',
+    label: 'Sicherheiten und Bauabzugsteuer',
+    description: 'Bürgschaften (gestellt und erhalten) mit Rückgabe-Erinnerung, Freistellungsbescheinigungen der Nachunternehmer, Anmeldungen der Bauabzugsteuer (§ 48 EStG) mit Abrechnungsbeleg',
+    models: ['guarantee', 'tax_exemption', 'construction_tax_return'],
+  },
   { code: 'transfer', label: 'SEPA-Überweisung', description: 'Zahlungsläufe für fällige Eingangsrechnungen mit Skonto und pain.001-Datei für die Bank', models: ['payment_run', 'payment_run_line'], requires: ['vendor_bills'] },
   { code: 'helpdesk', label: 'Tickets', description: 'Tickets für Kunden und intern (z. B. IT) mit Teams je Abteilung, Fristen, Antwort per E-Mail, Meine Tickets und Einsatz vor Ort', models: ['ticket', 'ticket_category', 'ticket_stage', 'ticket_team'] },
   { code: 'qm', label: 'Qualitätsmanagement', description: 'Dokumentenlenkung mit Prüfung, Freigabe, Lesebestätigung und Wiedervorlage; QM-Handbuch für alle; Prozesslandkarte; Gefährdungsbeurteilungen und Risiken mit Maßnahmen', models: ['qm_document', 'qm_doc_version', 'qm_read_receipt', 'qm_doc_type', 'qm_chapter', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure'] },

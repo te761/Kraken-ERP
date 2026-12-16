@@ -8,11 +8,13 @@
  *   Lieferantenzahlung Kreditor (S) an Bank           je Zahlung (auch Teilzahlung), Belegfeld 1 = Rechnungsnummer des Lieferanten
  *   Skonto (Lieferant) Kreditor (S) an „Erhaltene Skonti“ – je Steuersatz der Eingangsrechnung anteilig
  *   Erstattung         Bank (S) an Kreditor           (Zahlung des Lieferanten auf eine Gutschrift)
+ *   Bauabzugsteuer     Kreditor (S) an Konto „einbehaltene Bauabzugsteuer“ (Einstellung am Unternehmen; ohne Konto Hinweis)
+ *                      – die 15 %, die wir bei Bauleistungen für den Lieferanten an sein Finanzamt abführen (§ 48 EStG)
  *   Rückbuchung        dieselben Zeilen mit vertauschtem Soll/Haben (Rücklastschrift oder storniertes Einzug nach der
  *                      Übergabe; die ursprüngliche Zahlung bleibt in DATEV stehen)
  *
- * Jede Zahlung wird nur einmal übergeben (datev_payment_items). Kleindifferenz und Forderungsausfall übergibt Kraken nicht,
- * das entscheidet das Steuerbüro (Hinweis). Gedacht für Büros, die die Bank nicht selbst aus dem Kontoauszug buchen.
+ * Jede Zahlung wird nur einmal übergeben (datev_payment_items). Kleindifferenz, Forderungsausfall und vom Kunden einbehaltene
+ * Bauabzugsteuer übergibt Kraken nicht, das entscheidet das Steuerbüro (Hinweis). Gedacht für Büros, die die Bank nicht selbst aus dem Kontoauszug buchen.
  */
 import { eq, sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
@@ -78,7 +80,7 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
       AND NOT EXISTS (SELECT 1 FROM datev_payment_items x WHERE x.kind = 'invoice_payment' AND x.ref_id = p.id)
     ORDER BY p.date, p.id`)).rows as Row[];
   const bills = (await tx.execute(sql`
-    SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.discount::float8 AS discount, p.reversal_of_id IS NOT NULL AS reversal,
+    SELECT p.id, p.date::text AS date, p.amount::float8 AS amount, p.discount::float8 AS discount, p.tax_withheld::float8 AS tax, p.reversal_of_id IS NOT NULL AS reversal,
            b.id AS bill_id, b.reverse_charge, b.number, b.vendor_ref, pa.name AS partner, pa.creditor_number AS creditor
     FROM vendor_bill_payments p
     JOIN vendor_bills b ON b.id = p.bill_id
@@ -139,6 +141,12 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
           lines.push(row(s.amount, flip(isCredit ? 'S' : 'H', rev), String(p.debitor), skontoAcc[s.rate] ?? skontoAcc['19'], String(p.date), String(p.number), `${rev ? 'Storno Skonto' : 'Skonto'} ${p.partner}`));
         }
         skontoTotal = r2(skontoTotal + (rev ? -wo : wo));
+      } else if (p.reason === 'construction_tax') {
+        // Anrechnung auf unsere Steuern (§ 48c EStG): Konto wählt das Steuerbüro
+        warnings.push(
+          `${p.number} (${p.partner}): vom Kunden einbehaltene Bauabzugsteuer über ${dec(wo)} EUR vom ${de(String(p.date))}${rev ? ' (Rückbuchung)' : ''} nicht übergeben – ` +
+            'bitte im Steuerbüro als anzurechnende Bauabzugsteuer buchen lassen (Abrechnungsbeleg des Kunden beilegen).',
+        );
       } else {
         const what = p.reason === 'bad_debt' ? 'Forderungsausfall' : 'Kleindifferenz';
         warnings.push(
@@ -150,6 +158,9 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
     }
   }
   const vSkontoAcc = SKONTO_RECEIVED[chart] ?? SKONTO_RECEIVED['03'];
+  const taxAcc = company.datevConstructionTaxAccount || '';
+  let taxTotal = 0;
+  const missingTaxAcc: string[] = [];
   for (const b of bills) {
     // je Zahlung; Vorzeichen wie gespeichert: positiv = an den Lieferanten gezahlt, negativ = Erstattung oder Rückbuchung
     const rev = b.reversal === true;
@@ -177,6 +188,23 @@ export async function buildDatevPayments(tx: Tx, companyId: number, from: string
       }
       if (b.reverse_charge) warnings.push(`${b.number} (${b.partner}): Skonto bei § 13b – Vorsteuer und Umsatzsteuer bitte im Steuerbüro ${rev ? 'wieder erhöhen' : 'mindern'} lassen.`);
     }
+    const tax = Number(b.tax ?? 0);
+    if (tax) {
+      // Bauabzugsteuer: gilt gegenüber dem Lieferanten als gezahlt, geschuldet ist sie dem Finanzamt
+      if (taxAcc) {
+        lines.push(row(Math.abs(tax), tax < 0 ? 'H' : 'S', String(b.creditor), taxAcc, String(b.date), ref, `${rev ? 'Storno Bauabzugsteuer' : 'Bauabzugsteuer'} ${b.partner}`));
+        taxTotal = r2(taxTotal + tax);
+      } else {
+        missingTaxAcc.push(`${ref} (${b.partner}, ${dec(tax)} EUR)`);
+      }
+    }
+  }
+  if (taxTotal) warnings.push(`Bauabzugsteuer ${dec(taxTotal)} EUR auf Konto ${taxAcc} (Verbindlichkeit gegenüber dem Finanzamt) – die Zahlung an das Finanzamt bucht das Steuerbüro aus dem Kontoauszug.`);
+  if (missingTaxAcc.length) {
+    warnings.push(
+      `Bauabzugsteuer nicht übergeben, weil kein Konto eingetragen ist (Einstellungen › Unternehmen › DATEV-Konto Bauabzugsteuer): ${missingTaxAcc.join(', ')} – ` +
+        'bitte im Steuerbüro buchen lassen, sonst bleibt beim Kreditor ein Rest offen.',
+    );
   }
   if (!lines.length && !warnings.length) throw new UserError(`Im Zeitraum ${de(from)}–${de(to)} gibt es keine neuen Zahlungen zu übergeben`, 400);
   if (feeTotal) warnings.push(`Mahngebühren ${dec(feeTotal)} EUR auf Konto ${feeAcc} (sonstige betriebliche Erträge, ohne Umsatzsteuer) – das Steuerbüro kann sie umbuchen.`);

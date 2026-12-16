@@ -34,7 +34,7 @@ const ASSIGN = z.object({
         id: z.number().int(),
         amount: z.number().nonnegative().optional(),
         writeoff: z.number().nonnegative().optional(),
-        writeoffReason: z.enum(['skonto', 'difference', 'bad_debt']).nullable().optional(),
+        writeoffReason: z.enum(['skonto', 'difference', 'bad_debt', 'construction_tax']).nullable().optional(),
       }),
     )
     .min(1)

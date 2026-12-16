@@ -12,6 +12,7 @@ import { XMLParser } from 'fast-xml-parser';
 import type { Tx } from '../db/client';
 import { bankStatementLines, bankStatements, companies, invoicePayments, invoices, messages, partnerBanks, partners, vendorBillPayments, vendorBills } from '../db/schema';
 import { addVendorPayment, removeVendorPayment } from './vendor-payments';
+import { constructionTaxFor, splitCash, splitGross } from './construction-tax';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 
@@ -27,7 +28,7 @@ export interface PaymentInput {
   amount: number;
   /** zusätzlich ausgleichen: Skonto, Differenz oder Forderungsausfall */
   writeoff?: number;
-  writeoffReason?: 'skonto' | 'difference' | 'bad_debt' | null;
+  writeoffReason?: 'skonto' | 'difference' | 'bad_debt' | 'construction_tax' | null;
   /** zusätzlich gezahlte Mahngebühren (nicht Teil des Rechnungsbetrags) */
   fee?: number;
   bankLineId?: number | null;
@@ -131,7 +132,7 @@ export async function addPayment(tx: Tx, user: UserContext, invoiceId: number, p
   return { payment: row, invoice: inv };
 }
 
-export const WRITEOFF: Record<string, string> = { skonto: 'Skonto', difference: 'Differenz ausgebucht', bad_debt: 'Forderungsausfall' };
+export const WRITEOFF: Record<string, string> = { skonto: 'Skonto', difference: 'Differenz ausgebucht', bad_debt: 'Forderungsausfall', construction_tax: 'Bauabzugsteuer (vom Kunden einbehalten)' };
 
 /** Zahlung zurücknehmen (z. B. falsch zugeordnet); der Kontoumsatz wird wieder offen. */
 export async function removePayment(tx: Tx, user: UserContext, paymentId: number) {
@@ -469,6 +470,8 @@ export interface Suggestion {
   /** Betrag, der zugeordnet würde (bei set: netto) */
   amount: number;
   writeoff?: number;
+  /** Grund des Ausgleichs ohne Zahlung (Standard Skonto); construction_tax = Kunde hat 15 % Bauabzugsteuer einbehalten */
+  writeoffReason?: 'skonto' | 'construction_tax';
   reason: string;
   sure: boolean;
   /** nur bei set: die Belege, zusammen zuzuordnen */
@@ -826,12 +829,39 @@ async function directSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
       const total = named.reduce((s, { inv }) => s + num(inv.amountResidual), 0);
       const totalSk = named.reduce((s, { inv }) => s + num(inv.amountResidual) - skontoAllowed(inv, sday), 0);
       const totalFees = named.reduce((s, { inv }) => s + dueWithFees(inv), 0);
+      // mit laufendem Sicherheitseinbehalt zahlt der Kunde nur, was fällig ist
+      const totalDue = named.reduce((s, { inv }) => s + num(inv.amountDue), 0);
       const withFees = Math.abs(totalFees - free) < 0.011 && Math.abs(total - free) >= 0.011;
-      const exact = Math.abs(total - free) < 0.011 || Math.abs(totalSk - free) < 0.011 || withFees;
+      const withoutRetention = Math.abs(totalDue - free) < 0.011 && Math.abs(total - free) >= 0.011;
+      // eine Rechnung, Kunde behält 15 % Bauabzugsteuer ein (§ 48 EStG): Zahlung = 85 % des Fälligen
+      if (named.length === 1 && !withFees && !withoutRetention && Math.abs(total - free) >= 0.011) {
+        const { inv, partnerName } = named[0];
+        const tax = splitCash(free).tax;
+        if (Math.abs(r2(free + tax) - num(inv.amountDue)) < 0.021 || Math.abs(r2(free + tax) - num(inv.amountResidual)) < 0.021) {
+          items.push({
+            model: 'invoice',
+            id: inv.id,
+            label: invLabel(inv, partnerName),
+            amount: free,
+            writeoff: tax,
+            writeoffReason: 'construction_tax',
+            reason: 'Rechnungsnummer im Verwendungszweck, 15 % Bauabzugsteuer einbehalten – bitte prüfen (Abrechnungsbeleg des Kunden)',
+            sure: false,
+          });
+          return { items, partnerId: partnerId ?? inv.partnerId };
+        }
+      }
+      const exact = Math.abs(total - free) < 0.011 || Math.abs(totalSk - free) < 0.011 || withFees || withoutRetention;
       let rest = free;
       for (const { inv, partnerName } of named.sort((a, b) => (a.inv.number! < b.inv.number! ? -1 : 1))) {
         if (rest <= 0) break;
-        const want = withFees ? dueWithFees(inv) : Math.abs(totalSk - free) < 0.011 && Math.abs(total - free) >= 0.011 ? num(inv.amountResidual) - skontoAllowed(inv, sday) : num(inv.amountResidual);
+        const want = withFees
+          ? dueWithFees(inv)
+          : withoutRetention
+            ? num(inv.amountDue)
+            : Math.abs(totalSk - free) < 0.011 && Math.abs(total - free) >= 0.011
+              ? num(inv.amountResidual) - skontoAllowed(inv, sday)
+              : num(inv.amountResidual);
         const s = settle(inv, Math.min(r2(want), rest), line.bookingDate, sday);
         const cash = r2(s.amount + (s.fee ?? 0));
         rest = r2(rest - cash);
@@ -842,7 +872,14 @@ async function directSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
           // Geldbetrag samt Mahngebühren; die Zuordnung teilt ihn wieder auf (settle)
           amount: cash,
           writeoff: s.writeoff,
-          reason: exact ? (s.writeoffReason === 'skonto' ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Skonto' : s.fee ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Mahngebühren' : 'Rechnungsnummer im Verwendungszweck, Betrag passt')
+          reason: exact
+            ? s.writeoffReason === 'skonto'
+              ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Skonto'
+              : s.fee
+                ? 'Rechnungsnummer im Verwendungszweck, Betrag mit Mahngebühren'
+                : withoutRetention
+                  ? 'Rechnungsnummer im Verwendungszweck, Betrag ohne Sicherheitseinbehalt'
+                  : 'Rechnungsnummer im Verwendungszweck, Betrag passt'
             : s.amount < num(inv.amountResidual) - (s.writeoff ?? 0) ? 'Rechnungsnummer im Verwendungszweck – Teilzahlung' : 'Rechnungsnummer im Verwendungszweck',
           // auch Teilzahlungen und Überzahlungen ordnen wir zu, wenn die Nummer genannt ist
           sure: true,
@@ -853,6 +890,7 @@ async function directSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
     // 2. Kunde über IBAN, genau eine Rechnung mit passendem Betrag (auch mit Skonto)
     const sameAmount = (inv: InvoiceRow) =>
       Math.abs(num(inv.amountResidual) - free) < 0.011 ||
+      (num(inv.retentionHeld) > 0 && Math.abs(num(inv.amountDue) - free) < 0.011) ||
       Math.abs(num(inv.amountResidual) - skontoAllowed(inv, sday) - free) < 0.011 ||
       (openFees(inv) > 0 && Math.abs(dueWithFees(inv) - free) < 0.011);
     if (partnerId) {
@@ -891,12 +929,14 @@ async function directSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
     .leftJoin(partners, eq(partners.id, vendorBills.partnerId))
     .where(and(line.companyId == null ? sql`true` : eq(vendorBills.companyId, line.companyId), eq(vendorBills.state, 'approved')));
   for (const { b, partnerName, skonto } of bills) {
-    // verglichen wird mit dem, was noch offen ist (nach Teilzahlungen)
-    const open = num(b.amountResidual);
-    if (open <= 0) continue;
-    const partly = num(b.amountPaid) !== 0 || num(b.discount) !== 0;
-    const label = `${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''} · ${eur(num(b.amountTotal))}${partly ? `, offen ${eur(open)}` : ''}`;
-    const amountOk = Math.abs(open - free) < 0.011;
+    // verglichen wird mit dem, was noch offen ist (nach Teilzahlungen), ohne laufenden Sicherheitseinbehalt
+    const residual = num(b.amountResidual);
+    if (residual <= 0) continue;
+    const open = num(b.amountDue) > 0 ? num(b.amountDue) : residual;
+    const partly = num(b.amountPaid) !== 0 || num(b.discount) !== 0 || num(b.taxWithheld) !== 0;
+    const label = `${b.number} · ${partnerName ?? '—'}${b.vendorRef ? ` · Rg. ${b.vendorRef}` : ''} · ${eur(num(b.amountTotal))}${partly || open !== residual ? `, fällig ${eur(open)}` : ''}`;
+    // Bauleistung: überwiesen wurden 85 % (15 % Bauabzugsteuer) – die Zuordnung rechnet die Steuer dazu
+    const amountOk = Math.abs(open - free) < 0.011 || (b.constructionTax && Math.abs(splitGross(open).cash - free) < 0.011);
     // mit dem Skonto des Lieferanten gezahlt (z. B. 2 %, nur vor der ersten Zahlung): Rest als Skonto vorschlagen
     const pct = num(skonto);
     const withSkonto = !amountOk && !partly && pct > 0 && Math.abs(r2(open * (1 - pct / 100)) - free) < 0.011;
@@ -911,7 +951,7 @@ async function directSuggestions(tx: Tx, line: Line): Promise<{ items: Suggestio
       model: 'vendor_bill',
       id: b.id,
       label,
-      // weniger abgebucht als offen: Teilzahlung über den Umsatz
+      // weniger abgebucht als offen: Teilzahlung über den Umsatz (die Bauabzugsteuer rechnet die Zuordnung dazu)
       amount: Math.min(open, free),
       reason: refOk && amountOk ? 'Rechnungsnummer und Betrag passen' : partnerOk && amountOk ? 'Lieferant (IBAN) und Betrag passen' : refOk ? (free < open ? 'Rechnungsnummer im Verwendungszweck (Teilzahlung)' : 'Rechnungsnummer im Verwendungszweck') : 'Betrag passt',
       sure: amountOk && (!!refOk || partnerOk),
@@ -1092,9 +1132,18 @@ export async function assignLine(tx: Tx, user: UserContext, lineId: number, item
       // Skonto/Abzug: der Rest gilt als ausgeglichen; ohne Betrag so viel wie frei und offen ist (Teilzahlung möglich), in
       // Gegenrichtung (Verrechnung) der ganze offene Betrag. Grenzen (höchstens offen, Skonto kleiner als die Rechnung) prüft die Datenbank.
       const discount = r2(Math.max(0, it.writeoff ?? 0));
-      const rest = r2(Math.abs(num(b.amountResidual)) - discount);
-      const amount = it.amount ?? (opposite.has(it) ? rest : Math.min(free, rest));
-      await addVendorPayment(tx, user, b.id, { date: line.bookingDate, amount, discount, bankLineId: lineId });
+      // fällig = offen ohne laufenden Sicherheitseinbehalt (ist nur noch der Einbehalt offen: dieser)
+      const residual = Math.abs(num(b.amountResidual));
+      const due = Math.abs(num(b.amountDue)) > 0 ? Math.abs(num(b.amountDue)) : residual;
+      // Bauleistung ohne Freistellung: überwiesen sind 85 %, die 15 % Bauabzugsteuer gelten mit der Zahlung als ausgeglichen
+      const decision = num(b.amountTotal) > 0 ? await constructionTaxFor(tx, b, line.bookingDate) : { withhold: false };
+      const rest = r2(due - discount);
+      const cashRest = decision.withhold ? splitGross(rest).cash : rest;
+      const amount = it.amount ?? (opposite.has(it) ? cashRest : Math.min(free, cashRest));
+      let tax = decision.withhold ? splitCash(amount).tax : 0;
+      // ganz ohne Abzug überwiesen (mehr als nach Abzug offen): keine Steuer – die Datenbank würde sonst ablehnen
+      if (tax > 0 && r2(amount + tax + discount) > residual + 0.005) tax = 0;
+      await addVendorPayment(tx, user, b.id, { date: line.bookingDate, amount, discount, taxWithheld: tax, bankLineId: lineId });
       done++;
       continue;
     }
@@ -1249,7 +1298,7 @@ export async function autoMatch(tx: Tx, user: UserContext, where: { statementId?
         sure.flatMap((s): AssignItem[] =>
           s.model === 'set'
             ? (s.items ?? [])
-            : [{ model: s.model as AssignItem['model'], id: s.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoff ? 'skonto' : null }],
+            : [{ model: s.model as AssignItem['model'], id: s.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoff ? (s.writeoffReason ?? 'skonto') : null }],
         ),
       );
       matched++;

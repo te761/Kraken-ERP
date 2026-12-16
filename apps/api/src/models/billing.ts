@@ -7,7 +7,9 @@ import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { attachments, invoiceLines, invoices, measurementLines, measurements, messages, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
-import { addPayment, isRefund, skontoTakenSql } from '../billing/payments';
+import { addPayment, isRefund, PaymentInput, skontoTakenSql } from '../billing/payments';
+import { splitCash } from '../billing/construction-tax';
+import { retentionActions } from './securities';
 import { dunningTooSoon } from '../billing/dunning';
 import { exportX84, importGaeb, importSummary } from '../billing/gaeb';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
@@ -176,11 +178,14 @@ export const saleOrderModel = defineModel({
     frameOrderRef: { label: 'Rahmenbestellnummer', type: 'char', maxLength: 100, search: true, group: 'billing' },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'billing', help: 'Leer = Zahlungsziel des Kunden' },
     handlingFeePercent: { label: 'Handlingsfee (%)', type: 'decimal', group: 'billing', help: 'Zuschlag auf jede Rechnung, z. B. bei Weiterberechnung' },
+    retentionPercent: { label: 'Sicherheitseinbehalt (%)', type: 'decimal', group: 'billing', help: 'Vom Kunden vereinbarter Einbehalt, z. B. 5 – gilt für die Rechnungen zum Auftrag. Vorgabe vom Kunden' },
+    retentionYears: { label: 'Gewährleistung (Jahre)', type: 'int', group: 'billing', showIf: { retentionPercent: { not: null } }, help: 'So lange läuft der Einbehalt ab Leistungsende; leer = Vorgabe des Kunden, sonst 5' },
     amountUntaxed: { label: 'Auftragswert (netto)', type: 'money', readonly: true, list: true, group: 'billing' },
     amountInvoiced: { label: 'Berechnet (netto)', type: 'money', readonly: true, list: true, group: 'billing' },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'sale_order_line', inverse: 'orderId', group: 'lines' },
     measurementIds: { label: 'Aufmaße', type: 'one2many', relation: 'measurement', inverse: 'orderId', group: 'docs' },
     invoiceIds: { label: 'Rechnungen', type: 'one2many', relation: 'invoice', inverse: 'orderId', group: 'docs' },
+    guaranteeIds: { label: 'Bürgschaften', type: 'one2many', relation: 'guarantee', inverse: 'saleOrderId', group: 'docs' },
     printLongText: { label: 'Langtexte drucken', type: 'bool', group: 'lines', help: 'Aus = Kurztext-Angebot: im PDF nur die Beschreibung (Kurztext) der Positionen' },
     introText: { label: 'Einleitungstext (Angebot)', type: 'text', group: 'notes', help: 'Leer = Standardtext' },
     notes: { label: 'Interne Notizen', type: 'text', group: 'notes' },
@@ -709,6 +714,7 @@ export const invoiceModel = defineModel({
     { key: 'main', label: 'Rechnung' },
     { key: 'refs', label: 'Bezüge und Zahlungsbedingungen' },
     { key: 'lines', label: 'Positionen' },
+    { key: 'security', label: 'Sicherheitseinbehalt' },
     { key: 'payments', label: 'Zahlungen' },
     { key: 'texts', label: 'Texte' },
   ],
@@ -786,6 +792,32 @@ export const invoiceModel = defineModel({
     sentTo: { label: 'Gesendet an', type: 'char', readonly: true, group: 'refs' },
     amountPaid: { label: 'Gezahlt', type: 'money', readonly: true, group: 'payments' },
     amountResidual: { label: 'Offen', type: 'money', readonly: true, list: true, group: 'payments', help: 'Brutto abzüglich Zahlungen, Skonto und Ausbuchungen' },
+    amountDue: {
+      label: 'Jetzt fällig',
+      type: 'money',
+      readonly: true,
+      group: 'payments',
+      showIf: { retentionPercent: { not: null }, state: ['posted', 'paid'] },
+      help: 'Offen ohne den noch laufenden Sicherheitseinbehalt – das wird gemahnt und eingezogen',
+    },
+    retentionPercent: {
+      label: 'Sicherheitseinbehalt (%)',
+      type: 'decimal',
+      group: 'security',
+      showIf: { kind: 'invoice' },
+      help: 'Vom Kunden vereinbarter Einbehalt, z. B. 5 – beim Buchen vom Bruttobetrag berechnet und auf der Rechnung ausgewiesen. Vorgabe aus Auftrag bzw. Kunde',
+    },
+    retentionAmount: { label: 'Einbehalt', type: 'money', readonly: true, group: 'security', showIf: { retentionPercent: { not: null }, state: ['posted', 'paid'] } },
+    retentionHeld: { label: 'Davon noch einbehalten', type: 'money', readonly: true, group: 'security', showIf: { retentionPercent: { not: null }, state: ['posted', 'paid'] } },
+    retentionUntil: {
+      label: 'Einbehalt bis',
+      type: 'date',
+      group: 'security',
+      showIf: { retentionPercent: { not: null } },
+      help: 'Ende der Gewährleistung – leer = Leistungsende (sonst Rechnungsdatum) plus Gewährleistungsjahre aus Auftrag, Kunde, sonst 5',
+    },
+    retentionReleasedOn: { label: 'Einbehalt freigegeben am', type: 'date', readonly: true, group: 'security', showIf: { retentionReleasedOn: { not: null } } },
+    retentionGuaranteeId: { label: 'Abgelöst durch Bürgschaft', type: 'many2one', relation: 'guarantee', readonly: true, group: 'security', showIf: { retentionGuaranteeId: { not: null } } },
     paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'payments' },
     paymentIds: { label: 'Zahlungen', type: 'one2many', relation: 'invoice_payment', inverse: 'invoiceId', group: 'payments' },
     dunningLevel: { label: 'Mahnstufe', type: 'int', readonly: true, list: true, group: 'refs', help: '1 = Zahlungserinnerung, 2 = 1. Mahnung, 3 = letzte Mahnung' },
@@ -845,14 +877,16 @@ export const invoiceModel = defineModel({
             ['skonto', 'ist Skonto'],
             ['difference', 'als Differenz ausbuchen'],
             ['bad_debt', 'Forderungsausfall'],
+            ['construction_tax', 'Bauabzugsteuer (Kunde behält 15 % ein)'],
           ],
-          help: 'Was mit dem Unterschied zum offenen Betrag passiert',
+          help: 'Was mit dem Unterschied zum offenen Betrag passiert. Bauabzugsteuer: der Kunde zahlt 85 % und führt 15 % an unser Finanzamt ab – ausgeglichen wird der zur Zahlung passende Abzug',
         },
         note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
       },
       defaults: async (record, ctx) => {
         const d = today();
-        const residual = Number(record.amountResidual ?? 0);
+        // fällig ohne laufenden Sicherheitseinbehalt (bleibt offen, bis er freigegeben ist)
+        const residual = Number(record.amountDue ?? record.amountResidual ?? 0);
         // Skonto insgesamt höchstens einmal: schon abgezogenes zählt mit (Logikprüfung 2, Punkt 10)
         const [{ taken }] = (await ctx.tx.execute(sql`SELECT ${skontoTakenSql(record.id as number)}::float8 AS taken`)).rows as { taken: number }[];
         const sk = record.skontoUntil && d <= (record.skontoUntil as string) ? Math.max(0, Math.min(Number(record.skontoAmount ?? 0) - Number(taken), residual)) : 0;
@@ -870,14 +904,15 @@ export const invoiceModel = defineModel({
         const toInvoice = Math.round((amount - fee) * 100) / 100;
         const rest = Math.round((residual - toInvoice) * 100) / 100;
         const reason = input.rest as string | null;
-        const writeoff = rest > 0 && reason && reason !== 'open' ? rest : 0;
+        // Bauabzugsteuer: 15 % der Gegenleistung zur Zahlung (Zahlung = 85 %); ein größerer Rest bleibt offen
+        const writeoff = rest > 0 && reason && reason !== 'open' ? (reason === 'construction_tax' ? Math.min(rest, splitCash(toInvoice).tax) : rest) : 0;
         if (amount === 0 && !writeoff) throw new UserError('Betrag angeben', 400, { amount: 'Pflicht' });
         const { invoice } = await addPayment(ctx.tx, ctx.user, record.id as number, {
           date: input.date as string,
           amount: toInvoice,
           fee,
           writeoff,
-          writeoffReason: writeoff ? (reason as 'skonto' | 'difference' | 'bad_debt') : null,
+          writeoffReason: writeoff ? (reason as NonNullable<PaymentInput['writeoffReason']>) : null,
           note: (input.note as string) || null,
         });
         return invoice.state === 'paid' ? (isRefund(invoice) ? 'Erstattet' : 'Bezahlt') : `${isRefund(invoice) ? 'Teilerstattung' : 'Teilzahlung'} erfasst – offen noch ${Number(invoice.amountResidual).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}`;
@@ -915,6 +950,9 @@ export const invoiceModel = defineModel({
         if (Number(record.amountTotal) < 0) throw new UserError('Die Rechnung ist ein Guthaben des Kunden – offen ist die Erstattung, gemahnt wird nicht', 409);
         const due = record.dueDate as string | null;
         if (!due || due >= today()) throw new UserError('Die Rechnung ist noch nicht fällig', 409);
+        if (!(Number(record.amountDue ?? record.amountResidual) > 0)) {
+          throw new UserError('Offen ist nur noch der Sicherheitseinbehalt – er ist noch nicht fällig. Nach Ablauf „Einbehalt freigeben“, dann mahnen', 409);
+        }
         const level = Number(record.dunningLevel ?? 0);
         if (level >= 3) throw new UserError('Die letzte Mahnung ist bereits verschickt – bitte Inkasso oder Mahnbescheid prüfen', 409);
         const next = (level + 1) as 1 | 2 | 3;
@@ -948,6 +986,7 @@ export const invoiceModel = defineModel({
         return { message: `Storniert – Gutschrift ${cn.number} gebucht`, open: { model: 'invoice', id: cn.id } };
       },
     },
+    ...retentionActions('invoice'),
   ],
   listActions: [
     {

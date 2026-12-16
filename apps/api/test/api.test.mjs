@@ -12511,3 +12511,402 @@ describe('Lieferantenpreise und Datanorm: Katalog, Rabattgruppen, Einkaufspreis 
     }
   });
 });
+
+describe('Sicherheitseinbehalt und Bauabzugsteuer: Einbehalt an Rechnungen, 15 % Steuerabzug, Freistellung, Anmeldung, Bürgschaft', () => {
+  // eigenes Unternehmen: Zahlungen, Anmeldungen und Läufe anderer Testteile bleiben außen vor
+  const OWN = 'DE12500105170648489890';
+  let c, token, sub, frei, klein, kunde, kunde2, normal, b0, inv;
+  let n = 0;
+  const today = (d = 0) => new Date(Date.now() + d * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const plusYears = (iso, y) => `${Number(iso.slice(0, 4)) + y}${iso.slice(4)}`;
+  const tenthAfter = (period) => {
+    const [y, m] = period.split('-').map(Number);
+    return m === 12 ? `${y + 1}-01-10` : `${y}-${String(m + 1).padStart(2, '0')}-10`;
+  };
+  const inC = async (method, url, body) => {
+    const res = await fetch(BASE + url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}), 'x-kraken-company': String(c), 'x-kraken-companies': String(c) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: res.status === 204 ? null : await res.json() };
+  };
+  const pdfOf = async (url) => {
+    const res = await fetch(BASE + url, { headers: { authorization: `Bearer ${token}`, 'x-kraken-company': String(c), 'x-kraken-companies': String(c) } });
+    assert.equal(res.status, 200, url);
+    return pdfText(Buffer.from(await res.arrayBuffer()));
+  };
+  const act = (model, id, key, body = {}) => inC('POST', `/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id) => (await inC('GET', `/models/${model}/${id}`)).data;
+  const bill = async (partnerId, net, invoiceDate, extra = {}) => {
+    const b = await inC('POST', '/models/vendor_bill', { partnerId, vendorRef: `SB-2026-${++n}`, invoiceDate, ...extra });
+    assert.equal(b.status, 201, JSON.stringify(b.data));
+    assert.equal((await inC('POST', '/models/vendor_bill_line', { billId: b.data.id, description: 'Kanalbau', quantity: '1', unitPrice: String(net), taxRate: '19' })).status, 201);
+    const a = await act('vendor_bill', b.data.id, 'approve');
+    assert.equal(a.status, 200, JSON.stringify(a.data));
+    return get('vendor_bill', b.data.id);
+  };
+  const invoice = async (partnerId, net, extra = {}) => {
+    const r = await inC('POST', '/models/invoice', { partnerId, invoiceDate: today(-30), paymentTermDays: 14, ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await inC('POST', '/models/invoice_line', { invoiceId: r.data.id, description: 'Leitungsbau', quantity: '1', unitPrice: String(net), taxRate: '19' })).status, 201);
+    const p = await act('invoice', r.data.id, 'post');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    return get('invoice', r.data.id);
+  };
+  const defaults = async (model, id, key) => (await inC('GET', `/models/${model}/${id}/actions/${key}/defaults`)).data;
+  const returnOf = async (partnerId) => {
+    const items = (await inC('GET', `/models/construction_tax_return?f.partnerId=${partnerId}&limit=50`)).data.items;
+    return items;
+  };
+  const sqlq = async (text, params = []) => {
+    const db = new pg.Client(DB);
+    await db.connect();
+    try {
+      return (await db.query(text, params)).rows;
+    } finally {
+      await db.end();
+    }
+  };
+  const camt = (id, entries) => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>SB-${id}</MsgId><CreDtTm>${today()}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>SB-${id}</Id><ElctrncSeqNb>1</ElctrncSeqNb><Acct><Id><IBAN>${OWN}</IBAN></Id></Acct>
+${entries
+  .map(
+    (e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>${e.dir}</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${today()}</Dt></BookgDt><ValDt><Dt>${today()}</Dt></ValDt><AcctSvcrRef>SB-${id}-${i}</AcctSvcrRef>
+<NtryDtls><TxDtls><Refs><EndToEndId>NOTPROVIDED</EndToEndId></Refs><RltdPties>${
+      e.dir === 'DBIT'
+        ? `<Cdtr><Pty><Nm>${e.name}</Nm></Pty></Cdtr><CdtrAcct><Id><IBAN>${e.iban}</IBAN></Id></CdtrAcct>`
+        : `<Dbtr><Pty><Nm>${e.name}</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>${e.iban}</IBAN></Id></DbtrAcct>`
+    }</RltdPties>
+<RmtInf><Ustrd>${e.text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>`,
+  )
+  .join('\n')}
+</Stmt></BkToCstmrStmt></Document>`;
+  const upload = (id, entries) => inC('POST', '/bank/statements', { name: `sb-${id}.xml`, data: Buffer.from(camt(id, entries)).toString('base64') });
+  const bankLines = async (statementId) => (await inC('GET', `/bank/lines?state=all&statementId=${statementId}`)).data.items;
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const r = await admin.post('/models/company', {
+      name: 'Sicherheiten Leitungsbau GmbH', iban: OWN, bic: 'INGDDEFFXXX', street: 'Am Kanal 4', zip: '45127', city: 'Essen', vatId: 'DE811569869',
+      email: 'buero@sicherheiten.example', phone: '0201 123', purchaseApprovalThreshold: '100000', datevConsultantNumber: '1234567', datevClientNumber: '12345',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    c = r.data.id;
+    assert.equal(r.data.constructionTaxLimit, '5000.00', 'Freigrenze § 48 Abs. 2 EStG');
+    const partner = async (data) => {
+      const p = await inC('POST', '/models/partner', { isCompany: true, street: 'Hauptstr. 1', zip: '45127', city: 'Essen', ...data });
+      assert.equal(p.status, 201, JSON.stringify(p.data));
+      return p.data;
+    };
+    sub = await partner({ name: 'Kanalbau Schmidt GmbH', isSupplier: true, paymentTermDays: 30, constructionServices: true, taxOffice: 'Finanzamt Essen-Süd', taxNumber: '112/5000/1234', retentionPercent: '5', retentionYears: 4 });
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: sub.id, iban: 'DE12370400440532013222', accountHolder: 'Kanalbau Schmidt GmbH' })).status, 201);
+    frei = await partner({ name: 'Elektro Frei GmbH', isSupplier: true, constructionServices: true, taxOffice: 'Finanzamt Dortmund-Ost' });
+    klein = await partner({ name: 'Malerbetrieb Klein', isSupplier: true, constructionServices: true, taxOffice: 'Finanzamt Bochum-Mitte' });
+    normal = await partner({ name: 'Baustoffhandel Normal KG', isSupplier: true });
+    kunde = await partner({ name: 'Stadtwerke Musterstadt AöR', isCustomer: true, retentionPercent: '5', retentionYears: 4 });
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: kunde.id, iban: 'DE13120300001020304099' })).status, 201);
+    kunde2 = await partner({ name: 'Generalunternehmer Bau AG', isCustomer: true });
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: kunde2.id, iban: 'DE02440100460123456789' })).status, 201);
+  });
+
+  test('Eingangsrechnung: Einbehalt aus dem Lieferanten, 15 % Bauabzugsteuer je Zahlung, Einbehalt erst nach Freigabe, Anmeldung je Monat', async () => {
+    b0 = await bill(sub.id, 10000, today(-10));
+    assert.equal(b0.constructionTax, true, 'Vorgabe vom Lieferanten');
+    assert.equal(b0.retentionPercent, '5.00');
+    assert.deepEqual([b0.amountTotal, b0.retentionAmount, b0.retentionHeld, b0.amountDue], ['11900.00', '595.00', '595.00', '11305.00']);
+    assert.equal(b0.retentionUntil, plusYears(b0.invoiceDate, 4), 'Gewährleistung des Lieferanten: 4 Jahre');
+
+    // Dialog: fällig ohne Einbehalt, 85 % überweisen, 15 % Steuer (über der Freigrenze, keine Freistellung)
+    const d = await defaults('vendor_bill', b0.id, 'pay');
+    assert.deepEqual([d.amount, d.taxWithheld, d.constructionTax], ['9609.25', '1695.75', true]);
+
+    const day = today();
+    // Teilzahlung: Steuer passend zur Zahlung
+    let r = await act('vendor_bill', b0.id, 'pay', { paidAt: day, amount: '8500' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Teilzahlung über 8\.500,00\s€ erfasst – offen noch 1\.900,00\s€ – Bauabzugsteuer 1\.500,00\s€ einbehalten$/);
+    // Steuer aus dem Dialog passt nicht mehr zum Betrag: neu berechnet
+    r = await act('vendor_bill', b0.id, 'pay', { paidAt: day, amount: '1109.25', taxWithheld: '1695.75' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /offen nur noch der Sicherheitseinbehalt 595,00\s€ – Bauabzugsteuer 195,75\s€ einbehalten/);
+    let cur = await get('vendor_bill', b0.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld, cur.amountResidual, cur.retentionHeld, cur.amountDue], ['approved', '9609.25', '1695.75', '595.00', '595.00', '0.00']);
+    const notes = await sqlq(`SELECT body FROM messages WHERE model = 'vendor_bill' AND record_id = $1 ORDER BY id`, [b0.id]);
+    assert.ok(notes.some((m) => /Steuerabzug bei Bauleistungen: 15 % Bauabzugsteuer einbehalten \(1\.500,00\s€\): keine gültige Freistellungsbescheinigung/.test(m.body)), JSON.stringify(notes));
+    assert.ok(notes.some((m) => /Sicherheitseinbehalt 595,00\s€ bis/.test(m.body)), 'Freigabe nennt den Einbehalt');
+    // ohne Betrag: nur noch der Einbehalt offen – nicht fällig
+    r = await act('vendor_bill', b0.id, 'pay', { paidAt: day });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Offen ist nur noch der Sicherheitseinbehalt \(595,00\s€ bis \d\d\.\d\d\.\d{4}\)/);
+
+    // Anmeldung je Leistendem und Monat, fällig am 10. des Folgemonats, Finanzamt aus dem Kontakt
+    let [ret, ...more] = await returnOf(sub.id);
+    assert.equal(more.length, 0);
+    const period = `${day.slice(0, 7)}-01`;
+    assert.deepEqual(
+      [ret.period, ret.dueDate, ret.amount, ret.gross, ret.paymentCount, ret.state, ret.taxOffice, ret.partnerTaxNumber, ret.companyId],
+      [period, tenthAfter(period), '1695.75', '11305.00', 2, 'open', 'Finanzamt Essen-Süd', '112/5000/1234', c],
+    );
+    assert.match(ret.name, /^Kanalbau Schmidt GmbH · \d\d\/\d{4}$/);
+    assert.equal((await inC('DELETE', `/models/construction_tax_return/${ret.id}`)).status, 409, 'ergibt sich aus den Zahlungen');
+    await assert.rejects(sqlq('UPDATE construction_tax_returns SET amount = 1 WHERE id = $1', [ret.id]), /ergeben sich aus den Zahlungen/);
+
+    // Einbehalt freigeben: jetzt fällig, mit Steuerabzug überweisen
+    assert.equal((await defaults('vendor_bill', b0.id, 'releaseRetention')).releasedOn, today());
+    r = await act('vendor_bill', b0.id, 'releaseRetention', { releasedOn: day, note: 'Abnahme ohne Mängel' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Einbehalt 595,00\s€ freigegeben – kann jetzt überwiesen werden$/);
+    cur = await get('vendor_bill', b0.id);
+    assert.deepEqual([cur.retentionReleasedOn, cur.retentionHeld, cur.amountDue], [day, '0.00', '595.00']);
+    assert.equal((await act('vendor_bill', b0.id, 'releaseRetention', { releasedOn: day })).status, 409, 'nur einmal');
+    const d2 = await defaults('vendor_bill', b0.id, 'pay');
+    assert.deepEqual([d2.amount, d2.taxWithheld], ['505.75', '89.25']);
+    r = await act('vendor_bill', b0.id, 'pay', { paidAt: day });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    cur = await get('vendor_bill', b0.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld, cur.amountResidual], ['paid', '10115.00', '1785.00', '0.00']);
+    [ret] = await returnOf(sub.id);
+    assert.deepEqual([ret.amount, ret.gross, ret.paymentCount], ['1785.00', '11900.00', 3]);
+
+    // Abrechnungsbeleg für den Lieferanten (§ 48a Abs. 2 EStG)
+    const text = await pdfOf(`/models/construction_tax_return/${ret.id}/pdf`);
+    assert.match(text, /ENTWURF – noch nicht angemeldet/);
+    assert.match(text, /Abrechnung über den Steuerabzug bei Bauleistungen \(§ 48a Abs\. 2 EStG\)/);
+    assert.match(text, /Finanzamt Essen-Süd \(Ihre Steuernummer 112\/5000\/1234\)/);
+    assert.match(text, new RegExp(`${cur.vendorRef}.*11\\.900,00\\s€.*1\\.500,00\\s€`));
+    assert.match(text, /Summe 10\.115,00\s€ 1\.785,00\s€/);
+
+    // offen: nicht löschen, nicht archivieren – die Steuer muss noch an das Finanzamt
+    assert.equal((await inC('DELETE', `/models/construction_tax_return/${ret.id}`)).status, 409);
+    let bulk = await inC('POST', '/models/construction_tax_return/bulk', { ids: [ret.id], action: 'archive' });
+    assert.deepEqual([bulk.data.done, bulk.data.errors[0]?.message], [0, 'Archivieren erst, wenn die Anmeldung bezahlt ist']);
+
+    // anmelden und zahlen
+    r = await act('construction_tax_return', ret.id, 'file', { filedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /1\.785,00\s€ bis \d\d\.\d\d\.\d{4} an das Finanzamt Essen-Süd zahlen/);
+    assert.equal((await act('construction_tax_return', ret.id, 'pay', { paidOn: today() })).status, 200);
+    ret = await get('construction_tax_return', ret.id);
+    assert.deepEqual([ret.state, ret.filedOn, ret.paidOn, ret.corrected], ['paid', today(), today(), false]);
+    assert.doesNotMatch(await pdfOf(`/models/construction_tax_return/${ret.id}/pdf`), /ENTWURF/);
+    // bezahlt: archivieren geht (eine spätere Änderung holt sie zurück, siehe Zahlungslauf-Test)
+    bulk = await inC('POST', '/models/construction_tax_return/bulk', { ids: [ret.id], action: 'archive' });
+    assert.equal(bulk.data.done, 1, JSON.stringify(bulk.data));
+  });
+
+  test('Freistellungsbescheinigung und Freigrenze: kein Abzug; Hinweis auf frühere Zahlungen, sobald die Grenze überschritten wird', async () => {
+    const ex = await inC('POST', '/models/tax_exemption', { partnerId: frei.id, number: 'FB-2026-0815', taxOffice: 'Finanzamt Dortmund-Ost', validFrom: today(-100), validUntil: today(300), checkedOn: today(-100) });
+    assert.equal(ex.status, 201, JSON.stringify(ex.data));
+    const bf = await bill(frei.id, 8000, today(-5));
+    assert.equal(bf.retentionPercent, null, 'kein Einbehalt vereinbart');
+    assert.equal(bf.amountDue, '9520.00');
+    let d = await defaults('vendor_bill', bf.id, 'pay');
+    assert.deepEqual([d.amount, d.taxWithheld], ['9520.00', '0.00']);
+    let r = await act('vendor_bill', bf.id, 'pay', { paidAt: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.message, 'Als bezahlt markiert');
+    assert.equal((await get('vendor_bill', bf.id)).taxWithheld, '0.00');
+    const notes = await sqlq(`SELECT body FROM messages WHERE model = 'vendor_bill' AND record_id = $1`, [bf.id]);
+    assert.ok(notes.some((m) => /ohne Steuerabzug gezahlt: Freistellungsbescheinigung Nr\. FB-2026-0815 gültig bis/.test(m.body)), JSON.stringify(notes));
+    assert.equal((await returnOf(frei.id)).length, 0, 'ohne Abzug keine Anmeldung');
+
+    // unter der Freigrenze (5.000 € im Jahr): kein Abzug …
+    const k1 = await bill(klein.id, 1000, today(-3));
+    d = await defaults('vendor_bill', k1.id, 'pay');
+    assert.deepEqual([d.amount, d.taxWithheld], ['1190.00', '0.00']);
+    assert.equal((await act('vendor_bill', k1.id, 'pay', { paidAt: today() })).status, 200);
+    // … bis die nächste Rechnung sie übersteigt: Abzug und Hinweis auf die Zahlung ohne Abzug
+    const k2 = await bill(klein.id, 5000, today(-1));
+    r = await act('vendor_bill', k2.id, 'pay', { paidAt: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Bauabzugsteuer 892,50\s€ einbehalten – Freigrenze überschritten – Zahlungen \d{4} an diesen Lieferanten ohne Steuerabzug über 1\.190,00\s€/);
+    const cur = await get('vendor_bill', k2.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld], ['paid', '5057.50', '892.50']);
+
+    // Finanzamt am Kontakt geändert: offene Anmeldung zieht nach
+    assert.equal((await inC('PATCH', `/models/partner/${klein.id}`, { taxOffice: 'Finanzamt Bochum-Süd', taxNumber: '350/1234/5678' })).status, 200);
+    const [ret] = await returnOf(klein.id);
+    assert.deepEqual([ret.taxOffice, ret.partnerTaxNumber, ret.amount], ['Finanzamt Bochum-Süd', '350/1234/5678', '892.50']);
+
+    // die Datenbank prüft: 15 % der Gegenleistung, nur bei Bauleistungen
+    const kx = await bill(klein.id, 100, today());
+    await assert.rejects(sqlq('INSERT INTO vendor_bill_payments (bill_id, date, amount, tax_withheld, company_id) VALUES ($1, current_date, 100, 5, $2)', [kx.id, c]), /15 % der Gegenleistung/);
+    const nb = await bill(normal.id, 100, today());
+    assert.equal(nb.constructionTax, false);
+    await assert.rejects(sqlq('INSERT INTO vendor_bill_payments (bill_id, date, amount, tax_withheld, company_id) VALUES ($1, current_date, 85, 15, $2)', [nb.id, c]), /nur bei Bauleistungen/);
+    assert.equal((await defaults('vendor_bill', nb.id, 'pay')).taxWithheld, '0.00');
+  });
+
+  test('Zahlungslauf und Bankabgleich: 85 % überweisen, Einbehalt bleibt stehen; Abbuchung mit Steuerabzug zugeordnet; spätere Zahlung → Anmeldung berichtigen', async () => {
+    const pb = await bill(sub.id, 6000, today(-40)); // fällig seit 10 Tagen; allein über der Freigrenze
+    assert.deepEqual([pb.retentionAmount, pb.amountDue], ['357.00', '6783.00']);
+    const run = (await inC('POST', '/models/payment_run', {})).data;
+    let r = await act('payment_run', run.id, 'collect');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Bauabzugsteuer 1\.017,45\s€ einbehalten/);
+    const lines = (await inC('GET', `/models/payment_run_line?f.runId=${run.id}&limit=100`)).data.items;
+    const line = lines.find((l) => l.billId === pb.id);
+    assert.ok(line, JSON.stringify(lines));
+    assert.deepEqual([line.amount, line.taxWithheld], ['5765.55', '1017.45']);
+    assert.match(line.remittance, /, abzgl\. Sicherheitseinbehalt 357,00 EUR, abzgl\. Bauabzugsteuer 1017,45 EUR$/);
+    assert.ok(!lines.some((l) => l.billId === b0.id), 'bezahlt');
+    r = await act('payment_run', run.id, 'execute');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Bauabzugsteuer 1\.017,45\s€ einbehalten/);
+    const done = await get('payment_run', run.id);
+    assert.equal(done.taxTotal, '1017.45');
+    let cur = await get('vendor_bill', pb.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld, cur.amountResidual, cur.amountDue], ['approved', '5765.55', '1017.45', '357.00', '0.00']);
+
+    // Abbuchung über 85 % mit Rechnungsnummer: Steuerabzug wird mitgebucht
+    const bb = await bill(sub.id, 4000, today(-5));
+    assert.equal(bb.amountDue, '4522.00');
+    r = await upload('A', [{ dir: 'DBIT', amount: '3843.70', name: 'Kanalbau Schmidt GmbH', iban: 'DE12370400440532013222', text: `Rechnung ${bb.vendorRef}` }]);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 1, 'automatisch zugeordnet');
+    cur = await get('vendor_bill', bb.id);
+    assert.deepEqual([cur.amountPaid, cur.taxWithheld, cur.amountResidual, cur.retentionHeld], ['3843.70', '678.30', '238.00', '238.00']);
+
+    // nach Anmeldung und Zahlung kamen Abzüge im selben Monat dazu: Anmeldung berichtigen
+    const month = `${today().slice(0, 7)}-01`;
+    // die Anmeldung war bezahlt und archiviert – die Änderung holt sie zurück in die Liste
+    const same = (await returnOf(sub.id)).find((x) => x.period === month);
+    const expected = (1785 + (run.executionDate.slice(0, 7) === today().slice(0, 7) ? 1017.45 : 0) + 678.3).toFixed(2);
+    assert.deepEqual([same.state, same.corrected, same.amount], ['paid', true, expected], 'geändert nach der Anmeldung');
+    const msgs = await sqlq(`SELECT body FROM messages WHERE model = 'construction_tax_return' AND record_id = $1`, [same.id]);
+    assert.ok(msgs.some((m) => /bitte eine berichtigte Anmeldung abgeben/.test(m.body)), JSON.stringify(msgs));
+    assert.equal((await act('construction_tax_return', same.id, 'pay', { paidOn: today() })).status, 409, 'erst berichtigen');
+    r = await act('construction_tax_return', same.id, 'corrected', { filedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /nach Ausgleich der Differenz wieder „Bezahlt“/);
+    const after = await get('construction_tax_return', same.id);
+    assert.deepEqual([after.state, after.corrected, after.paidOn, after.amount], ['filed', false, null, expected]);
+    assert.equal((await act('construction_tax_return', same.id, 'pay', { paidOn: today() })).status, 200);
+  });
+
+  test('Ausgangsrechnung: Einbehalt auf der Rechnung, gemahnt und erwartet wird nur das Fällige, Bürgschaft löst den Einbehalt ab', async () => {
+    inv = await invoice(kunde.id, 10000, { serviceStart: today(-60), serviceEnd: today(-45) });
+    assert.equal(inv.retentionPercent, '5.00', 'Vorgabe vom Kunden');
+    assert.deepEqual([inv.amountTotal, inv.retentionAmount, inv.retentionHeld, inv.amountDue], ['11900.00', '595.00', '595.00', '11305.00']);
+    assert.equal(inv.retentionUntil, plusYears(inv.serviceEnd, 4), 'ab Leistungsende');
+    // Rechnung: Hinweis auf den Einbehalt, Rechnungsbetrag unverändert
+    const text = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.match(text, /Vereinbarter Sicherheitseinbehalt 5 % \(595,00\s€\) bis \d\d\.\d\d\.\d{4}: zahlbar sind jetzt 11\.305,00\s€/);
+    assert.equal((await defaults('invoice', inv.id, 'pay')).amount, '11305.00');
+
+    // Mahnung: nur das Fällige, der Einbehalt als eigene Zeile
+    let r = await act('invoice', inv.id, 'dun');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const dun = await fetch(`${BASE}/attachments/${r.data.download}`, { headers: { authorization: `Bearer ${token}` } });
+    const dunText = await pdfText(Buffer.from(await dun.arrayBuffer()));
+    assert.match(dunText, /Sicherheitseinbehalt bis \d\d\.\d\d\.\d{4} \(noch nicht fällig\) − 595,00\s€/);
+    assert.match(dunText, /Offener Betrag 11\.305,00\s€/);
+
+    // Zahlungseingang ohne Einbehalt: automatisch zugeordnet, der Einbehalt bleibt offen
+    r = await upload('B', [{ dir: 'CRDT', amount: '11305.00', name: 'Stadtwerke Musterstadt', iban: 'DE13120300001020304099', text: `Rechnung ${inv.number}` }]);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 1);
+    let cur = await get('invoice', inv.id);
+    assert.deepEqual([cur.state, cur.amountResidual, cur.amountDue, cur.retentionHeld], ['posted', '595.00', '0.00', '595.00']);
+    r = await act('invoice', inv.id, 'dun');
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Offen ist nur noch der Sicherheitseinbehalt/);
+
+    // Bürgschaft (von uns gestellt) löst den Einbehalt ab: jetzt fällig
+    r = await act('invoice', inv.id, 'guaranteeRetention', { guarantor: 'Sparkasse Essen', guarantorRef: 'AV-2026-17', amount: '500', issuedOn: today(), releasedOn: today() });
+    assert.equal(r.status, 400, 'deckt den Einbehalt nicht');
+    assert.match(r.data.message, /Die Bürgschaft über 500,00\s€ deckt den Einbehalt von 595,00\s€ nicht/);
+    r = await act('invoice', inv.id, 'guaranteeRetention', { guarantor: 'Sparkasse Essen', guarantorRef: 'AV-2026-17', amount: '595', issuedOn: today(), releasedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Einbehalt durch Bürgschaft BS-\d{5} abgelöst – 595,00\s€ jetzt fällig$/);
+    cur = await get('invoice', inv.id);
+    assert.deepEqual([cur.retentionReleasedOn, cur.retentionHeld, cur.amountDue], [today(), '0.00', '595.00']);
+    const g = await get('guarantee', cur.retentionGuaranteeId);
+    assert.deepEqual([g.direction, g.kind, g.partnerId, g.amount, g.returnDue, g.state, g.companyId, g.guarantor], ['given', 'warranty', kunde.id, '595.00', inv.retentionUntil, 'active', c, 'Sparkasse Essen']);
+    assert.equal((await inC('DELETE', `/models/guarantee/${g.id}`)).status, 409, 'löst einen Einbehalt ab');
+    assert.equal((await act('invoice', inv.id, 'releaseRetention', { releasedOn: today() })).status, 409, 'schon abgelöst');
+    // Rückgabe der Urkunde
+    r = await act('guarantee', g.id, 'returned', { returnedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Avalprovision endet/);
+    assert.deepEqual([(await get('guarantee', g.id)).state, (await get('guarantee', g.id)).returnedOn], ['returned', today()]);
+  });
+
+  test('Kunde behält 15 % Bauabzugsteuer ein: Bankabgleich schlägt den Abzug vor, „Zahlung erfassen“ gleicht ihn aus, DATEV nennt ihn', async () => {
+    const i2 = await invoice(kunde2.id, 1000);
+    assert.equal(i2.retentionPercent, null);
+    let r = await upload('C', [{ dir: 'CRDT', amount: '1011.50', name: 'Generalunternehmer Bau', iban: 'DE02440100460123456789', text: `RE ${i2.number}` }]);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 0, 'nicht automatisch – bitte prüfen');
+    const [bl] = await bankLines(r.data.statements[0].id);
+    const s = bl.suggestions.find((x) => x.id === i2.id);
+    assert.deepEqual([s.amount, s.writeoff, s.writeoffReason], [1011.5, 178.5, 'construction_tax']);
+    r = await inC('POST', `/bank/lines/${bl.id}/assign`, { items: [{ model: 'invoice', id: i2.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoffReason }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await get('invoice', i2.id)).state, 'paid');
+    const [p] = (await inC('GET', `/models/invoice_payment?f.invoiceId=${i2.id}`)).data.items;
+    assert.deepEqual([p.amount, p.writeoff, p.writeoffReason], ['1011.50', '178.50', 'construction_tax']);
+
+    // über „Zahlung erfassen“: Rest „Bauabzugsteuer“ = 15 % passend zur Zahlung
+    const i3 = await invoice(kunde2.id, 2000);
+    r = await act('invoice', i3.id, 'pay', { date: today(), amount: '2023.00', rest: 'construction_tax' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const cur = await get('invoice', i3.id);
+    assert.deepEqual([cur.state, cur.amountResidual], ['paid', '0.00']);
+    // die Datenbank prüft die 15 %
+    await assert.rejects(
+      sqlq(`INSERT INTO invoice_payments (invoice_id, date, amount, writeoff, writeoff_reason, company_id) VALUES ($1, current_date, 100, 50, 'construction_tax', $2)`, [inv.id, c]),
+      /der Kunde behält 15 % der Gegenleistung ein/,
+    );
+
+    // DATEV-Zahlungen: Bauabzugsteuer beim Lieferanten nur mit Konto; vom Kunden einbehaltene als Hinweis
+    // innerhalb eines Wirtschaftsjahres bleiben
+    const year = today().slice(0, 4);
+    const from = today(-1) < `${year}-01-01` ? `${year}-01-01` : today(-1);
+    const to = today(5) > `${year}-12-31` ? `${year}-12-31` : today(5);
+    const out = () => inC('POST', '/models/datev_payment_export/list-actions/payments', { from, to });
+    const lastWarnings = async () => (await inC('GET', '/models/datev_payment_export?limit=1&order=-id')).data.items[0].warnings;
+    r = await out();
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let warn = await lastWarnings();
+    assert.match(warn, /Bauabzugsteuer nicht übergeben, weil kein Konto eingetragen ist/);
+    assert.match(warn, /vom Kunden einbehaltene Bauabzugsteuer über 178,50 EUR/);
+    assert.equal((await admin.patch(`/models/company/${c}`, { datevConstructionTaxAccount: '1741' })).status, 200);
+    const nb = await bill(sub.id, 100, today());
+    assert.equal((await act('vendor_bill', nb.id, 'pay', { paidAt: today(), amount: '85' })).status, 200);
+    r = await out();
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const rows = new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64')).split('\r\n').slice(2).filter(Boolean);
+    const cred = (await get('partner', sub.id)).creditorNumber;
+    const ddmm = `${today().slice(8, 10)}${today().slice(5, 7)}`;
+    assert.ok(rows.some((x) => x.startsWith(`85,00;"S";"EUR";;;;${cred};1200;;${ddmm};"${nb.vendorRef}";`)), rows.join('\n'));
+    assert.ok(rows.some((x) => x.startsWith(`15,00;"S";"EUR";;;;${cred};1741;;${ddmm};"${nb.vendorRef}";`)), rows.join('\n'));
+    warn = await lastWarnings();
+    assert.match(warn, /Bauabzugsteuer 15,00 EUR auf Konto 1741/);
+    assert.doesNotMatch(warn, /kein Konto eingetragen/);
+  });
+
+  test('Erinnerungen: Einbehalt bald fällig, Bürgschaft zur Rückgabe, Anmeldung bis zum 10.; jede nur einmal', async () => {
+    // Einbehalt beim Nachunternehmer läuft in 10 Tagen ab
+    const rb = await bill(sub.id, 1000, today(-3), { retentionUntil: today(10) });
+    assert.equal(rb.retentionUntil, today(10));
+    const g = await inC('POST', '/models/guarantee', { direction: 'received', kind: 'performance', partnerId: sub.id, guarantor: 'R+V Versicherung', amount: '5000', returnDue: today(20) });
+    assert.equal(g.status, 201, JSON.stringify(g.data));
+    assert.match(g.data.number, /^BS-\d{5}$/);
+    assert.equal(g.data.state, 'active');
+    const [{ n }] = await sqlq('SELECT retention_remind() AS n');
+    assert.ok(n >= 2, String(n));
+    const sent = await sqlq(`SELECT kind, target_id FROM billing_reminders WHERE (kind = 'retention_out' AND target_id = $1) OR (kind = 'guarantee' AND target_id = $2)`, [rb.id, g.data.id]);
+    assert.equal(sent.length, 2);
+    const [{ n: again }] = await sqlq('SELECT retention_remind() AS n');
+    const resent = await sqlq(`SELECT count(*)::int AS k FROM billing_reminders WHERE sent_on = current_date`);
+    assert.ok(again < n, 'nicht noch einmal');
+    assert.ok(resent[0].k >= 2);
+    // „Einbehalt verlängern“ nach Mängelrüge
+    const r = await act('vendor_bill', rb.id, 'retentionUntil', { retentionUntil: today(400) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await get('vendor_bill', rb.id)).retentionUntil, today(400));
+  });
+});

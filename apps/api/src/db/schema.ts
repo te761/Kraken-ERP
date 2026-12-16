@@ -108,6 +108,10 @@ export const companies = pgTable('companies', {
     vacationExitRule: varchar('vacation_exit_rule', { length: 10 }).notNull().default('statutory'),
     /** DATEV LODAS: eigene Lohnart für Arbeitsstunden (Stundenlöhner) */
     lodasHoursWageType: varchar('lodas_hours_wage_type', { length: 10 }),
+    /** Steuerabzug bei Bauleistungen: Freigrenze je Leistendem und Jahr (§ 48 Abs. 2 EStG: 5.000 €, bei ausschließlich steuerfreier Vermietung 15.000 €) */
+    constructionTaxLimit: numeric('construction_tax_limit', { precision: 14, scale: 2 }).notNull().default('5000'),
+    /** DATEV-Konto für einbehaltene Bauabzugsteuer (Verbindlichkeit gegenüber dem Finanzamt); leer = nicht übergeben, Hinweis */
+    datevConstructionTaxAccount: varchar('datev_construction_tax_account', { length: 9 }),
     /** DATEV LODAS: Stunden als Monatssumme (sum) oder je Tag im Kalendarium (daily) */
     lodasHoursMode: varchar('lodas_hours_mode', { length: 5 }).notNull().default('sum'),
     /** DATEV LODAS: Lohnart für ausgezahlte Überstunden */
@@ -327,6 +331,14 @@ export const partners = pgTable(
     paymentTermDays: integer('payment_term_days'),
     /** Bauleistungen nach § 13b UStG: Leistungsempfänger schuldet die Steuer */
     reverseCharge: boolean('reverse_charge').notNull().default(false),
+    /** Sicherheitseinbehalt in % (Vorgabe für die Rechnungen; leer = keiner) und Gewährleistung in Jahren (leer = 5) */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionYears: smallint('retention_years'),
+    /** Lieferant erbringt Bauleistungen: Steuerabzug nach § 48 EStG, wenn keine Freistellungsbescheinigung vorliegt */
+    constructionServices: boolean('construction_services').notNull().default(false),
+    /** zuständiges Finanzamt und Steuernummer (Anmeldung und Abrechnungsbeleg der Bauabzugsteuer) */
+    taxOffice: varchar('tax_office', { length: 100 }),
+    taxNumber: varchar('tax_number', { length: 30 }),
     /** Leitweg-ID / Käuferreferenz für XRechnung (BT-10) */
     buyerReference: varchar('buyer_reference', { length: 100 }),
     /** Rechnungen und Mahnungen per E-Mail an diese Adresse(n); leer = E-Mail des Kontakts */
@@ -894,6 +906,9 @@ export const saleOrders = pgTable(
     frameOrderRef: varchar('frame_order_ref', { length: 100 }),
     paymentTermDays: integer('payment_term_days'),
     handlingFeePercent: numeric('handling_fee_percent', { precision: 5, scale: 2 }),
+    /** Sicherheitseinbehalt in % (vereinbart; Vorgabe vom Kunden; leer = keiner) und Gewährleistung in Jahren (leer = 5) */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionYears: smallint('retention_years'),
     amountUntaxed: amount('amount_untaxed'),
     amountInvoiced: amount('amount_invoiced'),
     notes: text('notes'),
@@ -1125,6 +1140,19 @@ export const invoices = pgTable(
     /** aus dem Kunden übernommen; debit = wird per Lastschrift eingezogen */
     paymentMethod: varchar('payment_method', { length: 10 }).notNull().default('transfer'),
     debitRunId: integer('debit_run_id').references((): AnyPgColumn => debitRuns.id),
+    /** Sicherheitseinbehalt: Prozentsatz, Betrag (beim Buchen vom Bruttobetrag), läuft bis, freigegeben am, abgelöst durch Bürgschaft */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionAmount: amount('retention_amount'),
+    retentionUntil: date('retention_until'),
+    retentionReleasedOn: date('retention_released_on'),
+    retentionGuaranteeId: integer('retention_guarantee_id').references((): AnyPgColumn => guarantees.id),
+    /** noch einbehalten (Datenbank) – und was ohne Einbehalt offen ist: das wird gemahnt, eingezogen bzw. überwiesen */
+    retentionHeld: numeric('retention_held', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`CASE WHEN state IN ('posted', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
+    amountDue: numeric('amount_due', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`amount_residual - CASE WHEN state IN ('posted', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
     /** zuletzt per E-Mail versendet */
     sentAt: timestamp('sent_at', { withTimezone: true }),
     sentTo: varchar('sent_to', { length: 300 }),
@@ -1702,6 +1730,9 @@ export const purchaseOrders = pgTable(
     receiptState: varchar('receipt_state', { length: 10 }).notNull().default('none'),
     /** none / partial / full – aus den erfassten Eingangsrechnungen */
     billState: varchar('bill_state', { length: 10 }).notNull().default('none'),
+    /** Sicherheitseinbehalt in % (vereinbart; Vorgabe vom Lieferanten; leer = keiner) und Gewährleistung in Jahren (leer = 5) */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionYears: smallint('retention_years'),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
@@ -2078,8 +2109,26 @@ export const vendorBills = pgTable(
     amountPaid: numeric('amount_paid', { precision: 14, scale: 2 }).notNull().default('0'),
     /** Summe Skonto/Abzug der Zahlungen – pflegt die Datenbank */
     discount: numeric('discount', { precision: 14, scale: 2 }).notNull().default('0'),
-    /** noch offen: Rechnungsbetrag − gezahlt − Skonto */
+    /** Steuerabzug bei Bauleistungen (§ 48 EStG) aus den Zahlungen – pflegt die Datenbank */
+    taxWithheld: numeric('tax_withheld', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** noch offen: Rechnungsbetrag − gezahlt − Skonto − Steuerabzug */
     amountResidual: numeric('amount_residual', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** Bauleistung: bei Zahlungen 15 % Steuerabzug, wenn keine Freistellungsbescheinigung vorliegt (Vorgabe vom Lieferanten) */
+    constructionTax: boolean('construction_tax').notNull().default(false),
+    /** Sicherheitseinbehalt: Prozentsatz, Betrag (beim Freigeben vom Bruttobetrag), läuft bis, freigegeben am, abgelöst durch Bürgschaft */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionAmount: amount('retention_amount'),
+    retentionUntil: date('retention_until'),
+    retentionReleasedOn: date('retention_released_on'),
+    retentionGuaranteeId: integer('retention_guarantee_id').references((): AnyPgColumn => guarantees.id),
+    /** noch einbehalten (Datenbank) – und was ohne Einbehalt offen ist: das wird gemahnt, eingezogen bzw. überwiesen */
+    retentionHeld: numeric('retention_held', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`CASE WHEN state IN ('approved', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
+    amountDue: numeric('amount_due', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`amount_residual - CASE WHEN state IN ('approved', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
+
     projectId: integer('project_id').references(() => projects.id),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
@@ -2733,6 +2782,8 @@ export const paymentRuns = pgTable(
     amountTotal: amount('amount_total'),
     /** genutztes Skonto aller Überweisungen */
     discountTotal: amount('discount_total'),
+    /** einbehaltene Bauabzugsteuer aller Überweisungen */
+    taxTotal: amount('tax_total'),
     lineCount: integer('line_count').notNull().default(0),
     /** erzeugte pain.001-Datei */
     fileId: integer('file_id').references((): AnyPgColumn => attachments.id),
@@ -2768,6 +2819,8 @@ export const paymentRunLines = pgTable(
     amount: amount('amount'),
     /** genutztes Skonto (gilt mit der Überweisung als ausgeglichen) */
     discount: amount('discount'),
+    /** einbehaltene Bauabzugsteuer (gilt mit der Überweisung als ausgeglichen) */
+    taxWithheld: amount('tax_withheld'),
     iban: varchar('iban', { length: 34 }).notNull(),
     bic: varchar('bic', { length: 11 }),
     accountHolder: varchar('account_holder', { length: 70 }).notNull(),
@@ -2829,6 +2882,8 @@ export const vendorBillPayments = pgTable(
     amount: amount('amount'),
     /** zusätzlich ausgeglichen ohne Geldfluss: Skonto oder anderer Abzug */
     discount: amount('discount'),
+    /** Steuerabzug bei Bauleistungen: 15 % der Gegenleistung, geht an das Finanzamt des Lieferanten */
+    taxWithheld: amount('tax_withheld'),
     bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
     note: varchar('note', { length: 300 }),
     /** Rückbuchung nach der DATEV-Übergabe: hebt diese Zahlung mit umgekehrten Beträgen auf */
@@ -2844,6 +2899,122 @@ export const vendorBillPayments = pgTable(
     uniqueIndex('vendor_bill_payments_reversal_uq').on(t.reversalOfId),
     uniqueIndex('vendor_bill_payments_run_line_uq').on(t.paymentRunLineId).where(sql`reversal_of_id IS NULL`),
   ],
+);
+
+/* ───────────── Sicherheiten und Steuerabzug bei Bauleistungen ───────────── */
+
+/** Bürgschaft: gestellt (unsere Bank bürgt gegenüber dem Kunden, Aval) oder erhalten (vom Nachunternehmer) */
+export const guarantees = pgTable(
+  'guarantees',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    /** given = von uns gestellt, received = vom Lieferanten erhalten */
+    direction: varchar('direction', { length: 10 }).notNull(),
+    /** performance = Vertragserfüllung, warranty = Mängelansprüche, advance = Vorauszahlung/Abschlag, payment = Zahlung (§ 650f BGB) */
+    kind: varchar('kind', { length: 20 }).notNull().default('warranty'),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** Bank oder Versicherer und deren Nummer der Bürgschaft */
+    guarantor: varchar('guarantor', { length: 200 }),
+    guarantorRef: varchar('guarantor_ref', { length: 100 }),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    issuedOn: date('issued_on'),
+    /** befristet bis (leer = unbefristet) */
+    expiresOn: date('expires_on'),
+    /** Rückgabe fällig ab (Ende der Gewährleistung bzw. Abnahme) */
+    returnDue: date('return_due'),
+    projectId: integer('project_id').references(() => projects.id),
+    saleOrderId: integer('sale_order_id').references(() => saleOrders.id),
+    purchaseOrderId: integer('purchase_order_id').references(() => purchaseOrders.id),
+    /** active / returned / claimed (in Anspruch genommen) */
+    state: varchar('state', { length: 10 }).notNull().default('active'),
+    returnedOn: date('returned_on'),
+    /** Avalprovision in % im Jahr (nur gestellte) */
+    feePercent: numeric('fee_percent', { precision: 6, scale: 3 }),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('guarantees_partner_idx').on(t.partnerId),
+    index('guarantees_project_idx').on(t.projectId),
+    index('guarantees_sale_order_idx').on(t.saleOrderId),
+    index('guarantees_purchase_order_idx').on(t.purchaseOrderId),
+    index('guarantees_open_idx').on(t.returnDue).where(sql`state = 'active' AND active`),
+  ],
+);
+
+/** Freistellungsbescheinigung (§ 48b EStG) eines Nachunternehmers – allgemein oder nur für eine Bestellung */
+export const taxExemptions = pgTable(
+  'tax_exemptions',
+  {
+    id: serial('id').primaryKey(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id, { onDelete: 'cascade' }),
+    number: varchar('number', { length: 50 }).notNull(),
+    taxOffice: varchar('tax_office', { length: 100 }),
+    validFrom: date('valid_from').notNull(),
+    validUntil: date('valid_until').notNull(),
+    purchaseOrderId: integer('purchase_order_id').references(() => purchaseOrders.id),
+    /** beim Bundeszentralamt für Steuern geprüft am */
+    checkedOn: date('checked_on'),
+    notes: text('notes'),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('tax_exemptions_partner_idx').on(t.partnerId, t.validUntil), index('tax_exemptions_order_idx').on(t.purchaseOrderId)],
+);
+
+/** Anmeldung des Steuerabzugs je Leistendem und Monat – führt die Datenbank aus den Zahlungen mit Steuerabzug */
+export const constructionTaxReturns = pgTable(
+  'construction_tax_returns',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 250 }).notNull(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** Anmeldungszeitraum: erster Tag des Monats */
+    period: date('period').notNull(),
+    taxOffice: varchar('tax_office', { length: 100 }),
+    partnerTaxNumber: varchar('partner_tax_number', { length: 30 }),
+    /** Gegenleistungen (gezahlt + Abzug) und Steuerabzug */
+    gross: amount('gross'),
+    amount: amount('amount'),
+    paymentCount: integer('payment_count').notNull().default(0),
+    /** 10. des Folgemonats */
+    dueDate: date('due_date').notNull(),
+    /** open / filed (angemeldet) / paid (abgeführt) */
+    state: varchar('state', { length: 10 }).notNull().default('open'),
+    filedOn: date('filed_on'),
+    paidOn: date('paid_on'),
+    /** nach der Anmeldung geändert: berichtigte Anmeldung nötig */
+    corrected: boolean('corrected').notNull().default(false),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('construction_tax_returns_uq').on(sql`coalesce(company_id, 0)`, t.partnerId, t.period),
+    index('construction_tax_returns_partner_idx').on(t.partnerId),
+    index('construction_tax_returns_due_idx').on(t.dueDate).where(sql`state = 'open' OR corrected`),
+  ],
+);
+
+/** Merker der Erinnerungen (fällige Einbehalte, Bürgschaften, Anmeldungen, Freistellungsbescheinigungen) */
+export const billingReminders = pgTable(
+  'billing_reminders',
+  {
+    kind: varchar('kind', { length: 20 }).notNull(),
+    targetId: integer('target_id').notNull(),
+    sentOn: date('sent_on').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
 );
 
 /** eingelesener Kontoauszug (camt.053 / camt.052 / camt.054) */

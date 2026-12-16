@@ -21,6 +21,10 @@ const READONLY_SAFETY = ['vehicle_maintenance', 'maintenance_tag', 'inspection',
 /** Lieferantenpreise, Rabattgruppen und Datanorm-Import (Einkauf, Stammdatenpflege: voll; Lager, Disposition, Faktura: lesen) */
 const SUPPLIER_PRICES = ['supplier_item', 'supplier_discount', 'datanorm_import'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]);
 const SUPPLIER_PRICES_READ = ['supplier_item.read', 'supplier_discount.read'];
+/** Sicherheiten und Bauabzugsteuer: Bürgschaften, Freistellungsbescheinigungen, Anmeldungen (Faktura voll; Einkauf pflegt die Bescheinigungen) */
+const SECURITIES = ['guarantee', 'tax_exemption'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(['construction_tax_return.read', 'construction_tax_return.write']);
+const SECURITIES_PURCHASE = ['tax_exemption.read', 'tax_exemption.create', 'tax_exemption.write', 'guarantee.read', 'construction_tax_return.read'];
+const SECURITIES_READ = ['guarantee.read', 'tax_exemption.read', 'construction_tax_return.read'];
 
 /**
  * Grunddaten anlegen. Idempotent: läuft bei jedem Start, legt aber nur an, was fehlt,
@@ -107,7 +111,7 @@ export async function seed() {
           .concat(['payment_run_line.read', 'payment_run_line.delete'])
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read'])
-          .concat(['project.costing', ...SUPPLIER_PRICES_READ]),
+          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES]),
       },
       {
         name: 'Vertrieb',
@@ -129,7 +133,7 @@ export async function seed() {
         permissions: [...PURCHASE, 'product', 'partner', 'partner_bank']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['vendor_bill_payment.read', 'vendor_bill_payment.create', 'vendor_bill_payment.delete', 'inbox_message.read', 'inbox_message.write', 'purchase_order.delete', 'purchase_order_line.delete', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'project.read', 'task.read', 'uom.read', 'product_category.read', 'company.read', 'user.read', 'business_area.read', 'project_template.read', 'device.read'])
-          .concat(SUPPLIER_PRICES),
+          .concat(SUPPLIER_PRICES, SECURITIES_PURCHASE),
       },
       {
         name: 'Lager',
@@ -164,7 +168,7 @@ export async function seed() {
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill', 'vendor_bill_payment',
           'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'payment_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
-        ].map((m) => `${m}.read`).concat([...SUPPLIER_PRICES_READ, 'attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
+        ].map((m) => `${m}.read`).concat([...SUPPLIER_PRICES_READ, ...SECURITIES_READ, 'attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
       },
       {
         name: 'Dashboards gestalten',
@@ -216,6 +220,7 @@ export async function seed() {
       { code: 'cable_piece', name: 'Kabelstück', prefix: 'KP-', padding: 5, nextNumber: 1 },
       { code: 'stock_inventory', name: 'Inventur', prefix: 'INV-', padding: 5, nextNumber: 1 },
       { code: 'vendor_bill', name: 'Eingangsrechnung', prefix: 'ER-', padding: 5, nextNumber: 1 },
+      { code: 'guarantee', name: 'Bürgschaft', prefix: 'BS-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 

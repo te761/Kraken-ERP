@@ -66,7 +66,8 @@ export async function collectDue(tx: Tx, user: UserContext, run: Run) {
         eq(invoices.kind, 'invoice'),
         eq(invoices.paymentMethod, 'debit'),
         eq(invoices.active, true),
-        gt(invoices.amountResidual, '0'),
+        // fällig ohne laufenden Sicherheitseinbehalt (der wird erst nach der Freigabe eingezogen)
+        gt(invoices.amountDue, '0'),
         // Rechnung mit negativem Betrag (Guthaben): wir erstatten, es wird nichts eingezogen
         gt(invoices.amountTotal, '0'),
         eq(invoices.companyId, run.companyId),
@@ -110,7 +111,7 @@ export async function collectDue(tx: Tx, user: UserContext, run: Run) {
       runId: run.id,
       invoiceId: inv.id,
       partnerId: p.id,
-      amount: String(num(inv.amountResidual)),
+      amount: String(num(inv.amountDue)),
       mandateRef: p.mandateRef,
       mandateDate: p.mandateDate,
       iban: bank.iban,
@@ -164,7 +165,7 @@ export async function executeRun(tx: Tx, user: UserContext, run: Run) {
 
   // Beträge auffrischen: Zwischenzahlungen verkleinern den Einzug, ausgeglichene Rechnungen fliegen raus
   const invs = await tx.select().from(invoices).where(inArray(invoices.id, lines.map((l) => l.invoiceId)));
-  const open = new Map(invs.map((i) => [i.id, num(i.amountResidual)]));
+  const open = new Map(invs.map((i) => [i.id, num(i.amountDue)]));
   const keep = [];
   for (const l of lines) {
     const residual = open.get(l.invoiceId) ?? 0;

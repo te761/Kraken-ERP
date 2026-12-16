@@ -44,6 +44,15 @@ Abgezogen wird es nur vor der ersten Zahlung und nur, wenn der Ausführungstag n
 wie bei „Zahlung erfassen“ als Skonto/Abzug gebucht; der DATEV-Zahlungsexport bucht ihn auf „Erhaltene Skonti“. Gilt
 für eine Rechnung kein Skonto, die Zeile vor dem Verbuchen löschen und die Rechnung von Hand bezahlen.
 
+### Sicherheitseinbehalt und Bauabzugsteuer
+
+- Ein **Sicherheitseinbehalt** bleibt stehen: Überwiesen wird nur der fällige Teil, der Einbehalt erst nach
+  „Einbehalt freigeben“.
+- Bei **Bauleistungen** ohne gültige Freistellungsbescheinigung überweist der Lauf 85 % und bucht 15 % als
+  Steuerabzug. Der Verwendungszweck nennt den Abzug, z. B. „…, abzgl. Bauabzugsteuer 178,50 EUR“.
+
+Mehr dazu unter [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](sicherheiten-bauabzugsteuer.md).
+
 ### Bankabgleich
 
 Die Zahlungen sind mit dem Lauf schon gebucht. Der Kontoauszug belegt sie nur, es entsteht keine zweite Zahlung.

@@ -67,7 +67,8 @@ export function ActionDialog(props: {
         <h2 ref={title} tabIndex={-1} className="dlg-title">
           {props.action.label}
         </h2>
-        {shown.map((f) => (
+        {/* versteckte Eingaben (hidden) tragen nur Vorgaben aus dem Datensatz, z. B. für showIf */}
+        {shown.filter((f) => !f.hidden).map((f) => (
           <FieldRow
             key={f.key}
             field={{ ...f, readonly: false, list: false, search: false }}

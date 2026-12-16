@@ -71,7 +71,7 @@ export const DEFAULT_DASHBOARDS: DefaultDashboard[] = [
     panels: layout([
       stat('Umsatz (netto)', 'invoice', { measure: 'sum', field: 'amountUntaxed', dateField: 'invoiceDate', filter: BOOKED, unit: 'money', compare: true, link: '/m/invoice' }),
       stat('Offene Posten', 'invoice', { measure: 'sum', field: 'amountResidual', filter: 'f.state=posted', ignoreRange: true, unit: 'money', lowerIsBetter: true, link: '/m/invoice?f.state=posted' }),
-      stat('Davon überfällig', 'invoice', { measure: 'sum', field: 'amountResidual', filter: 'f.state=posted&f.dueDate__lt={{heute}}', ignoreRange: true, unit: 'money', lowerIsBetter: true }),
+      stat('Davon überfällig', 'invoice', { measure: 'sum', field: 'amountDue', filter: 'f.state=posted&f.dueDate__lt={{heute}}', ignoreRange: true, unit: 'money', lowerIsBetter: true }),
       stat('Rechnungsentwürfe', 'invoice', { filter: 'f.state=draft', ignoreRange: true, link: '/m/invoice?f.state=draft' }),
       chart('bar', 'Umsatz je Monat', 'invoice', { measure: 'sum', field: 'amountUntaxed', dateField: 'invoiceDate', interval: 'month', filter: BOOKED }, { unit: 'money' }, 8),
       chart('pie', 'Umsatz nach Geschäftsbereich', 'invoice', { measure: 'sum', field: 'amountUntaxed', groupBy: 'businessAreaId', dateField: 'invoiceDate', filter: BOOKED }, { unit: 'money' }, 4),

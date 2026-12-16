@@ -26,6 +26,7 @@ import { deviceKindModel, taxNoteModel } from './lookups';
 import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
 import { paymentRunLineModel, paymentRunModel } from './transfer';
+import { constructionTaxReturnModel, guaranteeModel, taxExemptionModel } from './securities';
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
 import {
@@ -60,6 +61,9 @@ export function registerAllModels() {
   debitRunLineModel,
   paymentRunModel,
   paymentRunLineModel,
+  guaranteeModel,
+  taxExemptionModel,
+  constructionTaxReturnModel,
   ticketModel,
   ticketTeamModel,
   qmDocumentModel,

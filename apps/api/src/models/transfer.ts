@@ -56,6 +56,7 @@ export const paymentRunModel = defineModel({
     },
     amountTotal: { label: 'Summe', type: 'money', readonly: true, list: true, group: 'main' },
     discountTotal: { label: 'Skonto genutzt', type: 'money', readonly: true, list: true, group: 'main', help: 'Skonto der Lieferanten (Kontakt › Verkauf & Einkauf), solange es am Ausführungstag noch gilt' },
+    taxTotal: { label: 'Bauabzugsteuer einbehalten', type: 'money', readonly: true, group: 'main', help: '15 % bei Bauleistungen ohne Freistellungsbescheinigung – geht nicht an den Lieferanten, sondern an sein Finanzamt (Einkauf › Anmeldungen Bauabzugsteuer)' },
     lineCount: { label: 'Überweisungen', type: 'int', readonly: true, list: true, group: 'main' },
     notes: { label: 'Notizen', type: 'text', group: 'main' },
     cancelReason: { label: 'Stornogrund', type: 'char', readonly: true, group: 'main' },
@@ -86,8 +87,10 @@ export const paymentRunModel = defineModel({
         const r = await collectDue(ctx.tx, ctx.user, run);
         const skipped = r.skipped.length ? ` Übersprungen: ${r.skipped.join('; ')}.` : '';
         const skonto = r.skonto ? `, davon Skonto ${eur(r.skonto)} abgezogen` : '';
-        if (r.added) await ctx.note(`${r.added} Eingangsrechnung(en) über ${eur(r.total)} in den Lauf übernommen${skonto}.${skipped}`);
-        return `${r.added} Rechnung${r.added === 1 ? '' : 'en'} übernommen (fällig bis ${de(run.dueUntil)})${skonto}.${skipped}`;
+        const tax = r.tax ? `, Bauabzugsteuer ${eur(r.tax)} einbehalten` : '';
+        const hints = r.hints.length ? ` Achtung: ${r.hints.join('; ')}.` : '';
+        if (r.added) await ctx.note(`${r.added} Eingangsrechnung(en) über ${eur(r.total)} in den Lauf übernommen${skonto}${tax}.${skipped}${hints}`);
+        return `${r.added} Rechnung${r.added === 1 ? '' : 'en'} übernommen (fällig bis ${de(run.dueUntil)})${skonto}${tax}.${skipped}${hints}`;
       },
     },
     {
@@ -100,7 +103,7 @@ export const paymentRunModel = defineModel({
         const [run] = await ctx.tx.select().from(paymentRuns).where(eq(paymentRuns.id, record.id as number));
         const r = await executeRun(ctx.tx, ctx.user, run);
         return {
-          message: `${r.count} Überweisung(en) über ${eur(r.total)} verbucht${r.skonto ? ` (Skonto ${eur(r.skonto)})` : ''} – Datei jetzt bei der Bank einreichen${r.dropped.length ? `. Entfernt (inzwischen bezahlt oder nicht mehr freigegeben): ${r.dropped.join(', ')}` : ''}`,
+          message: `${r.count} Überweisung(en) über ${eur(r.total)} verbucht${r.skonto ? ` (Skonto ${eur(r.skonto)})` : ''}${r.tax ? `, Bauabzugsteuer ${eur(r.tax)} einbehalten` : ''} – Datei jetzt bei der Bank einreichen${r.dropped.length ? `. Entfernt (inzwischen bezahlt oder nicht mehr freigegeben): ${r.dropped.join(', ')}` : ''}`,
           download: r.fileId,
         };
       },
@@ -150,6 +153,7 @@ export const paymentRunLineModel = defineModel({
     partnerId: { label: 'Lieferant', type: 'many2one', relation: 'partner', list: true, readonly: true },
     amount: { label: 'Betrag', type: 'money', list: true, readonly: true },
     discount: { label: 'Skonto', type: 'money', list: true, readonly: true },
+    taxWithheld: { label: 'Bauabzugsteuer', type: 'money', list: true, readonly: true },
     iban: { label: 'IBAN', type: 'char', list: true, readonly: true },
     bic: { label: 'BIC', type: 'char', readonly: true },
     accountHolder: { label: 'Empfänger', type: 'char', readonly: true },

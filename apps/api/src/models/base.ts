@@ -102,6 +102,19 @@ export const companyModel = defineModel({
       group: 'legal',
     },
     datevBankAccount: { label: 'DATEV-Bankkonto', type: 'char', maxLength: 9, group: 'legal', help: 'Sachkonto der Bank im Zahlungs-Buchungsstapel; leer = 1200 (SKR 03) bzw. 1800 (SKR 04)' },
+    datevConstructionTaxAccount: {
+      label: 'DATEV-Konto Bauabzugsteuer',
+      type: 'char',
+      maxLength: 9,
+      group: 'legal',
+      help: 'Sachkonto für die bei Bauleistungen einbehaltene Bauabzugsteuer (Verbindlichkeit gegenüber dem Finanzamt) – bitte mit dem Steuerbüro abstimmen; leer = nicht übergeben, Hinweis im Export',
+    },
+    constructionTaxLimit: {
+      label: 'Freigrenze Bauabzugsteuer (je Lieferant und Jahr)',
+      type: 'money',
+      group: 'legal',
+      help: '§ 48 Abs. 2 EStG: 5.000 €; 15.000 €, wenn wir ausschließlich steuerfreie Vermietungsumsätze ausführen',
+    },
     fiscalYearStart: {
       label: 'Wirtschaftsjahr beginnt im Monat',
       type: 'int',

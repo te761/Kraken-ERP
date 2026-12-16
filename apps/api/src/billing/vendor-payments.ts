@@ -21,6 +21,8 @@ export interface VendorPaymentInput {
   amount: number;
   /** Skonto/Abzug (nur bei Rechnungen, nicht bei Gutschriften) */
   discount?: number;
+  /** Steuerabzug bei Bauleistungen (15 % der Gegenleistung, geht an das Finanzamt des Lieferanten) */
+  taxWithheld?: number;
   bankLineId?: number | null;
   note?: string | null;
   /** Überweisung aus einem Zahlungslauf */
@@ -33,6 +35,7 @@ export async function addVendorPayment(tx: Tx, user: UserContext, billId: number
   if (!bill) throw new UserError('Eingangsrechnung nicht gefunden', 404);
   if (p.amount < 0) throw new UserError('Bitte den Betrag ohne Vorzeichen eintragen', 400, { amount: 'Negativ' });
   if ((p.discount ?? 0) < 0) throw new UserError('Skonto/Abzug kann nicht negativ sein', 400, { discount: 'Negativ' });
+  if ((p.taxWithheld ?? 0) < 0) throw new UserError('Der Steuerabzug kann nicht negativ sein', 400, { taxWithheld: 'Negativ' });
   const sign = num(bill.amountTotal) < 0 ? -1 : 1;
   const [row] = await tx
     .insert(vendorBillPayments)
@@ -41,6 +44,7 @@ export async function addVendorPayment(tx: Tx, user: UserContext, billId: number
       date: p.date,
       amount: String(r2(sign * p.amount)),
       discount: String(r2(p.discount ?? 0)),
+      taxWithheld: String(r2(p.taxWithheld ?? 0)),
       bankLineId: p.bankLineId ?? null,
       note: p.note?.slice(0, 300) ?? null,
       paymentRunLineId: p.paymentRunLineId ?? null,
@@ -52,7 +56,14 @@ export async function addVendorPayment(tx: Tx, user: UserContext, billId: number
   const what = sign < 0 ? 'Erstattung' : 'Zahlung';
   const parts = [eur(Math.abs(num(row.amount)))];
   if (num(row.discount)) parts.push(`Skonto/Abzug ${eur(num(row.discount))}`);
-  const state = after.state === 'paid' ? 'ausgeglichen' : `offen noch ${eur(Math.abs(num(after.amountResidual)))}`;
+  if (num(row.taxWithheld)) parts.push(`Bauabzugsteuer ${eur(num(row.taxWithheld))} einbehalten (an das Finanzamt des Lieferanten)`);
+  const held = num(after.retentionHeld);
+  const state =
+    after.state === 'paid'
+      ? 'ausgeglichen'
+      : held > 0 && Math.abs(num(after.amountDue)) < 0.005
+        ? `offen nur noch der Sicherheitseinbehalt ${eur(held)}${after.retentionUntil ? ` bis ${dmy(after.retentionUntil)}` : ''}`
+        : `offen noch ${eur(Math.abs(num(after.amountResidual)))}`;
   await tx.insert(messages).values({
     model: 'vendor_bill',
     recordId: billId,
@@ -75,7 +86,7 @@ export async function removeVendorPayment(tx: Tx, user: UserContext, paymentId: 
   await tx.insert(messages).values({
     model: 'vendor_bill',
     recordId: p.billId,
-    body: `Zahlung über ${eur(Math.abs(num(p.amount)))}${num(p.discount) ? ` (Skonto/Abzug ${eur(Math.abs(num(p.discount)))})` : ''} vom ${dmy(p.date)} zurückgenommen.`,
+    body: `Zahlung über ${eur(Math.abs(num(p.amount)))}${num(p.discount) ? ` (Skonto/Abzug ${eur(Math.abs(num(p.discount)))})` : ''}${num(p.taxWithheld) ? ` (Bauabzugsteuer ${eur(Math.abs(num(p.taxWithheld)))})` : ''} vom ${dmy(p.date)} zurückgenommen.`,
     createdBy: user.id,
   });
   return p;
@@ -95,6 +106,7 @@ export async function reverseVendorPayment(tx: Tx, user: UserContext, paymentId:
       date: opts.date < p.date ? p.date : opts.date,
       amount: String(-num(p.amount)),
       discount: String(-num(p.discount)),
+      taxWithheld: String(-num(p.taxWithheld)),
       note: opts.note.slice(0, 300),
       reversalOfId: p.id,
       createdBy: user.id,

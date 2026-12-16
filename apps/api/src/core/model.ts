@@ -89,9 +89,19 @@ export interface FieldDef {
 }
 
 /** Bedingung { feld: wert } bzw. { feld: [wert1, wert2] } gegen einen Datensatz prüfen. */
+/**
+ * Bedingung (visibleIf, showIf, readonlyIf): je Feld ein Wert, eine Liste erlaubter Werte oder `{ not: … }` (Wert bzw. Liste
+ * ausgeschlossen, z. B. `{ retentionPercent: { not: null } }` = Feld gesetzt). `false` trifft auch leere Felder.
+ */
 export function matchesCondition(cond: Record<string, unknown> | undefined, row: Record<string, unknown>) {
   if (!cond) return true;
-  return Object.entries(cond).every(([k, v]) => (Array.isArray(v) ? v.includes(row[k]) : (row[k] ?? false) === v));
+  return Object.entries(cond).every(([k, v]) => matchesValue(v, row[k]));
+}
+function matchesValue(v: unknown, value: unknown): boolean {
+  if (Array.isArray(v)) return v.includes(value);
+  if (v !== null && typeof v === 'object' && 'not' in v) return !matchesValue((v as { not: unknown }).not, value ?? null);
+  if (v === null) return value === null || value === undefined;
+  return (value ?? false) === v;
 }
 
 export interface UserContext {

@@ -26,7 +26,7 @@ import { hasDuplicateCheck } from '../search/search';
 import { CurrentUser } from '../auth/auth';
 import { ModelDef, resolveOptions, UserContext } from './model';
 import { listParams } from './query';
-import { UserError } from './errors';
+import { ruleMessage, UserError } from './errors';
 import { attachmentData, attachmentInfo } from './files';
 import { parseEInvoice } from '../inbox/einvoice';
 import { renderEInvoice } from '../inbox/einvoice-view';
@@ -66,7 +66,7 @@ export class RecordsController {
             primary: !!a.primary,
             bulk: a.bulk || undefined,
             hasDefaults: !!a.defaults,
-            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
+            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, hidden: f.hidden || undefined, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
         listActions: (m.listActions ?? [])
           .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'read'))
@@ -75,7 +75,7 @@ export class RecordsController {
             label: a.label,
             primary: false,
             hasDefaults: !!a.defaults,
-            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
+            input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, hidden: f.hidden || undefined, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
         kanban: m.kanban,
         orgChart: m.orgChart,
@@ -157,7 +157,7 @@ export class RecordsController {
     const errors = failed.map(({ id, error: err }) => {
       const r = (err as { getResponse?: () => { message?: string } }).getResponse?.();
       const pgCode = (err as { cause?: { code?: string } }).cause?.code;
-      return { id, message: r?.message ?? (pgCode === '23503' ? 'Wird noch verwendet' : 'Fehler') };
+      return { id, message: r?.message ?? ruleMessage(err) ?? (pgCode === '23503' ? 'Wird noch verwendet' : 'Fehler') };
     });
     return { done, errors };
   }
@@ -175,7 +175,7 @@ export class RecordsController {
     const { done, failed } = await this.records.bulkAction(def, user, ids, key, input ?? {});
     const errors = failed.map(({ id, error: err }) => {
       const r = (err as { getResponse?: () => { message?: string } }).getResponse?.();
-      return { id, message: r?.message ?? 'Fehler' };
+      return { id, message: r?.message ?? ruleMessage(err) ?? 'Fehler' };
     });
     return { done, errors };
   }

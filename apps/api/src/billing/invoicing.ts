@@ -750,6 +750,22 @@ export function totalsBlock(lines: { taxRate: string; subtotal: string | null }[
 export const addressOf = (p: { name: string; street: string | null; street2: string | null; zip: string | null; city: string | null }) =>
   [p.name, p.street, p.street2, [p.zip, p.city].filter(Boolean).join(' ')].filter((x): x is string => !!x);
 
+/**
+ * Hinweis zum Sicherheitseinbehalt (PDF und XRechnung): der Rechnungsbetrag bleibt unverändert, zahlbar ist er zunächst ohne
+ * den Einbehalt. Gebucht: Betrag und Frist stehen fest; Entwurf: aus dem Prozentsatz.
+ */
+export function retentionNote(inv: { kind: string; amountTotal: string | null; retentionPercent: string | null; retentionAmount: string | null; retentionUntil: string | null }) {
+  const total = num(inv.amountTotal);
+  if (inv.kind !== 'invoice' || total <= 0 || !inv.retentionPercent) return null;
+  const amount = num(inv.retentionAmount) > 0 ? num(inv.retentionAmount) : r2((total * num(inv.retentionPercent)) / 100);
+  if (amount <= 0) return null;
+  const pct = num(inv.retentionPercent).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+  return (
+    `Vereinbarter Sicherheitseinbehalt ${pct} % (${money.format(amount)})${inv.retentionUntil ? ` bis ${formatDate(inv.retentionUntil)}` : ''}: ` +
+    `zahlbar sind jetzt ${money.format(r2(total - amount))}. Der Einbehalt ist nach Ablauf der Gewährleistung oder gegen eine Bürgschaft auszuzahlen.`
+  );
+}
+
 export function invoiceDocument(d: Loaded) {
   const { inv, lines, partner } = d;
   const draft = inv.state === 'draft';
@@ -816,6 +832,8 @@ export function invoiceDocument(d: Loaded) {
           : `Bei Zahlung innerhalb von ${inv.skontoDays} Tagen gewähren wir ${pct} % Skonto.`,
       );
     }
+    const retention = retentionNote(inv);
+    if (retention) notes.push(retention);
   } else {
     notes.push('Der Betrag wird mit offenen Forderungen verrechnet bzw. erstattet.');
   }
@@ -921,7 +939,7 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
     frameOrderRef: d.inv.frameOrderRef,
     projectName: d.project?.name ?? null,
     reverseCharge: d.inv.reverseCharge,
-    note: d.inv.introText,
+    note: [d.inv.introText, retentionNote(d.inv)].filter(Boolean).join('\n\n') || null,
     precedingInvoice: d.reversed?.number ? { number: d.reversed.number, date: d.reversed.invoiceDate! } : null,
     skonto: d.inv.skontoDays && d.inv.skontoPercent ? { days: d.inv.skontoDays, percent: Number(d.inv.skontoPercent) } : null,
     amountUntaxed: num(d.inv.amountUntaxed),
@@ -1117,13 +1135,21 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
   const step = DUNNING[level];
   if (!step) throw new UserError('Unbekannte Mahnstufe', 400);
   if (d.inv.kind !== 'invoice' || d.inv.state !== 'posted' || !(num(d.inv.amountResidual) > 0)) throw new UserError('Gemahnt werden nur gebuchte, offene Rechnungen', 409);
+  // laufender Sicherheitseinbehalt ist nicht fällig: gemahnt wird nur der Rest
+  const held = num(d.inv.retentionHeld);
+  if (!(num(d.inv.amountDue) > 0)) {
+    throw new UserError(
+      `Offen ist nur noch der Sicherheitseinbehalt (${money.format(held)}${d.inv.retentionUntil ? ` bis ${formatDate(d.inv.retentionUntil)}` : ''}) – er ist noch nicht fällig. Nach Ablauf „Einbehalt freigeben“, dann mahnen`,
+      409,
+    );
+  }
   if (num(d.inv.amountTotal) < 0) throw new UserError('Die Rechnung ist ein Guthaben des Kunden – offen ist die Erstattung, gemahnt wird nicht', 409);
   const due = d.inv.dueDate;
   if (!due || Number.isNaN(Date.parse(due))) throw new UserError(`${d.inv.number ?? 'Die Rechnung'} hat kein Fälligkeitsdatum – ohne Fälligkeit keine Mahnung`, 409);
   const daysOver = Math.max(0, Math.round((Date.parse(today()) - Date.parse(due)) / 86_400_000));
   // Gebühren früherer Schreiben, die noch nicht bezahlt sind, stehen weiter im offenen Betrag
   const earlierFees = openDunningFees(d.inv);
-  const open = r2(num(d.inv.amountResidual) + earlierFees + step.fee);
+  const open = r2(num(d.inv.amountDue) + earlierFees + step.fee);
   const text = level === 3 ? `${step.text} ${interestNote(d.partner)}` : step.text;
   const body: Content[] = [
     { text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] },
@@ -1137,6 +1163,9 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
           [cell(d.inv.number!), cell(formatDate(d.inv.invoiceDate)), cell(formatDate(d.inv.dueDate)), cell(String(daysOver)), cell(money.format(num(d.inv.amountTotal)), { alignment: 'right' })],
           ...(num(d.inv.amountPaid) > 0 || num(d.inv.amountResidual) < num(d.inv.amountTotal)
             ? [[cell('bereits gezahlt'), cell(''), cell(''), cell(''), cell(`− ${money.format(num(d.inv.amountTotal) - num(d.inv.amountResidual))}`, { alignment: 'right' })]]
+            : []),
+          ...(held > 0
+            ? [[cell(`Sicherheitseinbehalt${d.inv.retentionUntil ? ` bis ${formatDate(d.inv.retentionUntil)}` : ''} (noch nicht fällig)`, { colSpan: 4 }), cell(''), cell(''), cell(''), cell(`− ${money.format(held)}`, { alignment: 'right' })]]
             : []),
           ...(earlierFees ? [[cell('Mahngebühren bisher'), cell(''), cell(''), cell(''), cell(money.format(earlierFees), { alignment: 'right' })]] : []),
           ...(step.fee ? [[cell('Mahngebühr'), cell(''), cell(''), cell(''), cell(money.format(step.fee), { alignment: 'right' })]] : []),

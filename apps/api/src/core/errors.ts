@@ -50,6 +50,12 @@ export function uniqueField(detail: string | undefined): string | undefined {
 }
 const camel = (c: string) => c.replace(/_([a-z0-9])/g, (_, x: string) => x.toUpperCase());
 
+/** Meldung einer Geschäftsregel aus einem Datenbank-Trigger (SQLSTATE KR409/KR400), sonst undefined */
+export function ruleMessage(err: unknown): string | undefined {
+  const pg = (err as { cause?: { code?: string; message?: string } })?.cause ?? (err as { code?: string; message?: string });
+  return pg?.code === 'KR409' || pg?.code === 'KR400' ? pg.message : undefined;
+}
+
 /** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */
 @Catch()
 export class ErrorFilter implements ExceptionFilter {
