@@ -12910,3 +12910,296 @@ ${entries
     assert.equal((await get('vendor_bill', rb.id)).retentionUntil, today(400));
   });
 });
+
+describe('Meldebestände und Nachbestellen: erwarteter Bestand, Vorschläge je Lieferant, Bestellung und Nachfüllung', () => {
+  let main, site, inventory, s1, s2, A, B, C, D, E, wagen, wagen2, lagerist, einkauf, rA, rB, rC, rD, rE, stk, m;
+  const sqlq = async (text, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(text, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const rule = async (id) => (await admin.get(`/models/stock_reorder_rule/${id}`)).data;
+  const move = async (productId, quantity, fromLocationId, toLocationId, book = true) => {
+    const mv = await admin.post('/models/stock_move', { productId, quantity: String(quantity), fromLocationId, toLocationId, reference: 'Meldebestand-Test' });
+    assert.equal(mv.status, 201, JSON.stringify(mv.data));
+    if (book) assert.equal((await admin.post(`/models/stock_move/${mv.data.id}/actions/book`, {})).status, 200);
+    return mv.data;
+  };
+  const product = async (name, extra = {}) => {
+    const r = await admin.post('/models/product', { name, type: 'storable', uomId: stk, costPrice: '1', canBePurchased: true, ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data.id;
+  };
+  const newRule = async (data, who = admin) => {
+    const r = await who.post('/models/stock_reorder_rule', data);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+
+  before(async () => {
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    stk = uoms.find((u) => u.symbol === 'Stk').id;
+    m = uoms.find((u) => u.symbol === 'm').id;
+    const locs = (await admin.get('/models/stock_location?limit=200')).data.items;
+    main = locs.find((l) => l.code === 'LAGER').id;
+    site = locs.find((l) => l.kind === 'site').id;
+    inventory = locs.find((l) => l.kind === 'inventory').id;
+    s1 = (await admin.post('/models/partner', { name: 'Elektro-Großhandel Nord KG', isCompany: true, isSupplier: true })).data.id;
+    s2 = (await admin.post('/models/partner', { name: 'Installationsbedarf Süd GmbH', isCompany: true, isSupplier: true })).data.id;
+    A = await product('MB Abzweigdose AP', { supplierId: s1 });
+    B = await product('MB Wago-Klemme 5-polig');
+    C = await product('MB Kabelbinder 200 mm', { supplierId: s2 });
+    D = await product('MB Sondermuffe', { canBePurchased: true });
+    E = await product('MB NYM-J 3x1,5', { uomId: m, costPrice: '0.85', supplierId: s1 });
+    for (const [partnerId, productId, netPrice, extra] of [
+      [s1, A, '2.10', { code: 'N-4711', minQty: '100' }],
+      [s1, B, '0.50', { code: 'N-0815' }],
+      [s2, B, '0.45', { code: 'S-0815', packQty: '50' }],
+      [s1, C, '0.07', { code: 'N-KB200' }],
+      [s2, C, '0.06', { code: 'S-KB200' }],
+    ]) {
+      const r = await admin.post('/models/supplier_item', { partnerId, productId, netPrice, priceUnit: 1, uom: 'Stk', ...extra });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+    }
+    const v = (await admin.post('/models/vehicle', { name: 'MB-Bus', type: 'van', licensePlate: 'MB 1' })).data.id;
+    wagen = (await admin.get(`/models/stock_location?f.vehicleId=${v}`)).data.items[0].id;
+    const v2 = (await admin.post('/models/vehicle', { name: 'MB-Bus 2', type: 'van', licensePlate: 'MB 2' })).data.id;
+    wagen2 = (await admin.get(`/models/stock_location?f.vehicleId=${v2}`)).data.items[0].id;
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    assert.equal((await admin.post('/models/user', { name: 'Lars Lager', login: 'mb-lager@example.com', password: 'lager-mb-1', companyId: 1, roleIds: [role('Lager')] })).status, 201);
+    assert.equal((await admin.post('/models/user', { name: 'Eva Einkauf', login: 'mb-einkauf@example.com', password: 'einkauf-mb-1', companyId: 1, roleIds: [role('Einkauf')], approvalLimit: '10000' })).status, 201);
+    lagerist = await login('mb-lager@example.com', 'lager-mb-1');
+    einkauf = await login('mb-einkauf@example.com', 'einkauf-mb-1');
+  });
+
+  test('Regeln prüfen: nur Lagerprodukte, Lager oder Fahrzeug, Höchstbestand über Meldebestand, einmal je Ort', async () => {
+    const service = (await admin.post('/models/product', { name: 'MB Montage', type: 'service', uomId: stk })).data.id;
+    let r = await admin.post('/models/stock_reorder_rule', { productId: service, locationId: main, minQty: '1', maxQty: '5' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /nur für Lagerprodukte/);
+    r = await admin.post('/models/stock_reorder_rule', { productId: A, locationId: site, minQty: '1', maxQty: '5' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Lager oder ein Fahrzeug/);
+    r = await admin.post('/models/stock_reorder_rule', { productId: A, locationId: main, minQty: '5', maxQty: '5' });
+    assert.equal(r.status, 400);
+    assert.deepEqual([r.data.message, Object.keys(r.data.fields ?? {})], ['Der Höchstbestand muss über dem Meldebestand liegen', ['maxQty']]);
+    r = await admin.post('/models/stock_reorder_rule', { productId: E, locationId: wagen, minQty: '10', maxQty: '50', sourceLocationId: wagen2 });
+    assert.equal(r.status, 400, 'nachgefüllt wird aus einem Lager, nicht aus einem anderen Fahrzeug');
+
+    rA = await newRule({ productId: A, locationId: main, minQty: '20', maxQty: '100' }, lagerist);
+    r = await admin.post('/models/stock_reorder_rule', { productId: A, locationId: main, minQty: '1', maxQty: '5' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Für MB Abzweigdose AP in .* gibt es schon einen Meldebestand/);
+    assert.equal(rA.companyId, (await admin.get(`/models/stock_location/${main}`)).data.companyId, 'Unternehmen vom Lagerort');
+    const mainName = (await admin.get(`/models/stock_location/${main}`)).data.completeName;
+    assert.equal(rA.displayName, `MB Abzweigdose AP – ${mainName}`);
+    // umbenannt: die Bezeichnung zieht nach
+    assert.equal((await admin.patch(`/models/product/${A}`, { name: 'MB Abzweigdose AP grau' })).status, 200);
+    assert.equal((await rule(rA.id)).displayName, `MB Abzweigdose AP grau – ${mainName}`);
+    assert.equal((await admin.patch(`/models/product/${A}`, { name: 'MB Abzweigdose AP' })).status, 200);
+  });
+
+  test('Erwarteter Bestand: Bestand − kommissioniert + Bestellungen; Meldebestand erreicht → bis Höchstbestand', async () => {
+    await move(A, 30, inventory, main);
+    let r = await rule(rA.id);
+    assert.deepEqual([r.qtyOnHand, r.qtyForecast, r.triggered, r.qtyToOrder], ['30.000', '30.000', false, '0.000']);
+    await move(A, 15, main, site);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyOnHand, r.qtyForecast, r.triggered, r.qtyToOrder], ['15.000', '15.000', true, '85.000']);
+    // geplant (kommissioniert), noch nicht gebucht: nicht mehr verfügbar
+    const draft = await move(A, 5, main, site, false);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyReserved, r.qtyForecast, r.qtyToOrder], ['5.000', '10.000', '90.000']);
+    // eine von Hand angelegte Bestellung (auch im Entwurf) ist unterwegs
+    const po = (await admin.post('/models/purchase_order', { partnerId: s1, locationId: main })).data;
+    const pl = (await admin.post('/models/purchase_order_line', { orderId: po.id, productId: A, quantity: '40' })).data;
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyIncoming, r.qtyForecast, r.triggered, r.qtyToOrder], ['40.000', '50.000', false, '0.000']);
+    assert.equal((await admin.patch(`/models/purchase_order_line/${pl.id}`, { quantity: '5' })).status, 200);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyForecast, r.triggered, r.qtyToOrder], ['15.000', true, '85.000']);
+    assert.equal((await admin.post(`/models/purchase_order/${po.id}/actions/cancel`, {})).status, 200);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyIncoming, r.qtyForecast, r.qtyToOrder], ['0.000', '10.000', '90.000'], 'storniert zählt nicht');
+    assert.equal((await admin.post(`/models/stock_move/${draft.id}/actions/discard`, {})).status, 200);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyReserved, r.qtyForecast, r.qtyToOrder], ['0.000', '15.000', '85.000']);
+    // in Vielfachen: 85 → 100 bei 25er-Packungen
+    assert.equal((await admin.patch(`/models/stock_reorder_rule/${rA.id}`, { multiple: '25' })).status, 200);
+    assert.equal((await rule(rA.id)).qtyToOrder, '100.000');
+    assert.equal((await admin.patch(`/models/stock_reorder_rule/${rA.id}`, { multiple: null })).status, 200);
+    // Bestand im Fach eines Lagers zählt mit
+    const fach = (await admin.post('/models/stock_location', { name: 'MB-Fach', parentId: main })).data.id;
+    await move(A, 4, inventory, fach);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyOnHand, r.qtyToOrder], ['19.000', '81.000']);
+    await move(A, 4, fach, site);
+  });
+
+  test('Vorschläge je Lieferant mit Preis, Mindestmenge und Verpackungseinheit; Nachfüllen aus dem Lager; ohne Lieferant gesperrt', async () => {
+    // der erste Lieferantenpreis macht den Lieferanten zum Hauptlieferanten (Lieferantenpreise) – hier bewusst keiner
+    assert.equal((await admin.get(`/models/product/${B}`)).data.supplierId, s1);
+    assert.equal((await admin.patch(`/models/product/${B}`, { supplierId: null })).status, 200);
+    rB = await newRule({ productId: B, locationId: main, minQty: '50', maxQty: '200' });
+    rC = await newRule({ productId: C, locationId: main, minQty: '100', maxQty: '1000', supplierId: s1 });
+    rD = await newRule({ productId: D, locationId: main, minQty: '1', maxQty: '4' });
+    await move(E, 300, inventory, main);
+    rE = await newRule({ productId: E, locationId: wagen, minQty: '20', maxQty: '100', multiple: '25', sourceLocationId: main });
+    assert.equal((await rule(rE.id)).qtyToOrder, '100.000');
+
+    const r = await lagerist.get('/stock/replenish');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const mine = r.data.groups.filter((g) => g.lines.some((l) => [rA.id, rB.id, rC.id, rD.id, rE.id].includes(l.ruleId)));
+    const byTitle = Object.fromEntries(mine.map((g) => [g.title.replace(/ – Lieferung an .*/, ''), g]));
+    assert.deepEqual(mine.map((g) => g.kind), ['buy', 'buy', 'refill', 'buy'], 'Einkauf, dann Nachfüllen, Gesperrtes zuletzt');
+
+    const n = byTitle['Elektro-Großhandel Nord KG'];
+    assert.deepEqual(n.lines.map((l) => [l.product, l.code, l.qty, l.price, l.amount]), [
+      ['MB Abzweigdose AP', 'N-4711', '100', '2.1000', 210],
+      ['MB Kabelbinder 200 mm', 'N-KB200', '1000', '0.0700', 70],
+    ]);
+    assert.deepEqual(n.lines[0].hints, ['Mindestmenge des Lieferanten 100'], '85 bis zum Höchstbestand, der Lieferant liefert ab 100');
+    assert.equal(n.total, 280);
+    assert.equal(n.supplierId, s1);
+    // ohne Lieferant am Produkt: der günstigste
+    const s = byTitle['Installationsbedarf Süd GmbH'];
+    assert.deepEqual(s.lines.map((l) => [l.product, l.code, l.qty, l.price, l.amount, l.hints]), [['MB Wago-Klemme 5-polig', 'S-0815', '200', '0.4500', 90, []]]);
+    const refill = mine.find((g) => g.kind === 'refill');
+    assert.match(refill.title, /^Fahrzeug MB 1 aus /);
+    assert.deepEqual(refill.lines.map((l) => [l.product, l.qty, l.forecast]), [['MB NYM-J 3x1,5', '100', '0.000']]);
+    const blocked = mine.find((g) => g.blocked);
+    assert.equal(blocked.title, 'Ohne Lieferant');
+    assert.deepEqual(blocked.lines.map((l) => l.product), ['MB Sondermuffe']);
+    assert.deepEqual(r.data.can, { buy: false, refill: true }, 'Lager: nachfüllen ja, bestellen nein');
+  });
+
+  test('Anlegen: Bestellentwurf je Lieferant (eigener Entwurf wird ergänzt), Nachfüllung als Materialanforderung; Rechte', async () => {
+    // das Lager darf nachfüllen, aber nicht bestellen
+    let r = await lagerist.post('/stock/replenish', { lines: [{ ruleId: rA.id }] });
+    assert.equal(r.status, 403);
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rD.id }] });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /MB Sondermuffe: kein Lieferant/);
+
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rA.id }, { ruleId: rB.id, qty: '250' }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.docs.map((d) => [d.model, d.lines]), [['purchase_order', 1], ['purchase_order', 1]]);
+    assert.match(r.data.message, /^Angelegt bzw\. ergänzt: Bestellung BE-\d+ \(1 Position\), Bestellung BE-\d+ \(1 Position\)/);
+    const poN = r.data.docs.find((d) => d.title.startsWith('Elektro-Großhandel Nord'));
+    let lines = (await einkauf.get(`/models/purchase_order_line?f.orderId=${poN.id}`)).data.items;
+    assert.deepEqual(lines.map((l) => [l.productId, l.quantity, l.unitPrice]), [[A, '100.000', '2.1000']]);
+    const po = (await einkauf.get(`/models/purchase_order/${poN.id}`)).data;
+    assert.deepEqual([po.state, po.partnerId, po.locationId, po.notes], ['draft', s1, main, 'Nachbestellung aus Meldebeständen']);
+    assert.equal(lines[0].reorderRuleId, rA.id, 'die Position zeigt, aus welchem Meldebestand sie stammt');
+    // Bestellentwürfe sind unterwegs: nicht mehr vorgeschlagen
+    assert.deepEqual([(await rule(rA.id)).triggered, (await rule(rA.id)).qtyIncoming], [false, '100.000']);
+    assert.equal((await rule(rB.id)).triggered, false);
+    // derselbe Lieferant: der eigene Entwurf wird ergänzt
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rC.id }] });
+    assert.deepEqual(r.data.docs.map((d) => d.id), [poN.id]);
+    lines = (await einkauf.get(`/models/purchase_order_line?f.orderId=${poN.id}`)).data.items;
+    assert.equal(lines.length, 2);
+    // nicht erreicht und keine Menge: nichts zu bestellen
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rC.id }] });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Meldebestand ist nicht erreicht/);
+    assert.equal((await einkauf.post('/stock/replenish', { lines: [{ ruleId: rA.id, qty: '-3' }] })).status, 400);
+
+    // Nachfüllen: Materialanforderung vom Lager an das Fahrzeug
+    r = await lagerist.post('/stock/replenish', { lines: [{ ruleId: rE.id }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const [req] = r.data.docs;
+    assert.equal(req.model, 'material_request');
+    const mr = (await lagerist.get(`/models/material_request/${req.id}`)).data;
+    assert.deepEqual([mr.state, mr.name, mr.locationId, mr.sourceLocationId], ['draft', 'Nachfüllen Fahrzeug MB 1', wagen, main]);
+    assert.deepEqual([(await rule(rE.id)).qtyIncoming, (await rule(rE.id)).triggered], ['100.000', false]);
+  });
+
+  test('Nachfüllung durchlaufen: anfordern, kommissionieren (Lager reserviert), ausgeben (Fahrzeug aufgefüllt)', async () => {
+    const [req] = await sqlq(`SELECT r.id FROM material_requests r JOIN material_request_lines l ON l.request_id = r.id WHERE l.reorder_rule_id = $1`, [rE.id]);
+    let r = await lagerist.post(`/models/material_request/${req.id}/actions/submit`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'approved', '100 m × 0,85 € unter der Freigabegrenze');
+    const mainE = await newRule({ productId: E, locationId: main, minQty: '150', maxQty: '500' });
+    assert.deepEqual([(await rule(mainE.id)).qtyForecast, (await rule(mainE.id)).triggered], ['300.000', false]);
+    r = await lagerist.post(`/models/material_request/${req.id}/actions/procure`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /aus dem Lager kommissioniert/);
+    let x = await rule(mainE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyReserved, x.qtyForecast, x.triggered], ['300.000', '100.000', '200.000', false]);
+    x = await rule(rE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyIncoming, x.qtyForecast], ['0.000', '100.000', '100.000'], 'kommissioniert zählt einmal (als Nachfüllung)');
+    r = await lagerist.post(`/models/material_request/${req.id}/actions/issue`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    x = await rule(rE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyIncoming, x.qtyForecast, x.triggered], ['100.000', '0.000', '100.000', false]);
+    x = await rule(mainE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyReserved, x.qtyForecast], ['200.000', '0.000', '200.000']);
+    // Monteur verbraucht 90 m auf der Baustelle → Fahrzeug unter 20 → 25er-Vielfache bis 100
+    await move(E, 90, wagen, site);
+    x = await rule(rE.id);
+    assert.deepEqual([x.qtyForecast, x.triggered, x.qtyToOrder], ['10.000', true, '100.000']);
+  });
+
+  test('Wareneingang: Bestand steigt, unterwegs sinkt – keine doppelte Zählung', async () => {
+    const [po] = await sqlq(`SELECT o.id FROM purchase_orders o JOIN purchase_order_lines l ON l.order_id = o.id WHERE l.reorder_rule_id = $1`, [rA.id]);
+    for (const key of ['submit', 'send']) {
+      const r = await einkauf.post(`/models/purchase_order/${po.id}/actions/${key}`, {});
+      assert.equal(r.status, 200, `${key}: ${JSON.stringify(r.data)}`);
+    }
+    assert.equal((await rule(rA.id)).qtyIncoming, '100.000', 'bestellt');
+    const r = await einkauf.post(`/models/purchase_order/${po.id}/actions/receive`, { mode: 'all' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const x = await rule(rA.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyIncoming, x.qtyForecast, x.triggered], ['115.000', '0.000', '115.000', false]);
+  });
+
+  test('Erinnerung: neu erreichte Meldebestände einmal melden; wieder aufgefüllt und erneut erreicht → wieder', async () => {
+    const [u] = await sqlq(`SELECT id FROM users WHERE login = 'mb-lager@example.com'`);
+    const count = async () => (await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND title LIKE 'Meldebestand erreicht%'`, [u.id]))[0].n;
+    const before = await count();
+    const [first] = await sqlq(`SELECT reorder_notify() AS n`);
+    assert.ok(first.n >= 2, 'D (ohne Lieferant) und E (Fahrzeug)');
+    assert.equal(await count(), before + 1, 'eine Nachricht je Unternehmen');
+    const [note] = await sqlq(`SELECT body, url FROM notifications WHERE user_id = $1 AND title LIKE 'Meldebestand erreicht%' ORDER BY id DESC LIMIT 1`, [u.id]);
+    assert.match(note.body, /MB NYM-J 3x1,5 \(Fahrzeug MB 1\)/);
+    assert.equal(note.url, '/lager/nachbestellen');
+    assert.equal((await sqlq(`SELECT reorder_notify() AS n`))[0].n, 0, 'schon gemeldet');
+    // auffüllen → Merker weg; wieder verbrauchen → neu melden
+    await move(E, 90, inventory, wagen);
+    assert.equal((await rule(rE.id)).triggered, false);
+    assert.equal((await sqlq(`SELECT notified_on FROM stock_reorder_rules WHERE id = $1`, [rE.id]))[0].notified_on, null);
+    await move(E, 90, wagen, site);
+    assert.equal((await sqlq(`SELECT reorder_notify() AS n`))[0].n, 1);
+  });
+
+  test('Einzeln nachbestellen, Meldebestände eines Fahrzeugs übernehmen, archivieren statt löschen', async () => {
+    let r = await admin.post(`/models/stock_reorder_rule/${rE.id}/actions/replenish`, { qty: '75' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.open.model, 'material_request');
+    const lines = (await admin.get(`/models/material_request_line?f.requestId=${r.data.open.id}`)).data.items;
+    assert.deepEqual(lines.map((l) => [l.productId, l.quantity]), [[E, '75.000']]);
+
+    r = await admin.post(`/models/stock_location/${wagen2}/actions/copyReorderRules`, { fromLocationId: wagen });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^1 Meldebestände übernommen/);
+    const copied = (await admin.get(`/models/stock_reorder_rule?f.locationId=${wagen2}`)).data.items;
+    assert.deepEqual(copied.map((x) => [x.productId, x.minQty, x.maxQty, x.multiple, x.sourceLocationId, x.triggered]), [[E, '20.000', '100.000', '25.000', main, true]]);
+    r = await admin.post(`/models/stock_location/${wagen2}/actions/copyReorderRules`, { fromLocationId: wagen });
+    assert.match(r.data.message, /^0 Meldebestände übernommen – 1 gab es hier schon/);
+
+    // aus der Regel wurde bestellt: löschen geht nicht, archivieren schon – und sie fällt aus den Vorschlägen
+    r = await admin.del(`/models/stock_reorder_rule/${rA.id}`);
+    assert.equal(r.status, 409);
+    assert.equal((await admin.del(`/models/stock_reorder_rule/${copied[0].id}`)).status, 204, 'noch nicht verwendet');
+    assert.equal((await admin.patch(`/models/stock_reorder_rule/${rD.id}`, { active: false })).status, 200);
+    const groups = (await admin.get('/stock/replenish')).data.groups;
+    assert.ok(!groups.some((g) => g.lines.some((l) => l.ruleId === rD.id)));
+    assert.equal((await admin.post('/stock/replenish', { lines: [{ ruleId: rD.id }] })).status, 404);
+  });
+});

@@ -745,7 +745,7 @@ export async function createProducts(tx: Tx, itemIds: number[], opts: ProductOpt
 /** Bester Lieferantenpreis eines Produkts – beim angegebenen Lieferanten oder bei irgendeinem (Reihenfolge, dann Preis) */
 export async function bestSupplierItem(tx: Tx, productId: number, partnerId?: number | null) {
   const [it] = await tx
-    .select({ id: supplierItems.id, partnerId: supplierItems.partnerId, code: supplierItems.code, price: supplierItems.price, minQty: supplierItems.minQty })
+    .select({ id: supplierItems.id, partnerId: supplierItems.partnerId, code: supplierItems.code, price: supplierItems.price, minQty: supplierItems.minQty, packQty: supplierItems.packQty })
     .from(supplierItems)
     .where(and(eq(supplierItems.productId, productId), eq(supplierItems.active, true), partnerId ? eq(supplierItems.partnerId, partnerId) : sql`${supplierItems.price} IS NOT NULL`))
     .orderBy(supplierItems.sequence, sql`${supplierItems.price} NULLS LAST`, supplierItems.id)

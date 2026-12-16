@@ -52,7 +52,7 @@ export const READABLE_TABLES = [
   'qm_doc_types', 'qm_doc_versions', 'qm_document_chapters', 'qm_document_departments', 'qm_document_roles', 'qm_documents', 'qm_hazards',
   'qm_measures', 'qm_process_courses', 'qm_process_documents', 'qm_process_snapshots', 'qm_processes', 'qm_read_receipts', 'roles',
   'sale_order_lines', 'sale_orders', 'sequences', 'service_contract_devices', 'service_contract_lines', 'service_contracts',
-  'stock_inventories', 'stock_inventory_lines', 'stock_locations', 'stock_moves', 'stock_quants', 'supplier_discounts', 'supplier_items', 'task_assignees', 'task_stages', 'tasks',
+  'stock_inventories', 'stock_inventory_lines', 'stock_locations', 'stock_moves', 'stock_quants', 'stock_reorder_rules', 'supplier_discounts', 'supplier_items', 'task_assignees', 'task_stages', 'tasks',
   'tax_exemptions', 'tax_notes', 'terms', 'ticket_categories', 'ticket_stages', 'ticket_team_members', 'ticket_teams', 'tickets', 'uoms', 'user_companies',
   'user_roles', 'users', 'vacation_notices', 'vehicle_accidents', 'vehicle_cards', 'vehicle_contract_types', 'vehicle_contracts', 'vehicle_fuelings',
   'vehicle_maintenance_tags', 'vehicle_maintenances', 'vehicle_odometer', 'vehicle_reminders', 'vehicle_service_plans', 'vehicles',

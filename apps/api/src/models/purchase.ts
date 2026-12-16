@@ -378,6 +378,7 @@ export const purchaseOrderLineModel = defineModel({
     receiveNow: { label: 'Jetzt erhalten', type: 'decimal', list: true, help: 'Für einen Teil-Wareneingang' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project' },
     requestLineId: { label: 'Für Anforderung', type: 'many2one', relation: 'material_request_line', readonly: true },
+    reorderRuleId: { label: 'Aus Meldebestand', type: 'many2one', relation: 'stock_reorder_rule', readonly: true, showIf: { reorderRuleId: { not: null } } },
     sequence: { label: 'Reihenfolge', type: 'int', hidden: true },
   },
   hooks: {
@@ -696,6 +697,7 @@ export const materialRequestLineModel = defineModel({
     qtyReserved: { label: 'Kommissioniert', type: 'decimal', readonly: true },
     qtyOrdered: { label: 'Bestellt', type: 'decimal', readonly: true },
     note: { label: 'Hinweis', type: 'char', maxLength: 300 },
+    reorderRuleId: { label: 'Aus Meldebestand', type: 'many2one', relation: 'stock_reorder_rule', readonly: true, showIf: { reorderRuleId: { not: null } } },
     sequence: { label: 'Reihenfolge', type: 'int', hidden: true },
   },
 });

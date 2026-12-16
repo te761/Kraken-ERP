@@ -4550,6 +4550,79 @@ button.fb-badge {
   margin-bottom: 0.3rem;
 }
 
+/* ───────────── Nachbestellen (Meldebestände) ───────────── */
+
+.replenish-group {
+  margin: 0 0 1.25rem;
+}
+.replenish-group > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin: 0 0 0.5rem;
+}
+.replenish-group h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.replenish-group header p {
+  margin: 0.2rem 0 0;
+}
+.replenish-kind {
+  display: block;
+  color: var(--ink-3);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.replenish-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+/* feste Spalten, damit die Tabellen der Gruppen untereinander fluchten */
+.replenish .cost-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 62rem;
+}
+.replenish .cost-table .rp-sel {
+  width: 2.75rem;
+}
+.replenish .cost-table .rp-loc {
+  width: 13rem;
+}
+.replenish .cost-table .rp-n {
+  width: 6.5rem;
+}
+.replenish .cost-table .rp-mm {
+  width: 10.5rem;
+}
+.replenish .cost-table .rp-qty {
+  width: 10.5rem;
+}
+.replenish .cost-table .rp-money {
+  width: 7.5rem;
+}
+.replenish-qty-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.replenish-qty-cell .muted {
+  min-width: 1.75rem;
+  text-align: left;
+}
+.replenish input.replenish-qty {
+  width: 6.5rem;
+  text-align: right;
+}
+.replenish input.replenish-qty[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
 /* ───────────── Hauptmenü (Apps wie in Odoo) ───────────── */
 
 .launcher-search {

@@ -97,6 +97,7 @@ export const productModel = defineModel({
     piecesLength: { label: 'Summe Restlängen (Kabelstücke)', type: 'decimal', readonly: true, group: 'stock', showIf: { trackPieces: true } },
     piecesDeviation: { label: 'Abweichung zum Bestand', type: 'decimal', readonly: true, group: 'stock', showIf: { trackPieces: true }, help: 'Bestand minus Restlängen – nur zur Kontrolle' },
     quantIds: { label: 'Bestand je Lagerplatz', type: 'one2many', relation: 'stock_quant', inverse: 'productId', group: 'stock', showIf: { type: 'storable' } },
+    reorderRuleIds: { label: 'Meldebestände', type: 'one2many', relation: 'stock_reorder_rule', inverse: 'productId', group: 'stock', showIf: { type: 'storable' } },
     salePrice: { label: 'Verkaufspreis (netto)', type: 'money', list: true, group: 'price' },
     costPrice: { label: 'Einkaufspreis (netto)', type: 'money', digits: 4, list: true, group: 'price', help: 'Je Einheit; mit Lieferantenpreisen der Preis des Hauptlieferanten (wird bei neuen Preisen nachgeführt)' },
     taxRate: {

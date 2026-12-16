@@ -1769,6 +1769,8 @@ export const purchaseOrderLines = pgTable(
     receiveNow: numeric('receive_now', { precision: 14, scale: 3 }),
     projectId: integer('project_id').references(() => projects.id),
     requestLineId: integer('request_line_id').references((): AnyPgColumn => materialRequestLines.id),
+    /** aus einem Meldebestand nachbestellt */
+    reorderRuleId: integer('reorder_rule_id').references((): AnyPgColumn => stockReorderRules.id),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
     ...custom,
@@ -1777,6 +1779,7 @@ export const purchaseOrderLines = pgTable(
   (t) => [
     index('purchase_order_lines_order_idx').on(t.orderId),
     index('purchase_order_lines_request_idx').on(t.requestLineId),
+    index('purchase_order_lines_reorder_rule_idx').on(t.reorderRuleId),
     index('purchase_order_lines_product_idx').on(t.productId),
     index('purchase_order_lines_project_idx').on(t.projectId),
   ],
@@ -1946,6 +1949,8 @@ export const materialRequestLines = pgTable(
     qtyDelivered: numeric('qty_delivered', { precision: 14, scale: 3 }).notNull().default('0'),
     qtyReserved: numeric('qty_reserved', { precision: 14, scale: 3 }).notNull().default('0'),
     qtyOrdered: numeric('qty_ordered', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** Nachfüllung aus einem Meldebestand */
+    reorderRuleId: integer('reorder_rule_id').references((): AnyPgColumn => stockReorderRules.id),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -1953,6 +1958,51 @@ export const materialRequestLines = pgTable(
   (t) => [
     index('material_request_lines_request_idx').on(t.requestId),
     index('material_request_lines_product_idx').on(t.productId),
+    index('material_request_lines_reorder_rule_idx').on(t.reorderRuleId),
+  ],
+);
+
+/**
+ * Meldebestand je Produkt und Lagerort (Lager oder Fahrzeug samt Plätzen). Bestand, Erwartet, „nachbestellen“ und die
+ * Menge bis zum Höchstbestand rechnet die Datenbank (Migration 0167) und hält sie aktuell.
+ */
+export const stockReorderRules = pgTable(
+  'stock_reorder_rules',
+  {
+    id: serial('id').primaryKey(),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    locationId: integer('location_id')
+      .notNull()
+      .references(() => stockLocations.id),
+    minQty: numeric('min_qty', { precision: 14, scale: 3 }).notNull().default('0'),
+    maxQty: numeric('max_qty', { precision: 14, scale: 3 }).notNull(),
+    multiple: numeric('multiple', { precision: 14, scale: 3 }),
+    supplierId: integer('supplier_id').references(() => partners.id),
+    /** Fahrzeuge: aus diesem Lager nachfüllen (Materialanforderung) statt bestellen */
+    sourceLocationId: integer('source_location_id').references(() => stockLocations.id),
+    notes: text('notes'),
+    /** „Produkt – Lagerort“, von der Datenbank gesetzt */
+    displayName: text('display_name'),
+    qtyOnHand: numeric('qty_on_hand', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyReserved: numeric('qty_reserved', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyIncoming: numeric('qty_incoming', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyForecast: numeric('qty_forecast', { precision: 14, scale: 3 }).notNull().default('0'),
+    triggered: boolean('triggered').notNull().default(false),
+    qtyToOrder: numeric('qty_to_order', { precision: 14, scale: 3 }).notNull().default('0'),
+    notifiedOn: date('notified_on'),
+    refreshedAt: timestamp('refreshed_at', { withTimezone: true }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('stock_reorder_rules_product_idx').on(t.productId),
+    index('stock_reorder_rules_location_idx').on(t.locationId),
+    index('stock_reorder_rules_supplier_idx').on(t.supplierId),
+    index('stock_reorder_rules_source_idx').on(t.sourceLocationId),
+    index('stock_reorder_rules_company_idx').on(t.companyId),
   ],
 );
 

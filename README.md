@@ -33,7 +33,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 
 **Funktionen je Bereich**
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
-- [Vertrieb](docs/module/vertrieb.md) · [Gegliederte Angebote und GAEB](docs/module/gaeb.md) · [Lieferantenpreise und Datanorm](docs/module/lieferantenpreise-datanorm.md) · [Serviceverträge](docs/module/servicevertraege.md) · [SEPA-Lastschrift](docs/module/sepa-lastschrift.md) · [SEPA-Überweisung (Zahlungsläufe)](docs/module/sepa-ueberweisung.md) · [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](docs/module/sicherheiten-bauabzugsteuer.md)
+- [Vertrieb](docs/module/vertrieb.md) · [Gegliederte Angebote und GAEB](docs/module/gaeb.md) · [Lieferantenpreise und Datanorm](docs/module/lieferantenpreise-datanorm.md) · [Meldebestände und Nachbestellen](docs/module/meldebestaende.md) · [Serviceverträge](docs/module/servicevertraege.md) · [SEPA-Lastschrift](docs/module/sepa-lastschrift.md) · [SEPA-Überweisung (Zahlungsläufe)](docs/module/sepa-ueberweisung.md) · [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](docs/module/sicherheiten-bauabzugsteuer.md)
 - [Qualitätsmanagement](docs/module/qualitaetsmanagement.md) · [Schulungen (LMS)](docs/module/schulungen.md) · [Tickets](docs/module/tickets.md)
 - [Suche und Dubletten](docs/module/suche-und-dubletten.md) · [Dashboards](docs/module/dashboards.md) · [Für alle Bereiche](docs/module/fuer-alle-bereiche.md)
 
@@ -55,7 +55,8 @@ interface and the documentation are **in German**, and several features are buil
   bank statement import (camt.053), retention money and guarantee bonds on customer and supplier invoices,
   German construction withholding tax (Bauabzugsteuer, 15 %) with exemption certificates and monthly returns
 - Purchasing and stock (locations, cable pieces, inventory), supplier prices with Datanorm 4 import (wholesaler catalogs,
-  discount groups), fleet, time tracking (app and kiosk), leave, expenses,
+  discount groups), reorder points per warehouse and vehicle with purchase suggestions grouped by supplier and van
+  refills from the warehouse, fleet, time tracking (app and kiosk), leave, expenses,
   payroll export (DATEV LODAS)
 - Quality management, training (LMS, SCORM), helpdesk tickets, dashboards, custom fields and industry template packages
 - Sign-in via Active Directory/LDAP or OpenID Connect (e.g. Microsoft Entra), two-factor sign-in with an authenticator app (TOTP, recovery codes, required per role), optional modules per company
