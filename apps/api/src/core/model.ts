@@ -73,7 +73,8 @@ export interface FieldDef {
   widget?: string;
   /**
    * many2one: Auswahl auf passende Datensätze einschränken, z. B. { orderId: 'measurementId.orderId' } =
-   * nur Auftragspositionen des Auftrags, zu dem das Aufmaß gehört. Wert = Feld hier oder Feld.Feld im Verknüpften.
+   * nur Auftragspositionen des Auftrags, zu dem das Aufmaß gehört. Wert = Feld hier oder Feld.Feld im Verknüpften,
+   * „=wert“ = fester Wert (z. B. { displayType: '=item' }: nur Positionen, keine Überschriften).
    * Nur Komfort in der Oberfläche – die Regel selbst prüft die Datenbank.
    */
   domain?: Record<string, string>;

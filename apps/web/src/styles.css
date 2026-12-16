@@ -6938,3 +6938,142 @@ button.fb-badge {
     border: 0;
   }
 }
+
+/* Auftragspositionen: Überschriften und Hinweistexte in der Positionsliste */
+.grid tr.o2m-section td {
+  font-weight: 700;
+  background: var(--muted-soft);
+}
+.grid tr.o2m-section td.o2m-sub {
+  padding-left: 1.5rem;
+  font-weight: 600;
+}
+.grid tr.o2m-note td {
+  font-style: italic;
+  color: var(--ink-2);
+}
+
+/* Leistungsverzeichnis (gegliedertes Angebot mit Preiseingabe) */
+.lv-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.5rem;
+  margin: 0 0 0.75rem;
+}
+.lv-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.lv-total {
+  margin-left: auto;
+}
+.lv-open {
+  color: var(--warn);
+}
+.lv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.93rem;
+  background: var(--surface);
+}
+.lv-table th {
+  text-align: left;
+  font-family: var(--font-cond);
+  font-weight: 600;
+  color: var(--ink-2);
+  border-bottom: 2px solid var(--line);
+  padding: 0.5rem 0.6rem;
+  white-space: nowrap;
+}
+.lv-table td {
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.lv-table th.right,
+.lv-table td.right {
+  text-align: right;
+}
+.lv-oz,
+.lv-table td:first-child {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.lv-section td {
+  font-weight: 700;
+  background: var(--muted-soft);
+}
+.lv-section.lv-d1 td,
+.lv-section.lv-d2 td,
+.lv-section.lv-d3 td {
+  font-weight: 600;
+  background: transparent;
+}
+.lv-section.lv-d1 td:nth-child(2) {
+  padding-left: 1.2rem;
+}
+.lv-section.lv-d2 td:nth-child(2),
+.lv-section.lv-d3 td:nth-child(2) {
+  padding-left: 2rem;
+}
+.lv-sum td {
+  font-weight: 600;
+  color: var(--ink-2);
+  border-bottom: 2px solid var(--line);
+}
+.lv-note td {
+  font-style: italic;
+  color: var(--ink-2);
+}
+.lv-long {
+  margin-top: 0.2rem;
+  font-size: 0.85rem;
+  color: var(--ink-3);
+  white-space: pre-line;
+  font-style: normal;
+}
+.lv-optional td {
+  color: var(--ink-2);
+}
+.lv-table .badge {
+  margin-left: 0.5rem;
+}
+.lv-price {
+  width: 7.5rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.lv-price:focus {
+  outline: none;
+  box-shadow: var(--focus);
+  border-color: var(--action);
+}
+.lv-price.invalid {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+.lv-summary {
+  margin-top: 1.25rem;
+  max-width: 36rem;
+}
+.lv-summary h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.4rem;
+}
+.lv-summary table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.lv-summary td {
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+}

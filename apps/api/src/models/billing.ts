@@ -3,15 +3,16 @@
  * Vorbild sind Odoo Verkauf/Rechnung und das Eigenmodul LHInvoice (Aufmaß-Prüfung, Bestell-/Rahmenbestellnummer,
  * Leistungszeitraum, Handlingsfee). Die Faktura entscheidet bei jeder Rechnung, wie abgerechnet wird.
  */
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
-import { invoiceLines, invoices, measurementLines, measurements, messages, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { attachments, invoiceLines, invoices, measurementLines, measurements, messages, partners, products, saleOrderLines, saleOrders, tasks } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, FieldDef, HookContext, Options } from '../core/model';
 import { addPayment, isRefund, skontoTakenSql } from '../billing/payments';
 import { dunningTooSoon } from '../billing/dunning';
+import { exportX84, importGaeb, importSummary } from '../billing/gaeb';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
-import { archivedPdf, archiveInvoice, postedDateHint, postingProblems, createInvoiceFromOrder, openDownPayments, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
+import { archivedPdf, archiveInvoice, postedDateHint, postingProblems, createInvoiceFromOrder, openDownPayments, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, withOz, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 export const TAX: Options = [
   ['19', '19 %'],
@@ -41,19 +42,27 @@ export function needDescription(data: Record<string, unknown>) {
   if (!data.description) throw new UserError('Produkt oder Beschreibung angeben', 400, { description: 'Pflicht ohne Produkt' });
 }
 
-const lineFields = (parent: Record<string, FieldDef>, extra: Record<string, FieldDef> = {}): Record<string, FieldDef> => ({
+/** Felder einer Rechnungs-, Aufmaß- oder Auftragsposition; `itemOnly` = Bedingung, unter der Menge und Preis gelten (Auftrag: nur echte Positionen) */
+const lineFields = (parent: Record<string, FieldDef>, extra: Record<string, FieldDef> = {}, itemOnly?: Record<string, unknown>): Record<string, FieldDef> => ({
   ...parent,
-  productId: { label: 'Produkt / Leistung', type: 'many2one', relation: 'product' },
+  productId: { label: 'Produkt / Leistung', type: 'many2one', relation: 'product', showIf: itemOnly },
   description: { label: 'Beschreibung', type: 'char', maxLength: 500, list: true, search: true, help: 'Leer = Produktname' },
-  quantity: { label: 'Menge', type: 'decimal', required: true, list: true },
-  uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true },
-  unitPrice: { label: 'Einzelpreis (netto)', type: 'money', list: true, help: 'Leer = Verkaufspreis des Produkts' },
-  discount: { label: 'Rabatt (%)', type: 'decimal' },
-  taxRate: { label: 'Umsatzsteuer', type: 'selection', options: TAX, help: 'Leer = Steuer des Produkts' },
-  subtotal: { label: 'Betrag (netto)', type: 'money', readonly: true, list: true },
+  // Pflicht nur für Positionen – Überschriften (Auftrag) haben keine Menge; die Hooks prüfen es
+  quantity: { label: 'Menge', type: 'decimal', required: !itemOnly, list: true, showIf: itemOnly },
+  uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true, showIf: itemOnly },
+  unitPrice: { label: 'Einzelpreis (netto)', type: 'money', list: true, showIf: itemOnly, help: 'Leer = Verkaufspreis des Produkts' },
+  discount: { label: 'Rabatt (%)', type: 'decimal', showIf: itemOnly },
+  taxRate: { label: 'Umsatzsteuer', type: 'selection', options: TAX, showIf: itemOnly, help: 'Leer = Steuer des Produkts' },
+  subtotal: { label: 'Betrag (netto)', type: 'money', readonly: true, list: true, showIf: itemOnly },
   ...extra,
   sequence: { label: 'Reihenfolge', type: 'int' },
 });
+
+export const LINE_TYPES: Options = [
+  ['item', 'Position'],
+  ['section', 'Überschrift (Titel/Los)'],
+  ['note', 'Hinweistext'],
+];
 
 /* ───────────── Auftrag ───────────── */
 
@@ -84,6 +93,16 @@ export async function leadSiblings(tx: HookContext['tx'], order: { id: number; l
  * Vor Abschließen/Stornieren eines Auftrags (Issue #21): Rechnungsentwürfe und freigegebene, noch nicht abgerechnete Aufmaße
  * blockieren – sonst ließe sich der Entwurf danach trotzdem buchen bzw. das Aufmaß ginge verloren.
  */
+/** Hat der Auftrag mindestens eine echte Position (nicht nur Überschriften und Hinweise)? */
+async function hasItems(ctx: HookContext, orderId: number) {
+  const lines = await ctx.tx
+    .select({ id: saleOrderLines.id })
+    .from(saleOrderLines)
+    .where(and(eq(saleOrderLines.orderId, orderId), eq(saleOrderLines.active, true), eq(saleOrderLines.displayType, 'item')))
+    .limit(1);
+  return lines.length > 0;
+}
+
 async function openWorkOf(ctx: HookContext, orderId: number, what: string) {
   const res = await ctx.tx.execute(sql`
     SELECT
@@ -162,6 +181,7 @@ export const saleOrderModel = defineModel({
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'sale_order_line', inverse: 'orderId', group: 'lines' },
     measurementIds: { label: 'Aufmaße', type: 'one2many', relation: 'measurement', inverse: 'orderId', group: 'docs' },
     invoiceIds: { label: 'Rechnungen', type: 'one2many', relation: 'invoice', inverse: 'orderId', group: 'docs' },
+    printLongText: { label: 'Langtexte drucken', type: 'bool', group: 'lines', help: 'Aus = Kurztext-Angebot: im PDF nur die Beschreibung (Kurztext) der Positionen' },
     introText: { label: 'Einleitungstext (Angebot)', type: 'text', group: 'notes', help: 'Leer = Standardtext' },
     notes: { label: 'Interne Notizen', type: 'text', group: 'notes' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
@@ -169,12 +189,64 @@ export const saleOrderModel = defineModel({
   pdfAddress: (r) => [String((r._display as Record<string, string> | undefined)?.partnerId ?? '')],
   actions: [
     {
+      key: 'lv',
+      label: 'Leistungsverzeichnis',
+      permission: 'read',
+      async run(record) {
+        return { message: 'Leistungsverzeichnis öffnen', url: `/auftraege/lv/${record.id}` };
+      },
+    },
+    {
+      key: 'gaebImport',
+      label: 'GAEB-LV einlesen',
+      visibleIf: { state: 'draft' },
+      input: {
+        replace: { label: 'Vorhandene Positionen ersetzen', type: 'bool', help: 'Nur nötig, wenn das Angebot schon Positionen hat – sie werden gelöscht' },
+      },
+      async run(record, input, ctx) {
+        // neueste angehängte GAEB-Datei (X81–X86, auch .xml); GAEB 90/2000 nur, um klar abzulehnen
+        const files = await ctx.tx
+          .select({ id: attachments.id, name: attachments.name })
+          .from(attachments)
+          .where(and(eq(attachments.model, 'sale_order'), eq(attachments.recordId, record.id as number)))
+          .orderBy(desc(attachments.id));
+        const file = files.find((f) => /\.(x8[1-6]|xml|d8[1-6]|p8[1-6])$/i.test(f.name) && !/^GAEB-Angebot/i.test(f.name));
+        if (!file) throw new UserError('Bitte zuerst die GAEB-Datei des Leistungsverzeichnisses (z. B. .X83) unter „Fotos und Dateien“ hinzufügen', 400);
+        const [content] = await ctx.tx.select({ data: attachments.data }).from(attachments).where(eq(attachments.id, file.id));
+        const r = await importGaeb(ctx.tx, record.id as number, { name: file.name, data: Buffer.from(content.data) }, { replace: input.replace === true, userId: ctx.user.id });
+        const { parts, hints } = importSummary(r);
+        await ctx.note(`GAEB-LV ${file.name} eingelesen (X${r.phase}, DA XML ${r.version}): ${parts}.${hints.length ? ` ${hints.join('. ')}.` : ''}`);
+        return {
+          message: `LV eingelesen (X${r.phase}): ${parts}${hints.length ? ` – ${hints.join('; ')}` : ''}. Preise unter „Leistungsverzeichnis“ eintragen.`,
+          url: `/auftraege/lv/${record.id}`,
+        };
+      },
+    },
+    {
+      key: 'gaebExport',
+      label: 'GAEB-Angebot (X84)',
+      visibleIf: { state: ['draft', 'sent'] },
+      async run(record, _input, ctx) {
+        const x = await exportX84(ctx.tx, record.id as number);
+        const [file] = await ctx.tx
+          .insert(attachments)
+          .values({ model: 'sale_order', recordId: record.id as number, name: `GAEB-Angebot ${x.name}`, mimeType: 'application/xml', size: x.data.length, purpose: 'gaeb', data: x.data, createdBy: ctx.user.id })
+          .returning({ id: attachments.id });
+        const eur = (v: number) => v.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
+        const diff = Math.abs(x.total - Number(record.amountUntaxed)) >= 0.01;
+        await ctx.note(`Angebotsabgabe ${x.name} erzeugt: ${x.items} Positionen, Summe ${eur(x.total)} netto.`);
+        return {
+          message: `Angebotsabgabe (X84) mit ${x.items} Positionen über ${eur(x.total)} netto erzeugt${diff ? ` – weicht von der Angebotssumme ${eur(Number(record.amountUntaxed))} ab, weil die AVA mit den genauen LV-Mengen und Preisen nach Rabatt rechnet` : ''}`,
+          download: file.id,
+        };
+      },
+    },
+    {
       key: 'send',
       label: 'Angebot versendet',
       visibleIf: { state: 'draft' },
       async run(record, _input, ctx) {
-        const lines = await ctx.tx.select({ id: saleOrderLines.id }).from(saleOrderLines).where(and(eq(saleOrderLines.orderId, record.id as number), eq(saleOrderLines.active, true))).limit(1);
-        if (!lines.length) throw new UserError('Das Angebot hat noch keine Positionen');
+        if (!(await hasItems(ctx, record.id as number))) throw new UserError('Das Angebot hat noch keine Positionen');
         await ctx.set({ state: 'sent', validUntil: record.validUntil ?? new Date(Date.now() + 30 * 86_400_000).toLocaleDateString('sv-SE') });
         return 'Als versendet markiert – „Drucken“ erzeugt das Angebot als PDF';
       },
@@ -185,8 +257,7 @@ export const saleOrderModel = defineModel({
       primary: true,
       visibleIf: { state: ['draft', 'sent'] },
       async run(record, _input, ctx) {
-        const lines = await ctx.tx.select({ id: saleOrderLines.id }).from(saleOrderLines).where(and(eq(saleOrderLines.orderId, record.id as number), eq(saleOrderLines.active, true))).limit(1);
-        if (!lines.length) throw new UserError('Der Auftrag hat noch keine Positionen');
+        if (!(await hasItems(ctx, record.id as number))) throw new UserError('Der Auftrag hat noch keine Positionen');
         const others = await leadSiblings(ctx.tx, { id: record.id as number, leadId: (record.leadId as number) ?? null, leadVariant: record.leadVariant !== false });
         await ctx.set({ state: 'confirmed' });
         const late = expiredQuote(record.validUntil as string | null);
@@ -388,31 +459,54 @@ export const saleOrderLineModel = defineModel({
   order: 'sequence',
   hideInMenu: true,
   fields: lineFields(
-    { orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', required: true, list: true } },
     {
-      taxNoteId: { label: 'Steuerhinweis', type: 'many2one', relation: 'tax_note', readonly: true, help: 'Aus dem Produkt, wenn der Steuersatz passt – der Hinweis steht dann auf der Rechnung' },
+      orderId: { label: 'Auftrag', type: 'many2one', relation: 'sale_order', required: true, list: true },
+      displayType: {
+        label: 'Zeilenart',
+        type: 'selection',
+        options: LINE_TYPES,
+        help: 'Überschrift (Titel, Los) gliedert das Angebot und bekommt eine Zwischensumme; ein Hinweistext steht ohne Menge und Preis zwischen den Positionen',
+      },
+      positionNo: { label: 'OZ', type: 'char', maxLength: 30, list: true, search: true, help: 'Ordnungszahl wie im Leistungsverzeichnis, z. B. 01.02.0010 – leer = fortlaufend nummeriert' },
+    },
+    {
+      level: { label: 'Gliederungsebene', type: 'int', showIf: { displayType: 'section' }, help: '1 = Titel/Los, 2 = Untertitel …' },
+      longText: { label: 'Langtext', type: 'text', help: 'Steht im Angebot unter der Beschreibung (Kurztext)' },
+      taxNoteId: { label: 'Steuerhinweis', type: 'many2one', relation: 'tax_note', readonly: true, showIf: { displayType: 'item' }, help: 'Aus dem Produkt, wenn der Steuersatz passt – der Hinweis steht dann auf der Rechnung' },
       optional: {
         label: 'Wahlposition',
         type: 'bool',
         list: true,
+        showIf: { displayType: 'item' },
         help: 'Steht im Angebot gesondert und zählt nicht zur Summe. Nimmt der Kunde sie dazu, Haken vor dem Beauftragen entfernen – sonst entfällt sie.',
       },
-      qtyMeasured: { label: 'Aufgemessen', type: 'decimal', readonly: true, list: true },
-      qtyInvoiced: { label: 'Berechnet', type: 'decimal', readonly: true, list: true },
+      qtyMeasured: { label: 'Aufgemessen', type: 'decimal', readonly: true, list: true, showIf: { displayType: 'item' } },
+      qtyInvoiced: { label: 'Berechnet', type: 'decimal', readonly: true, list: true, showIf: { displayType: 'item' } },
     },
+    { displayType: 'item' },
   ),
   hooks: {
     async beforeCreate(data, ctx) {
       await orderOpen(ctx, data.orderId as number);
-      await fromProduct(data, ctx);
+      if (!data.displayType || data.displayType === 'item') {
+        await fromProduct(data, ctx);
+        if (data.quantity === undefined || data.quantity === null || data.quantity === '') throw new UserError('Bitte die Menge angeben', 400, { quantity: 'Pflichtfeld' });
+      } else structureLine(data);
       needDescription(data);
     },
     async beforeWrite(data, old, ctx) {
       await orderOpen(ctx, (data.orderId ?? old.orderId) as number);
-      if (data.productId && data.productId !== old.productId) await fromProduct(data, ctx);
+      if ((data.displayType ?? old.displayType) !== 'item') structureLine(data);
+      else if (data.productId && data.productId !== old.productId) await fromProduct(data, ctx);
+      if (data.description === '' || (data.description === null && !(data.productId ?? old.productId))) needDescription(data);
     },
   },
 });
+
+/** Überschrift oder Hinweistext: ohne Produkt, Menge und Preis (die Datenbank prüft es ebenso) */
+function structureLine(data: Record<string, unknown>) {
+  Object.assign(data, { productId: null, quantity: '0', unitPrice: '0', discount: '0', optional: false });
+}
 
 /* ───────────── Aufmaß ───────────── */
 
@@ -545,9 +639,10 @@ async function measurementLineDefaults(data: Record<string, unknown>, old: Recor
     const [m] = await ctx.tx.select({ orderId: measurements.orderId }).from(measurements).where(eq(measurements.id, (data.measurementId ?? old.measurementId) as number));
     const [ol] = await ctx.tx.select().from(saleOrderLines).where(eq(saleOrderLines.id, orderLineId));
     if (!ol || ol.orderId !== m?.orderId) throw new UserError('Die Position gehört nicht zum Auftrag dieses Aufmaßes', 400, { orderLineId: 'Anderer Auftrag' });
+    if (ol.displayType !== 'item') throw new UserError('Überschriften und Hinweistexte werden nicht aufgemessen – bitte eine Position wählen', 400, { orderLineId: 'Keine Position' });
     data.unitPrice = ol.unitPrice;
     if (!data.productId && !old.productId) data.productId = ol.productId;
-    if (!data.description && !old.description) data.description = ol.description;
+    if (!data.description && !old.description) data.description = withOz(ol).slice(0, 500);
     if (!data.uomId && !old.uomId) data.uomId = ol.uomId;
   }
   if (data.taskId) {
@@ -568,7 +663,7 @@ export const measurementLineModel = defineModel({
   readonlyIf: { locked: true },
   fields: {
     measurementId: { label: 'Aufmaß', type: 'many2one', relation: 'measurement', required: true },
-    orderLineId: { label: 'Auftragsposition', type: 'many2one', relation: 'sale_order_line', help: 'Leer = Nachtrag, wird nicht berechnet', domain: { orderId: 'measurementId.orderId' } },
+    orderLineId: { label: 'Auftragsposition', type: 'many2one', relation: 'sale_order_line', help: 'Leer = Nachtrag, wird nicht berechnet', domain: { orderId: 'measurementId.orderId', displayType: '=item' } },
     productId: { label: 'Produkt / Leistung', type: 'many2one', relation: 'product' },
     description: { label: 'Beschreibung', type: 'char', maxLength: 500, list: true, search: true },
     taskId: { label: 'Aufgabe / Beleg', type: 'many2one', relation: 'task' },

@@ -21,6 +21,7 @@ import {
   partners,
   projects,
   saleOrderLines,
+  type GaebLineInfo,
   saleOrders,
   tasks,
   taxNotes,
@@ -36,6 +37,7 @@ import { splitTax } from './tax-split';
 import type { UserContext } from '../core/model';
 import { BRAND, formatDate, formatIban, GREY, mm, money, renderLetter } from '../core/pdf';
 import { buildXRechnung } from './xrechnung';
+import { lvStructure, type LvLine, type LvRow } from './structure';
 
 type Row = Record<string, unknown>;
 const num = (v: unknown) => Number(v ?? 0);
@@ -82,7 +84,7 @@ export async function importReportLines(tx: Tx, m: Row) {
       measurementId: m.id as number,
       orderLineId: ol?.id ?? null,
       productId: f.productId,
-      description: ol?.description ?? f.description ?? 'Leistung',
+      description: (ol ? withOz(ol) : (f.description ?? 'Leistung')).slice(0, 500),
       quantity: f.quantity,
       uomId: f.uomId ?? ol?.uomId ?? null,
       unitPrice: ol?.unitPrice ?? '0',
@@ -160,7 +162,7 @@ export async function importFormServices(tx: Tx, m: Row, order: Row) {
       measurementId: m.id as number,
       orderLineId: ol?.id ?? null,
       productId: f.productId,
-      description: (ol?.description ?? f.productName ?? f.label).slice(0, 500),
+      description: (ol ? withOz(ol) : (f.productName ?? f.label)).slice(0, 500),
       quantity: f.quantity,
       uomId: ol?.uomId ?? f.uomId ?? null,
       unitPrice: ol?.unitPrice ?? '0',
@@ -207,6 +209,9 @@ export interface InvoiceOptions {
 
 type NewLine = typeof invoiceLines.$inferInsert;
 
+/** Beschreibung mit Ordnungszahl, damit Rechnung und Aufmaß des Kunden zum Leistungsverzeichnis passen */
+export const withOz = (l: { positionNo: string | null; description: string }) => (l.positionNo ? `${l.positionNo} ${l.description}` : l.description);
+
 export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: Row, opts: InvoiceOptions): Promise<number> {
   const ids = [order.id as number, ...(opts.extraOrderIds ?? []).filter((id) => id !== order.id)];
   const orders = await tx.select().from(saleOrders).where(inArray(saleOrders.id, ids));
@@ -241,7 +246,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     const byRate = await tx
       .select({ taxRate: saleOrderLines.taxRate, net: sql<string>`sum(${saleOrderLines.subtotal})` })
       .from(saleOrderLines)
-      .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true)))
+      .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true), eq(saleOrderLines.displayType, 'item'), eq(saleOrderLines.optional, false)))
       .groupBy(saleOrderLines.taxRate);
     let rest = total;
     byRate.forEach((g, i) => {
@@ -254,7 +259,12 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     const basis = opts.basis ?? (order.billingMethod as 'measured' | 'ordered');
     for (const o of orders) {
       const before = lines.length;
-      const olines = await tx.select().from(saleOrderLines).where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true))).orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id));
+      // nur echte Positionen – Überschriften und Hinweistexte haben weder Menge noch Preis
+      const olines = await tx
+        .select()
+        .from(saleOrderLines)
+        .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true), eq(saleOrderLines.displayType, 'item')))
+        .orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id));
       const prefix = multi ? `${o.number}: ` : '';
       if (basis === 'measured') {
         const ms = await tx.select().from(measurements).where(and(eq(measurements.orderId, o.id), eq(measurements.state, 'approved'))).orderBy(asc(measurements.periodStart), asc(measurements.id));
@@ -289,7 +299,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
             lines.push({
               invoiceId: 0,
               productId: g.ol.productId,
-              description: `${prefix}${g.ol.description}${suffix ? ` (${suffix})` : ''}`,
+              description: `${prefix}${withOz(g.ol)}${suffix ? ` (${suffix})` : ''}`.slice(0, 500),
               quantity: g.qty.toFixed(2),
               uomId: g.ol.uomId,
               unitPrice: g.ol.unitPrice,
@@ -350,7 +360,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
           lines.push({
             invoiceId: 0,
             productId: ol.productId,
-            description: `${prefix}${ol.description}`,
+            description: `${prefix}${withOz(ol)}`.slice(0, 500),
             quantity: open.toFixed(2),
             uomId: ol.uomId,
             unitPrice: ol.unitPrice,
@@ -621,6 +631,86 @@ export function positionsTable(lines: PdfLine[], prefix = ''): Content {
       paddingBottom: () => 3,
     },
   };
+}
+
+type LvPdfLine = PdfLine & LvLine & { longText: string | null; displayType: string };
+
+/**
+ * Positionstabelle des Angebots mit Gliederung: Titel (fett, mit Zwischensumme), Positionen mit Ordnungszahl und Langtext,
+ * Hinweistexte (kursiv, ohne Menge und Preis). Wahl-/Bedarfspositionen im gegliederten Angebot: Betrag in Klammern.
+ */
+export function lvTable(rows: LvRow<LvPdfLine>[], opts: { longText: boolean; prefix?: string }): Content {
+  const prefix = opts.prefix ?? '';
+  const head = ['Pos.', 'Beschreibung', 'Menge', 'Einheit', 'Einzelpreis', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i >= 2 && i !== 3 ? 'right' : 'left' }));
+  // Ordnungszahlen wie 01.02.0010 brauchen eine breitere Spalte als 1, 2, 3
+  const longest = Math.max(1, ...rows.map((r) => (prefix + r.oz).length));
+  const posWidth = mm(Math.min(24, Math.max(9, 1.75 * longest + 2)));
+  const long = (t: string | null) => (opts.longText && t?.trim() ? [{ text: t.trim(), fontSize: 7.5, color: '#3c4a4c', margin: [0, 1, 0, 0] }] : []);
+  const span = (content: Record<string, unknown>, n: number) => [{ ...content, colSpan: n }, ...Array.from({ length: n - 1 }, () => ({}))];
+  const body: unknown[][] = [head];
+  for (const r of rows) {
+    const l = r.line;
+    if (r.kind === 'section') {
+      body.push([cell(r.oz, { bold: true }), ...span({ stack: [{ text: l.description, bold: true, fontSize: r.depth ? 8.5 : 9.5 }, ...long(l.longText)], fontSize: 8.5 }, 5)]);
+    } else if (r.kind === 'sum') {
+      body.push([
+        cell(''),
+        ...span(cell(`Summe ${r.oz} ${l.description}`, { bold: true, alignment: 'right' }), 4),
+        cell(money.format(r.sum ?? 0), { bold: true, alignment: 'right' }),
+      ]);
+    } else if (r.kind === 'note') {
+      body.push([cell(r.oz), ...span({ stack: [{ text: l.description, italics: true }, ...long(l.longText)], fontSize: 8.5 }, 5)]);
+    } else {
+      const option = l.optional && !prefix;
+      body.push([
+        cell(`${prefix}${r.oz}`),
+        {
+          stack: [
+            { text: l.description },
+            ...(num(l.discount) ? [{ text: `abzüglich ${num(l.discount).toLocaleString('de-DE')} % Rabatt` }] : []),
+            ...long(l.longText),
+            ...(option ? [{ text: 'Wahlposition – nicht in der Summe enthalten', italics: true, color: GREY }] : []),
+          ],
+          fontSize: 8.5,
+        },
+        cell(num(l.quantity).toLocaleString('de-DE', { maximumFractionDigits: 2 }), { alignment: 'right' }),
+        cell(l.uom ?? ''),
+        cell(money.format(num(l.unitPrice)), { alignment: 'right' }),
+        cell(option ? `(${money.format(num(l.subtotal))})` : money.format(num(l.subtotal)), { alignment: 'right' }),
+      ]);
+    }
+  }
+  return {
+    table: { headerRows: 1, widths: [posWidth, '*', mm(16), mm(13), mm(22), mm(24)], body },
+    layout: {
+      hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === 1 || i === node.table.body.length ? 0.6 : 0.2),
+      vLineWidth: () => 0,
+      hLineColor: () => '#c9d3d4',
+      paddingTop: () => 3,
+      paddingBottom: () => 3,
+    },
+  } as Content;
+}
+
+/** Zusammenstellung: oberste Titel mit ihren Summen vor dem Summenblock */
+function summaryTable(top: { line: { description: string }; oz: string; sum: number }[], net: number): Content {
+  return {
+    unbreakable: true,
+    margin: [0, mm(4), 0, 0],
+    stack: [
+      { text: 'Zusammenstellung', bold: true, fontSize: 9.5, margin: [0, 0, 0, mm(1)] },
+      {
+        table: {
+          widths: [mm(18), '*', mm(28)],
+          body: [
+            ...top.map((t) => [cell(t.oz), cell(t.line.description), cell(money.format(t.sum), { alignment: 'right' })]),
+            [cell(''), cell('Summe aller Titel (netto)', { bold: true }), cell(money.format(net), { bold: true, alignment: 'right' })],
+          ],
+        },
+        layout: { hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === node.table.body.length - 1 ? 0.6 : 0), vLineWidth: () => 0, hLineColor: () => '#c9d3d4' },
+      },
+    ],
+  } as Content;
 }
 
 /** Summenblock; Steuer je Satz gerundet wie in der Datenbank */
@@ -964,14 +1054,29 @@ export async function orderDocument(tx: Tx, id: number) {
     text: o.introText || (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:'),
     margin: [0, 0, 0, mm(4)],
   });
-  const fixed = lines.filter(({ l }) => !l.optional);
-  const options = lines.filter(({ l }) => l.optional);
-  body.push(positionsTable(fixed.map(({ l, uom }) => ({ ...l, uom }))));
-  body.push(totalsBlock(fixed.map(({ l }) => l), num(o.amountUntaxed), null, !!partner.reverseCharge, quote ? 'Angebotssumme' : 'Auftragssumme'));
-  if (options.length) {
-    body.push({ text: 'Wahlpositionen', bold: true, margin: [0, mm(2), 0, mm(1)] });
-    body.push({ text: 'Nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
-    body.push({ stack: [positionsTable(options.map(({ l, uom }) => ({ ...l, uom })), 'W')], margin: [0, 0, 0, mm(4)] });
+  // Einheit: aus Kraken, sonst wie im eingelesenen Leistungsverzeichnis
+  const all = lines.map(({ l, uom }) => ({ ...l, uom: uom ?? (l.gaeb as GaebLineInfo | null)?.qu ?? null }));
+  const items = all.filter((l) => l.displayType === 'item');
+  const fixed = items.filter((l) => !l.optional);
+  const lv = lvStructure(all);
+  const longText = o.printLongText;
+  const sumLabel = quote ? 'Angebotssumme' : 'Auftragssumme';
+  if (lv.structured) {
+    // gegliedert (Titel, OZ wie im Leistungsverzeichnis): Wahl-/Bedarfspositionen stehen an ihrem Platz, Summe je Titel
+    body.push(lvTable(lv.rows, { longText }));
+    if (lv.top.length > 1) body.push(summaryTable(lv.top, num(o.amountUntaxed)));
+    body.push(totalsBlock(fixed, num(o.amountUntaxed), null, !!partner.reverseCharge, sumLabel));
+    if (items.some((l) => l.optional)) body.push({ text: 'Mit „Wahlposition“ gekennzeichnete Positionen sind nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
+  } else {
+    const plain = all.filter((l) => l.displayType !== 'section');
+    body.push(lvTable(lvStructure(plain.filter((l) => !l.optional)).rows, { longText }));
+    body.push(totalsBlock(fixed, num(o.amountUntaxed), null, !!partner.reverseCharge, sumLabel));
+    const options = items.filter((l) => l.optional);
+    if (options.length) {
+      body.push({ text: 'Wahlpositionen', bold: true, margin: [0, mm(2), 0, mm(1)] });
+      body.push({ text: 'Nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
+      body.push({ stack: [lvTable(lvStructure(options).rows, { longText, prefix: 'W' })], margin: [0, 0, 0, mm(4)] });
+    }
   }
   const notes: string[] = [];
   if (o.billingMethod === 'measured') notes.push('Abgerechnet wird nach tatsächlichem Aufmaß zu den genannten Einheitspreisen.');

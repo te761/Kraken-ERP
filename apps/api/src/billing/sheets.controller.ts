@@ -88,7 +88,7 @@ export class SheetsController {
           .from(saleOrderLines)
           .leftJoin(products, eq(products.id, saleOrderLines.productId))
           .leftJoin(uoms, eq(uoms.id, saleOrderLines.uomId))
-          .where(and(eq(saleOrderLines.orderId, order.id), eq(saleOrderLines.active, true)))
+          .where(and(eq(saleOrderLines.orderId, order.id), eq(saleOrderLines.active, true), eq(saleOrderLines.displayType, 'item')))
           .orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id))
       : [];
     const drafts = order

@@ -1149,6 +1149,13 @@
       "when": 1797002108795,
       "tag": "0163_two_factor",
       "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1797088508795,
+      "tag": "0164_quote_structure_gaeb",
+      "breakpoints": true
     }
   ]
 }

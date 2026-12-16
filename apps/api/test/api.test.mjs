@@ -4434,9 +4434,12 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     // nicht zweimal, und übernommene Blätter bleiben
     assert.equal((await admin.post('/measurement-sheets/takeover', { sheetIds: [s1], lines: [{ orderLineId: l1, quantity: 1 }] })).status, 409);
     assert.equal((await admin.del(`/models/measurement_sheet/${s1}`)).status, 409);
-    // nur Positionen des eigenen Auftrags: Auswahl eingeschränkt, Datenbank prüft
+    // nur Positionen (keine Überschriften) des eigenen Auftrags: Auswahl eingeschränkt, Datenbank prüft
     const meta = (await admin.get('/meta')).data.find((x) => x.name === 'measurement_line');
-    assert.deepEqual(meta.fields.find((f) => f.key === 'orderLineId').domain, [{ target: 'orderId', field: 'measurementId', via: { model: 'measurement', field: 'orderId' } }]);
+    assert.deepEqual(meta.fields.find((f) => f.key === 'orderLineId').domain, [
+      { target: 'orderId', field: 'measurementId', via: { model: 'measurement', field: 'orderId' } },
+      { target: 'displayType', field: '', value: 'item' },
+    ]);
     const other = (await admin.get('/models/sale_order_line?limit=1&sort=id')).data.items[0];
     const bad = await admin.post('/models/measurement_line', { measurementId: t.data.measurementId, orderLineId: other.id, quantity: '1' });
     assert.equal(bad.status, 400);
@@ -11990,5 +11993,299 @@ describe('Zwei-Faktor-Anmeldung: Einrichten, Code, Wiederherstellung, Pflicht je
     const key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${b.id}/actions/apiKey`, { name: 'Zwei-Faktor-Test' })).data.message)[1];
     assert.equal((await call(key, 'GET', '/auth/security')).status, 403);
     assert.equal((await call(key, 'POST', '/auth/2fa/setup', { password: 'Neues-Passwort-2' })).status, 403);
+  });
+});
+
+describe('Gegliederte Angebote und GAEB: Überschriften, Hinweistexte, OZ, LV einlesen (X83), Angebotsabgabe (X84)', () => {
+  let token, partner;
+  const { XMLParser } = createRequire(import.meta.url)('fast-xml-parser');
+  const xml = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@', parseTagValue: false, isArray: (n) => ['BoQCtgy', 'Item', 'BoQBkdn'].includes(n) });
+  const fixture = readFileSync(path.join(import.meta.dirname, 'fixtures', 'gaeb', 'beispiel.x83'));
+  const raw = async (url) => Buffer.from(await (await fetch(BASE + url, { headers: { authorization: `Bearer ${token}` } })).arrayBuffer());
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const order = async (extra = {}) => {
+    const r = await admin.post('/models/sale_order', { partnerId: partner.id, billingMethod: 'ordered', ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const line = async (orderId, body) => {
+    const r = await admin.post('/models/sale_order_line', { orderId, taxRate: '19', ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const sql = async (text, params = []) => {
+    const db = new pg.Client(DB);
+    await db.connect();
+    try {
+      return (await db.query(text, params)).rows;
+    } finally {
+      await db.end();
+    }
+  };
+  const attach = (id, name, data) => admin.post(`/models/sale_order/${id}/attachments`, { name, mimeType: 'application/octet-stream', data: Buffer.from(data).toString('base64') });
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    partner = (await admin.post('/models/partner', { name: 'Gemeinde Musterbach', isCompany: true, isCustomer: true, street: 'Rathausplatz 1', zip: '12345', city: 'Musterbach' })).data;
+  });
+
+  test('Überschriften und Hinweise: ohne Menge und Preis, Summen je Titel, fortlaufende OZ, PDF mit Zusammenstellung', async () => {
+    const o = await order({ name: 'Gliederung' });
+    const erd = await line(o.id, { displayType: 'section', description: 'Erdarbeiten', sequence: 10 });
+    assert.equal(erd.quantity, '0.00');
+    await line(o.id, { description: 'Baugrube ausheben', longText: 'Boden lösen und seitlich lagern.', quantity: '120', unitPrice: '18.50', sequence: 20 });
+    // Menge und Preis eines Hinweises werden verworfen, nicht abgelehnt
+    const hin = await line(o.id, { displayType: 'note', description: 'Leitungsauskunft liegt vor.', quantity: '5', unitPrice: '9', sequence: 30 });
+    assert.equal(hin.quantity, '0.00');
+    assert.equal(hin.unitPrice, '0.00');
+    await line(o.id, { description: 'Wasserhaltung', quantity: '10', unitPrice: '45', optional: true, sequence: 40 });
+    await line(o.id, { displayType: 'section', description: 'Rohrleitungsbau', sequence: 50 });
+    await line(o.id, { displayType: 'section', level: 2, description: 'Trinkwasser', sequence: 60 });
+    await line(o.id, { description: 'PE-Rohr verlegen', quantity: '80', unitPrice: '31.20', sequence: 70 });
+    const noQty = await admin.post('/models/sale_order_line', { orderId: o.id, description: 'ohne Menge' });
+    assert.equal(noQty.status, 400, 'Position braucht eine Menge');
+    assert.equal(noQty.data.fields.quantity, 'Pflichtfeld');
+
+    const fresh = (await admin.get(`/models/sale_order/${o.id}`)).data;
+    assert.equal(fresh.amountUntaxed, '4716.00', '2220 + 2496, ohne Wahlposition');
+    await assert.rejects(sql('UPDATE sale_order_lines SET quantity = 1 WHERE id = $1', [erd.id]), /structure_ck/, 'Überschrift ohne Menge (Datenbank)');
+
+    const lv = (await admin.get(`/sale-orders/${o.id}/lv`)).data;
+    assert.deepEqual(
+      lv.rows.map((r) => `${r.kind}:${r.oz}`),
+      ['section:1', 'item:1.1', 'note:', 'item:1.2', 'sum:1', 'section:2', 'section:2.1', 'item:2.1.1', 'sum:2.1', 'sum:2'],
+    );
+    assert.equal(lv.rows.find((r) => r.kind === 'sum' && r.oz === '1').sum, 2220);
+    assert.deepEqual(lv.top, [
+      { oz: '1', description: 'Erdarbeiten', sum: 2220 },
+      { oz: '2', description: 'Rohrleitungsbau', sum: 2496 },
+    ]);
+    assert.equal(lv.canEdit, true);
+    assert.deepEqual(lv.stats, { items: 3, unpriced: 0 });
+
+    let text = await pdfText(await raw(`/models/sale_order/${o.id}/pdf`));
+    assert.match(text, /1\.1 Baugrube ausheben Boden lösen und seitlich lagern\./, text.slice(0, 600));
+    assert.match(text, /Leitungsauskunft liegt vor\./);
+    assert.match(text, /Summe 1 Erdarbeiten 2\.220,00/);
+    assert.match(text, /Summe 2\.1 Trinkwasser 2\.496,00/);
+    assert.match(text, /Zusammenstellung 1 Erdarbeiten 2\.220,00 € 2 Rohrleitungsbau 2\.496,00 €/);
+    assert.match(text, /Wahlposition – nicht in der Summe enthalten/);
+    assert.match(text, /\(450,00 €\)/, 'Wahlposition mit Betrag in Klammern');
+    assert.match(text, /Angebotssumme 5\.612,04/);
+    assert.ok(!text.includes('Wahlpositionen Nicht in der Angebotssumme'), 'gegliedert: kein eigener Block');
+
+    // Kurztext-Angebot: Langtexte bleiben weg
+    assert.equal((await admin.patch(`/models/sale_order/${o.id}`, { printLongText: false })).status, 200);
+    text = await pdfText(await raw(`/models/sale_order/${o.id}/pdf`));
+    assert.ok(!text.includes('seitlich lagern'), 'ohne Langtext');
+    assert.ok(text.includes('1.1 Baugrube ausheben'));
+  });
+
+  test('Überschriften werden weder aufgemessen noch berechnet; eine berechnete Position bleibt Position', async () => {
+    const o = await order({ name: 'Abrechnung gegliedert' });
+    const sec = await line(o.id, { displayType: 'section', description: 'Titel 1', sequence: 10 });
+    const item = await line(o.id, { description: 'Hausanschluss', quantity: '2', unitPrice: '500', positionNo: '01.0010', sequence: 20 });
+    await line(o.id, { displayType: 'note', description: 'Hinweis', sequence: 30 });
+    // nur Überschriften und Hinweise: weder versenden noch beauftragen
+    const empty = await order({ name: 'nur Titel' });
+    await line(empty.id, { displayType: 'section', description: 'Titel', sequence: 10 });
+    assert.equal((await act('sale_order', empty.id, 'send')).status, 400);
+    assert.equal((await act('sale_order', empty.id, 'confirm')).status, 400);
+
+    assert.equal((await act('sale_order', o.id, 'confirm')).status, 200);
+    const inv = await act('sale_order', o.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    const lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}&limit=50`)).data.items;
+    assert.deepEqual(
+      lines.map((l) => [l.description, l.quantity, l.orderLineId]),
+      [['01.0010 Hausanschluss', '2.00', item.id]],
+      'nur die Position, mit OZ',
+    );
+    // Abschlag nach Steuersätzen: Überschriften (Steuer 7 %) ergeben keinen eigenen Abschlagsteil
+    await admin.patch(`/models/sale_order_line/${sec.id}`, { taxRate: '7' });
+    const dp = await act('sale_order', o.id, 'invoice', { invoiceType: 'down_payment', dpMode: 'percent', dpValue: '10' });
+    assert.equal(dp.status, 200, JSON.stringify(dp.data));
+    const dpLines = (await admin.get(`/models/invoice_line?f.invoiceId=${dp.data.open.id}&limit=50`)).data.items;
+    assert.equal(dpLines.length, 1, JSON.stringify(dpLines.map((l) => l.description)));
+
+    const m = await admin.post('/models/measurement', { orderId: o.id });
+    assert.equal(m.status, 201, JSON.stringify(m.data));
+    const ml = await admin.post('/models/measurement_line', { measurementId: m.data.id, orderLineId: sec.id, quantity: '1' });
+    assert.equal(ml.status, 400, JSON.stringify(ml.data));
+    assert.equal(ml.data.fields.orderLineId, 'Keine Position');
+    await assert.rejects(
+      sql('INSERT INTO invoice_lines (invoice_id, description, quantity, unit_price, order_line_id) VALUES ($1, $2, 1, 1, $3)', [inv.data.open.id, 'x', sec.id]),
+      /weder aufgemessen noch berechnet/,
+    );
+    const turn = await admin.patch(`/models/sale_order_line/${item.id}`, { displayType: 'section' });
+    assert.equal(turn.status, 409, JSON.stringify(turn.data));
+    // Auswahl im Aufmaß: nur Positionen
+    const meta = (await admin.get('/meta')).data.find((x) => x.name === 'measurement_line');
+    assert.deepEqual(meta.fields.find((f) => f.key === 'orderLineId').domain.find((d) => d.target === 'displayType'), { target: 'displayType', field: '', value: 'item' });
+  });
+
+  test('GAEB X83 einlesen: Titel, Positionen mit OZ, Langtext, Einheit, Bedarfsposition, Hinweistext; ersetzen nur auf Wunsch', async () => {
+    const o = await order({ billingMethod: 'ordered' });
+    const none = await act('sale_order', o.id, 'gaebImport');
+    assert.equal(none.status, 400, 'ohne Datei');
+    assert.equal((await attach(o.id, 'LV_Muehlbach.X83', fixture)).status, 201);
+    const r = await act('sale_order', o.id, 'gaebImport');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^LV eingelesen \(X83\): 4 Titel, 5 Positionen, 1 Hinweistext/);
+    assert.match(r.data.message, /Einheiten ohne Entsprechung in Kraken \(stehen wie im LV im Angebot\): Fass/);
+    assert.match(r.data.message, /1 Menge auf zwei Nachkommastellen gerundet/);
+    assert.equal(r.data.url, `/auftraege/lv/${o.id}`);
+
+    const so = (await admin.get(`/models/sale_order/${o.id}`)).data;
+    assert.equal(so.name, 'Erschließung Am Mühlbach', 'Bezeichnung aus dem Projekt des LV');
+    assert.equal(so.billingMethod, 'measured', 'LV = Einheitspreise nach Aufmaß');
+    const [head] = await sql('SELECT gaeb FROM sale_orders WHERE id = $1', [o.id]);
+    assert.equal(head.gaeb.phase, '83');
+    assert.equal(head.gaeb.boqId, 'BOQ-1');
+    assert.equal(head.gaeb.awardNo, 'VG-2026-117');
+    assert.deepEqual(head.gaeb.bkdn.map((b) => `${b.type}:${b.length}`), ['BoQLevel:2', 'BoQLevel:2', 'Item:4']);
+
+    const lines = (await admin.get(`/models/sale_order_line?f.orderId=${o.id}&limit=50`)).data.items;
+    assert.deepEqual(
+      lines.map((l) => [l.displayType, l.positionNo, l.description]),
+      [
+        ['section', '01', 'Erdarbeiten'],
+        ['section', '01.01', 'Aushub'],
+        ['note', null, 'Vorbemerkung: Leitungsauskünfte liegen vor.'],
+        ['item', '01.01.0010', 'Baugrube ausheben'],
+        ['item', '01.01.0020', 'Wasserhaltung (Bedarfsposition)'],
+        ['section', '02', 'Rohrleitungsbau'],
+        ['section', '02.01', 'Trinkwasser'],
+        ['item', '02.01.0010', 'PE-Rohr da 63 verlegen'],
+        ['item', '02.01.0020', 'Druckprüfung und Spülung'],
+        ['item', '02.01.0030', 'Korrosionsschutzbinde'],
+      ],
+    );
+    const byOz = Object.fromEntries(lines.filter((l) => l.positionNo).map((l) => [l.positionNo, l]));
+    assert.equal(byOz['01.01'].level, 2);
+    assert.equal(byOz['01.01.0010'].longText, 'Boden der Homogenbereiche B1 und B2 lösen, laden und\nseitlich lagern.\nTiefe bis 1,75 m & Breite nach DIN 4124.');
+    assert.equal(byOz['01.01.0010'].quantity, '120.00');
+    assert.equal(byOz['01.01.0010']._display.uomId, 'm³');
+    assert.equal(byOz['01.01.0020']._display.uomId, 'h', 'Std → Stunde');
+    assert.equal(byOz['01.01.0020'].optional, true, 'Bedarfsposition ohne Gesamtbetrag');
+    assert.equal(byOz['02.01.0010']._display.uomId, 'm', 'lfm → Meter');
+    assert.equal(byOz['02.01.0010'].quantity, '12.35');
+    assert.equal(byOz['02.01.0020']._display.uomId, 'psch');
+    assert.equal(byOz['02.01.0030'].uomId, null, 'Fass gibt es nicht');
+    assert.equal(lines.find((l) => l.displayType === 'note').longText, 'Handschachtung im Bereich von Fremdleitungen.');
+
+    const again = await act('sale_order', o.id, 'gaebImport');
+    assert.equal(again.status, 409, 'schon Positionen');
+    assert.equal(again.data.fields.replace, 'Ankreuzen zum Ersetzen');
+    assert.equal((await act('sale_order', o.id, 'gaebImport', { replace: true })).status, 200);
+    assert.equal((await admin.get(`/models/sale_order_line?f.orderId=${o.id}&limit=50`)).data.total, 10, 'ersetzt, nicht verdoppelt');
+  });
+
+  test('Angebotsabgabe X84: IDs und Gliederung des LV, Preise, genaue Mengen, Summen ohne Bedarfsposition; PDF mit OZ', async () => {
+    const o = await order();
+    await attach(o.id, 'LV.x83', fixture);
+    assert.equal((await act('sale_order', o.id, 'gaebImport')).status, 200);
+    const lv = (await admin.get(`/sale-orders/${o.id}/lv`)).data;
+    assert.equal(lv.order.gaeb.phase, '83');
+    assert.deepEqual(lv.stats, { items: 5, unpriced: 5 });
+    const prices = { '01.01.0010': '18.50', '01.01.0020': '45', '02.01.0010': '31.20', '02.01.0020': '850', '02.01.0030': '12.40' };
+    for (const row of lv.rows.filter((x) => x.kind === 'item')) assert.equal((await admin.patch(`/models/sale_order_line/${row.id}`, { unitPrice: prices[row.oz] })).status, 200);
+    assert.equal((await admin.get(`/models/sale_order/${o.id}`)).data.amountUntaxed, '3492.52');
+
+    const x = await act('sale_order', o.id, 'gaebExport');
+    assert.equal(x.status, 200, JSON.stringify(x.data));
+    assert.match(x.data.message, /5 Positionen über 3\.492,36\s€ netto/);
+    assert.match(x.data.message, /weicht von der Angebotssumme 3\.492,52\s€ ab/);
+    const file = (await raw(`/attachments/${x.data.download}`)).toString('utf8');
+    const g = xml.parse(file).GAEB;
+    assert.equal(g['@xmlns'], 'http://www.gaeb.de/GAEB_DA_XML/DA84/3.2', 'Version des LV');
+    assert.equal(g.GAEBInfo.Version, '3.2');
+    assert.equal(g.Award.DP, '84');
+    assert.equal(g.Award.AwardInfo.BoQID, 'BOQ-1');
+    assert.equal(g.Award.CTR.AwardNo, 'VG-2026-117');
+    assert.ok(g.Award.CTR.Address.Name1, 'Bieter mit Anschrift');
+    assert.equal(g.PrjInfo.NamePrj, 'Erschließung Am Mühlbach');
+    const boq = g.Award.BoQ;
+    assert.equal(boq['@ID'], 'BOQ-1');
+    assert.deepEqual(boq.BoQInfo.BoQBkdn.map((b) => [b.Type, b.Length, b.Num]), [['BoQLevel', '2', 'Yes'], ['BoQLevel', '2', 'Yes'], ['Item', '4', 'Yes']]);
+    assert.equal(boq.BoQInfo.Totals.Total, '3492.36');
+    const [t1, t2] = boq.BoQBody.BoQCtgy;
+    assert.deepEqual([t1['@ID'], t1['@RNoPart'], t1.Totals.Total], ['C-01', '01', '2220.00'], 'Bedarfsposition nicht in der Summe');
+    assert.equal(t1.LblTx, undefined, 'X84 ohne Titeltexte');
+    const items = [...t1.BoQBody.BoQCtgy[0].BoQBody.Itemlist.Item, ...t2.BoQBody.BoQCtgy[0].BoQBody.Itemlist.Item];
+    assert.deepEqual(
+      items.map((i) => [i['@ID'], i['@RNoPart'], i.UP, i.IT]),
+      [
+        ['I-1', '0010', '18.50', '2220.00'],
+        ['I-2', '0020', '45.00', '450.00'],
+        ['I-3', '0010', '31.20', '385.16'],
+        ['I-4', '0020', '850.00', '850.00'],
+        ['I-5', '0030', '12.40', '37.20'],
+      ],
+      '12,345 m × 31,20 € = 385,16 € mit der genauen Menge',
+    );
+    assert.equal(t2.Totals.Total, '1272.36');
+    assert.ok(!file.includes('Remark') && !file.includes('Description'), 'Hinweise und Texte gehören nicht ins Angebot');
+    const att = (await admin.get(`/models/sale_order/${o.id}/attachments`)).data;
+    const number = (await admin.get(`/models/sale_order/${o.id}`)).data.number;
+    assert.ok(att.some((a) => a.name === `GAEB-Angebot ${number}.X84` && a.purpose === 'gaeb'), JSON.stringify(att.map((a) => [a.name, a.purpose])));
+    // die erzeugte Datei wird beim nächsten Einlesen nicht für das LV gehalten
+    const reread = await act('sale_order', o.id, 'gaebImport', { replace: true });
+    assert.equal(reread.status, 200);
+    assert.match(reread.data.message, /X83/);
+
+    const text = await pdfText(await raw(`/models/sale_order/${o.id}/pdf`));
+    assert.match(text, /01\.01\.0010 Baugrube ausheben/);
+    assert.match(text, /3 Fass/, 'Einheit wie im LV');
+    assert.match(text, /Summe 01 Erdarbeiten/);
+  });
+
+  test('X84 ohne eingelesenes LV: Gliederung aus den Überschriften; ungleich tiefe Positionen werden abgelehnt', async () => {
+    const o = await order({ name: 'Eigenes Angebot' });
+    await line(o.id, { displayType: 'section', description: 'Tiefbau', sequence: 10 });
+    const a = await line(o.id, { description: 'Graben', quantity: '10', unitPrice: '20', sequence: 20 });
+    await line(o.id, { displayType: 'section', description: 'Leitungen', sequence: 30 });
+    await line(o.id, { description: 'Rohr', quantity: '10', unitPrice: '5', discount: '10', sequence: 40 });
+    const x = await act('sale_order', o.id, 'gaebExport');
+    assert.equal(x.status, 200, JSON.stringify(x.data));
+    const g = xml.parse((await raw(`/attachments/${x.data.download}`)).toString('utf8')).GAEB;
+    assert.equal(g['@xmlns'], 'http://www.gaeb.de/GAEB_DA_XML/DA84/3.3');
+    const boq = g.Award.BoQ;
+    assert.deepEqual(boq.BoQInfo.BoQBkdn.map((b) => [b.Type, b.Length]), [['BoQLevel', '1'], ['Item', '1']]);
+    assert.deepEqual(boq.BoQBody.BoQCtgy.map((c) => c['@RNoPart']), ['1', '2']);
+    const first = boq.BoQBody.BoQCtgy[0].BoQBody.Itemlist.Item[0];
+    assert.deepEqual([first['@ID'], first['@RNoPart'], first.UP, first.IT], [`KR-I${a.id}`, '1', '20.00', '200.00']);
+    const rohr = boq.BoQBody.BoQCtgy[1].BoQBody.Itemlist.Item[0];
+    assert.deepEqual([rohr.UP, rohr.IT], ['4.50', '45.00'], 'Preis nach Rabatt');
+    assert.equal(boq.BoQInfo.Totals.Total, '245.00');
+
+    await line(o.id, { description: 'lose Position ohne Titel', quantity: '1', unitPrice: '1', sequence: 5 });
+    const bad = await act('sale_order', o.id, 'gaebExport');
+    assert.equal(bad.status, 400);
+    assert.match(bad.data.message, /lose Position ohne Titel“ steht auf einer anderen Gliederungsebene/);
+  });
+
+  test('GAEB-Dateien, die nicht gehen: GAEB 2000, DA XML 2.x, DTD, fremde Phase, ohne Positionen – mit klarer Meldung', async () => {
+    const cases = [
+      ['alt.P83', '#begin[GAEB]\n#begin[GAEBInfo]\n', /GAEB 90 und GAEB 2000/],
+      ['alt.x83', '<?xml version="1.0"?><GAEB><GAEBInfo><Version>2.1</Version></GAEBInfo></GAEB>', /DA XML 2\.1 wird nicht unterstützt/],
+      ['dtd.x83', '<?xml version="1.0"?><!DOCTYPE GAEB [<!ENTITY x "y">]><GAEB/>', /DTD/],
+      ['rechnung.x83', fixture.toString('utf8').replace('<DP>83</DP>', '<DP>89</DP>'), /Austauschphase X89/],
+      ['leer.x83', fixture.toString('utf8').replace(/<Itemlist>[\s\S]*?<\/Itemlist>/g, ''), /keine Positionen/],
+      ['kein.x83', 'kein xml', /Keine GAEB-Datei|kein lesbares XML/],
+    ];
+    for (const [name, body, msg] of cases) {
+      const o = await order();
+      await attach(o.id, name, body);
+      const r = await act('sale_order', o.id, 'gaebImport');
+      assert.equal(r.status, 400, `${name}: ${JSON.stringify(r.data)}`);
+      assert.match(r.data.message, msg, name);
+      assert.equal((await admin.get(`/models/sale_order_line?f.orderId=${o.id}`)).data.total, 0);
+    }
+    // nur im Entwurf
+    const o = await order();
+    await line(o.id, { description: 'x', quantity: '1', unitPrice: '1' });
+    await act('sale_order', o.id, 'send');
+    assert.equal((await act('sale_order', o.id, 'gaebImport')).status, 409, 'nur im Entwurf');
   });
 });

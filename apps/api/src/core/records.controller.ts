@@ -357,9 +357,10 @@ const bulkSchema = z.object({
   action: z.enum(['archive', 'unarchive', 'delete']),
 });
 
-/** Auswahl einschränken: { Zielfeld: 'feld' | 'feld.feldImVerknüpften' } → wie die Oberfläche den Wert findet */
+/** Auswahl einschränken: { Zielfeld: 'feld' | 'feld.feldImVerknüpften' | '=wert' } → wie die Oberfläche den Wert findet */
 function domainMeta(m: ModelDef, domain: Record<string, string>) {
   return Object.entries(domain).map(([target, path]) => {
+    if (path.startsWith('=')) return { target, field: '', value: path.slice(1) };
     const [field, via] = path.split('.');
     return { target, field, via: via ? { model: m.fields[field]?.relation ?? '', field: via } : undefined };
   });

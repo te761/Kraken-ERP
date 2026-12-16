@@ -140,7 +140,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     if (res.open) navigate(`/m/${res.open.model}/${res.open.id}`, { state: { flash: res.message } });
     // eigene Seite (z. B. Unterschriftenliste) oder PDF der API
     else if (res.url?.startsWith('/api/')) openPdf(res.url.slice(4)).catch((e) => setMessage({ kind: 'error', text: (e as Error).message }));
-    else if (res.url) navigate(res.url);
+    else if (res.url) navigate(res.url, { state: { flash: res.message } });
     else setMessage({ kind: 'ok', text: res.message });
   }
 

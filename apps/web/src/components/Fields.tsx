@@ -190,7 +190,7 @@ function useDomainFilter(field: FieldMeta, record?: Record<string, unknown>) {
   if (!field.domain?.length) return '';
   return field.domain
     .map((d) => {
-      const v = d.via ? related?.[d.via.field] : record?.[d.field];
+      const v = d.value !== undefined ? d.value : d.via ? related?.[d.via.field] : record?.[d.field];
       return v === undefined || v === null || v === '' ? '' : `&f.${d.target}=${encodeURIComponent(String(v))}`;
     })
     .join('');

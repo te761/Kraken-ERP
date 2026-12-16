@@ -143,7 +143,7 @@ export interface FieldMeta {
   hidden?: boolean;
   widget?: string;
   /** Auswahl einschränken: Zielfeld = Wert aus diesem Datensatz (field) bzw. aus dem verknüpften (via) */
-  domain?: { target: string; field: string; via?: { model: string; field: string } }[];
+  domain?: { target: string; field: string; via?: { model: string; field: string }; value?: string }[];
   /** decimal: Nachkommastellen */
   digits?: number;
   /** Feldrecht: ohne canSee sind die Werte leer (außer in der eigenen Zeile, `self` = Feld mit dem Benutzer des Datensatzes) */

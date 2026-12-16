@@ -310,7 +310,7 @@ export const leadModel = defineModel({
         const [line] = await ctx.tx
           .select({ id: saleOrderLines.id })
           .from(saleOrderLines)
-          .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true), eq(saleOrderLines.optional, false)))
+          .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true), eq(saleOrderLines.optional, false), eq(saleOrderLines.displayType, 'item')))
           .limit(1);
         if (!line) throw new UserError(`Das Angebot ${o.number} hat noch keine (festen) Positionen`, 400, { orderId: 'Positionen fehlen' });
         let projectId = o.projectId;

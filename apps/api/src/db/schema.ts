@@ -896,6 +896,10 @@ export const saleOrders = pgTable(
     amountUntaxed: amount('amount_untaxed'),
     amountInvoiced: amount('amount_invoiced'),
     notes: text('notes'),
+    /** Kopf des eingelesenen GAEB-Leistungsverzeichnisses – für die Angebotsabgabe (X84) */
+    gaeb: jsonb('gaeb').$type<GaebOrderInfo>(),
+    /** Langtexte der Positionen im Angebot drucken (aus = Kurztext-Angebot) */
+    printLongText: boolean('print_long_text').notNull().default(true),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...custom,
@@ -908,6 +912,51 @@ export const saleOrders = pgTable(
     index('sale_orders_business_area_idx').on(t.businessAreaId),
   ],
 );
+
+/** Gliederungsstufe der Ordnungszahl (GAEB BoQBkdn) */
+export interface GaebBreakdown {
+  type: 'Lot' | 'BoQLevel' | 'Item' | 'Index';
+  length: number;
+  num: boolean;
+  label?: string;
+}
+
+/** Kopf eines eingelesenen GAEB-Leistungsverzeichnisses */
+export interface GaebOrderInfo {
+  /** Austauschphase der eingelesenen Datei, z. B. 83 */
+  phase: string;
+  /** DA-XML-Version, z. B. 3.3 */
+  version: string;
+  file?: string;
+  boqId?: string;
+  name?: string;
+  label?: string;
+  projectName?: string;
+  projectLabel?: string;
+  projectId?: string;
+  awardNo?: string;
+  dpNo?: string;
+  currency?: string;
+  currencyLabel?: string;
+  bkdn: GaebBreakdown[];
+}
+
+/** GAEB-Angaben einer Zeile */
+export interface GaebLineInfo {
+  id?: string;
+  /** eigener Teil der OZ (RNoPart) */
+  rno?: string;
+  rnoIndex?: string;
+  /** Einheit laut LV (QU), falls keine passende Einheit vorhanden ist */
+  qu?: string;
+  /** Menge laut LV, wenn genauer als zwei Nachkommastellen (die Angebotsabgabe rechnet damit) */
+  qty?: string;
+  /** Bedarfsposition (Provis: WithTotal/WithoutTotal), Wahlposition, Pauschalposition, Menge noch offen */
+  provis?: string;
+  alternative?: boolean;
+  lumpSum?: boolean;
+  qtyTbd?: boolean;
+}
 
 export const saleOrderLines = pgTable(
   'sale_order_lines',
@@ -928,6 +977,15 @@ export const saleOrderLines = pgTable(
     taxNoteId: integer('tax_note_id').references((): AnyPgColumn => taxNotes.id),
     /** Wahlposition: im Angebot gesondert, nicht in der Summe; beim Beauftragen ohne Häkchen entfernt */
     optional: boolean('optional').notNull().default(false),
+    /** item = Position, section = Überschrift (Titel/Los), note = Hinweistext – nur Positionen haben Menge und Preis */
+    displayType: varchar('display_type', { length: 10 }).notNull().default('item'),
+    /** Ordnungszahl wie im Leistungsverzeichnis, z. B. 01.02.0010 */
+    positionNo: varchar('position_no', { length: 30 }),
+    longText: text('long_text'),
+    /** Gliederungsebene einer Überschrift (1 = Titel/Los) */
+    level: smallint('level').notNull().default(1),
+    /** aus GAEB: ID und RNoPart des Elements, Einheit laut LV, Positionsart */
+    gaeb: jsonb('gaeb').$type<GaebLineInfo>(),
     subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
     qtyMeasured: qty('qty_measured'),
     qtyInvoiced: qty('qty_invoiced'),
