@@ -3,6 +3,7 @@ import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
 import { recomputeAction } from './attendance';
 import { HOLIDAY_STATES } from './base';
+import { anonymizedAtField, privacyAction } from './privacy';
 
 /** Privatdaten: nur mit dem Recht „employee.private“ – die eigene Zeile sieht die Person selbst */
 const PRIV = { perm: 'employee.private', self: 'userId' } as const;
@@ -157,8 +158,9 @@ export const employeeModel = defineModel({
     birthday: { restricted: PRIV, label: 'Geburtsdatum', type: 'date', group: 'private' },
     healthCheckIds: { label: 'Vorsorge', type: 'one2many', relation: 'health_check', inverse: 'employeeId', group: 'safety' },
     notes: { restricted: PRIV, label: 'Notizen', type: 'text', group: 'notes' },
+    anonymizedAt: anonymizedAtField('main'),
   },
-  actions: [recomputeAction],
+  actions: [recomputeAction, privacyAction('employee')],
   hooks: {
     async beforeCreate(data, ctx) {
       if (!data.personnelNumber) data.personnelNumber = await ctx.nextSequence('employee');

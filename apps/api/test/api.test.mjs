@@ -13203,3 +13203,313 @@ describe('Meldebestände und Nachbestellen: erwarteter Bestand, Vorschläge je L
     assert.equal((await admin.post('/stock/replenish', { lines: [{ ruleId: rD.id }] })).status, 404);
   });
 });
+
+describe('Datenschutz: Auskunft, Anonymisieren mit Aufbewahrungsfristen, Löschvorschläge, Protokoll', () => {
+  let pgc, dana, danaTok, danaId, lagerist, uom, erika, bank, lead, ticket, order, inv, emp, empUser;
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  // Phase bestimmt den Status (Datenbank); Abschlussdatum für alte Fälle zurückdatieren
+  const loseLead = async (id, at) => {
+    const [{ stage }] = await sqlq(`SELECT lead_stage_of('lost') AS stage`);
+    const reason = (await admin.get('/models/lead_lost_reason?limit=1')).data.items[0].id;
+    const r = await admin.patch(`/models/lead/${id}`, { stageId: stage, lostReasonId: reason });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    if (at) await sqlq(`UPDATE leads SET closed_at = $2 WHERE id = $1`, [id, at]);
+  };
+  const solveTicket = async (id, at) => {
+    const [{ stage }] = await sqlq(`SELECT ticket_stage_of('solved') AS stage`);
+    const r = await admin.patch(`/models/ticket/${id}`, { stageId: stage });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    if (at) await sqlq(`UPDATE tickets SET solved_at = $2 WHERE id = $1`, [id, at]);
+  };
+  const exportZip = async (body, tok = danaTok) => {
+    const res = await fetch(`${BASE}/privacy/export`, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, headers: res.headers, buf: Buffer.from(await res.arrayBuffer()) };
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    uom = (await admin.get('/models/uom?limit=1')).data.items[0];
+    // Briefbogen vollständig, damit Rechnungen buchbar sind (auch wenn dieser Teil allein läuft)
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund' });
+    const role = (await admin.post('/models/role', { name: 'Datenschutz', permissions: ['privacy.manage'] })).data;
+    const u = await admin.post('/models/user', { name: 'Dana Datenschutz', login: 'ds-dana@example.com', password: 'dana-ds-1', companyId: 1, roleIds: [role.id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    danaId = u.data.id;
+    const r = await call(null, 'POST', '/auth/login', { login: 'ds-dana@example.com', password: 'dana-ds-1' });
+    danaTok = r.data.token;
+    dana = as(danaTok);
+    const lagerRole = (await admin.get('/models/role?limit=50')).data.items.find((x) => x.name === 'Lager');
+    assert.equal((await admin.post('/models/user', { name: 'Leo Lager', login: 'ds-lager@example.com', password: 'lager-ds-1', companyId: 1, roleIds: [lagerRole.id] })).status, 201);
+    lagerist = await login('ds-lager@example.com', 'lager-ds-1');
+
+    erika = (await admin.post('/models/partner', { name: 'Erika Mustermann', isCompany: false, isCustomer: true, street: 'Heideweg 7', zip: '44139', city: 'Dortmund', email: 'Erika.M@privat.example', phone: '0231 4711' })).data;
+    bank = (await admin.post('/models/partner_bank', { partnerId: erika.id, iban: 'DE89 3704 0044 0532 0130 00', accountHolder: 'Erika Mustermann' })).data;
+    assert.equal((await admin.post(`/models/partner/${erika.id}/notes`, { text: 'Ruft lieber abends an' })).status, 201);
+    await sqlq(`INSERT INTO attachments (model, record_id, name, mime_type, size, data) VALUES ('partner', $1, 'Ausweis.txt', 'text/plain', 5, 'Kopie'::bytea)`, [erika.id]);
+    // Anfrage und Ticket ohne Kontakt, nur mit derselben Adresse (andere Schreibweise)
+    lead = (await admin.post('/models/lead', { customerType: 'private', name: 'Wallbox Garage', contactName: 'Erika M.', email: 'erika.m@PRIVAT.example', phone: '0170 1' })).data;
+    ticket = (await admin.post('/models/ticket', { name: 'Rückruf Zählerschrank', contactName: 'Erika M.', contactEmail: 'erika.m@privat.example', priority: '1', channel: 'phone' })).data;
+    assert.ok(lead.id && ticket.id, JSON.stringify([lead, ticket]));
+    // Angebot (verschickt, dann storniert) und eine gebuchte Rechnung
+    order = (await admin.post('/models/sale_order', { partnerId: erika.id, name: 'Wallbox' })).data;
+    await admin.post('/models/sale_order_line', { orderId: order.id, description: 'Wallbox 11 kW montiert', quantity: '1', uomId: uom.id, unitPrice: '1450', taxRate: '19' });
+    inv = (await admin.post('/models/invoice', { partnerId: erika.id, invoiceDate: berlin(new Date()), paymentTermDays: 0 })).data;
+    await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Anfahrt und Prüfung', quantity: '1', uomId: uom.id, unitPrice: '100', taxRate: '19' });
+    const posted = await act('invoice', inv.id, 'post');
+    assert.equal(posted.status, 200, JSON.stringify(posted.data));
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Nur mit dem Recht „privacy.manage“; Suche nach Name und E-Mail-Adresse', async () => {
+    assert.equal((await lagerist.get('/privacy/search?q=Erika')).status, 403);
+    assert.equal((await lagerist.get(`/privacy/subject/partner/${erika.id}`)).status, 403);
+    assert.equal((await exportZip({ model: 'partner', id: erika.id }, (await call(null, 'POST', '/auth/login', { login: 'ds-lager@example.com', password: 'lager-ds-1' })).data.token)).status, 403);
+
+    let r = await dana.get('/privacy/search?q=Mustermann');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.items.filter((x) => x.model === 'partner').map((x) => x.id), [erika.id]);
+    r = await dana.get('/privacy/search?q=ERIKA.M@privat.example');
+    const found = r.data.items.map((x) => `${x.model}:${x.id}`);
+    for (const k of [`partner:${erika.id}`, `lead:${lead.id}`, `ticket:${ticket.id}`]) assert.ok(found.includes(k), `${k} in ${found}`);
+    assert.equal((await dana.get('/privacy/subject/order/1')).status, 400, 'nur Personen');
+    // Feldrechte gelten nicht: Datenschutz sieht alles, auch ohne Leserecht an Kontakten
+    assert.equal((await dana.get(`/models/partner/${erika.id}`)).status, 403);
+  });
+
+  test('Übersicht: Aufbewahrungsfrist, offene Vorgänge, wo Daten stehen', async () => {
+    const r = await dana.get(`/privacy/subject/partner/${erika.id}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const s = r.data;
+    assert.equal(s.label, 'Erika Mustermann');
+    assert.match(s.ref, /^Kontakt K/);
+    assert.match(s.open, /Rechnung RE-.* ist nicht bezahlt/);
+    const year = Number(berlin(new Date()).slice(0, 4));
+    assert.equal(s.retention.until, `${year + 8}-12-31`, '8 Jahre ab Jahresende (Buchungsbelege)');
+    assert.equal(s.retention.running, true);
+    const counts = Object.fromEntries(s.counts.map((c) => [c.title, c.count]));
+    assert.equal(counts['Bankkonten'] ?? counts['Bankverbindungen'], 1, JSON.stringify(counts));
+    assert.equal(counts['Rechnungen'], 1);
+    assert.equal(counts['Aufträge'], 1);
+    assert.equal(counts['Leads mit derselben E-Mail-Adresse'], 1);
+    assert.equal(counts['Tickets mit derselben E-Mail-Adresse'], 1);
+    assert.equal(s.files, 1);
+    assert.equal(s.archive, 0, 'Angebot noch Entwurf, Rechnung hat ihr PDF');
+  });
+
+  test('Auskunft: ZIP mit HTML, JSON und Dateien; Protokoll ohne Namen', async () => {
+    await act('sale_order', order.id, 'send');
+    const res = await exportZip({ model: 'partner', id: erika.id, reason: 'Auskunftsersuchen per Brief' });
+    assert.equal(res.status, 200, res.buf.toString().slice(0, 300));
+    assert.equal(res.headers.get('content-type'), 'application/zip');
+    assert.match(res.headers.get('content-disposition'), /Datenauskunft_Kontakt_K\d+_\d{4}-\d{2}-\d{2}\.zip/);
+    const { unzipSync, strFromU8 } = createRequire(import.meta.url)('fflate');
+    const files = unzipSync(new Uint8Array(res.buf));
+    const names = Object.keys(files);
+    assert.ok(names.includes('Datenauskunft.html') && names.includes('Datenauskunft.json'), names.join());
+    assert.ok(names.some((n) => /^Dateien\/Stammdaten\/Erika Mustermann - Ausweis\.txt$/.test(n)), names.join());
+    assert.ok(names.some((n) => /^Dateien\/Rechnungen\/RE-.* - Rechnung_RE-.*\.pdf$/.test(n)), names.join());
+    const html = strFromU8(files['Datenauskunft.html']);
+    for (const t of ['Auskunft über gespeicherte personenbezogene Daten', 'Erika Mustermann', 'Heideweg 7', 'DE89370400440532013000', 'Wallbox Garage', 'Rückruf Zählerschrank', 'Ruft lieber abends an'])
+      assert.ok(html.includes(t) || html.includes(t.replace(/(.{4})/g, '$1 ').trim()), `HTML enthält ${t}`);
+    assert.match(html, /bis 31\.12\.\d{4} aufbewahren/);
+    const json = JSON.parse(strFromU8(files['Datenauskunft.json']));
+    assert.equal(json.person.name, 'Erika Mustermann');
+    assert.equal(json.person.email, 'erika.m@privat.example');
+    const titles = json.abschnitte.map((a) => a.titel);
+    for (const t of ['Rechnungen', 'Aufträge', 'Leads mit derselben E-Mail-Adresse', 'Tickets mit derselben E-Mail-Adresse']) assert.ok(titles.includes(t), titles.join());
+    assert.ok(json.verlauf.some((v) => v.aktion === 'Notiz' && v.aenderungen === 'Ruft lieber abends an'));
+    // nichts von Lieferantenkonditionen, keine Geheimnisse
+    assert.ok(!html.includes('password') && !JSON.stringify(json).includes('passwordHash'));
+
+    const [log] = (await dana.get('/privacy/log')).data.items;
+    assert.equal(log.action, 'export');
+    assert.match(log.label, /^Kontakt K\d+$/);
+    assert.ok(!log.label.includes('Erika'), 'Protokoll ohne Namen');
+    assert.equal(log.reason, 'Auskunftsersuchen per Brief');
+    assert.match(log.details, /^\d+ Abschnitte, \d+ Datensätze, \d+ Dateien \(\d+ KB\)$/);
+    assert.equal(log.userName, 'Dana Datenschutz');
+  });
+
+  test('Anonymisieren: erst ohne offene Vorgänge, in der Aufbewahrungsfrist nur ausdrücklich; Belege bleiben', async () => {
+    const anon = (extra = {}) => dana.post('/privacy/anonymize', { items: [{ model: 'partner', id: erika.id }], reason: 'Löschantrag vom 01.12.', ...extra });
+    assert.equal((await dana.post('/privacy/anonymize', { items: [{ model: 'partner', id: erika.id }], reason: '' })).status, 400, 'Grund nötig');
+    let r = await anon();
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /offene Vorgänge – .*(Rechnung|Auftrag|Angebot)/);
+    // Angebot storniert, Rechnung bezahlt, Lead verloren, Ticket gelöst
+    assert.equal((await act('sale_order', order.id, 'cancel')).status, 200);
+    const due = (await admin.get(`/models/invoice/${inv.id}`)).data.amountResidual;
+    assert.equal((await act('invoice', inv.id, 'pay', { date: berlin(new Date()), amount: due, rest: 'open' })).data.record.state, 'paid');
+    await loseLead(lead.id);
+    await solveTicket(ticket.id);
+    r = await anon();
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Aufbewahrungsfrist bis 31\.12\.\d{4} \(Rechnung RE-.*\) – nur mit „trotz Aufbewahrungsfrist“/);
+
+    r = await anon({ despiteRetention: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.results[0].message, /^Kontakt K\d+ anonymisiert – 1 Beleg als PDF archiviert$/);
+
+    const p = (await admin.get(`/models/partner/${erika.id}`)).data;
+    assert.match(p.name, /^Anonymisiert K\d+$/);
+    assert.deepEqual([p.street, p.zip, p.city, p.email, p.phone, p.active], [null, null, null, null, null, false]);
+    assert.ok(p.anonymizedAt);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM partner_banks WHERE partner_id = $1`, [erika.id]))[0].n, 0);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM messages WHERE model = 'partner' AND record_id = $1`, [erika.id]))[0].n, 0, 'Notizen weg');
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM attachments WHERE model = 'partner' AND record_id = $1`, [erika.id]))[0].n, 0, 'Dateien weg');
+    const trail = await sqlq(`SELECT action, changes FROM audit_log WHERE model = 'partner' AND record_id = $1 AND changes IS NOT NULL`, [erika.id]);
+    assert.deepEqual(trail, [{ action: 'action', changes: { action: 'Anonymisieren (Datenschutz)' } }], 'Verlauf ohne alte Werte, nur der Vermerk');
+    const l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.deepEqual([l.email, l.phone, l.contactName, !!l.anonymizedAt], [null, null, 'Anonymisiert', true]);
+    const t = (await admin.get(`/models/ticket/${ticket.id}`)).data;
+    assert.deepEqual([t.contactEmail, t.contactName, t.name, !!t.anonymizedAt], [null, 'Anonymisiert', `Anonymisiert ${ticket.number}`, true]);
+
+    // Belege bleiben: Rechnung mit ihrem PDF (mit Anschrift), das Angebot als Archivkopie
+    const invNow = (await admin.get(`/models/invoice/${inv.id}`)).data;
+    assert.equal(invNow.state, 'paid');
+    const [pdf] = await sqlq(`SELECT id, data FROM attachments WHERE model = 'invoice' AND record_id = $1 AND purpose = 'invoice_pdf'`, [inv.id]);
+    assert.match(await pdfText(pdf.data), /Erika Mustermann/);
+    const [arch] = await sqlq(`SELECT id, name, data FROM attachments WHERE model = 'sale_order' AND record_id = $1 AND purpose = 'archive'`, [order.id]);
+    assert.match(arch.name, /^Archiv_.*\.pdf$/);
+    const text = await pdfText(arch.data);
+    assert.match(text, /Erika Mustermann/);
+    assert.match(text, /Heideweg 7/);
+    assert.equal((await admin.del(`/attachments/${arch.id}`)).status, 409, 'Archivkopie unveränderbar');
+
+    // nicht wieder hervorholen, nicht neu verwenden; Rechnungen (z. B. Storno) bleiben möglich
+    r = await admin.patch(`/models/partner/${erika.id}`, { active: true });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    r = await admin.patch(`/models/partner/${erika.id}`, { name: 'Erika Mustermann' });
+    assert.equal(r.status, 409);
+    r = await admin.post('/models/sale_order', { partnerId: erika.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /anonymisiert/);
+    assert.equal((await anon({ despiteRetention: true })).status, 409, 'schon anonymisiert');
+
+    const [log] = (await dana.get('/privacy/log')).data.items;
+    assert.equal(log.action, 'anonymize');
+    assert.equal(log.reason, 'Löschantrag vom 01.12.');
+    assert.match(log.details, /^1 Beleg als PDF archiviert; trotz Aufbewahrungsfrist bis 31\.12\.\d{4}/);
+    // die Auskunft danach zeigt nur noch die Belege
+    const after = (await dana.get(`/privacy/subject/partner/${erika.id}`)).data;
+    assert.ok(after.anonymizedAt);
+    assert.equal(after.open, null);
+  });
+
+  test('Mitarbeiter: erst nach dem Austritt; Vorsorge gelöscht, Benutzerkonto gesperrt; das eigene nie', async () => {
+    const u = await admin.post('/models/user', { name: 'Paul Personal', login: 'ds-paul@example.com', password: 'paul-ds-12', companyId: 1, roleIds: [] });
+    empUser = u.data.id;
+    emp = (await admin.post('/models/employee', { firstName: 'Paul', lastName: 'Personal', userId: empUser, entryDate: '2018-03-01', privateStreet: 'Ringstr.', privateHouseNumber: '3', birthday: '1980-05-05' })).data;
+    assert.equal((await admin.post('/models/health_check', { employeeId: emp.id, kind: 'mandatory', checkType: 'noise', doneOn: '2025-01-15', nextDue: '2028-01-15' })).status, 201);
+    const paul = await login('ds-paul@example.com', 'paul-ds-12');
+
+    const items = [{ model: 'employee', id: emp.id }];
+    let r = await dana.post('/privacy/anonymize', { items, reason: 'Austritt' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /noch beschäftigt/);
+    assert.equal((await admin.patch(`/models/employee/${emp.id}`, { exitDate: '2026-01-31' })).status, 200);
+    const s = (await dana.get(`/privacy/subject/employee/${emp.id}`)).data;
+    assert.equal(s.retention.until, `${2026 + 6}-12-31`, 'Personalunterlagen 6 Jahre');
+    assert.equal(s.userId, empUser);
+
+    // Auskunft mit Privatdaten, Vorsorge und Benutzerkonto
+    const res = await exportZip({ model: 'employee', id: emp.id });
+    const { unzipSync, strFromU8 } = createRequire(import.meta.url)('fflate');
+    const json = JSON.parse(strFromU8(unzipSync(new Uint8Array(res.buf))['Datenauskunft.json']));
+    assert.equal(json.person.birthday, '1980-05-05');
+    const titles = json.abschnitte.map((a) => a.titel);
+    assert.ok(titles.includes('Benutzerkonto') && titles.includes('Vorsorge'), titles.join());
+    assert.ok(!JSON.stringify(json.abschnitte.find((a) => a.titel === 'Benutzerkonto')).includes('passwordHash'));
+
+    r = await dana.post('/privacy/anonymize', { items, reason: 'Austritt', despiteRetention: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const e = (await admin.get(`/models/employee/${emp.id}`)).data;
+    assert.match(e.lastName, /^Anonymisiert /);
+    assert.deepEqual([e.firstName, e.privateStreet, e.birthday, e.active], [null, null, null, false]);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM health_checks WHERE employee_id = $1`, [emp.id]))[0].n, 0);
+    // technische Werte (Urlaubskonto, Lohnabgleich) rechnet die Datenbank weiter; Namen nicht mehr
+    await sqlq(`UPDATE employees SET vacation_days_left = 0, lodas_synced_at = now() WHERE id = $1`, [emp.id]);
+    r = await admin.patch(`/models/employee/${emp.id}`, { firstName: 'Paul' });
+    assert.equal(r.status, 409);
+    assert.ok(r.data.fields?.firstName, JSON.stringify(r.data));
+    const acc = (await sqlq(`SELECT login, password_hash, active FROM users WHERE id = $1`, [empUser]))[0];
+    assert.deepEqual(acc, { login: `anonym-${empUser}`, password_hash: null, active: false });
+    assert.equal((await paul.get('/auth/me')).status, 401, 'Sitzung beendet');
+    // alte Anmeldung geht nicht mehr (401; 503, wenn ein früherer Test einen nicht erreichbaren LDAP-Dienst aktiv ließ)
+    const relog = await call(null, 'POST', '/auth/login', { login: 'ds-paul@example.com', password: 'paul-ds-12' });
+    assert.ok([401, 503].includes(relog.status) && !relog.data?.token, `Anmeldung ${relog.status}`);
+
+    // das eigene Konto nicht
+    const own = (await admin.post('/models/employee', { firstName: 'Dana', lastName: 'Datenschutz', userId: danaId, exitDate: '2026-01-31' })).data;
+    r = await dana.post('/privacy/anonymize', { items: [{ model: 'employee', id: own.id }], reason: 'Test', despiteRetention: true });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /eigene/);
+  });
+
+  test('Löschvorschläge nach Ablauf der Fristen, mehrere auf einmal, monatliche Erinnerung', async () => {
+    const old = (await admin.post('/models/lead', { customerType: 'private', name: 'Alte Anfrage', contactName: 'Otto Alt', email: 'otto@alt.example' })).data;
+    const open = (await admin.post('/models/lead', { customerType: 'private', name: 'Offene Anfrage', contactName: 'Olga Offen' })).data;
+    const oldTicket = (await admin.post('/models/ticket', { name: 'Alte Frage', contactName: 'Otto Alt', contactEmail: 'otto@alt.example', priority: '1', channel: 'email' })).data;
+    assert.ok(oldTicket.id, JSON.stringify(oldTicket));
+    await loseLead(old.id, '2021-03-01');
+    await solveTicket(oldTicket.id, '2021-03-01');
+    const ex = (await admin.post('/models/employee', { firstName: 'Ewald', lastName: 'Ehemalig', entryDate: '2010-01-01', exitDate: '2018-06-30' })).data;
+
+    const r = await dana.get('/privacy/due');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const keys = r.data.items.map((x) => `${x.model}:${x.id}`);
+    for (const k of [`lead:${old.id}`, `ticket:${oldTicket.id}`, `employee:${ex.id}`]) assert.ok(keys.includes(k), `${k} in ${keys}`);
+    assert.ok(!keys.includes(`lead:${open.id}`), 'offen');
+    assert.ok(!keys.includes(`employee:${emp.id}`), 'schon anonymisiert');
+    const exRow = r.data.items.find((x) => x.model === 'employee' && x.id === ex.id);
+    assert.equal(exRow.until, '2024-12-31');
+
+    const before = (await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND topic = 'privacy'`, [danaId]))[0].n;
+    assert.ok((await sqlq(`SELECT privacy_remind() AS n`))[0].n >= 3);
+    const [note] = await sqlq(`SELECT title, body, url FROM notifications WHERE user_id = $1 AND topic = 'privacy' ORDER BY id DESC LIMIT 1`, [danaId]);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND topic = 'privacy'`, [danaId]))[0].n, before + 1);
+    assert.match(note.title, /^Datenschutz: \d+ Personen zum Anonymisieren$/);
+    assert.match(note.body, /ehemalige Mitarbeiter/);
+    assert.equal(note.url, '/einstellungen/datenschutz');
+
+    const bulk = await dana.post('/privacy/anonymize', {
+      items: [{ model: 'lead', id: old.id }, { model: 'ticket', id: oldTicket.id }, { model: 'employee', id: ex.id }, { model: 'lead', id: open.id }],
+      reason: 'Löschfristen abgelaufen',
+    });
+    assert.equal(bulk.status, 200, JSON.stringify(bulk.data));
+    assert.equal(bulk.data.done, 3);
+    assert.deepEqual(bulk.data.results.map((x) => x.ok), [true, true, true, false]);
+    assert.match(bulk.data.results[3].message, /offen/);
+    const keys2 = (await dana.get('/privacy/due')).data.items.map((x) => `${x.model}:${x.id}`);
+    assert.ok(!keys2.includes(`lead:${old.id}`) && !keys2.includes(`employee:${ex.id}`));
+    assert.equal((await admin.get(`/models/lead/${old.id}`)).data.name, `Anonymisiert ${old.number}`);
+  });
+
+  test('Einstellungen am Unternehmen: Fristen 1–30 Jahre, Hinweise in der Auskunft; Knopf „Datenschutz“ an der Person', async () => {
+    let r = await admin.patch('/models/company/1', { retentionVouchersYears: 0 });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.retentionVouchersYears, JSON.stringify(r.data));
+    r = await admin.patch('/models/company/1', { privacyContact: 'Datenschutzbeauftragte: Frau Beispiel, datenschutz@test.example', privacyNotice: 'Zwecke: Vertragserfüllung (Art. 6 Abs. 1 lit. b DSGVO).' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const res = await exportZip({ model: 'lead', id: lead.id });
+    const { unzipSync, strFromU8 } = createRequire(import.meta.url)('fflate');
+    const html = strFromU8(unzipSync(new Uint8Array(res.buf))['Datenauskunft.html']);
+    assert.match(html, /Frau Beispiel/);
+    assert.match(html, /Vertragserfüllung/);
+    await admin.patch('/models/company/1', { privacyContact: null, privacyNotice: null });
+
+    // der Knopf führt zur Seite – nur mit dem Recht
+    const meta = (await admin.get('/meta')).data;
+    const partnerMeta = (meta.models ?? meta).find?.((m) => m.name === 'partner');
+    if (partnerMeta) assert.ok(partnerMeta.actions.some((a) => a.key === 'privacy'));
+    r = await act('partner', erika.id, 'privacy');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.url, `/einstellungen/datenschutz?model=partner&id=${erika.id}`);
+  });
+});

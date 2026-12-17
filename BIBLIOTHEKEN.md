@@ -33,6 +33,7 @@ node scripts/licenses.js apps/nodered
 | pdf-lib 1.17 | eingebettete Rechnungs-XML aus ZUGFeRD-PDFs lesen | MIT |
 | fast-xml-parser 5.11 | XRechnung/ZUGFeRD (CII, UBL) lesen, ohne DTD/Entitäten | MIT |
 | pngjs 7 | Seitenbilder für die Texterkennung | MIT |
+| fflate 0.8 | ZIP-Datei der Datenauskunft (Datenschutz) | MIT |
 
 ### Prozess-Editor (`apps/nodered`)
 

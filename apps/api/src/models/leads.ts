@@ -8,6 +8,7 @@ import type { Tx } from '../db/client';
 import { leadLostReasons, leads, leadSources, leadStages, partners, projects, projectTemplates, saleOrderLines, saleOrders } from '../db/schema';
 import { UserError } from '../core/errors';
 import { ActionContext, defineModel, Options } from '../core/model';
+import { anonymizedAtField, privacyAction } from './privacy';
 import { today } from '../billing/payments';
 import { applyTemplate } from './areas';
 import { expiredQuote, leadSiblings, saleOrderModel } from './billing';
@@ -198,6 +199,7 @@ export const leadModel = defineModel({
     closedAt: { label: 'Abgeschlossen am', type: 'datetime', readonly: true, group: 'result', showIf: { state: ['won', 'lost'] } },
     description: { label: 'Anfrage', type: 'text', search: true, group: 'notes' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
+    anonymizedAt: anonymizedAtField('main'),
   },
   hooks: {
     async beforeCreate(data, ctx) {
@@ -401,6 +403,7 @@ export const leadModel = defineModel({
         return 'Lead wieder offen';
       },
     },
+    privacyAction('lead'),
   ],
 });
 

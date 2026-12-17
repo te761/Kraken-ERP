@@ -18,6 +18,7 @@ import { sql } from 'drizzle-orm';
 import { db, pool, type Tx } from '../db/client';
 import { errText } from '../core/logsafe';
 import { missingDays } from './jobdays';
+import { privacyRemind } from '../privacy/privacy';
 
 const log = new Logger('Zeiterfassung');
 const LOCK = 7_310_001;
@@ -87,6 +88,8 @@ async function runAll() {
     }
     // Serviceverträge einmal am Tag: Laufzeiten, fällige Rechnungen (Entwürfe), Termine als Aufgaben
     if (isModuleOn('contracts')) await runJob('contracts', 'daily', (tx) => runContractJobs(tx));
+    // Datenschutz: einmal im Monat abgelaufene Aufbewahrungsfristen melden (Löschvorschläge)
+    await runJob('privacy_remind', 'daily', (tx, lastDay) => privacyRemind(tx, lastDay));
     // Verzeichnis-Abgleich (Entra ID) einmal am Tag – Graph kann dauern, daher nur der Merker in der Transaktion
     const sync = await runJob('directory_sync', 'daily', async () => true);
     if (sync.ran && sync.ok) setTimeout(() => void syncAllDirectories().catch((e) => log.error(errText(e))), 0);

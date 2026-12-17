@@ -105,6 +105,8 @@ export function useApps(): AppDef[] {
     if (has('bank_statement')) app('Faktura').entries.push({ to: '/bank', label: 'Bankabgleich', icon: 'bank' });
     if (has('invoice') && has('business_area')) app('Faktura').entries.push({ to: '/geschaeftsbereiche', label: 'Geschäftsbereiche', icon: 'sitemap' });
     if (has('project') && (admin || me?.permissions.includes('project.costing') || me?.permissions.includes('project.*'))) app('Projekte').entries.push({ to: '/projekte/nachkalkulation', label: 'Nachkalkulation', icon: 'chart' });
+    // Datenschutz: auch für Datenschutzbeauftragte ohne weitere Einstellungen
+    if (admin || me?.permissions.includes('privacy.manage') || me?.permissions.includes('privacy.*')) app('Einstellungen').entries.push({ to: '/einstellungen/datenschutz', label: 'Datenschutz', icon: 'shield' });
     if (admin && apps.has('Einstellungen')) {
       app('Einstellungen').entries.push({ to: '/einstellungen/module', label: 'Module', icon: 'columns' });
       app('Einstellungen').entries.push({ to: '/einstellungen/system', label: 'System', icon: 'settings' });

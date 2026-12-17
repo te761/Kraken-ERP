@@ -121,6 +121,14 @@ export const companies = pgTable('companies', {
     lodasCostCenters: boolean('lodas_cost_centers').notNull().default(false),
     /** Kostenstelle für Stunden ohne Einsatz auf einem Projekt */
     lodasDefaultCostCenter: varchar('lodas_default_cost_center', { length: 20 }),
+    /** Datenschutz: Ansprechpartner und Hinweise (Zwecke, Empfänger, Rechtsgrundlagen) für die Datenauskunft */
+    privacyContact: text('privacy_contact'),
+    privacyNotice: text('privacy_notice'),
+    /** Löschfristen in Jahren ab Ende des Kalenderjahres: Buchungsbelege, Geschäftsbriefe, Personalunterlagen, Anfragen/Tickets */
+    retentionVouchersYears: smallint('retention_vouchers_years').notNull().default(8),
+    retentionLettersYears: smallint('retention_letters_years').notNull().default(6),
+    retentionStaffYears: smallint('retention_staff_years').notNull().default(6),
+    retentionRequestsYears: smallint('retention_requests_years').notNull().default(3),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -158,6 +166,8 @@ export const users = pgTable(
   totpLastStep: bigint('totp_last_step', { mode: 'number' }),
   /** Wiederherstellungscodes als SHA-256 (hex); benutzte werden entfernt */
   totpRecovery: text('totp_recovery').array(),
+  /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+  anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
   ...tracking,
   },
   (t) => [uniqueIndex('users_external_uq').on(t.authProviderId, t.externalId)],
@@ -351,6 +361,8 @@ export const partners = pgTable(
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [
@@ -463,6 +475,8 @@ export const employees = pgTable(
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [
@@ -562,6 +576,24 @@ export const sequences = pgTable('sequences', {
 });
 
 /** Änderungsprotokoll (entspricht dem Odoo-Chatter-Tracking, Grundlage für GoBD-Nachvollziehbarkeit). */
+/** Datenschutz-Protokoll: Auskünfte und Anonymisierungen (ohne Namen, nur Nummern) – Migration 0168 */
+export const privacyLog = pgTable(
+  'privacy_log',
+  {
+    id: serial('id').primaryKey(),
+    action: varchar('action', { length: 20 }).notNull(),
+    model: varchar('model', { length: 40 }),
+    recordId: integer('record_id'),
+    label: varchar('label', { length: 200 }).notNull(),
+    reason: text('reason'),
+    details: text('details'),
+    userId: integer('user_id').references((): AnyPgColumn => users.id),
+    companyId: integer('company_id').references((): AnyPgColumn => companies.id),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('privacy_log_at_idx').on(t.at), index('privacy_log_user_idx').on(t.userId)],
+);
+
 export const auditLog = pgTable(
   'audit_log',
   {
@@ -3370,6 +3402,8 @@ export const leads = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [
@@ -3736,6 +3770,8 @@ export const tickets = pgTable(
       .notNull()
       .references(() => companies.id),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [

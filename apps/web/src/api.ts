@@ -255,8 +255,11 @@ export interface HistoryEntry {
 
 /* ───────────── Dateien (Export, PDF) ───────────── */
 
-async function fetchFile(path: string): Promise<{ blob: Blob; name: string }> {
-  const res = await fetch(`/api${path}`, { headers: authHeaders() });
+async function fetchFile(path: string, body?: unknown): Promise<{ blob: Blob; name: string }> {
+  const res = await fetch(
+    `/api${path}`,
+    body === undefined ? { headers: authHeaders() } : { method: 'POST', headers: { ...authHeaders(), 'content-type': 'application/json' }, body: JSON.stringify(body) },
+  );
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new ApiError(data.message ?? `Fehler ${res.status}`, res.status);
@@ -267,9 +270,9 @@ async function fetchFile(path: string): Promise<{ blob: Blob; name: string }> {
   return { blob: await res.blob(), name: star ? decodeURIComponent(star) : (plain ?? 'download') };
 }
 
-/** Datei herunterladen (mit Anmeldung, daher nicht über einen einfachen Link). */
-export async function download(path: string) {
-  const { blob, name } = await fetchFile(path);
+/** Datei herunterladen (mit Anmeldung, daher nicht über einen einfachen Link); mit `body` als POST (z. B. Datenauskunft). */
+export async function download(path: string, body?: unknown) {
+  const { blob, name } = await fetchFile(path, body);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

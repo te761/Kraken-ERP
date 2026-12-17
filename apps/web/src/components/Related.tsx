@@ -136,9 +136,10 @@ export function History({ def, id, canNote = true }: { def: ModelMeta; id: numbe
             <div className="history-head">
               <strong>{e.userName ?? 'System'}</strong>
               {e.source && <span className="muted" title="Ausgelöst über den Dienstzugang"> (über {e.source})</span>} hat {e.action === 'create' ? 'den Datensatz ' : ''}
-              {e.action === 'action' ? `„${(e.changes as { action?: string })?.action}“ ` : ''}
+              {/* nach dem Anonymisieren (Datenschutz) stehen im Verlauf keine Werte mehr */}
+              {e.action === 'action' ? ((e.changes as { action?: string } | null)?.action ? `„${(e.changes as { action: string }).action}“ ` : 'eine Aktion ') : ''}
               {ACTIONS[e.action]}
-              {(e.action === 'attach' || e.action === 'detach') && `: ${(e.changes as { name?: string })?.name}`}
+              {(e.action === 'attach' || e.action === 'detach') && (e.changes as { name?: string } | null)?.name && `: ${(e.changes as { name: string }).name}`}
               <time dateTime={e.at}>{formatDateTime(e.at)}</time>
             </div>
             {e.action === 'note' && <p className="note-body">{String((e.changes as { body?: string })?.body ?? '')}</p>}

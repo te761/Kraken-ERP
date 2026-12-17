@@ -4552,6 +4552,138 @@ button.fb-badge {
 
 /* ───────────── Nachbestellen (Meldebestände) ───────────── */
 
+/* ───────────── Datenschutz ───────────── */
+.privacy-person {
+  display: grid;
+  grid-template-columns: minmax(16rem, 22rem) 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .privacy-person {
+    grid-template-columns: 1fr;
+  }
+}
+.privacy-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+.privacy-hits button {
+  display: grid;
+  gap: 0.1rem;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.privacy-hits button:hover,
+.privacy-hits button.on {
+  background: var(--action-soft, rgba(31, 122, 122, 0.08));
+  border-color: var(--line);
+}
+.privacy-hits button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.privacy-hit-name {
+  font-weight: 600;
+}
+.privacy-hit-name .badge {
+  margin-left: 0.4rem;
+}
+.privacy-hits .muted {
+  font-size: 0.86rem;
+}
+.privacy-subject-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+.privacy-subject-head p {
+  margin: 0.15rem 0 0;
+}
+.privacy-facts {
+  display: grid;
+  grid-template-columns: 10rem 1fr;
+  gap: 0.45rem 1rem;
+  margin: 0;
+}
+.privacy-facts dt {
+  color: var(--ink-2);
+}
+.privacy-facts dd {
+  margin: 0;
+}
+.privacy-open {
+  color: var(--warn);
+  font-weight: 600;
+}
+.privacy-counts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+}
+.privacy-block {
+  display: grid;
+  gap: 0.6rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+.privacy-block h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.privacy-block > p {
+  margin: 0;
+}
+.privacy-row {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.privacy-row input {
+  flex: 1 1 18rem;
+}
+.privacy-despite {
+  display: flex;
+  gap: 0.55rem;
+  align-items: flex-start;
+  font-size: 0.92rem;
+}
+.privacy-despite input {
+  width: auto;
+  margin-top: 0.2rem;
+}
+.privacy-steps {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.45rem;
+}
+.privacy-due > p {
+  margin: 0 0 0.8rem;
+}
+.privacy-bulk {
+  margin-top: 0.8rem;
+  max-width: 48rem;
+}
+.privacy-table td input[type='checkbox'],
+.privacy-table th input[type='checkbox'] {
+  width: auto;
+}
+
 .replenish-group {
   margin: 0 0 1.25rem;
 }

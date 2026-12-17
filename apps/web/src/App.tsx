@@ -41,6 +41,7 @@ const pages = {
   AreaReport: () => import('./pages/AreaReport'),
   ProjectCosting: () => import('./pages/ProjectCosting'),
   Replenish: () => import('./pages/Replenish'),
+  Privacy: () => import('./pages/Privacy'),
   LvView: () => import('./pages/LvView'),
   LeadReport: () => import('./pages/LeadReport'),
   Packages: () => import('./pages/Packages'),
@@ -103,6 +104,7 @@ const AreaReport = page(pages.AreaReport, 'AreaReport');
 const ProjectCosting = page(pages.ProjectCosting, 'ProjectCosting');
 const ProjectCostingDetail = page(pages.ProjectCosting, 'ProjectCostingDetail');
 const Replenish = page(pages.Replenish, 'Replenish');
+const Privacy = page(pages.Privacy, 'Privacy');
 const LvView = page(pages.LvView, 'LvView');
 const LeadReport = page(pages.LeadReport, 'LeadReport');
 const Packages = page(pages.Packages, 'Packages');
@@ -180,6 +182,7 @@ function AppRoutes() {
         <Route path="sicherheit" element={<Security />} />
         <Route path="scan" element={<Scan />} />
         <Route path="lager/nachbestellen" element={<Replenish />} />
+        <Route path="einstellungen/datenschutz" element={<Privacy />} />
         <Route path="bank" element={<BankReconcile />} />
         <Route path="geschaeftsbereiche" element={<AreaReport />} />
         <Route path="projekte/nachkalkulation" element={<ProjectCosting />} />

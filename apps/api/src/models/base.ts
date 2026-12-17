@@ -46,6 +46,7 @@ export const companyModel = defineModel({
     { key: 'address', label: 'Adresse' },
     { key: 'tax', label: 'Steuer & Kontakt' },
     { key: 'legal', label: 'Briefbogen: Register & Bank' },
+    { key: 'privacy', label: 'Datenschutz' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true, group: 'main' },
@@ -191,6 +192,42 @@ export const companyModel = defineModel({
       type: 'money',
       group: 'legal',
       help: 'Nachkalkulation: Lohnkosten je Arbeitsstunde für Mitarbeiter ohne eigenen Kostensatz (am Mitarbeiter unter „Beschäftigung“)',
+    },
+    privacyContact: {
+      label: 'Ansprechpartner Datenschutz',
+      type: 'text',
+      group: 'privacy',
+      help: 'Name und Kontakt des Datenschutzbeauftragten bzw. der zuständigen Stelle – steht in jeder Datenauskunft',
+    },
+    privacyNotice: {
+      label: 'Hinweise in der Datenauskunft',
+      type: 'text',
+      group: 'privacy',
+      help: 'z. B. Zwecke, Empfänger, Herkunft der Daten und Rechte der Person (Art. 15 DSGVO) – erscheint am Anfang jeder Auskunft',
+    },
+    retentionVouchersYears: {
+      label: 'Aufbewahrung Buchungsbelege (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Rechnungen, Eingangsrechnungen, Zahlungen, Spesen: 8 Jahre seit 1.1.2025 (§ 147 Abs. 3 AO, § 257 Abs. 4 HGB), gerechnet ab Ende des Kalenderjahres. Nur ändern, wenn das Steuerbüro es sagt.',
+    },
+    retentionLettersYears: {
+      label: 'Aufbewahrung Handels- und Geschäftsbriefe (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Angebote, Aufträge, Bestellungen, Verträge: 6 Jahre (§ 257 Abs. 4 HGB, § 147 Abs. 3 AO)',
+    },
+    retentionStaffYears: {
+      label: 'Aufbewahrung Personalunterlagen nach Austritt (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Lohnkonto bis Ende des 6. Kalenderjahres nach der letzten Eintragung (§ 41 EStG); mögliche Ansprüche verjähren in 3 Jahren',
+    },
+    retentionRequestsYears: {
+      label: 'Aufbewahrung Anfragen ohne Auftrag (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Leads, Tickets und Kontakte ohne Geschäft: so lange nach der letzten Änderung, dann zum Anonymisieren vorgeschlagen (Verjährung 3 Jahre, § 195 BGB)',
     },
   },
   hooks: {

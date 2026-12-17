@@ -2,6 +2,7 @@ import { partnerBanks, partners } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, HookContext } from '../core/model';
 import { COUNTRIES } from './base';
+import { anonymizedAtField, privacyAction } from './privacy';
 
 const COUNTRY_NAME = (code: string) => (COUNTRIES.find(([k]) => k === code)?.[1] ?? code).toUpperCase();
 import { normalizeIban } from './iban';
@@ -156,7 +157,9 @@ export const partnerModel = defineModel({
     deviceIds: { label: 'Geräte beim Kunden', type: 'one2many', relation: 'device', inverse: 'partnerId', group: 'devices' },
     leadIds: { label: 'Leads', type: 'one2many', relation: 'lead', inverse: 'partnerId', group: 'leads' },
     notes: { label: 'Notizen', type: 'text', group: 'notes' },
+    anonymizedAt: anonymizedAtField('main'),
   },
+  actions: [privacyAction('partner')],
   hooks: {
     async beforeCreate(data, ctx) {
       checkMandate(data);

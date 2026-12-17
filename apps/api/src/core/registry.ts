@@ -171,6 +171,7 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['dashboard.create', 'Dashboards: eigene anlegen und teilen'],
   ['dashboard.manage', 'Dashboards: Übersichten der Apps und alle geteilten ändern'],
   ['dashboard.sql', 'Dashboards: SQL-Abfragen schreiben und Datenmodell ansehen (nur lesend)'],
+  ['privacy.manage', 'Datenschutz: Datenauskünfte erstellen (alle Daten einer Person), Personen anonymisieren, Löschvorschläge und Protokoll sehen'],
 ];
 
 /** Alle vergebbaren Rechte, z. B. "partner.read" → "Kontakt: Lesen". */

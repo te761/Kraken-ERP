@@ -36,6 +36,7 @@ import { PackagesController } from './packages/packages.controller';
 import { ModulesController } from './core/modules.controller';
 import { ProjectCostingController } from './projects/costing.controller';
 import { ReplenishController } from './stock/replenish.controller';
+import { PrivacyController } from './privacy/privacy.controller';
 import { LvController } from './billing/lv.controller';
 
 @Controller('health')
@@ -49,7 +50,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController, PrivacyController],
   providers: [
     RecordsService,
     EventsService,
