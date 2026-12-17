@@ -14952,6 +14952,169 @@ describe('Nachträge: ankündigen, anbieten, beauftragt in den Auftrag, Erinneru
   });
 });
 
+describe('Angebotskalkulation: Schema, Ansätze je Position, kalkulierter Preis, Urkalkulation, Preisblätter', () => {
+  let pgc, adminTok, savedCompany, uom, customer, cable, drilling, std, order, l1, l2, l3, l5, viewer;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id, who = admin) => (await who.get(`/models/${model}/${id}`)).data;
+  const item = (lineId, body) => admin.post('/models/calc_item', { lineId, ...body });
+  const sheets = async (id, token = adminTok) => fetch(`${BASE}/sales/orders/${id}/calculation`, { headers: { authorization: `Bearer ${token}` } });
+  const newOrder = async (extra = {}) => {
+    const r = await admin.post('/models/sale_order', { partnerId: customer.id, billingMethod: 'measured', name: 'Elektroinstallation Musterhaus', ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const line = async (orderId, body) => {
+    const r = await admin.post('/models/sale_order_line', { orderId, ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    adminTok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    savedCompany = await get('company', 1);
+    await admin.patch('/models/company/1', { defaultHourlyCost: null });
+    const uoms = (await admin.get('/models/uom?limit=100')).data.items;
+    uom = (s) => uoms.find((u) => u.symbol === s).id;
+    customer = (await admin.post('/models/partner', { name: 'Kalkulation Muster GmbH', isCompany: true, isCustomer: true, street: 'Rechenweg 1', zip: '12345', city: 'Musterstadt' })).data;
+    cable = (await admin.post('/models/product', { name: 'Mantelleitung 3x1,5 verlegen', type: 'consu', uomId: uom('m'), salePrice: '4.50', costPrice: '0.80', calcHours: '0.05' })).data;
+    drilling = (await admin.post('/models/product', { name: 'Kernbohrung (Nachunternehmer)', type: 'service', uomId: uom('Stk'), salePrice: '150', costPrice: '120' })).data;
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const u = await admin.post('/models/user', { name: 'Tina Tickets', login: 'tina.tickets@example.com', password: 'tina-tickets-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Tickets bearbeiten').id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    viewer = { token: (await call(null, 'POST', '/auth/login', { login: 'tina.tickets@example.com', password: 'tina-tickets-1234' })).data.token };
+    viewer.api = as(viewer.token);
+  });
+
+  after(async () => {
+    await admin.patch('/models/company/1', { defaultHourlyCost: savedCompany.defaultHourlyCost ?? null });
+    await pgc.end();
+  });
+
+  test('Schema mit Zuschlägen, Vorgabe je Unternehmen; Ansätze aus dem Produkt und von Hand; kalkulierter Preis und Deckungsbeitrag', async () => {
+    let r = await admin.post('/models/calc_scheme', {
+      name: 'Standard 2027', isDefault: true, wageRate: '48',
+      laborSite: '10', laborOverhead: '12', laborProfit: '8',
+      materialSite: '5', materialOverhead: '7', materialProfit: '3',
+      equipmentSite: '4', equipmentOverhead: '4', equipmentProfit: '2',
+      otherSite: '0', otherOverhead: '5', otherProfit: '3',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    std = r.data;
+    assert.deepEqual([std.laborSurcharge, std.materialSurcharge, std.equipmentSurcharge, std.otherSurcharge, std.companyId], ['30.00', '15.00', '10.00', '8.00', 1]);
+    assert.equal((await admin.post('/models/calc_scheme', { name: 'Falsch', laborSite: '-5' })).status, 400, 'keine negativen Zuschläge');
+    const tender = (await admin.post('/models/calc_scheme', { name: 'Öffentliche Ausschreibung', isDefault: true, wageRate: '46', laborProfit: '5' })).data;
+    assert.equal((await get('calc_scheme', std.id)).isDefault, false, 'neue Vorgabe löst die alte ab');
+    assert.equal((await admin.patch(`/models/calc_scheme/${std.id}`, { isDefault: true })).status, 200);
+    assert.equal((await get('calc_scheme', tender.id)).isDefault, false);
+
+    order = await newOrder();
+    assert.equal(order.calcSchemeId, std.id, 'neues Angebot: Vorgabe des Unternehmens');
+
+    // Produkt mit Einkaufspreis und Zeitansatz: Stoffe 0,80 + Lohn 0,05 Std × 48 € = 3,20 € Einzelkosten
+    l1 = await line(order.id, { productId: cable.id, quantity: '100' });
+    let items = (await admin.get(`/models/calc_item?f.lineId=${l1.id}`)).data.items.sort((a, b) => a.sequence - b.sequence);
+    assert.deepEqual(items.map((i) => [i.kind, i.description, i.quantity, i.unitCost, i.cost]), [
+      ['material', 'Mantelleitung 3x1,5 verlegen', '1.0000', '0.8000', '0.8000'],
+      ['labor', 'Lohn', '0.0500', null, '2.4000'],
+    ]);
+    l1 = await get('sale_order_line', l1.id);
+    assert.deepEqual([l1.calcHours, l1.calcCost, l1.calcLabor, l1.calcMaterial, l1.calcPrice], ['0.0500', '3.2000', '3.1200', '0.9200', '4.04']);
+
+    // von Hand: Lohn, Gerät, Stoffe mit Verschnitt
+    l2 = await line(order.id, { description: 'Wandschlitz herstellen', quantity: '20', uomId: uom('m'), unitPrice: '18' });
+    assert.equal((await item(l2.id, { kind: 'labor', quantity: '0.3' })).status, 201);
+    assert.equal((await item(l2.id, { kind: 'equipment', description: 'Mauernutfräse', quantity: '0.3', unitCost: '6' })).status, 201);
+    r = await item(l2.id, { kind: 'material', description: 'Gips', quantity: '0.5', unitCost: '0.4', wastePercent: '10' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.cost, '0.2200');
+    assert.equal((await item(l2.id, { kind: 'material', description: 'ohne Preis', quantity: '1' })).status, 400);
+    l2 = await get('sale_order_line', l2.id);
+    // Lohn 14,40 × 1,30 = 18,72; Gerät 1,80 × 1,10 = 1,98; Stoffe 0,22 × 1,15 = 0,253 → 20,95
+    assert.deepEqual([l2.calcHours, l2.calcCost, l2.calcPrice], ['0.3000', '16.4200', '20.95']);
+
+    // Dienstleistung mit Einkaufspreis: Sonstiges (Nachunternehmer) 120 × 1,08
+    l3 = await line(order.id, { productId: drilling.id, quantity: '2' });
+    assert.equal((await get('sale_order_line', l3.id)).calcPrice, '129.60');
+    const section = await line(order.id, { displayType: 'section', description: 'Sonstiges' });
+    assert.equal((await item(section.id, { kind: 'labor', quantity: '1' })).status, 400, 'Überschriften werden nicht kalkuliert');
+    l5 = await line(order.id, { description: 'Kleinmaterial pauschal', quantity: '1', unitPrice: '50' });
+
+    order = await get('sale_order', order.id);
+    // Stunden 100 × 0,05 + 20 × 0,3; Einzelkosten 320 + 328,40 + 240; Angebot 450 + 360 + 300 + 50
+    assert.deepEqual(
+      [order.calcHours, order.calcCost, order.calcAmount, order.calcLines, order.calcMissing, order.amountUntaxed, order.calcMargin, order.calcMarginPercent],
+      ['11.00', '888.40', '1082.20', 3, 1, '1160.00', '271.60', '23.4'],
+    );
+
+    // Preise übernehmen: nur kalkulierte Positionen, danach „von Hand“
+    r = await act('sale_order', order.id, 'applyCalcPrices');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^3 Einzelpreise aus der Kalkulation übernommen – Auftragswert 1\.132,20\s€ netto \(vorher 1\.160,00\s€\), Deckungsbeitrag 21,5 %$/);
+    l1 = await get('sale_order_line', l1.id);
+    assert.deepEqual([l1.unitPrice, l1.priceManual, (await get('sale_order_line', l5.id)).unitPrice], ['4.04', true, '50.00']);
+    assert.equal((await act('sale_order', order.id, 'applyCalcPrices')).data.message, 'Alle kalkulierten Positionen haben schon den kalkulierten Preis');
+
+    // Schema geändert: offene Angebote rechnen mit
+    assert.equal((await admin.patch(`/models/calc_scheme/${std.id}`, { laborProfit: '10' })).status, 200);
+    assert.equal((await get('sale_order_line', l1.id)).calcPrice, '4.09', 'Lohn 2,40 × 1,32 + Stoffe 0,92');
+  });
+
+  test('Kosten nur mit Recht „sale_order.costing“; Preisblätter 221/223 mit Abweichungen', async () => {
+    const seen = await get('sale_order', order.id, viewer.api);
+    assert.equal(seen.number, order.number);
+    for (const f of ['calcCost', 'calcAmount', 'calcMargin', 'calcSchemeId']) assert.equal(seen[f] ?? null, null, f);
+    assert.equal((await get('sale_order_line', l1.id, viewer.api)).calcPrice ?? null, null);
+    assert.equal((await viewer.api.get(`/models/calc_item?f.lineId=${l1.id}`)).status, 403);
+    assert.equal((await sheets(order.id, viewer.token)).status, 403);
+
+    const res = await sheets(order.id);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/pdf');
+    const text = await pdfText(Buffer.from(await res.arrayBuffer()));
+    assert.match(text, /Preisermittlung bei Zuschlagskalkulation/);
+    assert.match(text, /Standard 2027/);
+    assert.match(text, /63,36/, 'Kalkulationslohn 48 € × 1,32');
+    assert.match(text, /Aufgliederung der Einheitspreise/);
+    assert.match(text, /Wandschlitz herstellen/);
+    assert.match(text, /Bei 2 Positionen weichen der angebotene vom kalkulierten Einheitspreis ab/, 'Lohnanteil nach der Schemaänderung');
+    assert.match(text, /1 Position ist nicht kalkuliert und fehlt in den Einzelkosten/);
+    assert.match(text, /Seite 2 von 2/);
+  });
+
+  test('Urkalkulation: mit der Beauftragung festgeschrieben, Schema wirkt nur auf offene Angebote; ohne Schema der Kostensatz', async () => {
+    assert.equal((await act('sale_order', order.id, 'applyCalcPrices')).status, 200);
+    assert.equal((await act('sale_order', order.id, 'confirm')).status, 200);
+    let r = await item(l1.id, { kind: 'labor', quantity: '0.01' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /Urkalkulation/);
+    r = await admin.patch(`/models/sale_order/${order.id}`, { calcSchemeId: null });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.equal((await admin.patch(`/models/calc_scheme/${std.id}`, { laborProfit: '20' })).status, 200);
+    assert.equal((await get('sale_order_line', l1.id)).calcPrice, '4.09', 'beauftragt: bleibt bei den Sätzen der Beauftragung');
+    const draft = await newOrder({ name: 'Zweites Angebot' });
+    const dl = await line(draft.id, { productId: cable.id, quantity: '10' });
+    assert.equal((await get('sale_order_line', dl.id)).calcPrice, '4.33', 'offen: Lohn 2,40 × 1,42 + Stoffe 0,92');
+
+    // ohne Schema: Kostensatz des Unternehmens, keine Zuschläge; fehlt er, braucht Lohn einen eigenen Satz
+    const plain = await newOrder({ name: 'Ohne Schema' });
+    assert.equal((await admin.patch(`/models/sale_order/${plain.id}`, { calcSchemeId: null })).status, 200);
+    const pl = await line(plain.id, { description: 'Störungssuche', quantity: '2', uomId: uom('h'), unitPrice: '70' });
+    r = await item(pl.id, { kind: 'labor', quantity: '1' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Kein Mittellohn/);
+    assert.equal((await admin.patch('/models/company/1', { defaultHourlyCost: '40' })).status, 200);
+    assert.equal((await item(pl.id, { kind: 'labor', quantity: '1' })).status, 201);
+    assert.equal((await get('sale_order_line', pl.id)).calcPrice, '40.00');
+    assert.equal((await admin.patch('/models/company/1', { defaultHourlyCost: '42' })).status, 200);
+    assert.equal((await get('sale_order_line', pl.id)).calcPrice, '42.00', 'offene Angebote folgen dem Kostensatz');
+    const p = await get('sale_order', plain.id);
+    assert.deepEqual([p.calcCost, p.calcMargin, p.calcMarginPercent], ['84.00', '56.00', '40.0']);
+  });
+});
+
 describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
   test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
     const { spawnSync } = await import('node:child_process');

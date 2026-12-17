@@ -12,7 +12,9 @@
 export const HIDDEN_TABLES = [
   'api_keys', 'revoked_tokens', 'auth_version', 'odoo_import_state', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
   'inbox_messages', 'health_checks', 'injuries', 'injury_body_parts', 'partner_banks', 'payroll_exports', '__drizzle_migrations',
-  'lms_scorm_files', 'payroll_master_exports', 'job_runs', 'privacy_log', 'calendar_feeds'
+  'lms_scorm_files', 'payroll_master_exports', 'job_runs', 'privacy_log', 'calendar_feeds',
+  // Angebotskalkulation: Einzelkosten und Zuschläge (Feldrecht „sale_order.costing“)
+  'calc_schemes', 'calc_items',
 ];
 
 /** Spalten, die fehlen (Rest der Tabelle lesbar): Kennwörter, private Anschrift, Bankverbindungen, Kartennummern, Freitexte zu Abwesenheiten, Kostensätze */
@@ -25,6 +27,9 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
   ],
   // Kostensatz (Feldrecht „project.costing“): SQL-Panels zeigen allen Betrachtern dasselbe
   companies: ['default_hourly_cost'],
+  // Angebotskalkulation (Feldrecht „sale_order.costing“, models/quote-costing.ts)
+  sale_orders: ['calc_scheme_id', 'calc_rates', 'calc_hours', 'calc_cost', 'calc_amount', 'calc_lines', 'calc_missing', 'calc_margin', 'calc_margin_percent'],
+  sale_order_lines: ['calc_hours', 'calc_cost', 'calc_labor', 'calc_material', 'calc_equipment', 'calc_other', 'calc_price'],
   // Preisliste am Kunden (Feldrecht „price_list.read“): der Name verrät oft den Rabatt
   partners: ['price_list_id'],
   bank_statements: ['iban', 'opening_balance', 'closing_balance'],

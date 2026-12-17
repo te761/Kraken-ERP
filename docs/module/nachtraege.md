@@ -25,7 +25,7 @@ Projekt und Unternehmen kommen vom Auftrag; der Auftrag eines Nachtrags lässt s
 | Begründung | was angeordnet wurde bzw. was behindert – steht im Schreiben |
 | Angeordnet von, am | wer die Änderung verlangt hat (z. B. Bauleitung des Kunden) und wann – nicht in der Zukunft |
 | Ausführung begonnen am | bei Behinderung: seit wann sie besteht |
-| Positionen | OZ, Produkt oder Beschreibung, Langtext, Menge, Einheit, Einzelpreis, Umsatzsteuer – wie im Auftrag. Ohne Preis gilt der Verkaufspreis des Produkts |
+| Positionen | OZ, Produkt oder Beschreibung, Langtext, Menge, Einheit, Einzelpreis, Umsatzsteuer – wie im Auftrag. Ohne Preis gilt der Verkaufspreis des Produkts. Bei VOB/B-Verträgen auf Grundlage der Urkalkulation des Auftrags ([Angebotskalkulation](angebotskalkulation.md), Preisblätter) |
 
 Die **Summe (netto)** rechnet Kraken aus den Positionen.
 

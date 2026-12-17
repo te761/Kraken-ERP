@@ -19,6 +19,9 @@ const ACCEPTANCE_READ = ['acceptance.read', 'defect.read'];
 /** Nachträge (auch in Migration 0174): Faktura und Vertrieb voll, Disposition und Node-RED lesen */
 const CHANGE_ORDER_FULL = ['change_order', 'change_order_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]);
 const CHANGE_ORDER_READ = ['change_order.read', 'change_order_line.read'];
+/** Angebotskalkulation (auch in Migration 0175): Faktura pflegt die Schemata, Vertrieb kalkuliert */
+const CALC_ITEMS = ['calc_item.read', 'calc_item.create', 'calc_item.write', 'calc_item.delete', 'sale_order.costing'];
+const CALC_FULL = ['calc_scheme.read', 'calc_scheme.create', 'calc_scheme.write', 'calc_scheme.delete', ...CALC_ITEMS];
 const MONTEUR_SAFETY = ['vehicle_accident'];
 const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part', 'equipment', 'equipment_test', 'equipment_kind'];
 const SAFETY_READ = ['employee', 'department', 'project', 'vehicle', 'user', 'company', 'partner'];
@@ -127,7 +130,7 @@ export async function seed() {
           .concat(['payment_run_line.read', 'payment_run_line.delete'])
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read'])
-          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES, ...PRICING, 'acceptance.read', 'acceptance.create', 'acceptance.write', 'defect.read', ...CHANGE_ORDER_FULL]),
+          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES, ...PRICING, 'acceptance.read', 'acceptance.create', 'acceptance.write', 'defect.read', ...CHANGE_ORDER_FULL, ...CALC_FULL]),
       },
       {
         name: 'Vertrieb',
@@ -136,7 +139,7 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'service_contract_line.delete', 'partner_bank.read', 'form_template.read'])
           .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read'])
-          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read', ...PRICING, ...ACCEPTANCE_READ, ...CHANGE_ORDER_FULL]),
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read', ...PRICING, ...ACCEPTANCE_READ, ...CHANGE_ORDER_FULL, ...CALC_ITEMS, 'calc_scheme.read']),
       },
       {
         name: 'Arbeitssicherheit',

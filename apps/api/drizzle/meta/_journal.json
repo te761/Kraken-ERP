@@ -1226,6 +1226,13 @@
       "when": 1798125548795,
       "tag": "0174_change_orders",
       "breakpoints": true
+    },
+    {
+      "idx": 175,
+      "version": "7",
+      "when": 1798125608795,
+      "tag": "0175_quote_costing",
+      "breakpoints": true
     }
   ]
 }
