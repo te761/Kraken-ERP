@@ -80,6 +80,23 @@ export async function finishSetup(u: User, code: string): Promise<{ recoveryCode
  */
 export async function checkSecondFactor(u: User, raw: string): Promise<{ kind: 'totp' | 'recovery'; recoveryLeft: number } | null> {
   if (!u.totpEnabledAt) return null;
+  if (totpInput(raw)) return checkAppCode(u, raw);
+  if (!normalizeRecovery(raw)) return null;
+  const h = hashRecovery(raw);
+  const [ok] = await db
+    .update(users)
+    .set({ totpRecovery: sql`array_remove(${users.totpRecovery}, ${h})` })
+    .where(and(eq(users.id, u.id), sql`${h} = ANY (${users.totpRecovery})`))
+    .returning({ left: sql<number>`coalesce(cardinality(${users.totpRecovery}), 0)` });
+  return ok ? { kind: 'recovery', recoveryLeft: Number(ok.left) } : null;
+}
+
+/**
+ * Nur der sechsstellige Code aus der App, nie ein Wiederherstellungscode – z. B. hinten am Passwort beim Prozess-Editor
+ * („Passwort123456“): was aus dem Passwortfeld kommt, wird so nie wie ein Wiederherstellungscode gehasht.
+ */
+export async function checkAppCode(u: User, raw: string): Promise<{ kind: 'totp'; recoveryLeft: number } | null> {
+  if (!u.totpEnabledAt) return null;
   const code = totpInput(raw);
   if (code) {
     const secret = safeDecrypt(u.totpSecretEnc);
@@ -94,14 +111,7 @@ export async function checkSecondFactor(u: User, raw: string): Promise<{ kind: '
       .returning({ left: sql<number>`coalesce(cardinality(${users.totpRecovery}), 0)` });
     return ok ? { kind: 'totp', recoveryLeft: Number(ok.left) } : null;
   }
-  if (!normalizeRecovery(raw)) return null;
-  const h = hashRecovery(raw);
-  const [ok] = await db
-    .update(users)
-    .set({ totpRecovery: sql`array_remove(${users.totpRecovery}, ${h})` })
-    .where(and(eq(users.id, u.id), sql`${h} = ANY (${users.totpRecovery})`))
-    .returning({ left: sql<number>`coalesce(cardinality(${users.totpRecovery}), 0)` });
-  return ok ? { kind: 'recovery', recoveryLeft: Number(ok.left) } : null;
+  return null;
 }
 
 /** neue Wiederherstellungscodes (die alten gelten nicht mehr) */

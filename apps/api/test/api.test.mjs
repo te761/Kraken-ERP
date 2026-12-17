@@ -13996,6 +13996,17 @@ describe('Prüfungen der Arbeitsmittel (DGUV V3): Fristen, Grenzwerte, Sperre, D
     r = await admin.post(`/models/equipment/${store.id}/actions/labels`, { count: 3, skip: 1 });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.ok(r.data.download);
+    // leere Etiketten am Bogenanfang: höchstens ein Bogen (0–23) – ein riesiger Wert legt kein riesiges Array an
+    const adminTok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const pages = async (body) => {
+      const res = await admin.post(`/models/equipment/${store.id}/actions/labels`, body);
+      assert.equal(res.status, 200, JSON.stringify(res.data));
+      const buf = Buffer.from(await (await fetch(`${BASE}/attachments/${res.data.download}`, { headers: { authorization: `Bearer ${adminTok}` } })).arrayBuffer());
+      return (buf.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) ?? []).length;
+    };
+    assert.equal(await pages({ count: 1, skip: 1e9 }), 1, 'auf den letzten Platz des ersten Bogens begrenzt');
+    assert.equal(await pages({ count: 2, skip: 23 }), 2, 'zweites Etikett auf dem nächsten Bogen');
+    assert.equal(await pages({ count: 1, skip: -5 }), 1);
 
     // Aussondern: archiviert, nicht mehr bei jemandem, Protokolle bleiben
     r = await admin.post(`/models/equipment/${drill.id}/actions/retire`, { reason: 'Motor defekt, wirtschaftlich nicht reparabel' });

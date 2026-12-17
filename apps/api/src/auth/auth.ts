@@ -29,7 +29,7 @@ import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
 import { authProviders } from '../db/schema';
 import { appUrl, endSessionUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser, publicMessage } from './sso';
-import { checkSecondFactor, clearTwoFactor, finishSetup, noteRecoveryUsed, renewRecovery, startSetup, twoFactorRequired, warnWrongCode } from './two-factor';
+import { checkAppCode, checkSecondFactor, clearTwoFactor, finishSetup, noteRecoveryUsed, renewRecovery, startSetup, twoFactorRequired, warnWrongCode } from './two-factor';
 
 export const PUBLIC = 'isPublic';
 /** Route ohne Anmeldung erreichbar. */
@@ -273,11 +273,13 @@ export class AuthController {
     };
     const [u] = await db.select().from(users).where(and(eq(users.login, login), eq(users.active, true)));
     let password = given;
-    let code = codeGiven || null;
+    const code = codeGiven || null;
+    // Prozess-Editor: „Passwort123456“ oder „Passwort 123456“ – die letzten sechs Ziffern sind der Code aus der App.
+    // Eigene Variable: was aus dem Passwortfeld kommt, prüft nur checkAppCode (nie als Wiederherstellungscode)
+    let appCode: string | null = null;
     if (codeInPassword && !code && u?.totpEnabledAt) {
-      // „Passwort123456“ oder „Passwort 123456“: die letzten sechs Ziffern sind der Code
       const m = /^(.*?)\s?(\d{6})$/s.exec(given);
-      if (m?.[1]) [password, code] = [m[1], m[2]];
+      if (m?.[1]) [password, appCode] = [m[1], m[2]];
     }
     let userId: number | null = null;
     if (u && !u.authProviderId && u.passwordHash) {
@@ -308,9 +310,9 @@ export class AuthController {
       return new UserError(message, 401, { code: 'Falsch' });
     };
     if (acct.totpEnabledAt) {
-      if (!code) return { twoFactor: 'code' } satisfies LoginStep;
+      if (!code && !appCode) return { twoFactor: 'code' } satisfies LoginStep;
       if (blocked(userKey(userId), MAX_PER_USER)) throw new UserError(TOO_MANY, 429);
-      const r = await checkSecondFactor(acct, code);
+      const r = code ? await checkSecondFactor(acct, code) : await checkAppCode(acct, appCode!);
       if (!r) {
         await warnWrongCode(userId);
         throw wrongCode('Code falsch oder schon benutzt – bitte den aktuellen Code aus der App eingeben');
