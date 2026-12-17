@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ListResult, ModelMeta, Rec } from '../api';
 import { PageHead } from '../components/PageHead';
+import { SubscribeCalendar } from '../components/SubscribeCalendar';
 import { ViewSwitch } from '../components/ViewSwitch';
 import { formatValue } from '../format';
 import { useModel } from '../session';
@@ -31,6 +32,7 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
   const mode: Mode = (['month', 'week', 'list'] as const).find((m) => m === params.get('cal')) ?? (narrow() ? 'list' : cal.initial ?? 'month');
   const anchor = /^\d{4}-\d{2}-\d{2}$/.test(params.get('d') ?? '') ? params.get('d')! : undefined;
   const [range, setRange] = useState<{ from: Date; to: Date; title: string } | null>(null);
+  const [subscribing, setSubscribing] = useState(false);
 
   const startField = def.fields.find((f) => f.key === cal.start)!;
   const endField = cal.end ? def.fields.find((f) => f.key === cal.end) : undefined;
@@ -171,6 +173,9 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
         sub={chosen ? String(chosen.fullName ?? chosen.name ?? '') : undefined}
       >
         <ViewSwitch def={def} current="calendar" />
+        <button type="button" className="btn" title="Diesen Kalender in Outlook, Google oder auf dem Handy anzeigen (ICS-Abo)" onClick={() => setSubscribing(true)}>
+          Abonnieren
+        </button>
         {filterField && relation && (
           <select aria-label={filterLabel} value={filterValue} onChange={(e) => update({ [`f.${cal.filter}`]: e.target.value || null })}>
             <option value="">Alle {relation?.labelPlural ?? filterLabel}</option>
@@ -283,6 +288,7 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
           }}
         />
       </div>
+      {subscribing && <SubscribeCalendar model={def.name} label={def.labelPlural} params={params} onClose={() => setSubscribing(false)} />}
       {records.data && records.data.total > records.data.items.length && (
         <p className="muted">Es werden {records.data.items.length} von {records.data.total} Einträgen gezeigt – bitte oben eingrenzen.</p>
       )}

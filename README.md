@@ -35,7 +35,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
 - [Vertrieb](docs/module/vertrieb.md) · [Gegliederte Angebote und GAEB](docs/module/gaeb.md) · [Lieferantenpreise und Datanorm](docs/module/lieferantenpreise-datanorm.md) · [Meldebestände und Nachbestellen](docs/module/meldebestaende.md) · [Serviceverträge](docs/module/servicevertraege.md) · [SEPA-Lastschrift](docs/module/sepa-lastschrift.md) · [SEPA-Überweisung (Zahlungsläufe)](docs/module/sepa-ueberweisung.md) · [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](docs/module/sicherheiten-bauabzugsteuer.md)
 - [Qualitätsmanagement](docs/module/qualitaetsmanagement.md) · [Schulungen (LMS)](docs/module/schulungen.md) · [Tickets](docs/module/tickets.md)
-- [Suche und Dubletten](docs/module/suche-und-dubletten.md) · [Dashboards](docs/module/dashboards.md) · [Für alle Bereiche](docs/module/fuer-alle-bereiche.md) · [Datenschutz: Auskunft, Anonymisieren, Löschfristen](docs/module/datenschutz.md)
+- [Suche und Dubletten](docs/module/suche-und-dubletten.md) · [Dashboards](docs/module/dashboards.md) · [Für alle Bereiche](docs/module/fuer-alle-bereiche.md) · [Datenschutz: Auskunft, Anonymisieren, Löschfristen](docs/module/datenschutz.md) · [Kalender-Abos (Outlook, Google, Handy)](docs/module/kalender-abo.md)
 
 **Hinweise**
 - [Korrekturen aus der Logik-Prüfung](docs/logik-pruefung.md)
@@ -61,6 +61,8 @@ interface and the documentation are **in German**, and several features are buil
 - Quality management, training (LMS, SCORM), helpdesk tickets, dashboards, custom fields and industry template packages
 - GDPR tools: data subject access export (HTML, JSON and files as ZIP), anonymisation of contacts, employees and requests
   that keeps invoices and bookings for the German retention periods (archived PDF copies), monthly deletion suggestions, audit log
+- Calendar subscriptions (ICS): your own assignments, leave, deadlines and appointments, or any calendar view with its
+  filters, in Outlook, Google Calendar or on the phone; secret per-user links, permissions checked on every fetch
 - Sign-in via Active Directory/LDAP or OpenID Connect (e.g. Microsoft Entra), two-factor sign-in with an authenticator app (TOTP, recovery codes, required per role), optional modules per company
 - Import from Odoo (API or CSV), with a mapping file for your own Studio fields ([docs/odoo-import.md](docs/odoo-import.md))
 - Process automation without code in an embedded Node-RED editor

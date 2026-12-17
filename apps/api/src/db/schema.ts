@@ -129,6 +129,8 @@ export const companies = pgTable('companies', {
     retentionLettersYears: smallint('retention_letters_years').notNull().default(6),
     retentionStaffYears: smallint('retention_staff_years').notNull().default(6),
     retentionRequestsYears: smallint('retention_requests_years').notNull().default(3),
+    /** Kalender-Abos (ICS) für Benutzer mit diesem Hauptunternehmen erlaubt */
+    calendarFeeds: boolean('calendar_feeds').notNull().default(true),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -1626,6 +1628,32 @@ export const events = pgTable(
 );
 
 /** Zugangsschlüssel für Dienste (z. B. Node-RED); gespeichert wird nur der SHA-256-Wert. */
+/** Kalender-Abos (ICS): geheime Adresse je Abo; Nachschlagen über den SHA-256-Wert, die Adresse selbst verschlüsselt für den Besitzer */
+export const calendarFeeds = pgTable(
+  'calendar_feeds',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 100 }).notNull(),
+    /** personal = eigene Termine, view = Kalender eines Modells mit Filtern */
+    kind: varchar('kind', { length: 10 }).notNull(),
+    model: varchar('model', { length: 50 }),
+    filters: jsonb('filters').$type<Record<string, string>>().notNull().default({}),
+    sources: text('sources').array().notNull().default(sql`'{}'::text[]`),
+    details: boolean('details').notNull().default(true),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    tokenEnc: text('token_enc').notNull(),
+    prefix: varchar('prefix', { length: 12 }).notNull(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    lastClient: varchar('last_client', { length: 100 }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('calendar_feeds_user_idx').on(t.userId)],
+);
+
 export const apiKeys = pgTable(
   'api_keys',
   {

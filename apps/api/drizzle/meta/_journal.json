@@ -1184,6 +1184,13 @@
       "when": 1797952508795,
       "tag": "0168_privacy",
       "breakpoints": true
+    },
+    {
+      "idx": 169,
+      "version": "7",
+      "when": 1798038908795,
+      "tag": "0169_calendar_feeds",
+      "breakpoints": true
     }
   ]
 }

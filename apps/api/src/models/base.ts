@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { API_KEY_PREFIX, endSessions, hashApiKey } from '../auth/auth';
 import { clearTwoFactor } from '../auth/two-factor';
-import { apiKeys, companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
+import { apiKeys, calendarFeeds, companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { permissionOptions } from '../core/registry';
@@ -229,6 +229,12 @@ export const companyModel = defineModel({
       group: 'privacy',
       help: 'Leads, Tickets und Kontakte ohne Geschäft: so lange nach der letzten Änderung, dann zum Anonymisieren vorgeschlagen (Verjährung 3 Jahre, § 195 BGB)',
     },
+    calendarFeeds: {
+      label: 'Kalender-Abos erlauben',
+      type: 'bool',
+      group: 'privacy',
+      help: 'Benutzer können eigene Termine und Kalender als Abo (ICS) in Outlook, Google oder dem Handy einbinden. Die Termine liegen dann auch beim Anbieter des Kalenders. Aus: alle Abos von Benutzern mit diesem Hauptunternehmen liefern nichts mehr.',
+    },
   },
   hooks: {
     beforeCreate: normalizeIban,
@@ -253,7 +259,7 @@ export const userModel = defineModel({
   groups: [
     { key: 'main', label: 'Zugang' },
     { key: 'access', label: 'Rechte & Unternehmen' },
-    { key: 'keys', label: 'Dienstzugänge' },
+    { key: 'keys', label: 'Dienstzugänge und Kalender-Abos' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true, group: 'main' },
@@ -312,6 +318,7 @@ export const userModel = defineModel({
       group: 'access',
     },
     apiKeyIds: { label: 'API-Schlüssel (Dienstzugänge)', type: 'one2many', relation: 'api_key', inverse: 'userId', group: 'keys' },
+    calendarFeedIds: { label: 'Kalender-Abos', type: 'one2many', relation: 'calendar_feed', inverse: 'userId', readonly: true, group: 'keys', help: 'Legt jeder selbst an (Benutzermenü › Kalender-Abos); sperren über „Kalender-Abos sperren“' },
   },
   actions: [
     {
@@ -342,6 +349,21 @@ export const userModel = defineModel({
         await endSessions(record.id as number, ctx.tx);
         await ctx.note('Alle Sitzungen beendet.');
         return record.id === ctx.user.id ? 'Alle Sitzungen beendet – bitte neu anmelden' : 'Alle Sitzungen beendet';
+      },
+    },
+    {
+      key: 'revokeCalendarFeeds',
+      label: 'Kalender-Abos sperren',
+      confirm: 'Alle Kalender-Abos dieses Benutzers sperren? Outlook, Google und Handy erhalten über die Adressen keine Termine mehr.',
+      async run(record, _input, ctx) {
+        if (!ctx.user.permissions.has('*')) throw new UserError('Nur Administratoren sperren Kalender-Abos', 403);
+        const r = await ctx.tx
+          .update(calendarFeeds)
+          .set({ active: false, updatedBy: ctx.user.id, updatedAt: new Date() })
+          .where(and(eq(calendarFeeds.userId, record.id as number), eq(calendarFeeds.active, true)))
+          .returning({ id: calendarFeeds.id });
+        await ctx.note(`${r.length} Kalender-Abo(s) gesperrt.`);
+        return r.length ? `${r.length === 1 ? '1 Kalender-Abo' : `${r.length} Kalender-Abos`} gesperrt` : 'Keine aktiven Kalender-Abos';
       },
     },
     {
@@ -436,6 +458,27 @@ export const sequenceModel = defineModel({
     padding: { label: 'Stellen', type: 'int', list: true },
     nextNumber: { label: 'Nächste Nummer', type: 'int', required: true, list: true },
     step: { label: 'Schrittweite', type: 'int' },
+  },
+});
+
+/** Nur Anzeige; Abos legt jeder unter „Kalender-Abos“ selbst an, gesperrt werden sie über die Aktion am Benutzer */
+export const calendarFeedModel = defineModel({
+  name: 'calendar_feed',
+  label: 'Kalender-Abo',
+  labelPlural: 'Kalender-Abos',
+  app: 'Einstellungen',
+  icon: 'calendar',
+  table: calendarFeeds,
+  displayField: 'name',
+  hideInMenu: true,
+  fields: {
+    userId: { label: 'Benutzer', type: 'many2one', relation: 'user', readonly: true, list: true },
+    name: { label: 'Name', type: 'char', readonly: true, list: true },
+    kind: { label: 'Art', type: 'selection', options: [['personal', 'Mein Kalender'], ['view', 'Kalender einer Ansicht']], readonly: true, list: true },
+    model: { label: 'Modell', type: 'char', readonly: true },
+    prefix: { label: 'Adresse beginnt mit', type: 'char', readonly: true },
+    lastUsedAt: { label: 'Zuletzt abgerufen', type: 'datetime', readonly: true, list: true },
+    lastClient: { label: 'Abgerufen von', type: 'char', readonly: true, list: true },
   },
 });
 

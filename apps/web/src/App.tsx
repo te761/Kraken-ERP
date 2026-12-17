@@ -42,6 +42,7 @@ const pages = {
   ProjectCosting: () => import('./pages/ProjectCosting'),
   Replenish: () => import('./pages/Replenish'),
   Privacy: () => import('./pages/Privacy'),
+  CalendarFeeds: () => import('./pages/CalendarFeeds'),
   LvView: () => import('./pages/LvView'),
   LeadReport: () => import('./pages/LeadReport'),
   Packages: () => import('./pages/Packages'),
@@ -105,6 +106,7 @@ const ProjectCosting = page(pages.ProjectCosting, 'ProjectCosting');
 const ProjectCostingDetail = page(pages.ProjectCosting, 'ProjectCostingDetail');
 const Replenish = page(pages.Replenish, 'Replenish');
 const Privacy = page(pages.Privacy, 'Privacy');
+const CalendarFeeds = page(pages.CalendarFeeds, 'CalendarFeeds');
 const LvView = page(pages.LvView, 'LvView');
 const LeadReport = page(pages.LeadReport, 'LeadReport');
 const Packages = page(pages.Packages, 'Packages');
@@ -180,6 +182,7 @@ function AppRoutes() {
         <Route path="schulungen/matrix" element={<TrainingMatrix />} />
         <Route path="benachrichtigungen" element={<Notifications />} />
         <Route path="sicherheit" element={<Security />} />
+        <Route path="kalender-abos" element={<CalendarFeeds />} />
         <Route path="scan" element={<Scan />} />
         <Route path="lager/nachbestellen" element={<Replenish />} />
         <Route path="einstellungen/datenschutz" element={<Privacy />} />

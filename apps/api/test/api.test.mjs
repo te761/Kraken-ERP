@@ -13513,3 +13513,288 @@ describe('Datenschutz: Auskunft, Anonymisieren mit Aufbewahrungsfristen, Löschv
     assert.equal(r.data.url, `/einstellungen/datenschutz?model=partner&id=${erika.id}`);
   });
 });
+
+describe('Kalender-Abos (ICS): Mein Kalender, Kalender-Ansichten, Rechte beim Abruf', () => {
+  let pgc, kimId, kimTok, kim, emp, role, project, task, closedTask, assignment, vehicle, maint, types, typeName, lead;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const ORIGIN = BASE.replace(/\/api$/, '');
+  const day = (offset, wd) => {
+    // Tag in `offset` Tagen, auf den nächsten gewünschten Wochentag (1 = Montag) geschoben
+    const d = new Date(Date.now() + offset * 86400_000);
+    if (wd !== undefined) while (d.getUTCDay() !== wd) d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  };
+  const plusDays = (s, n) => new Date(Date.parse(`${s}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+  const compact = (s) => s.replace(/-/g, '');
+  const stamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const getIcs = async (path, headers = {}) => {
+    const res = await fetch(ORIGIN + path, { headers });
+    return { status: res.status, headers: res.headers, text: await res.text() };
+  };
+  const unfold = (t) => t.replace(/\r\n[ \t]/g, '');
+  const events = (t) =>
+    unfold(t)
+      .split('BEGIN:VEVENT')
+      .slice(1)
+      .map((b) =>
+        Object.fromEntries(
+          b
+            .split('\r\n')
+            .filter((l) => l && !l.startsWith('END:'))
+            .map((l) => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1)]),
+        ),
+      );
+  const byUid = (t, prefix) => events(t).find((e) => e.UID.startsWith(prefix));
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    // eigene Rolle mit den Rechten eines Monteurs (wird im Test geändert)
+    const monteur = (await admin.get('/models/role?limit=100')).data.items.find((r) => r.name === 'Monteur');
+    role = (await admin.post('/models/role', { name: 'Kalender Monteur', permissions: monteur.permissions })).data;
+    const u = await admin.post('/models/user', { name: 'Kim Kalender', login: 'kim.ics@example.com', password: 'kim-ics-1234', companyId: 1, roleIds: [role.id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    kimId = u.data.id;
+    kimTok = (await call(null, 'POST', '/auth/login', { login: 'kim.ics@example.com', password: 'kim-ics-1234' })).data.token;
+    kim = as(kimTok);
+    emp = (await admin.post('/models/employee', { firstName: 'Kim', lastName: 'Kalender', weeklyHours: '40', userId: kimId, entryDate: '2020-01-01' })).data;
+    assert.ok(emp.id, JSON.stringify(emp));
+
+    project = (await admin.post('/models/project', { name: 'Kanal Ringstraße', code: 'KR-ICS' })).data;
+    const stages = (await admin.get('/models/task_stage?limit=50')).data.items;
+    task = (await admin.post('/models/task', {
+      name: 'Hausanschluss 12', projectId: project.id, deadline: day(10), priority: '1', assigneeIds: [emp.id],
+      siteStreet: 'Ringstraße 12', siteZip: '44135', siteCity: 'Dortmund',
+    })).data;
+    closedTask = (await admin.post('/models/task', { name: 'Schon erledigt', projectId: project.id, deadline: day(11), assigneeIds: [emp.id], stageId: stages.find((s) => s.closed).id })).data;
+    assert.ok(task.id && closedTask.id, JSON.stringify([task, closedTask]));
+
+    const start = new Date(Date.now() + 2 * 86400_000);
+    start.setUTCHours(6, 0, 0, 0);
+    const note = 'Schlüssel bei Fa. Meier; Tor 3,\nBagger ab 7 Uhr – Leitungsauskunft für Gas, Wasser, Strom und Telekom liegt im Bauwagen, bitte vor Beginn prüfen';
+    assignment = (await admin.post('/models/assignment', {
+      employeeId: emp.id, start: start.toISOString(), end: new Date(start.getTime() + 8.5 * 3600_000).toISOString(),
+      projectId: project.id, taskId: task.id, label: 'Kolonne 2', note,
+    })).data;
+    assert.ok(assignment.id, JSON.stringify(assignment));
+
+    types = Object.fromEntries((await admin.get('/models/leave_type?limit=50')).data.items.map((t) => [t.kind, t]));
+    typeName = types.vacation.name;
+    const week = day(35, 1);
+    const requested = await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation.id, dateFrom: week, dateTo: plusDays(week, 4) });
+    assert.equal(requested.status, 201, JSON.stringify(requested.data));
+    const half = (await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation.id, dateFrom: day(49, 2), dateTo: day(49, 2), dayPart: 'am' })).data;
+    assert.equal((await admin.post(`/models/leave/${half.id}/actions/approve`, {})).status, 200);
+    const rejected = (await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation.id, dateFrom: day(63, 3), dateTo: day(63, 3) })).data;
+    assert.equal((await admin.post(`/models/leave/${rejected.id}/actions/reject`, { reason: 'Urlaubssperre' })).status, 200);
+
+    vehicle = (await admin.post('/models/vehicle', { name: 'Caddy Kalender', type: 'van', licensePlate: 'do-ic 5', driverId: emp.id })).data;
+    maint = (await admin.post('/models/vehicle_maintenance', { name: 'HU/AU Caddy', vehicleId: vehicle.id, maintenanceType: 'hu', plannedDate: day(20) })).data;
+    assert.ok(maint.id, JSON.stringify(maint));
+
+    const visit = new Date(Date.now() + 3 * 86400_000);
+    visit.setUTCHours(8, 0, 0, 0);
+    lead = (await admin.post('/models/lead', {
+      customerType: 'private', name: 'Wärmepumpe Becker', userId: 1, siteVisitAt: visit.toISOString(),
+      street: 'Am Hang 2', zip: '44141', city: 'Dortmund', contactName: 'Herr Becker', phone: '0231 555',
+    })).data;
+    assert.ok(lead.id, JSON.stringify(lead));
+  });
+
+  after(async () => {
+    await admin.patch('/models/company/1', { calendarFeeds: true });
+    await pgc.end();
+  });
+
+  test('Mein Kalender: Quellen je Recht, Einsätze, Abwesenheiten, Fristen und Fahrzeugtermine im ICS-Format', async () => {
+    assert.equal((await call(null, 'GET', '/calendar/feeds')).status, 401);
+    let r = await kim.get('/calendar/feeds');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.allowed, true);
+    const why = Object.fromEntries(r.data.sources.map((s) => [s.key, s.unavailable]));
+    assert.deepEqual(why, {
+      assignments: null, leave: null, tasks: null, visits: 'keine Berechtigung', trainings: null,
+      findings: 'keine Berechtigung', service: 'keine Berechtigung', fleet: null, holidays: null,
+    });
+    // ohne Angabe: alle verfügbaren, die standardmäßig angehakt sind (Feiertage nicht)
+    r = await kim.post('/calendar/feeds', { kind: 'personal' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const feed = r.data;
+    assert.deepEqual(feed.sources, ['assignments', 'leave', 'tasks', 'trainings', 'fleet']);
+    assert.match(feed.path, /^\/api\/calendar\/feed\/[A-Za-z0-9_-]{32}\.ics$/);
+    assert.equal(feed.name, 'Mein Kalender');
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'personal', sources: ['unbekannt'] })).status, 400);
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'personal', sources: [] })).status, 400);
+
+    const res = await getIcs(feed.path, { 'user-agent': 'Microsoft Outlook 16.0' });
+    assert.equal(res.status, 200, res.text);
+    assert.match(res.headers.get('content-type'), /^text\/calendar; charset=utf-8/);
+    assert.match(res.headers.get('cache-control'), /private/);
+    const t = res.text;
+    // RFC 5545: CRLF, höchstens 75 Byte je Zeile, gefaltete Fortsetzungen
+    assert.ok(t.startsWith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n') && t.endsWith('END:VCALENDAR\r\n'));
+    assert.ok(!/[^\r]\n/.test(t), 'nur CRLF');
+    assert.ok(t.split('\r\n').every((l) => Buffer.byteLength(l) <= 75), 'Zeilen gefaltet');
+    assert.match(unfold(t), /X-WR-CALNAME:Kraken: Mein Kalender \(Kim Kalender\)/);
+
+    const a = byUid(t, `assignment-${assignment.id}-f${feed.id}@kraken.test`);
+    assert.ok(a, unfold(t));
+    assert.equal(a.SUMMARY, 'Kolonne 2 – KR-ICS Kanal Ringstraße – Hausanschluss 12');
+    assert.equal(a.DTSTART, stamp(new Date(assignment.start)));
+    assert.equal(a.DTEND, stamp(new Date(assignment.end)));
+    assert.equal(a.LOCATION, 'Ringstraße 12\\, 44135 Dortmund');
+    assert.match(a.DESCRIPTION, /^Projekt: KR-ICS Kanal Ringstraße\\nAufgabe: \S+ Hausanschluss 12\\nEinsatz: \S+\\n\\nSchlüssel bei Fa\. Meier\\; Tor 3\\,\\nBagger ab 7 Uhr/);
+    assert.equal(a.URL, `https://kraken.test/heute?d=${new Date(assignment.start).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' })}`);
+    assert.equal(a.TRANSP, 'OPAQUE');
+
+    const leaves = events(t).filter((e) => e.UID.startsWith('leave-'));
+    assert.equal(leaves.length, 2, 'abgelehnte fehlt');
+    const week = day(35, 1);
+    const req = leaves.find((e) => e['DTSTART;VALUE=DATE'] === compact(week));
+    assert.deepEqual([req.SUMMARY, req.STATUS, req['DTEND;VALUE=DATE']], [`${typeName} – beantragt`, 'TENTATIVE', compact(plusDays(week, 5))]);
+    const half = leaves.find((e) => e !== req);
+    assert.deepEqual([half.SUMMARY, half.STATUS], [`${typeName} (vormittags)`, 'CONFIRMED']);
+
+    const tk = byUid(t, `task-${task.id}-`);
+    assert.deepEqual([tk.SUMMARY, tk['DTSTART;VALUE=DATE'], tk.TRANSP], [`Frist: ${task.number} Hausanschluss 12 (dringend)`, compact(day(10)), 'TRANSPARENT']);
+    assert.ok(!byUid(t, `task-${closedTask.id}-`), 'erledigte Aufgabe fehlt');
+    const m = byUid(t, `vehicle_maintenance-${maint.id}-`);
+    assert.equal(m.SUMMARY, 'DO-IC 5: HU/AU Caddy');
+    assert.ok(!t.includes('Wärmepumpe'), 'Vor-Ort-Termine nur mit Recht am Vertrieb');
+
+    // zuletzt abgerufen (mit Programm), Abruf ohne Endung, unveränderter Inhalt → 304
+    r = await kim.get('/calendar/feeds');
+    assert.deepEqual([r.data.feeds[0].lastClient, !!r.data.feeds[0].lastUsedAt], ['Microsoft Outlook 16.0', true]);
+    assert.equal((await getIcs(feed.path.replace(/\.ics$/, ''))).status, 200);
+    // gleicher Inhalt bei jedem Abruf (DTSTAMP = letzte Änderung) → gleiches ETag, der Server antwortet mit 304
+    // (fetch selbst schickt bei If-None-Match „Cache-Control: no-cache“ mit, deshalb hier nur der Vergleich)
+    assert.equal((await getIcs(feed.path)).headers.get('etag'), res.headers.get('etag'));
+    assert.equal((await getIcs('/api/calendar/feed/' + 'x'.repeat(32) + '.ics')).status, 404);
+    assert.equal((await getIcs('/api/calendar/feed/kurz.ics')).status, 404);
+
+    // Vorschau: nur die eigenen Abos
+    r = await kim.get(`/calendar/feeds/${feed.id}/preview`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.events.some((e) => e.summary.startsWith('Kolonne 2')));
+    assert.equal((await admin.get(`/calendar/feeds/${feed.id}/preview`)).status, 404);
+    assert.equal((await admin.del(`/calendar/feeds/${feed.id}`)).status, 404);
+  });
+
+  test('Ohne Einzelheiten; Rechte, Sperre und Unternehmens-Schalter gelten bei jedem Abruf; neue Adresse, löschen', async () => {
+    const feed = (await kim.get('/calendar/feeds')).data.feeds.find((f) => f.kind === 'personal');
+    let r = await kim.patch(`/calendar/feeds/${feed.id}`, { details: false, name: 'Arbeit' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let t = (await getIcs(feed.path)).text;
+    const a = byUid(t, `assignment-${assignment.id}-`);
+    assert.deepEqual([a.SUMMARY, a.LOCATION, a.DESCRIPTION], ['Einsatz', undefined, undefined]);
+    assert.ok(events(t).filter((e) => e.UID.startsWith('leave-')).every((e) => /^Abwesend/.test(e.SUMMARY)));
+    assert.ok(!t.includes('Hausanschluss') && !t.includes('DO-IC'), 'keine Namen, Orte, Kennzeichen');
+    assert.match(unfold(t), /X-WR-CALNAME:Kraken: Arbeit \(Kim Kalender\)/);
+    await kim.patch(`/calendar/feeds/${feed.id}`, { details: true });
+
+    // Recht weg → Quelle fehlt beim nächsten Abruf; Recht zurück → wieder da
+    const perms = role.permissions;
+    assert.equal((await admin.patch(`/models/role/${role.id}`, { permissions: perms.filter((p) => p !== 'leave.self') })).status, 200);
+    t = (await getIcs(feed.path)).text;
+    assert.ok(!events(t).some((e) => e.UID.startsWith('leave-')), 'ohne Recht keine Abwesenheiten');
+    assert.ok(byUid(t, `assignment-${assignment.id}-`));
+    await admin.patch(`/models/role/${role.id}`, { permissions: perms });
+    assert.ok(events((await getIcs(feed.path)).text).some((e) => e.UID.startsWith('leave-')));
+
+    // Unternehmen schaltet Abos aus
+    assert.equal((await admin.patch('/models/company/1', { calendarFeeds: false })).status, 200);
+    assert.equal((await getIcs(feed.path)).status, 403);
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'personal' })).status, 403);
+    assert.equal((await kim.get('/calendar/feeds')).data.allowed, false);
+    await admin.patch('/models/company/1', { calendarFeeds: true });
+    assert.equal((await getIcs(feed.path)).status, 200);
+
+    // Benutzer gesperrt → nichts (Sperren beendet auch die Sitzungen: danach neu anmelden)
+    await admin.patch(`/models/user/${kimId}`, { active: false });
+    assert.equal((await getIcs(feed.path)).status, 404);
+    await admin.patch(`/models/user/${kimId}`, { active: true });
+    assert.equal((await getIcs(feed.path)).status, 200);
+    kimTok = (await call(null, 'POST', '/auth/login', { login: 'kim.ics@example.com', password: 'kim-ics-1234' })).data.token;
+    kim = as(kimTok);
+
+    // neue Adresse: die alte gilt sofort nicht mehr
+    r = await kim.post(`/calendar/feeds/${feed.id}/renew`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.notEqual(r.data.path, feed.path);
+    assert.equal((await getIcs(feed.path)).status, 404);
+    assert.equal((await getIcs(r.data.path)).status, 200);
+
+    // gespeichert ist nur der Hash und die verschlüsselte Adresse
+    const [row] = await sqlq(`SELECT token_hash, token_enc FROM calendar_feeds WHERE id = $1`, [feed.id]);
+    const token = r.data.path.match(/feed\/(.+)\.ics$/)[1];
+    assert.ok(!row.token_hash.includes(token) && !row.token_enc.includes(token) && row.token_enc.startsWith('v1:'));
+
+    r = await kim.del(`/calendar/feeds/${feed.id}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /gelöscht/);
+    assert.equal((await getIcs(r.data.path ?? `/api/calendar/feed/${token}.ics`)).status, 404);
+  });
+
+  test('Kalender einer Ansicht: Filter der Ansicht, Rechte des Benutzers, abgelehnte ausgeblendet', async () => {
+    // Abwesenheiten eines Mitarbeiters (Recht am Modell nötig – Kim hat nur „eigene Abwesenheiten“)
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { employeeId: String(emp.id) } })).status, 403);
+    assert.equal((await admin.post('/calendar/feeds', { kind: 'view', model: 'partner', filters: {} })).status, 400, 'ohne Kalender');
+    assert.equal((await admin.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { gibtsNicht: '1' } })).status, 400);
+    assert.equal((await admin.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { employeeId: 'abc' } })).status, 400);
+    let r = await admin.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { employeeId: String(emp.id), dateFrom__gte: '2000-01-01' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.name, 'Abwesenheiten – Kim Kalender');
+    assert.equal(r.data.filters, 'Mitarbeiter: Kim Kalender', 'Zeitraum bestimmt das Abo');
+    let t = (await getIcs(r.data.path)).text;
+    const leaves = events(t);
+    assert.equal(leaves.length, 2, 'abgelehnte ausgeblendet');
+    const req = leaves.find((e) => e['DTSTART;VALUE=DATE'] === compact(day(35, 1)));
+    assert.equal(req.SUMMARY, `${typeName} – noch nicht genehmigt`);
+    assert.match(req.DESCRIPTION, /Status: Beantragt/);
+    assert.ok(!req.DESCRIPTION.includes('Kim'), 'gefilterter Mitarbeiter steht im Namen, nicht im Termin');
+
+    // Einsätze: Kim darf lesen; ohne das Recht lehnt der Abruf ab
+    r = await kim.post('/calendar/feeds', { kind: 'view', model: 'assignment', filters: { employeeId: String(emp.id), q: 'Kolonne' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.name, 'Einsätze – Kim Kalender · Suche: Kolonne');
+    t = (await getIcs(r.data.path)).text;
+    const a = byUid(t, `assignment-${assignment.id}-`);
+    assert.equal(a.SUMMARY, 'Kanal Ringstraße');
+    assert.equal(a.URL, `https://kraken.test/m/assignment/${assignment.id}`);
+    const perms = role.permissions;
+    await admin.patch(`/models/role/${role.id}`, { permissions: perms.filter((p) => p !== 'assignment.read') });
+    const denied = await getIcs(r.data.path);
+    assert.equal(denied.status, 403, denied.text);
+    await admin.patch(`/models/role/${role.id}`, { permissions: perms });
+    assert.equal((await getIcs(r.data.path)).status, 200);
+  });
+
+  test('Mein Kalender mit Vor-Ort-Terminen und Feiertagen; Verwaltung am Benutzer; Anonymisieren löscht die Abos', async () => {
+    let r = await admin.post('/calendar/feeds', { kind: 'personal', sources: ['visits', 'holidays'] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const t = (await getIcs(r.data.path)).text;
+    const v = byUid(t, `lead-${lead.id}-`);
+    assert.equal(v.SUMMARY, 'Vor-Ort-Termin: Wärmepumpe Becker');
+    assert.equal(v.LOCATION, 'Am Hang 2\\, 44141 Dortmund');
+    assert.equal(v.DESCRIPTION, 'Ansprechpartner: Herr Becker\\nTelefon: 0231 555');
+    assert.equal(Date.parse(v.DTEND.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')) - Date.parse(lead.siteVisitAt), 3600_000, '1 Stunde');
+    assert.ok(events(t).some((e) => e.SUMMARY === 'Neujahr' && e.TRANSP === 'TRANSPARENT'));
+
+    // Administrator: Abos am Benutzer sehen (ohne Schlüssel) und sperren
+    const mine = await kim.post('/calendar/feeds', { kind: 'personal' });
+    const list = (await admin.get(`/models/calendar_feed?f.userId=${kimId}`)).data.items;
+    assert.ok(list.length >= 2, JSON.stringify(list));
+    for (const f of list) assert.ok(!('tokenHash' in f) && !('tokenEnc' in f), JSON.stringify(f));
+    assert.equal((await kim.post(`/models/user/${kimId}/actions/revokeCalendarFeeds`, {})).status, 403);
+    r = await admin.post(`/models/user/${kimId}/actions/revokeCalendarFeeds`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Kalender-Abos gesperrt/);
+    assert.equal((await getIcs(mine.data.path)).status, 404);
+    assert.deepEqual((await kim.get('/calendar/feeds')).data.feeds, []);
+
+    // Anonymisieren (Datenschutz) löscht die Abos des Benutzers
+    await kim.post('/calendar/feeds', { kind: 'personal' });
+    await sqlq(`SELECT privacy_anonymize_user($1, 1)`, [kimId]);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM calendar_feeds WHERE user_id = $1`, [kimId]))[0].n, 0);
+  });
+});

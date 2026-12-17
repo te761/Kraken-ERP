@@ -47,4 +47,4 @@ export function decryptSecret(stored: string | null | undefined): string | null 
 }
 
 /** Verschlüsselte Spalten: Tabelle → Spalten */
-export const ENCRYPTED_COLUMNS: Record<string, string[]> = { auth_providers: ['client_secret_enc', 'bind_password_enc'], users: ['totp_secret_enc', 'totp_pending_enc'] };
+export const ENCRYPTED_COLUMNS: Record<string, string[]> = { auth_providers: ['client_secret_enc', 'bind_password_enc'], users: ['totp_secret_enc', 'totp_pending_enc'], calendar_feeds: ['token_enc'] };
