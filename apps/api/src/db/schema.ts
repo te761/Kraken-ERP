@@ -1051,6 +1051,8 @@ export const saleOrderLines = pgTable(
     /** Preis aus dieser Regel einer Preisliste; „von Hand“ = Preis oder Rabatt selbst eingetragen */
     priceRuleId: integer('price_rule_id').references((): AnyPgColumn => priceListItems.id),
     priceManual: boolean('price_manual').notNull().default(false),
+    /** aus diesem Nachtrag (beim Beauftragen des Nachtrags angelegt) */
+    changeOrderId: integer('change_order_id').references((): AnyPgColumn => changeOrders.id),
     active: boolean('active').notNull().default(true),
     ...custom,
     ...tracking,
@@ -1058,6 +1060,7 @@ export const saleOrderLines = pgTable(
   (t) => [
     index('sale_order_lines_order_idx').on(t.orderId),
     index('sale_order_lines_product_idx').on(t.productId),
+    index('sale_order_lines_change_order_idx').on(t.changeOrderId).where(sql`change_order_id IS NOT NULL`),
   ],
 );
 
@@ -3437,6 +3440,80 @@ export const defects = pgTable(
     index('defects_partner_idx').on(t.partnerId),
     index('defects_subcontractor_idx').on(t.subcontractorId),
     index('defects_open_idx').on(t.dueDate).where(sql`state IN ('open', 'in_progress') AND active`),
+  ],
+);
+
+/** Nachtrag zum Auftrag: zusätzliche oder geänderte Leistung, Mengenmehrung, Behinderung – angekündigt, angeboten, entschieden */
+export const changeOrders = pgTable(
+  'change_orders',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    name: varchar('name', { length: 200 }).notNull(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => saleOrders.id),
+    partnerId: integer('partner_id').references(() => partners.id),
+    projectId: integer('project_id').references(() => projects.id),
+    /** added (zusätzlich) / changed (geändert) / quantity (Mengenänderung) / delay (Behinderung) / other */
+    kind: varchar('kind', { length: 12 }).notNull().default('added'),
+    reason: text('reason'),
+    orderedBy: varchar('ordered_by', { length: 150 }),
+    orderedOn: date('ordered_on'),
+    startedOn: date('started_on'),
+    announcedOn: date('announced_on'),
+    /** zusätzliche Leistung bzw. Behinderung nicht vor Beginn angekündigt – rechnet die Datenbank */
+    announcementLate: boolean('announcement_late').notNull().default(false),
+    /** draft / announced / offered / approved / rejected / cancelled */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    offeredOn: date('offered_on'),
+    responseDue: date('response_due'),
+    approvedOn: date('approved_on'),
+    customerRef: varchar('customer_ref', { length: 100 }),
+    rejectedOn: date('rejected_on'),
+    rejectionReason: text('rejection_reason'),
+    amount: amount('amount'),
+    notifiedDue: date('notified_due'),
+    notifiedLate: boolean('notified_late').notNull().default(false),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('change_orders_order_idx').on(t.orderId),
+    index('change_orders_partner_idx').on(t.partnerId),
+    index('change_orders_project_idx').on(t.projectId),
+    index('change_orders_open_idx').on(t.responseDue).where(sql`state = 'offered' AND active`),
+  ],
+);
+
+export const changeOrderLines = pgTable(
+  'change_order_lines',
+  {
+    id: serial('id').primaryKey(),
+    changeOrderId: integer('change_order_id')
+      .notNull()
+      .references(() => changeOrders.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    positionNo: varchar('position_no', { length: 30 }),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    longText: text('long_text'),
+    quantity: qty('quantity'),
+    uomId: integer('uom_id').references(() => uoms.id),
+    unitPrice: amount('unit_price'),
+    taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    /** die Auftragsposition, die beim Beauftragen daraus entstanden ist */
+    orderLineId: integer('order_line_id').references(() => saleOrderLines.id, { onDelete: 'set null' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('change_order_lines_change_order_idx').on(t.changeOrderId),
+    index('change_order_lines_product_idx').on(t.productId),
+    index('change_order_lines_order_line_idx').on(t.orderLineId),
   ],
 );
 

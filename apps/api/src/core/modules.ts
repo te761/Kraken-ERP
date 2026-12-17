@@ -49,6 +49,12 @@ export const MODULES: ModuleDef[] = [
     description: 'Abnahme verlangen, Protokoll mit Vorbehalten und Unterschrift, fiktive Abnahme nach Fristablauf, Gewährleistung bis; Mängel mit Frist, Verantwortlichen und Nachunternehmer; Sicherheitseinbehalt und Bürgschaften laufen ab der Abnahme',
     models: ['acceptance', 'defect'],
   },
+  {
+    code: 'change_orders',
+    label: 'Nachträge',
+    description: 'Zusätzliche und geänderte Leistungen, Mengenänderungen und Behinderungen zum Auftrag: ankündigen, als Nachtrag anbieten, beauftragt in den Auftrag übernehmen; Erinnerung bei fehlender Ankündigung und ausbleibender Antwort',
+    models: ['change_order', 'change_order_line'],
+  },
   { code: 'attendance', label: 'Zeiterfassung', description: 'Kommen/Gehen (Ausweis, App, Kiosk), Tagesübersicht, Monatsliste', models: ['attendance', 'attendance_day'] },
   { code: 'leave', label: 'Abwesenheiten', description: 'Urlaub, Krankheit, Freigaben, Urlaubskonto', models: ['leave', 'leave_type', 'leave_adjustment', 'vacation_notice'] },
   { code: 'expenses', label: 'Spesen', description: 'Verpflegungspauschalen, Auslöse, Fahrtkosten und Belege mit Prüfung und Übergabe an die Lohnabrechnung', models: ['expense', 'expense_rate'], requires: ['attendance'] },

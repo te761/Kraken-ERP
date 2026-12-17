@@ -14760,6 +14760,198 @@ describe('Abnahme und Mängel: fiktive Abnahme, Gewährleistung, Sicherheiten, M
   });
 });
 
+describe('Nachträge: ankündigen, anbieten, beauftragt in den Auftrag, Erinnerungen', () => {
+  let pgc, today, adminTok, fakturaId, customer, project, order, co, lineA;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const days = async (n) => (await sqlq(`SELECT (kraken_local_day(now()) + $1::int)::text AS d`, [n]))[0].d;
+  const de = (iso) => iso.split('-').reverse().join('.');
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id) => (await admin.get(`/models/${model}/${id}`)).data;
+  const pdf = async (model, id) =>
+    pdfText(Buffer.from(await (await fetch(`${BASE}/models/${model}/${id}/pdf`, { headers: { authorization: `Bearer ${adminTok}` } })).arrayBuffer()));
+  const newOrder = async (confirm = true) => {
+    const o = await admin.post('/models/sale_order', { partnerId: customer.id, billingMethod: 'measured', projectId: project.id, customerRef: 'BV-4711' });
+    assert.equal(o.status, 201, JSON.stringify(o.data));
+    assert.equal((await admin.post('/models/sale_order_line', { orderId: o.data.id, description: 'Leitungen verlegen', quantity: '100', unitPrice: '200' })).status, 201);
+    if (confirm) assert.equal((await act('sale_order', o.data.id, 'confirm')).status, 200);
+    return get('sale_order', o.data.id);
+  };
+  const line = (changeOrderId, extra) => admin.post('/models/change_order_line', { changeOrderId, ...extra });
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    today = (await sqlq(`SELECT kraken_local_day(now())::text AS d`))[0].d;
+    adminTok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const u = await admin.post('/models/user', { name: 'Fritz Faktura', login: 'fritz.faktura@example.com', password: 'fritz-faktura-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Faktura').id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    fakturaId = u.data.id;
+    customer = (await admin.post('/models/partner', { name: 'Bauherr Muster GmbH', isCompany: true, isCustomer: true, street: 'Am Bau 3', zip: '12345', city: 'Musterstadt' })).data;
+    project = (await admin.post('/models/project', { name: 'Neubau Bürohaus Musterstraße', partnerId: customer.id, state: 'active' })).data;
+    order = await newOrder();
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Nachtrag nur zu beauftragten Aufträgen, Positionen mit Summe, Ankündigung und Nachtragsangebot als Schreiben', async () => {
+    const quote = await newOrder(false);
+    let r = await admin.post('/models/change_order', { orderId: quote.id, name: 'Zu früh' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.ok(r.data.fields?.orderId, JSON.stringify(r.data));
+    assert.match(r.data.message, /noch nicht beauftragt/);
+
+    r = await admin.post('/models/change_order', {
+      orderId: order.id,
+      name: 'Zusätzliche Kernbohrungen Kellerwand',
+      kind: 'added',
+      orderedBy: 'Bauleitung Herr Beispiel',
+      orderedOn: await days(-3),
+      reason: 'Laut Baubesprechung vom Montag drei zusätzliche Durchführungen für neue Leitungen.',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    co = r.data;
+    assert.match(co.number, /^NT-\d{5}$/);
+    assert.deepEqual([co.partnerId, co.projectId, co.companyId, co.state, co.amount, co.announcementLate], [customer.id, project.id, 1, 'draft', '0.00', false]);
+    assert.equal((await admin.patch(`/models/change_order/${co.id}`, { orderedOn: await days(2) })).status, 400, 'Anordnung nicht in der Zukunft');
+
+    // ohne Positionen kein Angebot
+    r = await act('change_order', co.id, 'offer', { offeredOn: today, responseDue: await days(14) });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /keine Positionen/);
+
+    r = await line(co.id, { positionNo: 'N1.0010', description: 'Kernbohrung DN 150 in Stahlbeton', quantity: '3', unitPrice: '180' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    lineA = r.data;
+    assert.equal(lineA.subtotal, '540.00');
+    assert.equal((await line(co.id, { positionNo: 'N1.0020', description: 'Durchführung abdichten', quantity: '3', unitPrice: '45.50' })).status, 201);
+    assert.equal((await line(co.id, { quantity: '1', unitPrice: '10' })).status, 400, 'ohne Produkt und Beschreibung');
+    assert.equal((await get('change_order', co.id)).amount, '676.50');
+
+    // Mehrkosten ankündigen: Schreiben mit Anordnung und Rechtsgrundlage
+    r = await act('change_order', co.id, 'announce', { announcedOn: today });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    co = await get('change_order', co.id);
+    assert.deepEqual([co.state, co.announcedOn], ['announced', today]);
+    let text = await pdf('change_order', co.id);
+    assert.match(text, /Ankündigung eines Nachtrags/);
+    assert.match(text, new RegExp(`Mit Ihrer Anordnung vom ${de(await days(-3))} \\(Bauleitung Herr Beispiel\\)`));
+    assert.match(text, /§ 2 Abs\. 6 VOB\/B/);
+
+    // anbieten: Antwortfrist nicht vor dem Angebot
+    r = await act('change_order', co.id, 'offer', { offeredOn: today, responseDue: await days(-1) });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.ok(r.data.fields?.responseDue, JSON.stringify(r.data));
+    const d = (await admin.get(`/models/change_order/${co.id}/actions/offer/defaults`)).data;
+    assert.deepEqual([d.offeredOn, d.responseDue], [today, await days(14)]);
+    r = await act('change_order', co.id, 'offer', d);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Angeboten über 676,50\s€ netto/);
+    text = await pdf('change_order', co.id);
+    assert.match(text, new RegExp(`Nachtragsangebot ${co.number}`));
+    assert.match(text, /Kernbohrung DN 150 in Stahlbeton/);
+    assert.match(text, /676,50/);
+    assert.match(text, /BV-4711/);
+    assert.match(text, new RegExp(`Beauftragung bis zum ${de(await days(14))}`));
+
+    // angeboten: Positionen lassen sich noch anpassen, löschen nicht mehr
+    assert.equal((await admin.patch(`/models/change_order_line/${lineA.id}`, { quantity: '4' })).status, 200);
+    assert.equal((await get('change_order', co.id)).amount, '856.50');
+    assert.equal((await admin.del(`/models/change_order/${co.id}`)).status, 409);
+  });
+
+  test('Beauftragt: Positionen unter „Nachtrag …“ in den Auftrag, Auftragswert steigt, Nachtrag gesperrt', async () => {
+    const r = await act('change_order', co.id, 'approve', { approvedOn: today, customerRef: 'N-07' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /2 Positionen über 856,50\s€ netto stehen jetzt im Auftrag .* \(neuer Auftragswert 20\.856,50\s€\)/);
+    assert.deepEqual(r.data.open, { model: 'sale_order', id: order.id });
+
+    const lines = (await admin.get(`/models/sale_order_line?f.orderId=${order.id}&limit=50`)).data.items.sort((a, b) => a.sequence - b.sequence);
+    assert.equal(lines.length, 4, JSON.stringify(lines.map((l) => l.description)));
+    assert.deepEqual([lines[1].displayType, lines[1].description, lines[1].changeOrderId], ['section', `Nachtrag ${co.number}: Zusätzliche Kernbohrungen Kellerwand (N-07)`, co.id]);
+    assert.deepEqual(
+      lines.slice(2).map((l) => [l.positionNo, l.description, l.quantity, l.unitPrice, l.priceManual, l.changeOrderId]),
+      [['N1.0010', 'Kernbohrung DN 150 in Stahlbeton', '4.00', '180.00', true, co.id], ['N1.0020', 'Durchführung abdichten', '3.00', '45.50', true, co.id]],
+    );
+    assert.equal((await get('sale_order', order.id)).amountUntaxed, '20856.50');
+    assert.equal((await get('change_order_line', lineA.id)).orderLineId, lines[2].id);
+
+    // gesperrt: Nachtrag, Positionen, Status; Auftragspositionen „aus Nachtrag“ entstehen nur beim Beauftragen
+    assert.equal((await admin.patch(`/models/change_order/${co.id}`, { name: 'Anders' })).status, 409);
+    assert.equal((await line(co.id, { description: 'Nachgeschoben', quantity: '1', unitPrice: '1' })).status, 409);
+    assert.equal((await admin.patch(`/models/change_order_line/${lineA.id}`, { quantity: '9' })).status, 409);
+    await assert.rejects(sqlq(`UPDATE change_orders SET state = 'draft' WHERE id = $1`, [co.id]), /beauftragt und lässt sich nicht mehr ändern/);
+    await assert.rejects(
+      sqlq(`INSERT INTO sale_order_lines (order_id, description, quantity, unit_price, change_order_id) VALUES ($1, 'Untergeschoben', 1, 1, $2)`, [order.id, co.id]),
+      /entstehen nur beim Beauftragen/,
+    );
+    assert.equal((await get('change_order', co.id)).notes, null);
+    assert.equal((await admin.patch(`/models/change_order/${co.id}`, { notes: 'Rechnung mit Abschlag 3' })).status, 409, 'API sperrt den beauftragten Nachtrag ganz');
+    const text = await pdf('change_order', co.id);
+    assert.match(text, new RegExp(`Beauftragt am ${de(today)} \\(Ihre Nachtragsnummer N-07\\)`));
+  });
+
+  test('Nicht rechtzeitig angekündigt, Antwort überfällig: Erinnerungen an die Faktura; ablehnen, wieder bearbeiten, zurückziehen', async () => {
+    // Behinderung besteht seit vorgestern, noch nicht angezeigt
+    let r = await admin.post('/models/change_order', { orderId: order.id, name: 'Vorleistung Rohbau fehlt', kind: 'delay', startedOn: await days(-2), reason: 'Die Schlitze im 2. OG sind nicht hergestellt.' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const delay = r.data;
+    assert.equal(delay.announcementLate, true);
+    await sqlq(`DELETE FROM notifications WHERE topic = 'billing' AND model = 'change_order'`);
+    await sqlq(`SELECT change_order_remind()`);
+    await sqlq(`SELECT change_order_remind()`);
+    let notes = await sqlq(`SELECT title, body, url FROM notifications WHERE user_id = $1 AND model = 'change_order'`, [fakturaId]);
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.match(notes[0].title, new RegExp(`Nachtrag nicht angekündigt: ${delay.number} – Bauherr Muster GmbH`));
+    assert.match(notes[0].body, /unverzüglich schriftlich anzeigen \(§ 6 Abs\. 1 VOB\/B\)/);
+    assert.equal(notes[0].url, `/m/change_order/${delay.id}`);
+    assert.equal((await act('change_order', delay.id, 'announce', { announcedOn: today })).status, 200);
+    const text = await pdf('change_order', delay.id);
+    assert.match(text, /Behinderungsanzeige/);
+    assert.match(text, new RegExp(`seit ${de(await days(-2))}: Vorleistung Rohbau fehlt`));
+    assert.match(text, /§ 6 Abs\. 2 und 4 VOB\/B/);
+    assert.equal((await get('change_order', delay.id)).announcementLate, true, 'nach Beginn angezeigt bleibt verspätet');
+
+    // rechtzeitig: angekündigt vor bzw. am Tag des Beginns
+    r = await admin.post('/models/change_order', { orderId: order.id, name: 'Mehrmenge Erdarbeiten', kind: 'quantity' });
+    const qty = r.data;
+    assert.equal((await act('change_order', qty.id, 'announce', { announcedOn: await days(-5) })).status, 200);
+    assert.equal((await admin.patch(`/models/change_order/${qty.id}`, { startedOn: await days(-4) })).status, 200);
+    assert.equal((await get('change_order', qty.id)).announcementLate, false);
+
+    // angeboten, Antwortfrist verstrichen: einmal nachfassen
+    assert.equal((await line(qty.id, { description: 'Bodenaushub Mehrmenge', quantity: '40', unitPrice: '28' })).status, 201);
+    assert.equal((await act('change_order', qty.id, 'offer', { offeredOn: await days(-20), responseDue: await days(-6) })).status, 200);
+    await sqlq(`SELECT change_order_remind()`);
+    await sqlq(`SELECT change_order_remind()`);
+    notes = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND record_id = $2`, [fakturaId, qty.id]);
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.match(notes[0].title, /Nachtrag ohne Antwort/);
+    assert.match(notes[0].body, /1\.120,00 € netto/);
+    assert.match(notes[0].body, /80 % des Angebots/);
+
+    // abgelehnt nur mit Grund; dann gesperrt, zum Überarbeiten wieder in Bearbeitung
+    assert.equal((await act('change_order', qty.id, 'reject', { rejectedOn: today })).status, 400);
+    r = await act('change_order', qty.id, 'reject', { rejectedOn: today, rejectionReason: 'Mehrmenge unter 10 %' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await admin.patch(`/models/change_order/${qty.id}`, { name: 'Anders' })).status, 409);
+    assert.equal((await act('change_order', qty.id, 'reopen')).status, 200);
+    const back = await get('change_order', qty.id);
+    assert.deepEqual([back.state, back.rejectedOn, back.rejectionReason], ['draft', null, 'Mehrmenge unter 10 %']);
+    assert.equal((await line(qty.id, { description: 'Nachweis Aufmaß', quantity: '1', unitPrice: '0' })).status, 201);
+    assert.equal((await act('change_order', qty.id, 'cancel')).status, 200);
+    assert.equal((await get('change_order', qty.id)).state, 'cancelled');
+    assert.equal((await get('sale_order', order.id)).amountUntaxed, '20856.50', 'nur beauftragte Nachträge zählen im Auftrag');
+
+    // in Bearbeitung lässt sich ein Nachtrag löschen; der Auftrag bleibt fest
+    r = await admin.post('/models/change_order', { orderId: order.id, name: 'Doppelt angelegt' });
+    assert.equal((await admin.patch(`/models/change_order/${r.data.id}`, { orderId: (await newOrder()).id })).status, 400);
+    assert.equal((await admin.del(`/models/change_order/${r.data.id}`)).status, 204);
+  });
+});
+
 describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
   test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
     const { spawnSync } = await import('node:child_process');

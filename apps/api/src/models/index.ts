@@ -21,6 +21,7 @@ import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injur
 import { equipmentKindModel, equipmentModel, equipmentTestModel } from './equipment';
 import { driverLicenseCheckModel, driverLicenseModel } from './drivers';
 import { acceptanceModel, defectModel } from './acceptance';
+import { changeOrderLineModel, changeOrderModel } from './change-orders';
 import { priceListItemModel, priceListModel, textSnippetModel } from './pricing';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -146,6 +147,8 @@ export function registerAllModels() {
     driverLicenseCheckModel,
     acceptanceModel,
     defectModel,
+    changeOrderModel,
+    changeOrderLineModel,
     expenseModel,
     expenseTripModel,
     expenseCountryModel,
