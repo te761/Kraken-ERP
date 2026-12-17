@@ -30,6 +30,7 @@ export const vehicleModel = defineModel({
     { key: 'maintenance', label: 'Wartung' },
     { key: 'accidents', label: 'Unfälle und Schäden' },
     { key: 'forms', label: 'Übergaben' },
+    { key: 'equipment', label: 'Arbeitsmittel an Bord' },
   ],
   fields: {
     name: { label: 'Bezeichnung', type: 'char', required: true, maxLength: 100, list: true, search: true, help: 'z. B. „VW Crafter Montage 3“', group: 'main' },
@@ -61,6 +62,7 @@ export const vehicleModel = defineModel({
     maintenanceIds: { label: 'Wartungstermine', type: 'one2many', relation: 'vehicle_maintenance', inverse: 'vehicleId', group: 'maintenance' },
     accidentIds: { label: 'Unfallberichte', type: 'one2many', relation: 'vehicle_accident', inverse: 'vehicleId', group: 'accidents' },
     formIds: { label: 'Übergabeprotokolle und Formulare', type: 'one2many', relation: 'form_entry', inverse: 'vehicleId', group: 'forms' },
+    equipmentIds: { label: 'Arbeitsmittel', type: 'one2many', relation: 'equipment', inverse: 'vehicleId', readonly: true, group: 'equipment' },
   },
   hooks: {
     beforeCreate(data) {

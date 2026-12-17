@@ -1599,6 +1599,123 @@ export const healthChecks = pgTable(
   (t) => [index('health_checks_employee_idx').on(t.employeeId), index('health_checks_due_idx').on(t.nextDue)],
 );
 
+/** Prüfpflichtige Arbeitsmittel (Migration 0170): Geräteart mit Prüfverfahren und Frist */
+export const equipmentKinds = pgTable('equipment_kinds', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 150 }).notNull(),
+  method: varchar('method', { length: 12 }).notNull().default('visual'),
+  intervalMonths: integer('interval_months').notNull(),
+  siteIntervalMonths: integer('site_interval_months'),
+  basis: varchar('basis', { length: 300 }),
+  tester: varchar('tester', { length: 200 }),
+  userCheck: varchar('user_check', { length: 300 }),
+  sequence: integer('sequence').notNull().default(10),
+  tests12m: integer('tests_12m').notNull().default(0),
+  failed12m: integer('failed_12m').notNull().default(0),
+  errorRate: numeric('error_rate', { precision: 5, scale: 1 }),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Arbeitsmittel mit Inventarnummer; Fälligkeit, Zustand und Sperre pflegt die Datenbank */
+export const equipment = pgTable(
+  'equipment',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull(),
+    name: varchar('name', { length: 200 }).notNull(),
+    displayName: varchar('display_name', { length: 240 }),
+    kindId: integer('kind_id')
+      .notNull()
+      .references(() => equipmentKinds.id),
+    manufacturer: varchar('manufacturer', { length: 100 }),
+    model: varchar('model', { length: 100 }),
+    serialNumber: varchar('serial_number', { length: 100 }),
+    protectionClass: varchar('protection_class', { length: 3 }),
+    cableLengthM: numeric('cable_length_m', { precision: 6, scale: 1 }),
+    heating: boolean('heating').notNull().default(false),
+    powerKw: numeric('power_kw', { precision: 7, scale: 2 }),
+    purchasedOn: date('purchased_on'),
+    inServiceOn: date('in_service_on'),
+    firstDue: date('first_due'),
+    useArea: varchar('use_area', { length: 10 }).notNull().default('site'),
+    intervalMonths: integer('interval_months'),
+    intervalEffective: integer('interval_effective'),
+    employeeId: integer('employee_id').references(() => employees.id),
+    vehicleId: integer('vehicle_id').references(() => vehicles.id),
+    projectId: integer('project_id').references(() => projects.id),
+    location: varchar('location', { length: 200 }),
+    lastTestOn: date('last_test_on'),
+    lastResult: varchar('last_result', { length: 10 }),
+    nextDue: date('next_due'),
+    state: varchar('state', { length: 10 }).notNull().default('unknown'),
+    blocked: boolean('blocked').notNull().default(false),
+    defectReportedAt: timestamp('defect_reported_at', { withTimezone: true }),
+    defectReportedBy: integer('defect_reported_by').references(() => users.id),
+    defectNote: text('defect_note'),
+    retiredOn: date('retired_on'),
+    retiredReason: varchar('retired_reason', { length: 300 }),
+    notifiedState: varchar('notified_state', { length: 10 }),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('equipment_number_idx').on(t.companyId, t.number),
+    index('equipment_employee_idx').on(t.employeeId),
+    index('equipment_vehicle_idx').on(t.vehicleId),
+    index('equipment_project_idx').on(t.projectId),
+    index('equipment_due_idx').on(t.nextDue).where(sql`active`),
+  ],
+);
+
+/** Prüfprotokoll eines Arbeitsmittels (Sicht-, Funktions- und Messprüfung) */
+export const equipmentTests = pgTable(
+  'equipment_tests',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    equipmentId: integer('equipment_id')
+      .notNull()
+      .references(() => equipment.id),
+    testedOn: date('tested_on').notNull(),
+    testType: varchar('test_type', { length: 10 }).notNull().default('repeat'),
+    method: varchar('method', { length: 12 }),
+    testerName: varchar('tester_name', { length: 150 }).notNull(),
+    testerUserId: integer('tester_user_id').references(() => users.id),
+    testerPartnerId: integer('tester_partner_id').references(() => partners.id),
+    instrument: varchar('instrument', { length: 150 }),
+    visualOk: boolean('visual_ok'),
+    functionOk: boolean('function_ok'),
+    peResistance: numeric('pe_resistance', { precision: 8, scale: 3 }),
+    insulation: numeric('insulation', { precision: 9, scale: 2 }),
+    peCurrent: numeric('pe_current', { precision: 8, scale: 3 }),
+    touchCurrent: numeric('touch_current', { precision: 8, scale: 3 }),
+    rcdTripMs: numeric('rcd_trip_ms', { precision: 7, scale: 1 }),
+    rcdTripMa: numeric('rcd_trip_ma', { precision: 7, scale: 1 }),
+    limitsOk: boolean('limits_ok'),
+    limitNotes: text('limit_notes'),
+    result: varchar('result', { length: 10 }).notNull(),
+    defects: text('defects'),
+    nextDue: date('next_due'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('equipment_tests_equipment_idx').on(t.equipmentId, t.testedOn.desc()), index('equipment_tests_partner_idx').on(t.testerPartnerId)],
+);
+
+/** Letzte Sammel-Erinnerung je Unternehmen an die Prüfverantwortlichen */
+export const equipmentReminders = pgTable('equipment_reminders', {
+  companyId: integer('company_id')
+    .primaryKey()
+    .references(() => companies.id, { onDelete: 'cascade' }),
+  sentOn: date('sent_on').notNull(),
+  overdue: integer('overdue').notNull().default(0),
+});
+
 /* ───────────── Ereignisse und Dienstzugänge (Node-RED und andere Anbindungen) ───────────── */
 
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => 'xid8' });

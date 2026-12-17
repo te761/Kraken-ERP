@@ -6,6 +6,7 @@ import type { CSSProperties } from 'react';
 import {
   BookOpen,
   Map as MapIcon,
+  PlugZap,
   Boxes,
   BriefcaseMedical,
   Building2,
@@ -90,6 +91,7 @@ const GLYPHS: Record<string, LucideIcon> = {
   alert: TriangleAlert,
   firstaid: BriefcaseMedical,
   heart: HeartPulse,
+  plug: PlugZap,
   flow: Workflow,
   scan: ScanLine,
   funnel: Funnel,

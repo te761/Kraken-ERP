@@ -13614,13 +13614,13 @@ describe('Kalender-Abos (ICS): Mein Kalender, Kalender-Ansichten, Rechte beim Ab
     const why = Object.fromEntries(r.data.sources.map((s) => [s.key, s.unavailable]));
     assert.deepEqual(why, {
       assignments: null, leave: null, tasks: null, visits: 'keine Berechtigung', trainings: null,
-      findings: 'keine Berechtigung', service: 'keine Berechtigung', fleet: null, holidays: null,
+      findings: 'keine Berechtigung', service: 'keine Berechtigung', equipment: null, fleet: null, holidays: null,
     });
     // ohne Angabe: alle verfügbaren, die standardmäßig angehakt sind (Feiertage nicht)
     r = await kim.post('/calendar/feeds', { kind: 'personal' });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     const feed = r.data;
-    assert.deepEqual(feed.sources, ['assignments', 'leave', 'tasks', 'trainings', 'fleet']);
+    assert.deepEqual(feed.sources, ['assignments', 'leave', 'tasks', 'trainings', 'equipment', 'fleet']);
     assert.match(feed.path, /^\/api\/calendar\/feed\/[A-Za-z0-9_-]{32}\.ics$/);
     assert.equal(feed.name, 'Mein Kalender');
     assert.equal((await kim.post('/calendar/feeds', { kind: 'personal', sources: ['unbekannt'] })).status, 400);
@@ -13796,5 +13796,251 @@ describe('Kalender-Abos (ICS): Mein Kalender, Kalender-Ansichten, Rechte beim Ab
     await kim.post('/calendar/feeds', { kind: 'personal' });
     await sqlq(`SELECT privacy_anonymize_user($1, 1)`, [kimId]);
     assert.equal((await sqlq(`SELECT count(*)::int AS n FROM calendar_feeds WHERE user_id = $1`, [kimId]))[0].n, 0);
+  });
+});
+
+describe('Prüfungen der Arbeitsmittel (DGUV V3): Fristen, Grenzwerte, Sperre, Defektmeldung, Erinnerungen, Protokolle', () => {
+  let pgc, kind, kindVisual, drill, ladder, store, monteurTok, monteur, monteurEmp, pruefer, prueferId, today, adminName;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const months = async (d, n) => (await sqlq(`SELECT ($1::date + make_interval(months => $2))::date::text AS d`, [d, n]))[0].d;
+  const days = async (n) => (await sqlq(`SELECT (kraken_local_day(now()) + $1::int)::text AS d`, [n]))[0].d;
+  const get = async (id, who = admin) => (await who.get(`/models/equipment/${id}`)).data;
+  const pdf = async (path, tok) => {
+    const res = await fetch(BASE + path, { headers: { authorization: `Bearer ${tok}` } });
+    return { status: res.status, type: res.headers.get('content-type'), head: Buffer.from(await res.arrayBuffer()).subarray(0, 5).toString() };
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    today = (await sqlq(`SELECT kraken_local_day(now())::text AS d`))[0].d;
+    adminName = (await sqlq(`SELECT name FROM users WHERE id = 1`))[0].name;
+    kind = (await admin.post('/models/equipment_kind', { name: 'Prüfling elektrisch', method: 'electrical', intervalMonths: 12, siteIntervalMonths: 6 })).data;
+    kindVisual = (await admin.post('/models/equipment_kind', { name: 'Prüfling Leiter', method: 'visual', intervalMonths: 12 })).data;
+    assert.ok(kind.id && kindVisual.id, JSON.stringify([kind, kindVisual]));
+
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const roleId = (n) => roles.find((r) => r.name === n).id;
+    let u = await admin.post('/models/user', { name: 'Paul Prüfer', login: 'paul.pruefer@example.com', password: 'paul-pruef-1234', companyId: 1, roleIds: [roleId('Prüfer Arbeitsmittel')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    prueferId = u.data.id;
+    pruefer = as((await call(null, 'POST', '/auth/login', { login: 'paul.pruefer@example.com', password: 'paul-pruef-1234' })).data.token);
+    u = await admin.post('/models/user', { name: 'Mona Montage', login: 'mona.montage@example.com', password: 'mona-mont-1234', companyId: 1, roleIds: [roleId('Monteur')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    monteurEmp = (await admin.post('/models/employee', { firstName: 'Mona', lastName: 'Montage', weeklyHours: '40', userId: u.data.id, entryDate: '2020-01-01' })).data;
+    monteurTok = (await call(null, 'POST', '/auth/login', { login: 'mona.montage@example.com', password: 'mona-mont-1234' })).data.token;
+    monteur = as(monteurTok);
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Vorgaben, Inventarnummer, Frist je Einsatzbereich, Fälligkeit ohne Prüfung und Zustand', async () => {
+    const kinds = (await admin.get('/models/equipment_kind?limit=50')).data.items;
+    const portable = kinds.find((k) => k.name === 'Ortsveränderliches elektrisches Gerät');
+    assert.equal(portable.method, 'electrical');
+    assert.deepEqual([portable.intervalMonths, portable.siteIntervalMonths], [6, 3]);
+    assert.ok(kinds.some((k) => k.name === 'Feuerlöscher' && k.intervalMonths === 24), 'Feuerlöscher alle 2 Jahre');
+    assert.ok(kinds.some((k) => k.method === 'rcd' && k.intervalMonths === 1), 'RCD monatlich');
+
+    // ohne Prüfung und ohne Datum: Zustand unbekannt; Nummer aus dem Nummernkreis
+    let r = await admin.post('/models/equipment', { name: 'Bohrhammer', kindId: kind.id, protectionClass: 'I', cableLengthM: '10' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    drill = r.data;
+    assert.match(drill.number, /^BM-\d{5}$/);
+    assert.equal(drill.displayName, `${drill.number} Bohrhammer`);
+    assert.deepEqual([drill.useArea, drill.intervalEffective, drill.state, drill.nextDue, drill.blocked], ['site', 6, 'unknown', null, false]);
+
+    // In Betrieb seit: erste Fälligkeit = Datum + Frist; Werkstatt = Frist der Geräteart, eigene Frist geht vor
+    const since = await days(-30);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { inServiceOn: since });
+    assert.equal(r.data.nextDue, await months(since, 6));
+    assert.equal(r.data.state, 'ok');
+    r = await admin.patch(`/models/equipment/${drill.id}`, { useArea: 'workshop' });
+    assert.deepEqual([r.data.intervalEffective, r.data.nextDue], [12, await months(since, 12)]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { intervalMonths: 9, useArea: 'site' });
+    assert.deepEqual([r.data.intervalEffective, r.data.nextDue], [9, await months(since, 9)]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { intervalMonths: null });
+    assert.equal(r.data.intervalEffective, 6);
+
+    // übernommene Fälligkeit aus der bisherigen Liste: bald fällig (30 Tage) bzw. überfällig = gesperrt
+    r = await admin.patch(`/models/equipment/${drill.id}`, { firstDue: await days(20) });
+    assert.deepEqual([r.data.state, r.data.blocked], ['due', false]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { firstDue: await days(-1) });
+    assert.deepEqual([r.data.state, r.data.blocked], ['overdue', true]);
+
+    // eigene Inventarnummer übernehmen, doppelt nicht
+    r = await admin.post('/models/equipment', { number: ' ALT-7 ', name: 'Leiter 3 m', kindId: kindVisual.id, useArea: 'workshop', inServiceOn: today });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ladder = r.data;
+    assert.equal(ladder.number, 'ALT-7');
+    r = await admin.post('/models/equipment', { number: 'ALT-7', name: 'Noch eine Leiter', kindId: kindVisual.id });
+    assert.equal(r.status, 409);
+    assert.ok(r.data.fields?.number, JSON.stringify(r.data));
+  });
+
+  test('Prüfung erfassen: Pflichtangaben, Grenzwerte nach DIN EN 50699, nächste Fälligkeit, Sperre bei „nicht bestanden“', async () => {
+    const base = { equipmentId: drill.id, testedOn: today, visualOk: true, functionOk: true };
+    // gesperrt (überfällig): nicht ausgeben
+    let r = await admin.patch(`/models/equipment/${drill.id}`, { employeeId: monteurEmp.id });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /gesperrt \(Prüfung überfällig seit/);
+    assert.ok(r.data.fields?.employeeId);
+
+    assert.equal((await admin.post('/models/equipment_test', { ...base, testedOn: await days(1), result: 'passed' })).data.fields?.testedOn ? 1 : 0, 1, 'nicht in der Zukunft');
+    r = await admin.post('/models/equipment_test', { ...base, visualOk: false, result: 'passed' });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.result, JSON.stringify(r.data));
+    r = await admin.post('/models/equipment_test', { ...base, result: 'failed' });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.defects, JSON.stringify(r.data));
+
+    // Schutzklasse I, 10 m Leitung: Schutzleiterwiderstand höchstens 0,4 Ω
+    r = await admin.post('/models/equipment_test', { ...base, peResistance: '0.45', insulation: '250', peCurrent: '0.2', result: 'passed' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Schutzleiterwiderstand 0,45 Ω > 0,4 Ω/);
+    assert.ok(r.data.fields?.notes);
+
+    r = await admin.post('/models/equipment_test', { ...base, peResistance: '0.35', insulation: '250', peCurrent: '0.2', instrument: 'Prüfgerät XY 701', result: 'passed' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const t1 = r.data;
+    assert.match(t1.number, /^PP-\d{5}$/);
+    assert.deepEqual([t1.testerName, t1.testerUserId, t1.testType, t1.method, t1.limitsOk, t1.limitNotes], [adminName, 1, 'repeat', 'electrical', true, null]);
+    assert.equal(t1.nextDue, await months(today, 6), 'Baustelle: 6 Monate');
+    let e = await get(drill.id);
+    assert.deepEqual([e.lastTestOn, e.lastResult, e.nextDue, e.state, e.blocked], [today, 'passed', t1.nextDue, 'ok', false]);
+
+    // andere Frist an der Geräteart: Fälligkeit ab letzter Prüfung neu
+    assert.equal((await admin.patch(`/models/equipment_kind/${kind.id}`, { siteIntervalMonths: 4 })).status, 200);
+    e = await get(drill.id);
+    assert.deepEqual([e.intervalEffective, e.nextDue], [4, await months(today, 4)]);
+
+    // nicht bestanden: gesperrt, keine Fälligkeit, nicht ausgeben
+    r = await admin.post('/models/equipment_test', { ...base, insulation: '0.4', result: 'failed', defects: 'Gehäuse gerissen, Isolationswiderstand zu niedrig' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.deepEqual([r.data.limitsOk, r.data.limitNotes, r.data.nextDue], [false, 'Isolationswiderstand 0,4 MΩ < 1 MΩ', null]);
+    e = await get(drill.id);
+    assert.deepEqual([e.state, e.blocked, e.nextDue], ['failed', true, null]);
+    assert.equal((await admin.patch(`/models/equipment/${drill.id}`, { vehicleId: null, location: 'Werkstatt, Regal 3' })).status, 200, 'Lagerort geht immer');
+    assert.equal((await admin.patch(`/models/equipment/${drill.id}`, { employeeId: monteurEmp.id })).status, 409);
+
+    // Prüfung nach Instandsetzung: wieder frei; Prüfung gehört fest zum Arbeitsmittel
+    r = await admin.post('/models/equipment_test', { ...base, testType: 'repair', insulation: '50', result: 'passed', notes: 'Gehäuse getauscht' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await admin.patch(`/models/equipment_test/${r.data.id}`, { equipmentId: ladder.id })).status, 400);
+    e = await get(drill.id);
+    assert.deepEqual([e.state, e.blocked], ['ok', false]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { employeeId: monteurEmp.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // Sicht- und Funktionsprüfung (Leiter): keine Grenzwerte
+    r = await admin.post('/models/equipment_test', { equipmentId: ladder.id, testedOn: today, visualOk: true, functionOk: true, peResistance: '5', result: 'passed', testerName: 'Fa. Leiterprüf' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.deepEqual([r.data.testerName, r.data.testerUserId, r.data.limitsOk, r.data.nextDue], ['Fa. Leiterprüf', null, null, await months(today, 12)]);
+
+    // Schutzklasse II: Isolationswiderstand mindestens 2 MΩ, Berührungsstrom höchstens 0,5 mA
+    const grinder = (await admin.post('/models/equipment', { name: 'Winkelschleifer', kindId: kind.id, protectionClass: 'II', inServiceOn: today })).data;
+    r = await admin.post('/models/equipment_test', { equipmentId: grinder.id, testedOn: today, insulation: '1.5', touchCurrent: '0.7', result: 'passed', notes: 'Nachmessung folgt' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.limitNotes, 'Isolationswiderstand 1,5 MΩ < 2 MΩ; Berührungsstrom 0,7 mA > 0,5 mA');
+  });
+
+  test('Monteure sehen nur ihre Arbeitsmittel und melden Defekte; Prüfer erfassen, Erinnerungen, Etiketten und Protokolle', async () => {
+    store = (await admin.post('/models/equipment', { name: 'Kabeltrommel 25 m', kindId: kind.id, protectionClass: 'I', cableLengthM: '25', inServiceOn: today })).data;
+    // Monteur: nur das, was er hat
+    let r = await monteur.get('/models/equipment?limit=100');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.items.map((i) => i.id), [drill.id]);
+    assert.equal((await monteur.get(`/models/equipment/${store.id}`)).status, 404);
+    assert.equal((await monteur.get(`/models/equipment_test?f.equipmentId=${drill.id}`)).data.items.length, 3);
+    assert.equal((await monteur.post('/models/equipment_test', { equipmentId: drill.id, testedOn: today, result: 'passed' })).status, 403);
+    assert.equal((await monteur.patch(`/models/equipment/${drill.id}`, { location: 'x' })).status, 403);
+
+    // Defekt melden: gesperrt, Prüfer benachrichtigt
+    await sqlq(`DELETE FROM notifications WHERE topic = 'safety'`);
+    r = await monteur.post(`/models/equipment/${drill.id}/actions/reportDefect`, { note: 'Stecker wackelt' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let e = await get(drill.id);
+    assert.deepEqual([e.state, e.blocked, e.defectNote], ['defect', true, 'Stecker wackelt']);
+    const note = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'safety'`, [prueferId]);
+    assert.deepEqual(note, [{ title: `Defekt gemeldet: Bohrhammer (${drill.number})`, body: 'Stecker wackelt\n– Mona Montage' }]);
+    assert.equal((await monteur.post(`/models/equipment/${drill.id}/actions/reportDefect`, { note: 'nochmal' })).status, 409, 'schon gemeldet');
+
+    // Prüfer: Übersicht, Suchen per Scanner, Erfassungsdaten mit Grenzwerten
+    r = await pruefer.get('/equipment/overview');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.counts.defect >= 1 && r.data.can.test, JSON.stringify(r.data));
+    r = await pruefer.get(`/equipment/find?code=${encodeURIComponent(drill.number.toLowerCase())}`);
+    assert.equal(r.data.id, drill.id);
+    assert.equal((await pruefer.get('/equipment/find?code=GIBTS-NICHT')).status, 404);
+    r = await pruefer.get(`/equipment/${store.id}/entry`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.limits, { peResistanceMax: 0.6, insulationMin: 1, peCurrentMax: 3.5, touchCurrentMax: 0.5 }, '25 m Leitung: 0,3 + 3 × 0,1 Ω');
+    assert.equal(r.data.kind.method, 'electrical');
+    assert.equal(r.data.defaults.testerName, 'Paul Prüfer');
+    assert.equal((await monteur.get(`/equipment/${store.id}/entry`)).status, 404);
+
+    // bestandene Prüfung nach der Meldung hebt den Defekt auf
+    r = await pruefer.post('/models/equipment_test', { equipmentId: drill.id, testedOn: today, testType: 'repair', visualOk: true, functionOk: true, peResistance: '0.1', instrument: 'Prüfgerät XY 701', result: 'passed' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.testerUserId, prueferId);
+    e = await get(drill.id);
+    assert.deepEqual([e.state, e.defectReportedAt, e.defectNote], ['ok', null, null]);
+    assert.equal((await pruefer.get(`/equipment/${drill.id}/entry`)).data.defaults.instrument, 'Prüfgerät XY 701');
+
+    // Erinnerungen: an den, der es hat (einmal je Stufe), und an die Prüfer (Übersicht)
+    const soon = (await admin.post('/models/equipment', { name: 'Akkuschrauber Ladegerät', kindId: kind.id, employeeId: monteurEmp.id, firstDue: await days(10) })).data;
+    assert.equal(soon.state, 'due');
+    await sqlq(`DELETE FROM notifications WHERE topic = 'safety'`);
+    await sqlq(`DELETE FROM equipment_reminders`);
+    await sqlq(`SELECT equipment_remind()`);
+    const monaId = (await sqlq(`SELECT user_id FROM employees WHERE id = $1`, [monteurEmp.id]))[0].user_id;
+    let mine = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'safety'`, [monaId]);
+    assert.deepEqual(mine.map((n) => n.title), [`Prüfung fällig: Akkuschrauber Ladegerät (${soon.number})`]);
+    const summary = await sqlq(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'safety'`, [prueferId]);
+    assert.equal(summary.length, 1, JSON.stringify(summary));
+    assert.match(summary[0].title, /^Prüfungen der Arbeitsmittel: \d+ überfällig, \d+ bald fällig$/);
+    assert.equal(summary[0].url, '/pruefungen');
+    const sent = async () => (await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE topic = 'safety'`))[0].n;
+    const before = await sent();
+    await sqlq(`SELECT equipment_remind()`);
+    assert.equal(await sent(), before, 'nichts doppelt');
+    // überfällig: neue Stufe, neue Nachricht
+    await sqlq(`UPDATE equipment SET first_due = kraken_local_day(now()) - 1 WHERE id = $1`, [soon.id]);
+    await sqlq(`SELECT equipment_remind()`);
+    mine = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'safety' ORDER BY id`, [monaId]);
+    assert.equal(mine[1].title, `Gesperrt: Akkuschrauber Ladegerät (${soon.number})`);
+    assert.match(mine[1].body, /nicht mehr benutzen/);
+
+    // Fehlerquote der Wiederholungsprüfungen (12 Monate)
+    const k = (await admin.get(`/models/equipment_kind/${kind.id}`)).data;
+    assert.deepEqual([k.tests12m, k.failed12m, k.errorRate], [3, 1, '33.3']);
+
+    // Kalender-Abo: Prüftermine der eigenen Arbeitsmittel
+    r = await monteur.post('/calendar/feeds', { kind: 'personal', sources: ['equipment'] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const ics = await (await fetch(BASE.replace(/\/api$/, '') + r.data.path)).text();
+    assert.match(ics.replace(/\r\n[ \t]/g, ''), new RegExp(`SUMMARY:Prüfung fällig: Bohrhammer \\(${drill.number}\\)`));
+
+    // Etiketten und PDFs
+    let f = await pdf(`/equipment/labels?ids=${drill.id},${store.id}`, monteurTok);
+    assert.deepEqual([f.status, f.type, f.head], [200, 'application/pdf', '%PDF-']);
+    const tests = (await admin.get(`/models/equipment_test?f.equipmentId=${drill.id}&limit=10`)).data.items;
+    f = await pdf(`/models/equipment_test/${tests[0].id}/pdf`, monteurTok);
+    assert.deepEqual([f.status, f.head], [200, '%PDF-']);
+    f = await pdf(`/models/equipment/${drill.id}/pdf`, monteurTok);
+    assert.deepEqual([f.status, f.head], [200, '%PDF-']);
+    r = await admin.post(`/models/equipment/${store.id}/actions/labels`, { count: 3, skip: 1 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.download);
+
+    // Aussondern: archiviert, nicht mehr bei jemandem, Protokolle bleiben
+    r = await admin.post(`/models/equipment/${drill.id}/actions/retire`, { reason: 'Motor defekt, wirtschaftlich nicht reparabel' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    e = await get(drill.id);
+    assert.deepEqual([e.active, e.state, e.employeeId, e.retiredOn, e.retiredReason], [false, 'retired', null, today, 'Motor defekt, wirtschaftlich nicht reparabel']);
+    assert.equal((await admin.get(`/models/equipment_test?f.equipmentId=${drill.id}&limit=10`)).data.items.length, 4);
+    assert.equal((await admin.del(`/models/equipment/${drill.id}`)).status, 409, 'mit Prüfprotokollen nicht löschbar');
   });
 });

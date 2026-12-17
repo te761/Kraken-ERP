@@ -19,10 +19,11 @@ Die eigenen Termine. Was hineinkommt, wählt jeder selbst:
 | Schulungstermine | Präsenzschulungen, zu denen man eingeladen ist | eigene Schulungen oder Schulungstermine lesen |
 | Maßnahmen Arbeitsschutz | Maßnahmen aus Begehungen, für die man verantwortlich ist, bis zur Erledigung | Maßnahmen lesen |
 | Wartungen aus Serviceverträgen | nächste Wartung der Verträge, für die man zuständig ist | Serviceverträge lesen |
+| Prüftermine meiner Arbeitsmittel | nächste Prüfung der Arbeitsmittel, die man hat oder die im eigenen Fahrzeug liegen ([Prüfungen der Arbeitsmittel](pruefungen-arbeitsmittel.md)) | Arbeitsmittel lesen |
 | Termine meines Fahrzeugs | geplante Werkstatt- und Prüftermine (HU, UVV …) des Fahrzeugs, das man fährt | eigener Fuhrpark oder Fahrzeugtermine lesen |
 | Gesetzliche Feiertage | Feiertage des Bundeslands des Unternehmens (standardmäßig aus) | – |
 
-Einsätze, Abwesenheiten, Aufgaben, Schulungen und das Fahrzeug hängen am **Mitarbeiter**: Der Benutzer muss mit einem
+Einsätze, Abwesenheiten, Aufgaben, Schulungen, Arbeitsmittel und das Fahrzeug hängen am **Mitarbeiter**: Der Benutzer muss mit einem
 Mitarbeiter verknüpft sein. Was nicht geht, zeigt die Seite mit Grund an.
 
 Fristen, Wartungen und Feiertage sind ganztägig und blockieren keine Zeit („frei“); Einsätze und Abwesenheiten schon.

@@ -171,6 +171,7 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['dashboard.create', 'Dashboards: eigene anlegen und teilen'],
   ['dashboard.manage', 'Dashboards: Übersichten der Apps und alle geteilten ändern'],
   ['dashboard.sql', 'Dashboards: SQL-Abfragen schreiben und Datenmodell ansehen (nur lesend)'],
+  ['equipment.all', 'Arbeitsmittel: alle sehen (sonst nur die eigenen und die im eigenen Fahrzeug)'],
   ['privacy.manage', 'Datenschutz: Datenauskünfte erstellen (alle Daten einer Person), Personen anonymisieren, Löschvorschläge und Protokoll sehen'],
 ];
 

@@ -61,6 +61,7 @@ export const employeeModel = defineModel({
     { key: 'leave', label: 'Urlaub und Abwesenheiten' },
     { key: 'private', label: 'Privat' },
     { key: 'safety', label: 'Arbeitsmedizinische Vorsorge' },
+    { key: 'equipment', label: 'Arbeitsmittel' },
     { key: 'notes', label: 'Notizen' },
   ],
   fields: {
@@ -157,6 +158,7 @@ export const employeeModel = defineModel({
     privateCity: { restricted: PRIV, label: 'Ort', type: 'char', group: 'private' },
     birthday: { restricted: PRIV, label: 'Geburtsdatum', type: 'date', group: 'private' },
     healthCheckIds: { label: 'Vorsorge', type: 'one2many', relation: 'health_check', inverse: 'employeeId', group: 'safety' },
+    equipmentIds: { label: 'Arbeitsmittel', type: 'one2many', relation: 'equipment', inverse: 'employeeId', readonly: true, group: 'equipment' },
     notes: { restricted: PRIV, label: 'Notizen', type: 'text', group: 'notes' },
     anonymizedAt: anonymizedAtField('main'),
   },

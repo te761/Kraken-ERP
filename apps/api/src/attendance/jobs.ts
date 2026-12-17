@@ -79,6 +79,8 @@ async function runAll() {
     if (isModuleOn('lms')) await runJob('lms_reminders', 'always', (tx) => tx.execute(sql`SELECT lms_reminders()`));
     if (isModuleOn('expenses')) await runJob('expense_remind', 'always', (tx) => tx.execute(sql`SELECT expense_remind()`));
     if (isModuleOn('fleet')) await runJob('fleet_remind', 'always', (tx) => tx.execute(sql`SELECT fleet_remind()`));
+    // Arbeitsmittel: Zustand nach Datum, Fehlerquote, Erinnerungen (Defektmeldungen gehen sofort raus)
+    if (isModuleOn('safety')) await runJob('equipment_remind', 'daily', (tx) => tx.execute(sql`SELECT equipment_remind()`));
     // fällige Sicherheitseinbehalte, Bürgschaften, Anmeldungen der Bauabzugsteuer, auslaufende Freistellungen
     await runJob('retention_remind', 'always', (tx) => tx.execute(sql`SELECT retention_remind()`));
     // Meldebestände: einmal am Tag alles nachrechnen (Sicherheitsnetz), neu erreichte melden

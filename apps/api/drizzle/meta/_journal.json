@@ -1191,6 +1191,13 @@
       "when": 1798038908795,
       "tag": "0169_calendar_feeds",
       "breakpoints": true
+    },
+    {
+      "idx": 170,
+      "version": "7",
+      "when": 1798125308795,
+      "tag": "0170_equipment_inspections",
+      "breakpoints": true
     }
   ]
 }

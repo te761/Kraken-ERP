@@ -18,6 +18,7 @@ import { datevPaymentExportModel } from './datev';
 import { workOrderModel, workOutputModel, workQuotaModel, workTargetModel, workUnitTypeModel } from './performance';
 import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payrollSurchargeModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
+import { equipmentKindModel, equipmentModel, equipmentTestModel } from './equipment';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
@@ -165,6 +166,9 @@ export function registerAllModels() {
     findingModel,
     injuryModel,
     healthCheckModel,
+    equipmentModel,
+    equipmentTestModel,
+    equipmentKindModel,
     companyModel,
     userModel,
     roleModel,

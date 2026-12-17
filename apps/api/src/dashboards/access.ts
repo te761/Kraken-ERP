@@ -40,7 +40,7 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
 export const READABLE_TABLES = [
   'assignments', 'attendance_days', 'attendances', 'backup_log', 'bank_statement_lines', 'bank_statements', 'billing_reminders', 'body_parts', 'business_areas',
   'cable_cuts', 'cable_pieces', 'companies', 'construction_tax_returns', 'custom_fields', 'dashboards', 'datanorm_imports', 'datev_doc_exports', 'datev_payment_exports', 'datev_payment_items',
-  'debit_run_lines', 'debit_runs', 'departments', 'device_kinds', 'devices', 'employee_function_links', 'employee_functions', 'employees',
+  'debit_run_lines', 'debit_runs', 'departments', 'device_kinds', 'devices', 'employee_function_links', 'employee_functions', 'employees', 'equipment', 'equipment_kinds', 'equipment_reminders', 'equipment_tests',
   'expense_advances', 'expense_countries', 'expense_rates', 'expense_reminders', 'expense_trips', 'expenses', 'finding_stages', 'findings',
   'form_entries', 'form_template_versions', 'form_templates', 'geocode_cache', 'guarantees', 'injury_stages', 'inspections', 'installed_packages',
   'invoice_lines', 'invoice_payments', 'invoices', 'lead_lost_reasons', 'lead_sources', 'lead_stages', 'leads', 'leave_adjustments',

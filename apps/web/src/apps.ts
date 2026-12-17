@@ -86,6 +86,7 @@ export function useApps(): AppDef[] {
     if (mayFleet) app('Fuhrpark').entries.unshift({ to: '/fuhrpark', label: 'Tanken und Kilometer', icon: 'truck' });
     if (has('stock_location')) app('Lager').entries.push({ to: '/scan', label: 'Scannen', icon: 'scan' });
     if (has('stock_reorder_rule')) app('Lager').entries.push({ to: '/lager/nachbestellen', label: 'Nachbestellen', icon: 'cart' });
+    if (has('equipment') && (admin || me?.permissions.includes('equipment_test.create'))) app('Arbeitssicherheit').entries.push({ to: '/pruefungen', label: 'Prüfungen', icon: 'plug' });
     // Anliegen an interne Teams (IT …) – für alle mit ticket.self, auch ohne Zugriff auf die Ticket-Listen
     if (me?.modules?.includes('helpdesk') && (admin || me.permissions.includes('ticket.self'))) app('Tickets').entries.push({ to: '/tickets', label: 'Meine Tickets', icon: 'lifebuoy' });
     if (me?.modules?.includes('qm') && (admin || me.permissions.includes('qm.read'))) {

@@ -337,6 +337,34 @@ export const SOURCES: Source[] = [
     },
   },
   {
+    key: 'equipment',
+    label: 'Prüftermine meiner Arbeitsmittel (bei mir oder in meinem Fahrzeug)',
+    plain: 'Prüfung fällig',
+    preset: true,
+    needsEmployee: true,
+    perms: ['equipment.read'],
+    model: 'equipment',
+    async load(ctx) {
+      const list = await rows(sql`
+        SELECT e.id, e.number, e.name, e.next_due::text AS day, e.updated_at, v.license_plate
+        FROM equipment e LEFT JOIN vehicles v ON v.id = e.vehicle_id
+        WHERE e.active AND e.next_due IS NOT NULL AND (e.employee_id = ${ctx.employeeId} OR v.driver_id = ${ctx.employeeId})
+          AND e.next_due BETWEEN ${ctx.range.fromDay}::date AND ${ctx.range.toDay}::date
+        ORDER BY e.next_due LIMIT ${MAX_EVENTS}`);
+      return list.map((r) => ({
+        uid: uid(ctx.feedId, 'equipment', r.id),
+        start: r.day,
+        allDay: true,
+        summary: ctx.details ? `Prüfung fällig: ${r.name} (${r.number})` : 'Prüfung fällig',
+        description: ctx.details ? lines([['Fahrzeug', r.license_plate], ['Hinweis', 'Bis zu diesem Tag zur Prüfung abgeben – danach ist es gesperrt']]).join('\n') : null,
+        url: link(`/m/equipment/${r.id}`),
+        transparent: true,
+        categories: ['Arbeitsschutz'],
+        lastModified: r.updated_at,
+      }));
+    },
+  },
+  {
     key: 'fleet',
     label: 'Termine meines Fahrzeugs (Werkstatt, Prüfungen)',
     plain: 'Fahrzeugtermin',

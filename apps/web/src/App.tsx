@@ -41,6 +41,7 @@ const pages = {
   AreaReport: () => import('./pages/AreaReport'),
   ProjectCosting: () => import('./pages/ProjectCosting'),
   Replenish: () => import('./pages/Replenish'),
+  EquipmentChecks: () => import('./pages/EquipmentChecks'),
   Privacy: () => import('./pages/Privacy'),
   CalendarFeeds: () => import('./pages/CalendarFeeds'),
   LvView: () => import('./pages/LvView'),
@@ -105,6 +106,7 @@ const AreaReport = page(pages.AreaReport, 'AreaReport');
 const ProjectCosting = page(pages.ProjectCosting, 'ProjectCosting');
 const ProjectCostingDetail = page(pages.ProjectCosting, 'ProjectCostingDetail');
 const Replenish = page(pages.Replenish, 'Replenish');
+const EquipmentChecks = page(pages.EquipmentChecks, 'EquipmentChecks');
 const Privacy = page(pages.Privacy, 'Privacy');
 const CalendarFeeds = page(pages.CalendarFeeds, 'CalendarFeeds');
 const LvView = page(pages.LvView, 'LvView');
@@ -185,6 +187,8 @@ function AppRoutes() {
         <Route path="kalender-abos" element={<CalendarFeeds />} />
         <Route path="scan" element={<Scan />} />
         <Route path="lager/nachbestellen" element={<Replenish />} />
+        <Route path="pruefungen" element={<EquipmentChecks />} />
+        <Route path="pruefungen/:id" element={<EquipmentChecks />} />
         <Route path="einstellungen/datenschutz" element={<Privacy />} />
         <Route path="bank" element={<BankReconcile />} />
         <Route path="geschaeftsbereiche" element={<AreaReport />} />
