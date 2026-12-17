@@ -160,6 +160,7 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['payout.approve', 'Lohn: Überstundenauszahlungen genehmigen'],
   ['performance.self', 'Leistungsvorgaben: eigene Tagesleistung eintragen'],
   ['performance.approve', 'Leistungsvorgaben: Tagesleistung und Bonus freigeben'],
+  ['project.costing', 'Projekte: Nachkalkulation sehen (Erlöse, Kosten und Ergebnis je Projekt) und Kostensätze je Stunde an Mitarbeitern und Unternehmen pflegen'],
   ['expense.approve', 'Spesen: alle Spesen prüfen (sonst nur die der eigenen Projekte und Mitarbeiter)'],
   ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
   ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Node-RED)'],
@@ -170,6 +171,8 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['dashboard.create', 'Dashboards: eigene anlegen und teilen'],
   ['dashboard.manage', 'Dashboards: Übersichten der Apps und alle geteilten ändern'],
   ['dashboard.sql', 'Dashboards: SQL-Abfragen schreiben und Datenmodell ansehen (nur lesend)'],
+  ['equipment.all', 'Arbeitsmittel: alle sehen (sonst nur die eigenen und die im eigenen Fahrzeug)'],
+  ['privacy.manage', 'Datenschutz: Datenauskünfte erstellen (alle Daten einer Person), Personen anonymisieren, Löschvorschläge und Protokoll sehen'],
 ];
 
 /** Alle vergebbaren Rechte, z. B. "partner.read" → "Kontakt: Lesen". */

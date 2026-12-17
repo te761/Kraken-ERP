@@ -12,12 +12,27 @@ const DISPO_READ = ['maintenance_tag.read', 'maintenance_tag.create', 'finding_s
 /** Fuhrpark: Karten, Tankungen, Kilometerstand, Wartungsintervalle, Verträge */
 const FLEET = ['vehicle_card', 'vehicle_fueling', 'vehicle_odometer', 'vehicle_service_plan', 'vehicle_contract', 'vehicle_contract_type'];
 const MONTEUR_SAFETY = ['vehicle_accident'];
-const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part'];
+const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part', 'equipment', 'equipment_test', 'equipment_kind'];
 const SAFETY_READ = ['employee', 'department', 'project', 'vehicle', 'user', 'company', 'partner'];
 /** Stufe 6 */
 const PURCHASE = ['purchase_order', 'purchase_order_line', 'material_request', 'material_request_line', 'vendor_bill', 'vendor_bill_line'];
 const STOCK = ['stock_move', 'stock_location', 'cable_piece', 'stock_inventory', 'stock_inventory_line'];
 const READONLY_SAFETY = ['vehicle_maintenance', 'maintenance_tag', 'inspection', 'finding', 'finding_stage'];
+/** Lieferantenpreise, Rabattgruppen und Datanorm-Import (Einkauf, Stammdatenpflege: voll; Lager, Disposition, Faktura: lesen) */
+const SUPPLIER_PRICES = ['supplier_item', 'supplier_discount', 'datanorm_import'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]);
+const SUPPLIER_PRICES_READ = ['supplier_item.read', 'supplier_discount.read'];
+const REORDER = ['stock_reorder_rule.read', 'stock_reorder_rule.create', 'stock_reorder_rule.write', 'stock_reorder_rule.delete'];
+/** Sicherheiten und Bauabzugsteuer: Bürgschaften, Freistellungsbescheinigungen, Anmeldungen (Faktura voll; Einkauf pflegt die Bescheinigungen) */
+const SECURITIES = ['guarantee', 'tax_exemption'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(['construction_tax_return.read', 'construction_tax_return.write']);
+const SECURITIES_PURCHASE = ['tax_exemption.read', 'tax_exemption.create', 'tax_exemption.write', 'guarantee.read', 'construction_tax_return.read'];
+const SECURITIES_READ = ['guarantee.read', 'tax_exemption.read', 'construction_tax_return.read'];
+/** Prüfpflichtige Arbeitsmittel (auch in Migration 0170): alle sehen; Monteure sehen nur die eigenen und melden Defekte */
+/** Preislisten und Textbausteine: wer Angebote oder Rechnungen schreibt, pflegt sie; Stammdaten und Nur Lesen sehen die Listen */
+const PRICING = ['price_list', 'price_list_item', 'text_snippet'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]);
+const PRICING_READ = ['price_list.read', 'price_list_item.read'];
+const EQUIPMENT_ALL = ['equipment.read', 'equipment.all', 'equipment_test.read', 'equipment_kind.read'];
+const EQUIPMENT_OWN = ['equipment.read', 'equipment_test.read'];
+const EQUIPMENT_STORE = ['equipment.read', 'equipment.create', 'equipment.write', 'equipment_test.read', 'equipment_kind.read'];
 
 /**
  * Grunddaten anlegen. Idempotent: läuft bei jedem Start, legt aber nur an, was fehlt,
@@ -37,7 +52,8 @@ export async function seed() {
         description: 'Kontakte, Mitarbeiter und Produkte lesen und bearbeiten',
         permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['company.read', 'user.read', 'employee.private']),
+          .concat(['company.read', 'user.read', 'employee.private'])
+          .concat(SUPPLIER_PRICES, PRICING_READ),
       },
       {
         name: 'Disposition',
@@ -45,9 +61,9 @@ export async function seed() {
         permissions: ['project', 'task', 'assignment', 'vehicle', 'work_report', 'work_report_line', 'form_entry', 'material_request', 'material_request_line', ...DISPO_SAFETY, ...FLEET]
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['work_unit_type', 'work_quota', 'work_target', 'work_output', 'work_order'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]).concat(['performance.approve']))
-          .concat(['purchase_order.read', 'purchase_order_line.read', 'stock_quant.read', 'stock_location.read', 'cable_piece.read', 'product.read', 'uom.read'])
+          .concat(['purchase_order.read', 'purchase_order_line.read', 'stock_quant.read', 'stock_location.read', 'cable_piece.read', 'product.read', 'uom.read', 'stock_reorder_rule.read', ...SUPPLIER_PRICES_READ])
           .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ])
-          .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self', 'expense.self', 'fleet.self', 'performance.self'])
+          .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self', 'expense.self', 'fleet.self', 'performance.self', ...EQUIPMENT_ALL])
           .concat(['business_area.read', 'project_template.read', 'project_template_step.read', 'device.read', 'device.create', 'device.write', 'device.delete'])
           .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
       },
@@ -88,19 +104,22 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['attendance.self', 'leave.self', 'expense.self', 'fleet.self', 'performance.self', 'cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
           .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read'])
-          .concat(['business_area.read', 'device.read', 'device.create', 'device.write']),
+          .concat(['business_area.read', 'device.read', 'device.create', 'device.write', ...EQUIPMENT_OWN]),
       },
       {
         name: 'Faktura',
-        description: 'Aufträge, Aufmaße prüfen und freigeben, Rechnungen erstellen, buchen und stornieren',
+        description: 'Aufträge, Aufmaße prüfen und freigeben, Rechnungen erstellen, buchen und stornieren; Nachkalkulation der Projekte',
         permissions: ['sale_order', 'sale_order_line', 'measurement', 'measurement_line', 'invoice', 'invoice_line', 'vendor_bill', 'vendor_bill_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`])
           .concat(['invoice_payment.read', 'invoice_payment.create', 'invoice_payment.delete', 'vendor_bill_payment.read', 'vendor_bill_payment.create', 'vendor_bill_payment.delete', 'bank_statement.read', 'bank_statement.create', 'bank_statement.delete', 'datev_payment_export.read', 'datev_payment_export.create'])
           .concat(['business_area.read', 'project_template.read', 'device.read', 'lead.read', 'lead_stage.read', 'lead_source.read', 'lead_lost_reason.read'])
           .concat(['service_contract', 'service_contract_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]).concat(['service_contract_line.delete']))
-          .concat(['debit_run', 'debit_run_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))
+          .concat(['debit_run', 'debit_run_line', 'payment_run'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]))
+          // Überweisungen entstehen nur durch „Fällige einsammeln“; vor dem Verbuchen lässt sich eine Zeile löschen
+          .concat(['payment_run_line.read', 'payment_run_line.delete'])
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
-          .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read']),
+          .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read'])
+          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES, ...PRICING]),
       },
       {
         name: 'Vertrieb',
@@ -109,7 +128,7 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'service_contract_line.delete', 'partner_bank.read', 'form_template.read'])
           .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read'])
-          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read', ...PRICING]),
       },
       {
         name: 'Arbeitssicherheit',
@@ -121,14 +140,15 @@ export async function seed() {
         description: 'Bestellungen anlegen, freigeben (bis zur eigenen Freigabegrenze) und Wareneingänge buchen; Lieferanten und Produkte pflegen',
         permissions: [...PURCHASE, 'product', 'partner', 'partner_bank']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['vendor_bill_payment.read', 'vendor_bill_payment.create', 'vendor_bill_payment.delete', 'inbox_message.read', 'inbox_message.write', 'purchase_order.delete', 'purchase_order_line.delete', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'project.read', 'task.read', 'uom.read', 'product_category.read', 'company.read', 'user.read', 'business_area.read', 'project_template.read', 'device.read']),
+          .concat(['vendor_bill_payment.read', 'vendor_bill_payment.create', 'vendor_bill_payment.delete', 'inbox_message.read', 'inbox_message.write', 'purchase_order.delete', 'purchase_order_line.delete', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'project.read', 'task.read', 'uom.read', 'product_category.read', 'company.read', 'user.read', 'business_area.read', 'project_template.read', 'device.read'])
+          .concat(SUPPLIER_PRICES, SECURITIES_PURCHASE, REORDER),
       },
       {
         name: 'Lager',
         description: 'Bestand, Lagerbewegungen, Kabelstücke, Kommissionieren und Ausgeben, Wareneingang',
         permissions: [...STOCK, 'material_request', 'material_request_line']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
-          .concat(['stock_quant.read', 'cable_cut.read', 'purchase_order.read', 'purchase_order.write', 'purchase_order_line.read', 'purchase_order_line.write', 'product.read', 'product.write', 'uom.read', 'vehicle.read', 'project.read', 'task.read', 'partner.read', 'business_area.read', 'project_template.read', 'device.read']),
+          .concat(['stock_quant.read', 'cable_cut.read', 'purchase_order.read', 'purchase_order.write', 'purchase_order_line.read', 'purchase_order_line.write', 'product.read', 'product.write', 'uom.read', 'vehicle.read', 'project.read', 'task.read', 'partner.read', 'business_area.read', 'project_template.read', 'device.read', ...SUPPLIER_PRICES_READ, ...REORDER, ...EQUIPMENT_STORE]),
       },
       {
         name: 'Personal',
@@ -155,8 +175,8 @@ export async function seed() {
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill', 'vendor_bill_payment',
-          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
-        ].map((m) => `${m}.read`).concat(['attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
+          'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'payment_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
+        ].map((m) => `${m}.read`).concat([...SUPPLIER_PRICES_READ, ...SECURITIES_READ, 'stock_reorder_rule.read', 'attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
       },
       {
         name: 'Dashboards gestalten',
@@ -173,7 +193,12 @@ export async function seed() {
         description: 'Stammdaten ansehen',
         permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle', 'form_entry', 'form_template', ...READONLY_SAFETY].map(
           (m) => `${m}.read`,
-        ),
+        ).concat(EQUIPMENT_ALL),
+      },
+      {
+        name: 'Prüfer Arbeitsmittel',
+        description: 'Prüfungen der Arbeitsmittel erfassen (Elektrofachkraft, befähigte Person): Prüfliste, Messwerte, Prüfprotokolle und Etiketten',
+        permissions: [...EQUIPMENT_ALL, 'equipment.write', 'equipment_test.create', 'equipment_test.write', 'employee.read', 'vehicle.read', 'project.read', 'partner.read'],
       },
     ];
     // alle (außer Dienstzugängen) dürfen Anliegen an interne Teams melden (z. B. IT), das QM-Handbuch lesen und ihre Maßnahmen erledigen
@@ -192,6 +217,7 @@ export async function seed() {
       { code: 'lead', name: 'Lead', prefix: 'LD-', padding: 5, nextNumber: 1 },
       { code: 'service_contract', name: 'Servicevertrag', prefix: 'SV-', padding: 5, nextNumber: 1 },
       { code: 'debit_run', name: 'Lastschrift-Lauf', prefix: 'LL-', padding: 5, nextNumber: 1 },
+      { code: 'payment_run', name: 'Zahlungslauf', prefix: 'UL-', padding: 5, nextNumber: 1 },
       { code: 'ticket', name: 'Ticket', prefix: 'TK-', padding: 5, nextNumber: 1 },
       { code: 'form_entry', name: 'Außendienst-Formular', prefix: 'FB-', padding: 5, nextNumber: 1 },
       { code: 'measurement', name: 'Aufmaß', prefix: 'AM-', padding: 5, nextNumber: 1 },
@@ -207,6 +233,9 @@ export async function seed() {
       { code: 'cable_piece', name: 'Kabelstück', prefix: 'KP-', padding: 5, nextNumber: 1 },
       { code: 'stock_inventory', name: 'Inventur', prefix: 'INV-', padding: 5, nextNumber: 1 },
       { code: 'vendor_bill', name: 'Eingangsrechnung', prefix: 'ER-', padding: 5, nextNumber: 1 },
+      { code: 'guarantee', name: 'Bürgschaft', prefix: 'BS-', padding: 5, nextNumber: 1 },
+      { code: 'equipment', name: 'Arbeitsmittel (Inventarnummer)', prefix: 'BM-', padding: 5, nextNumber: 1 },
+      { code: 'equipment_test', name: 'Prüfprotokoll', prefix: 'PP-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 

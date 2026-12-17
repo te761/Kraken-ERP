@@ -5,6 +5,8 @@
  *    Jeder RFID-Leser, der die Ausweisnummer wie eine Tastatur eintippt, funktioniert mit der Kiosk-Seite /kiosk.
  *    Terminals mit eigenem Speicher schicken die Uhrzeit mit („at“, höchstens 7 Tage zurück, in zeitlicher Reihenfolge).
  *  - App: GET/POST /api/attendance/self – Recht „attendance.self“, bucht für den eigenen Mitarbeiter.
+ *    Projektzeit: POST /self { projectId } beim Kommen, POST /self/project { projectId } wechselt während der Arbeit,
+ *    GET /self/projects?q= sucht laufende Projekte. Ohne Projekt verteilt sich die Zeit nach dem Einsatzplan.
  * Die Regeln (Kommen/Gehen, doppelt gehalten, Reihenfolge) stecken in der Datenbankfunktion attendance_toggle().
  */
 import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Post, Query, Req, Res } from '@nestjs/common';
@@ -27,6 +29,9 @@ const BADGE = z.object({
   device: z.string().trim().max(100).optional(),
 });
 
+/** Projekt beim Kommen oder Wechseln; null = ohne Projekt (nach Einsatzplan) */
+const PROJECT = z.object({ projectId: z.number().int().positive().nullable().optional() });
+
 const kiosk = new KioskLimiter();
 const kioskLog = new Logger('Kiosk');
 
@@ -34,7 +39,22 @@ function need(user: UserContext, perm: string) {
   if (!user.permissions.has('*') && !user.permissions.has(perm)) throw new ForbiddenException('Keine Berechtigung');
 }
 
-type Toggled = { status?: string; employeeId?: number; at?: string; autoClosedAt?: string };
+type Toggled = { status?: string; employeeId?: number; at?: string; autoClosedAt?: string; projectId?: number | null };
+
+/** Projekt aus der Anfrage – nur eines aus den eigenen Unternehmen (archiviert/storniert prüft die Datenbank) */
+async function projectOf(user: UserContext, body: unknown) {
+  const r = PROJECT.safeParse(body ?? {});
+  if (!r.success) throw new UserError('Ungültiges Projekt', 400, { projectId: 'Ungültig' });
+  const id = r.data.projectId ?? null;
+  if (id === null) return null;
+  const companies = user.allCompanyIds ?? user.companyIds;
+  const ok = await db.execute(sql`SELECT 1 FROM projects WHERE id = ${id} AND (company_id IS NULL OR company_id = ANY(${`{${companies.join(',')}}`}::int[]))`);
+  if (!ok.rows.length) throw new UserError('Projekt nicht gefunden', 400, { projectId: 'Nicht gefunden' });
+  return id;
+}
+
+/** LIKE-Muster aus einer Eingabe (Platzhalter wörtlich) */
+const like = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
 /**
  * Stempeln ist ein Umschalter: Wurde die letzte Anwesenheit heute automatisch beendet, wird aus dem gemeinten „Gehen“
@@ -131,6 +151,8 @@ export class AttendanceController {
       )
       SELECT
         (SELECT check_in FROM attendances WHERE employee_id = ${emp.id} AND active AND check_out IS NULL) AS "openSince",
+        (SELECT json_build_object('id', p.id, 'name', p.name, 'code', p.code) FROM attendances a JOIN projects p ON p.id = a.project_id
+          WHERE a.employee_id = ${emp.id} AND a.active AND a.check_out IS NULL) AS "openProject",
         t.m AS "todayMinutes",
         (t.m - greatest(0, kraken_required_break(t.m) - coalesce((SELECT break_minutes FROM attendance_days
            WHERE employee_id = ${emp.id} AND day = kraken_local_day(now())), 0)))::int AS "todayNetMinutes",
@@ -139,17 +161,71 @@ export class AttendanceController {
                   'firstIn', first_in, 'lastOut', last_out, 'flags', flags) ORDER BY day DESC), '[]')
            FROM (SELECT * FROM attendance_days WHERE employee_id = ${emp.id} ORDER BY day DESC LIMIT 14) x) AS days
       FROM t`);
-    return { employeeId: emp.id, name: emp.fullName, ...(res.rows[0] as object) };
+    return { employeeId: emp.id, name: emp.fullName, ...(res.rows[0] as object), projects: await this.suggestions(emp.id) };
+  }
+
+  /** Projekte zum Auswählen: die der heutigen Einsätze (nach Beginn), dann die zuletzt gebuchten */
+  private async suggestions(employeeId: number) {
+    const res = await db.execute(sql`
+      WITH s AS (
+        SELECT a.project_id AS id, true AS today, min(a.start) AS at FROM assignments a
+        WHERE a.employee_id = ${employeeId} AND a.active AND a.project_id IS NOT NULL
+          AND a.start < (kraken_local_day(now()) + 1)::timestamp AT TIME ZONE 'Europe/Berlin'
+          AND a."end" > kraken_local_day(now())::timestamp AT TIME ZONE 'Europe/Berlin'
+        GROUP BY 1
+        UNION ALL
+        SELECT t.project_id, false, max(t.check_in) FROM attendances t
+        WHERE t.employee_id = ${employeeId} AND t.active AND t.project_id IS NOT NULL AND t.check_in > now() - interval '30 days'
+        GROUP BY 1
+      )
+      SELECT p.id, p.name, p.code, bool_or(s.today) AS today
+      FROM s JOIN projects p ON p.id = s.id
+      WHERE p.active AND p.state <> 'cancelled'
+      GROUP BY p.id, p.name, p.code
+      ORDER BY bool_or(s.today) DESC, min(s.at) FILTER (WHERE s.today), max(s.at) FILTER (WHERE NOT s.today) DESC, p.name
+      LIMIT 12`);
+    return res.rows as { id: number; name: string; code: string | null; today: boolean }[];
+  }
+
+  /** Laufende Projekte suchen (für ein Projekt ohne Einsatz) – nur Name, Kürzel und Auftraggeber */
+  @ModuleOn('attendance')
+  @Get('self/projects')
+  async searchProjects(@CurrentUser() user: UserContext, @Query('q') q?: string) {
+    need(user, 'attendance.self');
+    const term = String(q ?? '').trim().slice(0, 100);
+    const companies = user.allCompanyIds ?? user.companyIds;
+    const res = await db.execute(sql`
+      SELECT p.id, p.name, p.code, pa.name AS partner
+      FROM projects p LEFT JOIN partners pa ON pa.id = p.partner_id
+      WHERE p.active AND p.state IN ('offer', 'active', 'paused')
+        AND (p.company_id IS NULL OR p.company_id = ANY(${`{${companies.join(',')}}`}::int[]))
+        AND (${term} = '' OR p.name ILIKE ${like(term)} OR p.code ILIKE ${like(term)} OR pa.name ILIKE ${like(term)})
+      ORDER BY (p.state = 'active') DESC, p.name
+      LIMIT 20`);
+    return { items: res.rows };
   }
 
   @ModuleOn('attendance')
   @Post('self')
   @HttpCode(200)
-  async toggle(@CurrentUser() user: UserContext) {
+  async toggle(@CurrentUser() user: UserContext, @Body() body: unknown) {
     need(user, 'attendance.self');
     const emp = await this.employeeOf(user);
-    const res = await db.execute(sql`SELECT attendance_toggle(${emp.id}, now(), 'app', 'App', ${user.id}) AS r`);
+    const project = await projectOf(user, body);
+    const res = await db.execute(sql`SELECT attendance_toggle(${emp.id}, now(), 'app', 'App', ${user.id}, ${project}::int) AS r`);
     return withAutoClosed((res.rows[0] as { r: Toggled }).r);
+  }
+
+  /** Projekt wechseln, ohne zu gehen: der laufende Abschnitt endet jetzt, ein neuer beginnt auf dem gewählten Projekt */
+  @ModuleOn('attendance')
+  @Post('self/project')
+  @HttpCode(200)
+  async switchProject(@CurrentUser() user: UserContext, @Body() body: unknown) {
+    need(user, 'attendance.self');
+    const emp = await this.employeeOf(user);
+    const project = await projectOf(user, body);
+    const res = await db.execute(sql`SELECT attendance_switch_project(${emp.id}, now(), ${project}::int, 'app', 'App', ${user.id}) AS r`);
+    return (res.rows[0] as { r: Toggled }).r;
   }
 
   /**

@@ -3,7 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import { api, AttachmentMeta, fileToUpload, fileUrl } from '../api';
 
 /** Fotos und Dateien am Datensatz. Fotos werden vor dem Hochladen verkleinert. */
-export function Attachments({ model, id, canWrite }: { model: string; id: number; canWrite: boolean }) {
+const DEFAULT_ACCEPT = 'image/*,application/pdf,.xml,application/xml,text/xml,.x81,.x82,.x83,.x84,.x85,.x86';
+
+/** `accept` = Dateiauswahl des Modells ('' = jede Datei, z. B. DATANORM.001) */
+export function Attachments({ model, id, canWrite, accept }: { model: string; id: number; canWrite: boolean; accept?: string }) {
   const qc = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +52,7 @@ export function Attachments({ model, id, canWrite }: { model: string; id: number
             <input
               ref={input}
               type="file"
-              accept="image/*,application/pdf,.xml,application/xml,text/xml"
+              accept={(accept ?? DEFAULT_ACCEPT) || undefined}
               multiple
               hidden
               onChange={(e) => upload(e.target.files)}
@@ -91,12 +94,17 @@ function FileTile({ a }: { a: AttachmentMeta }) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [a.id, isImage]);
-  // XML (XRechnung/ZUGFeRD): lesbare Ansicht öffnen; ist es keine E-Rechnung, die Datei herunterladen
-  const isXml = /\.xml$/i.test(a.name) || /xml/.test(a.mimeType);
+  // XML (XRechnung/ZUGFeRD): lesbare Ansicht öffnen; ist es keine E-Rechnung, die Datei herunterladen.
+  // SEPA-Dateien der Lastschrift- und Zahlungsläufe und GAEB-Leistungsverzeichnisse sind XML, aber keine E-Rechnung: gleich herunterladen
+  const gaeb = a.purpose === 'gaeb' || /\.x8\d$/i.test(a.name);
+  const isXml = /\.xml$/i.test(a.name) || /xml/.test(a.mimeType) || gaeb;
+  const sepa = a.purpose === 'sepa';
+  const einvoice = isXml && !sepa && !gaeb;
   const [viewError, setViewError] = useState('');
   const open = async () => {
     setViewError('');
-    if (isXml) {
+    if (sepa || gaeb) return download();
+    if (einvoice) {
       try {
         window.open(await fileUrl(`/attachments/${a.id}/view`), '_blank');
         return;
@@ -118,12 +126,12 @@ function FileTile({ a }: { a: AttachmentMeta }) {
         type="button"
         className={`file-tile${a.purpose === 'signature' ? ' sig-tile' : ''}${isXml ? ' einvoice-tile' : ''}`}
         onClick={open}
-        title={isXml ? `${a.name} – Ansicht öffnen` : a.name}
+        title={einvoice ? `${a.name} – Ansicht öffnen` : sepa || gaeb ? `${a.name} – herunterladen` : a.name}
       >
         {isImage ? (
           src ? <img src={src} alt={a.name} /> : <span className="file-ph" />
         ) : (
-          <span className="file-ext">{isXml ? 'E-Rechnung' : a.name.split('.').pop()?.toUpperCase()}</span>
+          <span className="file-ext">{sepa ? 'SEPA-Datei' : gaeb ? 'GAEB-Datei' : isXml ? 'E-Rechnung' : a.name.split('.').pop()?.toUpperCase()}</span>
         )}
         <span className="file-name">{a.purpose === 'signature' ? 'Unterschrift' : a.name}</span>
       </button>

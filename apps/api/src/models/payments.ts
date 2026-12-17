@@ -14,6 +14,7 @@ export const WRITEOFF_REASONS: Options = [
   ['skonto', 'Skonto'],
   ['difference', 'Differenz ausbuchen'],
   ['bad_debt', 'Forderungsausfall'],
+  ['construction_tax', 'Bauabzugsteuer (vom Kunden einbehalten)'],
 ];
 
 export const BANK_LINE_STATES: Options = [
@@ -37,7 +38,7 @@ export const invoicePaymentModel = defineModel({
     invoiceId: { label: 'Rechnung', type: 'many2one', relation: 'invoice', required: true, list: true, search: true },
     date: { label: 'Datum', type: 'date', required: true, list: true },
     amount: { label: 'Betrag', type: 'money', required: true, list: true },
-    writeoff: { label: 'Ausgeglichen ohne Zahlung', type: 'money', list: true, help: 'Skonto, Differenz oder Forderungsausfall' },
+    writeoff: { label: 'Ausgeglichen ohne Zahlung', type: 'money', list: true, help: 'Skonto, Differenz, Forderungsausfall oder vom Kunden einbehaltene Bauabzugsteuer' },
     writeoffReason: { label: 'Grund', type: 'selection', options: WRITEOFF_REASONS, list: true },
     fee: { label: 'Mahngebühren', type: 'money', list: true, help: 'Zusätzlich gezahlte Mahngebühren – höchstens die offenen aus den Mahnschreiben, nicht Teil des Rechnungsbetrags' },
     bankLineId: { label: 'Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, list: true },

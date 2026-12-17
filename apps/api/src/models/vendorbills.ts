@@ -13,6 +13,8 @@ import { defineModel, HookContext, Options } from '../core/model';
 import { attachments, inboxMessages, purchaseOrderLines, purchaseOrders, vendorBillLines, vendorBillPayments, vendorBills } from '../db/schema';
 import { addVendorPayment, removeVendorPayment, undoVendorPayment, vendorPaymentExported } from '../billing/vendor-payments';
 import { today } from '../billing/payments';
+import { constructionTaxFor, payWithTax, splitCash } from '../billing/construction-tax';
+import { retentionActions } from './securities';
 
 const APP = 'Einkauf';
 
@@ -83,6 +85,7 @@ export const vendorBillModel = defineModel({
     { key: 'main', label: 'Rechnung' },
     { key: 'lines', label: 'Positionen' },
     { key: 'check', label: 'Prüfung und Freigabe' },
+    { key: 'security', label: 'Sicherheitseinbehalt und Bauabzugsteuer' },
     { key: 'payments', label: 'Zahlungen' },
   ],
   fields: {
@@ -121,9 +124,41 @@ export const vendorBillModel = defineModel({
     deviationNote: { label: 'Begründung der Abweichung', type: 'char', maxLength: 500, group: 'check', showIf: { matchState: 'deviation' } },
     approvedBy: { label: 'Freigegeben von', type: 'many2one', relation: 'user', readonly: true, group: 'check' },
     approvedAt: { label: 'Freigegeben am', type: 'datetime', readonly: true, group: 'check' },
+    constructionTax: {
+      label: 'Bauleistung (§ 48 EStG)',
+      type: 'bool',
+      group: 'security',
+      help: 'Von jeder Zahlung 15 % Bauabzugsteuer einbehalten und an das Finanzamt des Lieferanten abführen – außer mit gültiger Freistellungsbescheinigung oder unter der Freigrenze. Vorgabe vom Lieferanten',
+    },
+    retentionPercent: {
+      label: 'Sicherheitseinbehalt (%)',
+      type: 'decimal',
+      group: 'security',
+      help: 'Vereinbarter Einbehalt, z. B. 5 – bei der Freigabe vom Bruttobetrag berechnet; überwiesen wird er erst nach „Einbehalt freigeben“. Vorgabe aus Bestellung bzw. Lieferant',
+    },
+    retentionAmount: { label: 'Einbehalt', type: 'money', readonly: true, group: 'security', showIf: { retentionPercent: { not: null }, state: ['approved', 'paid'] } },
+    retentionHeld: { label: 'Davon noch einbehalten', type: 'money', readonly: true, group: 'security', showIf: { retentionPercent: { not: null }, state: ['approved', 'paid'] } },
+    retentionUntil: {
+      label: 'Einbehalt bis',
+      type: 'date',
+      group: 'security',
+      showIf: { retentionPercent: { not: null } },
+      help: 'Ende der Gewährleistung – leer = Rechnungsdatum plus Gewährleistungsjahre (Bestellung, sonst Lieferant, sonst 5)',
+    },
+    retentionReleasedOn: { label: 'Einbehalt freigegeben am', type: 'date', readonly: true, group: 'security', showIf: { retentionReleasedOn: { not: null } } },
+    retentionGuaranteeId: { label: 'Abgelöst durch Bürgschaft', type: 'many2one', relation: 'guarantee', readonly: true, group: 'security', showIf: { retentionGuaranteeId: { not: null } } },
     amountPaid: { label: 'Gezahlt', type: 'money', readonly: true, group: 'payments' },
     discount: { label: 'Skonto/Abzug', type: 'money', readonly: true, group: 'payments', help: 'Beim Bezahlen abgezogen – DATEV bucht es auf „Erhaltene Skonti“' },
+    taxWithheld: { label: 'Bauabzugsteuer einbehalten', type: 'money', readonly: true, group: 'payments', showIf: { constructionTax: true }, help: 'Gilt als bezahlt; geht mit der monatlichen Anmeldung an das Finanzamt des Lieferanten' },
     amountResidual: { label: 'Offen', type: 'money', readonly: true, list: true, group: 'payments' },
+    amountDue: {
+      label: 'Jetzt fällig',
+      type: 'money',
+      readonly: true,
+      group: 'payments',
+      showIf: { retentionPercent: { not: null }, state: ['approved', 'paid'] },
+      help: 'Offen ohne den noch laufenden Sicherheitseinbehalt – das wird überwiesen',
+    },
     paidAt: { label: 'Bezahlt am', type: 'date', readonly: true, group: 'payments', help: 'Tag der letzten Zahlung, sobald nichts mehr offen ist' },
     paymentIds: { label: 'Zahlungen', type: 'one2many', relation: 'vendor_bill_payment', inverse: 'billId', group: 'payments' },
     notes: { label: 'Notizen', type: 'text', group: 'check' },
@@ -186,9 +221,15 @@ export const vendorBillModel = defineModel({
         if (note) await ctx.set({ deviationNote: note });
         // Freigabegrenze, Vier-Augen-Prinzip und Abweichungen prüft die Datenbank
         await ctx.set({ state: 'approved' });
-        const [b] = await ctx.tx.select({ total: vendorBills.amountTotal, match: vendorBills.matchState }).from(vendorBills).where(eq(vendorBills.id, record.id as number));
-        await ctx.note(`Sachlich und rechnerisch richtig – freigegeben von ${ctx.user.name} (${eur(b.total)})${b.match === 'deviation' ? ` trotz Abweichung: ${note ?? record.deviationNote}` : ''}.`);
-        return 'Freigegeben – bereit zur Zahlung';
+        const [b] = await ctx.tx
+          .select({ total: vendorBills.amountTotal, match: vendorBills.matchState, retention: vendorBills.retentionAmount, until: vendorBills.retentionUntil })
+          .from(vendorBills)
+          .where(eq(vendorBills.id, record.id as number));
+        const retention = num(b.retention) > 0 ? `Sicherheitseinbehalt ${eur(b.retention)} bis ${String(b.until).split('-').reverse().join('.')}` : '';
+        await ctx.note(
+          `Sachlich und rechnerisch richtig – freigegeben von ${ctx.user.name} (${eur(b.total)})${b.match === 'deviation' ? ` trotz Abweichung: ${note ?? record.deviationNote}` : ''}.${retention ? `\n${retention}.` : ''}`,
+        );
+        return retention ? `Freigegeben – bereit zur Zahlung; ${retention} bleibt stehen` : 'Freigegeben – bereit zur Zahlung';
       },
     },
     {
@@ -198,23 +239,76 @@ export const vendorBillModel = defineModel({
       visibleIf: { state: 'approved' },
       input: {
         paidAt: { label: 'Bezahlt am', type: 'date', required: true },
-        amount: { label: 'Gezahlt', type: 'money', help: 'Leer = alles, was noch offen ist (abzüglich Skonto). Weniger eintragen für eine Teilzahlung – der Rest bleibt offen.' },
+        amount: {
+          label: 'Gezahlt',
+          type: 'money',
+          help: 'Leer = alles, was jetzt fällig ist (ohne Sicherheitseinbehalt, abzüglich Skonto und Bauabzugsteuer). Weniger eintragen für eine Teilzahlung – der Rest bleibt offen.',
+        },
         discount: { label: 'Skonto/Abzug', type: 'money', help: 'Nur wenn der Lieferant weniger bekommt und der Rest damit ausgeglichen ist (z. B. 2 % Skonto)' },
+        constructionTax: { label: 'Bauleistung', type: 'bool', hidden: true },
+        taxWithheld: {
+          label: 'Bauabzugsteuer (15 %)',
+          type: 'money',
+          showIf: { constructionTax: true },
+          help: 'Geht an das Finanzamt des Lieferanten (Anmeldung bis zum 10. des Folgemonats). 0 mit Freistellungsbescheinigung oder unter der Freigrenze; passt nicht zum Betrag = neu berechnet',
+        },
       },
-      defaults: (record) => ({ paidAt: new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }), amount: Math.abs(Number(record.amountResidual ?? 0)).toFixed(2), discount: '0' }),
+      async defaults(record, ctx) {
+        const day = today();
+        const due = Math.abs(Number(record.amountDue ?? record.amountResidual ?? 0));
+        const decision = await constructionTaxFor(ctx.tx, record as never, day);
+        const p = payWithTax(due, decision.withhold);
+        return { paidAt: day, amount: p.amount.toFixed(2), discount: '0', constructionTax: !!record.constructionTax, taxWithheld: p.tax.toFixed(2) };
+      },
       async run(record, input, ctx) {
         const money = (v: unknown) => (v === null || v === undefined || String(v).trim() === '' ? null : Number(String(v).replace(',', '.')));
         const discount = money(input.discount) ?? 0;
         if (!Number.isFinite(discount)) throw new UserError('Skonto/Abzug ist keine Zahl', 400, { discount: 'Keine Zahl' });
-        const open = Math.abs(Number(record.amountResidual ?? 0));
-        const amount = money(input.amount) ?? Math.round((open - discount) * 100) / 100;
-        if (!Number.isFinite(amount)) throw new UserError('Der Betrag ist keine Zahl', 400, { amount: 'Keine Zahl' });
-        // Grenzen (höchstens offen, Skonto kleiner als die Rechnung, nicht bei Gutschriften) prüft die Datenbank
-        const { bill } = await addVendorPayment(ctx.tx, ctx.user, record.id as number, { date: String(input.paidAt), amount, discount });
+        const day = String(input.paidAt);
+        // fällig = offen ohne den laufenden Sicherheitseinbehalt
+        const due = Math.abs(Number(record.amountDue ?? record.amountResidual ?? 0));
+        const decision = await constructionTaxFor(ctx.tx, record as never, day);
+        let amount = money(input.amount);
+        let tax = record.constructionTax ? money(input.taxWithheld) : 0;
+        if (amount !== null && !Number.isFinite(amount)) throw new UserError('Der Betrag ist keine Zahl', 400, { amount: 'Keine Zahl' });
+        if (tax !== null && !Number.isFinite(tax)) throw new UserError('Die Bauabzugsteuer ist keine Zahl', 400, { taxWithheld: 'Keine Zahl' });
+        if (amount === null) {
+          const gross = Math.round((due - discount) * 100) / 100;
+          if (gross <= 0 && Number(record.retentionHeld ?? 0) > 0) {
+            throw new UserError(
+              `Offen ist nur noch der Sicherheitseinbehalt (${eur(record.retentionHeld)}${record.retentionUntil ? ` bis ${String(record.retentionUntil).split('-').reverse().join('.')}` : ''}) – erst „Einbehalt freigeben“ oder den Betrag eintragen`,
+              409,
+              { amount: 'Nur Einbehalt offen' },
+            );
+          }
+          if (tax === null) ({ amount, tax } = payWithTax(gross, decision.withhold));
+          else amount = Math.round((gross - tax) * 100) / 100;
+        } else if (tax === null) {
+          tax = decision.withhold ? splitCash(amount).tax : 0;
+        } else if (tax > 0 && Math.abs(tax - Math.round((amount + tax) * 15) / 100) > 0.01) {
+          // Teilzahlung eingetragen, Steuer noch vom vollen Betrag: zur Zahlung passend neu rechnen
+          tax = splitCash(amount).tax;
+        }
+        // Grenzen (höchstens offen, 15 %, Skonto kleiner als die Rechnung, nicht bei Gutschriften) prüft die Datenbank
+        const { bill } = await addVendorPayment(ctx.tx, ctx.user, record.id as number, { date: day, amount, discount, taxWithheld: tax });
+        if (record.constructionTax) {
+          const why = tax > 0 ? `15 % Bauabzugsteuer einbehalten (${eur(tax)}): ${decision.reason}` : `ohne Steuerabzug gezahlt${decision.withhold ? ' – obwohl nach den Daten einzubehalten wäre' : ''}: ${decision.reason}`;
+          await ctx.note(`Steuerabzug bei Bauleistungen: ${why}.${decision.warning ? `\n${decision.warning}` : ''}`);
+        }
+        const hint = [tax > 0 ? `Bauabzugsteuer ${eur(tax)} einbehalten` : '', record.constructionTax && !tax && decision.withhold ? 'Achtung: ohne Steuerabzug, obwohl keine Freistellung vorliegt' : '', decision.warning ?? '']
+          .filter(Boolean)
+          .join(' – ');
         const credit = Number(bill.amountTotal) < 0;
-        if (bill.state !== 'paid') return `Teilzahlung über ${eur(amount.toFixed(2))} erfasst – offen noch ${eur(Math.abs(Number(bill.amountResidual)).toFixed(2))}`;
-        if (credit) return `Erstattung über ${eur(amount.toFixed(2))} erfasst – ausgeglichen`;
-        return discount ? `Als bezahlt markiert – gezahlt ${eur(amount.toFixed(2))}, Skonto ${eur(discount.toFixed(2))}` : 'Als bezahlt markiert';
+        let msg: string;
+        if (bill.state !== 'paid') {
+          const held = Number(bill.retentionHeld ?? 0);
+          msg =
+            held > 0 && Math.abs(Number(bill.amountDue)) < 0.005
+              ? `Zahlung über ${eur(amount)} erfasst – offen nur noch der Sicherheitseinbehalt ${eur(held)}`
+              : `Teilzahlung über ${eur(amount)} erfasst – offen noch ${eur(Math.abs(Number(bill.amountResidual)))}`;
+        } else if (credit) msg = `Erstattung über ${eur(amount)} erfasst – ausgeglichen`;
+        else msg = discount ? `Als bezahlt markiert – gezahlt ${eur(amount)}, Skonto ${eur(discount)}` : 'Als bezahlt markiert';
+        return hint ? `${msg} – ${hint}` : msg;
       },
     },
     {
@@ -275,6 +369,7 @@ export const vendorBillModel = defineModel({
         return 'Wieder in Prüfung';
       },
     },
+    ...retentionActions('vendor_bill'),
   ],
   listActions: [
     {
@@ -341,6 +436,7 @@ export const vendorBillPaymentModel = defineModel({
     date: { label: 'Datum', type: 'date', required: true, list: true },
     amount: { label: 'Betrag', type: 'money', required: true, list: true, help: 'Bei Gutschriften des Lieferanten negativ (Erstattung)' },
     discount: { label: 'Skonto/Abzug', type: 'money', list: true },
+    taxWithheld: { label: 'Bauabzugsteuer', type: 'money', list: true, help: 'Steuerabzug bei Bauleistungen (15 % der Gegenleistung) – gilt als gezahlt, geht an das Finanzamt des Lieferanten' },
     bankLineId: { label: 'Kontoumsatz', type: 'many2one', relation: 'bank_statement_line', readonly: true, list: true },
     note: { label: 'Bemerkung', type: 'char', maxLength: 300 },
     reversalOfId: { label: 'Rückbuchung zu', type: 'many2one', relation: 'vendor_bill_payment', readonly: true, list: true, help: 'Hebt diese Zahlung auf (nach der DATEV-Übergabe)' },

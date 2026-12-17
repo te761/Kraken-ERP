@@ -85,6 +85,8 @@ export function useApps(): AppDef[] {
     if (me?.modules?.includes('performance') && (admin || me.permissions.includes('performance.approve'))) app('Projekte').entries.push({ to: '/leistung/uebersicht', label: 'Leistungsübersicht', icon: 'chart' });
     if (mayFleet) app('Fuhrpark').entries.unshift({ to: '/fuhrpark', label: 'Tanken und Kilometer', icon: 'truck' });
     if (has('stock_location')) app('Lager').entries.push({ to: '/scan', label: 'Scannen', icon: 'scan' });
+    if (has('stock_reorder_rule')) app('Lager').entries.push({ to: '/lager/nachbestellen', label: 'Nachbestellen', icon: 'cart' });
+    if (has('equipment') && (admin || me?.permissions.includes('equipment_test.create'))) app('Arbeitssicherheit').entries.push({ to: '/pruefungen', label: 'Prüfungen', icon: 'plug' });
     // Anliegen an interne Teams (IT …) – für alle mit ticket.self, auch ohne Zugriff auf die Ticket-Listen
     if (me?.modules?.includes('helpdesk') && (admin || me.permissions.includes('ticket.self'))) app('Tickets').entries.push({ to: '/tickets', label: 'Meine Tickets', icon: 'lifebuoy' });
     if (me?.modules?.includes('qm') && (admin || me.permissions.includes('qm.read'))) {
@@ -103,6 +105,9 @@ export function useApps(): AppDef[] {
     if (has('lead')) app('Vertrieb').entries.push({ to: '/vertrieb/auswertung', label: 'Auswertung', icon: 'funnel' });
     if (has('bank_statement')) app('Faktura').entries.push({ to: '/bank', label: 'Bankabgleich', icon: 'bank' });
     if (has('invoice') && has('business_area')) app('Faktura').entries.push({ to: '/geschaeftsbereiche', label: 'Geschäftsbereiche', icon: 'sitemap' });
+    if (has('project') && (admin || me?.permissions.includes('project.costing') || me?.permissions.includes('project.*'))) app('Projekte').entries.push({ to: '/projekte/nachkalkulation', label: 'Nachkalkulation', icon: 'chart' });
+    // Datenschutz: auch für Datenschutzbeauftragte ohne weitere Einstellungen
+    if (admin || me?.permissions.includes('privacy.manage') || me?.permissions.includes('privacy.*')) app('Einstellungen').entries.push({ to: '/einstellungen/datenschutz', label: 'Datenschutz', icon: 'shield' });
     if (admin && apps.has('Einstellungen')) {
       app('Einstellungen').entries.push({ to: '/einstellungen/module', label: 'Module', icon: 'columns' });
       app('Einstellungen').entries.push({ to: '/einstellungen/system', label: 'System', icon: 'settings' });

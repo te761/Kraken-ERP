@@ -318,11 +318,14 @@ export function renderLabels(labels: Label[], opts: { skip?: number } = {}): Pro
   const ROWS = 8;
   const TOP = (297 - ROWS * H) / 2;
   const content: Content[] = [];
-  const all: (Label | null)[] = [...Array(Math.max(0, opts.skip ?? 0)).fill(null), ...labels];
-  all.forEach((l, i) => {
-    const slot = i % (COLS * ROWS);
+  const PER_SHEET = COLS * ROWS;
+  // leere Etiketten am Anfang eines angebrochenen Bogens: höchstens ein Bogen (0–23). Der Wert kommt vom Benutzer –
+  // ungeprüft hätte z. B. 1e9 ein riesiges Array angelegt. Die Etiketten rücken nur um so viele Plätze weiter.
+  const skip = Math.min(Math.max(Math.trunc(Number(opts.skip) || 0), 0), PER_SHEET - 1);
+  labels.forEach((l, n) => {
+    const i = n + skip;
+    const slot = i % PER_SHEET;
     if (slot === 0 && i > 0) content.push({ text: '', pageBreak: 'before' });
-    if (!l) return;
     const x = (slot % COLS) * W;
     const y = TOP + Math.floor(slot / COLS) * H;
     content.push({ qr: l.code, fit: mm(27), margin: [0, 0, 0, 0], absolutePosition: { x: mm(x + 4), y: mm(y + 5) } } as Content);

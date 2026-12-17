@@ -21,7 +21,15 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
   const inverseField = target.fields.find((f) => f.key === field.inverse);
   const defaults = new URLSearchParams({ [`default.${field.inverse}`]: String(parentId) });
   for (const [k, v] of Object.entries(inverseField?.showIf ?? {})) defaults.set(`default.${k}`, String(v));
-  const cols = target.fields.filter((f) => f.list && !f.hidden && f.key !== field.inverse && !['one2many', 'many2many'].includes(f.type)).slice(0, 7);
+  // Zeilenart (Auftragspositionen): Überschriften und Hinweistexte über die ganze Breite statt als Position mit Menge 0
+  const typed = target.fields.some((f) => f.key === 'displayType');
+  // Textspalten und Häkchen, die in keiner Zeile etwas enthalten (z. B. OZ ohne Leistungsverzeichnis), machen anderen Platz
+  const filled = (f: FieldMeta) => !data || !['char', 'bool'].includes(f.type) || data.items.some((r) => r[f.key] !== null && r[f.key] !== undefined && r[f.key] !== '' && r[f.key] !== false);
+  const cols = target.fields
+    .filter((f) => f.list && !f.hidden && f.key !== field.inverse && f.key !== 'displayType' && !['one2many', 'many2many'].includes(f.type))
+    .filter(filled)
+    .slice(0, 7);
+  const ozFirst = cols[0]?.key === 'positionNo';
 
   return (
     <div className="o2m">
@@ -35,13 +43,24 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
                 <tr>{cols.map((f) => <th key={f.key}>{f.label}</th>)}</tr>
               </thead>
               <tbody>
-                {data.items.map((r) => (
-                  <tr key={r.id} tabIndex={0} onClick={() => navigate(`/m/${target.name}/${r.id}`)} onKeyDown={(e) => e.key === 'Enter' && navigate(`/m/${target.name}/${r.id}`)}>
-                    {cols.map((f) => (
-                      <td key={f.key}>{f.type === 'bool' ? (r[f.key] ? '✓' : '') : formatValue(f, r[f.key], r._display?.[f.key])}</td>
-                    ))}
-                  </tr>
-                ))}
+                {data.items.map((r) => {
+                  const open = () => navigate(`/m/${target.name}/${r.id}`);
+                  const kind = typed ? String(r.displayType ?? 'item') : 'item';
+                  return (
+                    <tr key={r.id} tabIndex={0} className={kind !== 'item' ? `o2m-${kind}` : undefined} onClick={open} onKeyDown={(e) => e.key === 'Enter' && open()}>
+                      {kind === 'item' ? (
+                        cols.map((f) => <td key={f.key}>{f.type === 'bool' ? (r[f.key] ? '✓' : '') : formatValue(f, r[f.key], r._display?.[f.key])}</td>)
+                      ) : (
+                        <>
+                          {ozFirst && <td>{String(r.positionNo ?? '')}</td>}
+                          <td colSpan={cols.length - (ozFirst ? 1 : 0)} className={kind === 'section' && Number(r.level) > 1 ? 'o2m-sub' : undefined}>
+                            {String(r.description ?? '')}
+                          </td>
+                        </>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -117,9 +136,10 @@ export function History({ def, id, canNote = true }: { def: ModelMeta; id: numbe
             <div className="history-head">
               <strong>{e.userName ?? 'System'}</strong>
               {e.source && <span className="muted" title="Ausgelöst über den Dienstzugang"> (über {e.source})</span>} hat {e.action === 'create' ? 'den Datensatz ' : ''}
-              {e.action === 'action' ? `„${(e.changes as { action?: string })?.action}“ ` : ''}
+              {/* nach dem Anonymisieren (Datenschutz) stehen im Verlauf keine Werte mehr */}
+              {e.action === 'action' ? ((e.changes as { action?: string } | null)?.action ? `„${(e.changes as { action: string }).action}“ ` : 'eine Aktion ') : ''}
               {ACTIONS[e.action]}
-              {(e.action === 'attach' || e.action === 'detach') && `: ${(e.changes as { name?: string })?.name}`}
+              {(e.action === 'attach' || e.action === 'detach') && (e.changes as { name?: string } | null)?.name && `: ${(e.changes as { name: string }).name}`}
               <time dateTime={e.at}>{formatDateTime(e.at)}</time>
             </div>
             {e.action === 'note' && <p className="note-body">{String((e.changes as { body?: string })?.body ?? '')}</p>}

@@ -35,9 +35,16 @@ const pages = {
   ProcessMap: () => import('./pages/ProcessMap'),
   RiskOverview: () => import('./pages/RiskOverview'),
   Notifications: () => import('./pages/Notifications'),
+  Security: () => import('./pages/Security'),
   Scan: () => import('./pages/Scan'),
   BankReconcile: () => import('./pages/BankReconcile'),
   AreaReport: () => import('./pages/AreaReport'),
+  ProjectCosting: () => import('./pages/ProjectCosting'),
+  Replenish: () => import('./pages/Replenish'),
+  EquipmentChecks: () => import('./pages/EquipmentChecks'),
+  Privacy: () => import('./pages/Privacy'),
+  CalendarFeeds: () => import('./pages/CalendarFeeds'),
+  LvView: () => import('./pages/LvView'),
   LeadReport: () => import('./pages/LeadReport'),
   Packages: () => import('./pages/Packages'),
   Modules: () => import('./pages/Modules'),
@@ -92,9 +99,17 @@ const ProcessMap = page(pages.ProcessMap, 'ProcessMap');
 const ProcessView = page(pages.ProcessMap, 'ProcessView');
 const RiskOverview = page(pages.RiskOverview, 'RiskOverview');
 const Notifications = page(pages.Notifications, 'Notifications');
+const Security = page(pages.Security, 'Security');
 const Scan = page(pages.Scan, 'Scan');
 const BankReconcile = page(pages.BankReconcile, 'BankReconcile');
 const AreaReport = page(pages.AreaReport, 'AreaReport');
+const ProjectCosting = page(pages.ProjectCosting, 'ProjectCosting');
+const ProjectCostingDetail = page(pages.ProjectCosting, 'ProjectCostingDetail');
+const Replenish = page(pages.Replenish, 'Replenish');
+const EquipmentChecks = page(pages.EquipmentChecks, 'EquipmentChecks');
+const Privacy = page(pages.Privacy, 'Privacy');
+const CalendarFeeds = page(pages.CalendarFeeds, 'CalendarFeeds');
+const LvView = page(pages.LvView, 'LvView');
 const LeadReport = page(pages.LeadReport, 'LeadReport');
 const Packages = page(pages.Packages, 'Packages');
 const Modules = page(pages.Modules, 'Modules');
@@ -168,9 +183,18 @@ function AppRoutes() {
         <Route path="schulungen/termin/:id" element={<TrainingSession />} />
         <Route path="schulungen/matrix" element={<TrainingMatrix />} />
         <Route path="benachrichtigungen" element={<Notifications />} />
+        <Route path="sicherheit" element={<Security />} />
+        <Route path="kalender-abos" element={<CalendarFeeds />} />
         <Route path="scan" element={<Scan />} />
+        <Route path="lager/nachbestellen" element={<Replenish />} />
+        <Route path="pruefungen" element={<EquipmentChecks />} />
+        <Route path="pruefungen/:id" element={<EquipmentChecks />} />
+        <Route path="einstellungen/datenschutz" element={<Privacy />} />
         <Route path="bank" element={<BankReconcile />} />
         <Route path="geschaeftsbereiche" element={<AreaReport />} />
+        <Route path="projekte/nachkalkulation" element={<ProjectCosting />} />
+        <Route path="projekte/nachkalkulation/:id" element={<ProjectCostingDetail />} />
+        <Route path="auftraege/lv/:id" element={<LvView />} />
         <Route path="vertrieb/auswertung" element={<LeadReport />} />
         <Route path="einstellungen/pakete" element={<Packages />} />
         <Route path="einstellungen/system" element={<SystemStatus />} />

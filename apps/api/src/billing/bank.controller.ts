@@ -2,8 +2,9 @@
  * Bankabgleich:
  *  - POST /api/bank/statements              Kontoauszug einlesen { name, data (Base64) } – camt.052/053/054
  *  - GET  /api/bank/lines?state=open|done|all&statementId=
- *  - POST /api/bank/lines/:id/assign        { items: [{ model: 'invoice'|'vendor_bill'|'debit'|'debit_run', id, amount?, writeoff?, writeoffReason? }] }
- *                                           debit/debit_run: schon gebuchte Einzüge eines Lastschrift-Laufs mit dem Umsatz verknüpfen;
+ *  - POST /api/bank/lines/:id/assign        { items: [{ model: 'invoice'|'vendor_bill'|'debit'|'debit_run'|'transfer'|'transfer_run', id, amount?, writeoff?, writeoffReason? }] }
+ *                                           debit/debit_run: schon gebuchte Einzüge eines Lastschrift-Laufs mit dem Umsatz verknüpfen,
+ *                                           transfer/transfer_run: ebenso die Überweisungen eines Zahlungslaufs;
  *                                           Belege beider Richtungen zusammen = Verrechnung (Rechnung minus Gutschrift), netto wie der Umsatz
  *  - POST /api/bank/lines/:id/unassign      Zuordnung lösen (Zahlungen zurücknehmen)
  *  - POST /api/bank/lines/:id/return        { paymentId } – Rücklastschrift: die Zahlung zurücknehmen, Rechnung wieder offen
@@ -29,11 +30,11 @@ const ASSIGN = z.object({
   items: z
     .array(
       z.object({
-        model: z.enum(['invoice', 'vendor_bill', 'debit', 'debit_run']),
+        model: z.enum(['invoice', 'vendor_bill', 'debit', 'debit_run', 'transfer', 'transfer_run']),
         id: z.number().int(),
         amount: z.number().nonnegative().optional(),
         writeoff: z.number().nonnegative().optional(),
-        writeoffReason: z.enum(['skonto', 'difference', 'bad_debt']).nullable().optional(),
+        writeoffReason: z.enum(['skonto', 'difference', 'bad_debt', 'construction_tax']).nullable().optional(),
       }),
     )
     .min(1)
@@ -118,7 +119,7 @@ export class BankController {
     need(user, 'bank_statement_line', 'write');
     const { items } = ASSIGN.parse(body);
     if (items.some((i) => i.model === 'invoice' || i.model === 'debit' || i.model === 'debit_run')) need(user, 'invoice_payment', 'create');
-    if (items.some((i) => i.model === 'vendor_bill')) need(user, 'vendor_bill', 'write');
+    if (items.some((i) => i.model === 'vendor_bill' || i.model === 'transfer' || i.model === 'transfer_run')) need(user, 'vendor_bill', 'write');
     return db.transaction(async (tx) => {
       const n = await assignLine(tx, user, id, items);
       const [l] = await tx.select().from(bankStatementLines).where(eq(bankStatementLines.id, id));

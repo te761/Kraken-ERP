@@ -319,7 +319,7 @@ describe('Issue #6: Zahlungsbedingung mit Skonto, Steuer ohne Satz, deutsches Za
     assert.equal((await q(`select payment_term_days from partners where odoo_ref = '__export__.res_partner_101_cf915980'`))[0].payment_term_days, 30);
     assert.doesNotMatch(r.out, /Zahlungsbedingung „account\./);
     const prods = await q(`select default_code, sale_price, cost_price, tax_rate from products where default_code in ('PE32G', 'PE40G') order by 1`);
-    assert.deepEqual(prods.map((x) => [x.default_code, x.sale_price, x.cost_price, x.tax_rate]), [['PE32G', '1234.56', '1.00', '19'], ['PE40G', '6.20', '2.95', '19']]);
+    assert.deepEqual(prods.map((x) => [x.default_code, x.sale_price, x.cost_price, x.tax_rate]), [['PE32G', '1234.56', '1.0000', '19'], ['PE40G', '6.20', '2.9500', '19']]);
     assert.match(r.out, /Produkt „PE 100-RC Rohr da40 SDR11 gelb \(Gas\)“: in Odoo ohne Steuer – mit 19 % übernommen, bitte prüfen/);
   });
 

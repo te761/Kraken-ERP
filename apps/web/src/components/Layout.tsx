@@ -93,6 +93,8 @@ export function Layout() {
           >
             <p className="menu-note">{me?.login}</p>
             <Link to="/benachrichtigungen">Benachrichtigungen einstellen</Link>
+            <Link to="/sicherheit">Anmeldung & Sicherheit</Link>
+            <Link to="/kalender-abos">Kalender-Abos</Link>
             <button
               type="button"
               onClick={async () => {

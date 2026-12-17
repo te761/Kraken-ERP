@@ -142,3 +142,25 @@ test('Mit NODERED_ALLOW_CODE=1 bearbeiten nur Administratoren; Node-RED prüft �
   assert.ok(hasPermission('*', 'kraken.webhooks.approve'));
   assert.ok(!hasPermission('read', 'flows.write'));
 });
+
+test('Zwei-Faktor: Code hinter dem Passwort wird an Kraken weitergereicht, ohne Code kein Zugang', async () => {
+  const w = world();
+  const bodies = [];
+  const base = w.fetch;
+  // Kraken-Ersatz mit zweitem Faktor: richtiges Passwort ohne Code → { twoFactor: 'code' } (200, aber kein Token)
+  w.fetch = async (url, init = {}) => {
+    if (url.endsWith('/api/auth/login')) {
+      const b = JSON.parse(init.body);
+      bodies.push(b);
+      if (b.login === 'anna@x') {
+        const ok = b.codeInPassword && b.password === 'pw 123456';
+        return { status: 200, ok: true, json: async () => (ok ? { token: 'tok-anna@x', user: { login: 'anna@x', permissions: ['prozesse.view'] } } : { twoFactor: 'code' }) };
+      }
+    }
+    return base(url, init);
+  };
+  const a = w.auth();
+  assert.equal(await a.authenticate('anna@x', 'pw'), null, 'ohne Code kein Zugang (keine Ausnahme)');
+  assert.deepEqual(await a.authenticate('anna@x', 'pw 123456'), { username: 'anna@x', permissions: 'read' });
+  assert.ok(bodies.every((b) => b.codeInPassword === true), 'Kraken trennt den Code ab – nur wenn das Konto einen zweiten Faktor hat');
+});

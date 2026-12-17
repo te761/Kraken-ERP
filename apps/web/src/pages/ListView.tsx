@@ -13,7 +13,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ActionMeta, api, download, FieldMeta, ListResult, ModelMeta, Rec, saveFile } from '../api';
 import { ActionDialog } from '../components/ActionDialog';
-import { formatValue, stateTone } from '../format';
+import { formatValue, matches, stateTone } from '../format';
 import { ViewSwitch } from '../components/ViewSwitch';
 import { KanbanView } from './KanbanView';
 import { useModel } from '../session';
@@ -95,6 +95,7 @@ function List({ def }: { def: ModelMeta }) {
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [listAction, setListAction] = useState<ActionMeta | null>(null);
+  const [bulkAction, setBulkAction] = useState<ActionMeta | null>(null);
 
   async function runListAction(a: ActionMeta, input: Record<string, unknown>) {
     const res = await api<{ message: string; file?: { name: string; mimeType: string; base64: string } }>(`/models/${def.name}/list-actions/${a.key}`, { method: 'POST', body: input });
@@ -251,6 +252,31 @@ function List({ def }: { def: ModelMeta }) {
     }
   }
 
+  /** Aktion des Modells für alle ausgewählten Datensätze (z. B. „Als Produkt übernehmen“) */
+  async function runBulkAction(a: ActionMeta, input: Record<string, unknown>) {
+    const res = await api<{ done: number; errors: { id: number; message: string }[] }>(`/models/${model}/bulk-action`, {
+      method: 'POST',
+      body: { ids: selectedIds, key: a.key, input },
+    });
+    const failed = res.errors.length ? ` ${res.errors.length} nicht möglich: ${[...new Set(res.errors.map((e) => e.message))].join('; ')}` : '';
+    setMessage({ kind: res.errors.length ? 'error' : 'ok', text: `„${a.label}“: ${res.done} erledigt.${failed}` });
+    setRowSelection({});
+    qc.invalidateQueries({ queryKey: ['list'] });
+  }
+
+  async function startBulkAction(a: ActionMeta) {
+    if (a.input.length) return setBulkAction(a);
+    if (a.confirm && !confirm(a.confirm)) return;
+    setBusy(true);
+    try {
+      await runBulkAction(a, {});
+    } catch (err) {
+      setMessage({ kind: 'error', text: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runBulk(action: 'archive' | 'unarchive' | 'delete') {
     if (action === 'delete' && !confirm(`${selectedIds.length} ${def.labelPlural} endgültig löschen?`)) return;
     setBusy(true);
@@ -344,6 +370,13 @@ function List({ def }: { def: ModelMeta }) {
           <button type="button" className="btn small" disabled={busy} onClick={() => runExport('xlsx', true)}>
             Als Excel exportieren
           </button>
+          {def.actions
+            .filter((a) => a.bulk && selectedRows.some((r) => matches(a.visibleIf, r)))
+            .map((a) => (
+              <button key={a.key} type="button" className="btn small" disabled={busy} onClick={() => startBulkAction(a)}>
+                {a.label}
+              </button>
+            ))}
           {def.archivable && def.access.write && selectedRows.some((r) => r.active !== false) && (
             <button type="button" className="btn small" disabled={busy} onClick={() => runBulk('archive')}>
               Archivieren
@@ -379,6 +412,14 @@ function List({ def }: { def: ModelMeta }) {
         </p>
       )}
       {error && <p className="banner error">{(error as Error).message}</p>}
+      {bulkAction && (
+        <ActionDialog
+          action={{ ...bulkAction, label: `${bulkAction.label} (${selectedIds.length} ausgewählt)` }}
+          defaultsUrl={`/models/${model}/${selectedIds[0]}/actions/${bulkAction.key}/defaults`}
+          onRun={(input) => runBulkAction(bulkAction, input)}
+          onClose={() => setBulkAction(null)}
+        />
+      )}
       {listAction && (
         <ActionDialog
           action={listAction}

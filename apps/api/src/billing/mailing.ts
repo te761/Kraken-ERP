@@ -48,7 +48,8 @@ function values(d: Loaded, extra: Record<string, string> = {}) {
     betrag: money.format(Number(d.inv.amountTotal)),
     faellig: d.inv.dueDate ? formatDate(d.inv.dueDate) : 'sofort',
     datum: d.inv.invoiceDate ? formatDate(d.inv.invoiceDate) : '',
-    offen: money.format(Number(d.inv.amountResidual)),
+    // ohne laufenden Sicherheitseinbehalt (noch nicht fällig)
+    offen: money.format(Number(d.inv.amountDue ?? d.inv.amountResidual)),
     unternehmen: d.company?.name ?? '',
     ...extra,
   };

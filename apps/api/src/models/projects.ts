@@ -89,6 +89,15 @@ export const projectModel = defineModel({
   },
   actions: [
     {
+      key: 'costing',
+      label: 'Nachkalkulation',
+      permission: 'read',
+      requires: 'project.costing',
+      async run(record) {
+        return { message: 'Nachkalkulation öffnen', url: `/projekte/nachkalkulation/${record.id}` };
+      },
+    },
+    {
       key: 'apply_template',
       label: 'Schritte aus Vorlage anlegen',
       input: { templateId: { label: 'Vorlage', type: 'many2one', relation: 'project_template', required: true } },

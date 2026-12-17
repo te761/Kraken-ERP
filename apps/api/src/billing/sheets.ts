@@ -20,6 +20,7 @@ import type { UserContext } from '../core/model';
 import { nextSequence } from '../core/sequences';
 import { isImage, isPdf, readDocument } from '../inbox/reader';
 import { errText } from '../core/logsafe';
+import { withOz } from './invoicing';
 
 const log = new Logger('Aufmaßblätter');
 const MAX_PAGES = 200;
@@ -286,7 +287,7 @@ export async function suggestQuantities(tx: Tx, orderId: number, text: string): 
     .select({ id: saleOrderLines.id, description: saleOrderLines.description, code: products.defaultCode })
     .from(saleOrderLines)
     .leftJoin(products, eq(products.id, saleOrderLines.productId))
-    .where(and(eq(saleOrderLines.orderId, orderId), eq(saleOrderLines.active, true)));
+    .where(and(eq(saleOrderLines.orderId, orderId), eq(saleOrderLines.active, true), eq(saleOrderLines.displayType, 'item')));
   const out: SheetRecognition['quantities'] = [];
   const textLines = text.split(/\r?\n/).filter((l) => l.trim().length > 2);
   for (const ol of lines) {
@@ -354,7 +355,7 @@ export async function takeOver(
     .select({ l: saleOrderLines, uom: uoms.id })
     .from(saleOrderLines)
     .leftJoin(uoms, eq(uoms.id, saleOrderLines.uomId))
-    .where(eq(saleOrderLines.orderId, orderId));
+    .where(and(eq(saleOrderLines.orderId, orderId), eq(saleOrderLines.displayType, 'item')));
   const first = sheets.sort((a, b) => a.id - b.id)[0];
   for (const p of positions) {
     const ol = p.orderLineId ? orderLines.find((x) => x.l.id === p.orderLineId)?.l : undefined;
@@ -364,7 +365,7 @@ export async function takeOver(
       measurementId: m.id,
       orderLineId: ol?.id ?? null,
       productId: ol?.productId ?? null,
-      description: (ol?.description ?? p.description ?? 'Leistung').slice(0, 500),
+      description: (ol ? withOz(ol) : (p.description ?? 'Leistung')).slice(0, 500),
       quantity: String(p.quantity),
       uomId: ol?.uomId ?? null,
       unitPrice: ol?.unitPrice ?? '0',

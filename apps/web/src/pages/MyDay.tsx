@@ -207,15 +207,32 @@ export function MyDay() {
   );
 }
 
+interface ProjectChoice {
+  id: number;
+  name: string;
+  code: string | null;
+  /** heute eingeplant */
+  today?: boolean;
+  partner?: string | null;
+}
 interface SelfStatus {
   name: string;
   openSince: string | null;
+  openProject: ProjectChoice | null;
   todayMinutes: number;
   todayNetMinutes: number;
   balanceMinutes: number;
+  projects: ProjectChoice[];
 }
+const projectLabel = (p: ProjectChoice) => (p.code ? `${p.code} – ${p.name}` : p.name);
+/** Auswahl im Feld: '' = ohne Projekt (nach Einsatzplan), sonst die Projekt-ID */
+const SEARCH = 'search';
 
-/** Kommen/Gehen in der App (z. B. direkt auf der Baustelle) – dieselben Regeln wie am Kiosk */
+/**
+ * Kommen/Gehen in der App (z. B. direkt auf der Baustelle) – dieselben Regeln wie am Kiosk.
+ * Projektzeit: beim Kommen ein Projekt wählen und unterwegs wechseln. Ohne Auswahl verteilt sich die Zeit wie bisher nach
+ * dem Einsatzplan (Lohnexport je Kostenstelle, Nachkalkulation).
+ */
 function ClockCard() {
   const qc = useQueryClient();
   // läuft die Zeit, jede Minute neu holen (Pause nach ArbZG rechnet die Datenbank)
@@ -225,22 +242,95 @@ function ClockCard() {
     retry: false,
     refetchInterval: (q) => (q.state.data?.openSince ? 60_000 : false),
   });
+  /** gewählt, aber noch nicht gebucht; null = unverändert (beim Gehen: laufendes Projekt) */
+  const [choice, setChoice] = useState<string | null>(null);
+  const [found, setFound] = useState<ProjectChoice[]>([]);
+  const done = () => {
+    setChoice(null);
+    return qc.invalidateQueries({ queryKey: ['attendance-self'] });
+  };
   const toggle = useMutation({
-    mutationFn: () => api<{ status: string; autoClosedAt?: string }>('/attendance/self', { method: 'POST' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['attendance-self'] }),
+    mutationFn: (projectId: number | null) =>
+      api<{ status: string; autoClosedAt?: string }>('/attendance/self', { method: 'POST', body: projectId ? { projectId } : {} }),
+    onSuccess: done,
+  });
+  const change = useMutation({
+    mutationFn: (projectId: number | null) => api<{ status: string }>('/attendance/self/project', { method: 'POST', body: { projectId } }),
+    onSuccess: done,
   });
   if (!status.data) return null;
-  const open = status.data.openSince ? new Date(status.data.openSince) : null;
-  const today = status.data.todayNetMinutes;
+  const s = status.data;
+  const open = s.openSince ? new Date(s.openSince) : null;
+  const current = s.openProject ? String(s.openProject.id) : '';
+  const value = choice ?? (open ? current : '');
+  const picked = value && value !== SEARCH ? Number(value) : null;
+  const options = [...s.projects, ...found.filter((f) => !s.projects.some((p) => p.id === f.id))];
+  if (s.openProject && !options.some((p) => p.id === s.openProject!.id)) options.unshift(s.openProject);
+  const today = options.filter((p) => p.today);
+  const other = options.filter((p) => !p.today);
+  const switching = !!open && value !== SEARCH && value !== current;
+  const busy = toggle.isPending || change.isPending;
+  const error = (toggle.error ?? change.error) as Error | null;
   return (
     <section className={`clock-card${open ? ' is-in' : ''}`} aria-label="Kommen und Gehen">
-      <div>
+      <div className="clock-main">
         <p className="clock-state">{open ? `Angemeldet seit ${timeFmt.format(open)}` : 'Nicht angemeldet'}</p>
+        {open && <p className="clock-project">{s.openProject ? `Auf ${projectLabel(s.openProject)}` : 'Ohne Projekt – nach Einsatzplan'}</p>}
         <p className="clock-facts">
-          <span>Heute <b className="num">{formatMinutes(today)} h</b></span>
-          <span>Zeitkonto <b className="num">{formatMinutes(status.data.balanceMinutes, true)} h</b></span>
+          <span>Heute <b className="num">{formatMinutes(s.todayNetMinutes)} h</b></span>
+          <span>Zeitkonto <b className="num">{formatMinutes(s.balanceMinutes, true)} h</b></span>
         </p>
-        {toggle.error && <p className="clock-error" role="alert">{(toggle.error as Error).message}</p>}
+      </div>
+      <button
+        type="button"
+        className={`btn clock-toggle${open ? '' : ' primary'}`}
+        disabled={busy || (!open && value === SEARCH)}
+        onClick={() => toggle.mutate(open ? null : picked)}
+      >
+        {open ? 'Gehen' : 'Kommen'}
+      </button>
+      <div className="clock-more">
+        <div className="clock-pick">
+          <label htmlFor="clock-project">{open ? 'Projekt wechseln' : 'Projekt'}</label>
+          <div className="clock-pick-row">
+            <select id="clock-project" value={value} disabled={busy} onChange={(e) => setChoice(e.target.value)}>
+              <option value="">Ohne Projekt – nach Einsatzplan</option>
+              {today.length > 0 && (
+                <optgroup label="Heute eingeplant">
+                  {today.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {projectLabel(p)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {other.length > 0 && (
+                <optgroup label={today.length ? 'Weitere' : 'Zuletzt gebucht'}>
+                  {other.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {projectLabel(p)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <option value={SEARCH}>Anderes Projekt suchen …</option>
+            </select>
+            {switching && (
+              <button type="button" className="btn" disabled={busy} onClick={() => change.mutate(picked)}>
+                Wechseln
+              </button>
+            )}
+          </div>
+        </div>
+        {value === SEARCH && (
+          <ProjectSearch
+            onPick={(p) => {
+              setFound((xs) => [p, ...xs.filter((x) => x.id !== p.id)]);
+              setChoice(String(p.id));
+            }}
+          />
+        )}
+        {error && <p className="clock-error" role="alert">{error.message}</p>}
         {toggle.data?.status === 'in' && toggle.data.autoClosedAt && (
           <p className="clock-error" role="alert">
             Sie wurden heute um {timeFmt.format(new Date(toggle.data.autoClosedAt))} automatisch abgemeldet – das war deshalb ein neues Kommen. Wollten Sie gehen? Dann gleich noch einmal „Gehen“ und den Tag prüfen lassen.
@@ -248,10 +338,37 @@ function ClockCard() {
         )}
         <TimesheetLinks />
       </div>
-      <button type="button" className={`btn${open ? '' : ' primary'}`} disabled={toggle.isPending} onClick={() => toggle.mutate()}>
-        {open ? 'Gehen' : 'Kommen'}
-      </button>
     </section>
+  );
+}
+
+/** Laufendes Projekt ohne heutigen Einsatz finden (Name, Kürzel oder Auftraggeber) */
+function ProjectSearch({ onPick }: { onPick: (p: ProjectChoice) => void }) {
+  const [q, setQ] = useState('');
+  const term = q.trim();
+  const res = useQuery({
+    queryKey: ['attendance-projects', term],
+    queryFn: () => api<{ items: ProjectChoice[] }>(`/attendance/self/projects?q=${encodeURIComponent(term)}`),
+    enabled: term.length >= 2,
+    staleTime: 30_000,
+  });
+  return (
+    <div className="clock-search">
+      <input type="search" autoFocus placeholder="Projekt, Kürzel oder Auftraggeber" aria-label="Projekt suchen" value={q} onChange={(e) => setQ(e.target.value)} />
+      {term.length >= 2 && res.data && (
+        <ul>
+          {res.data.items.length === 0 && <li className="muted">Kein laufendes Projekt gefunden</li>}
+          {res.data.items.map((p) => (
+            <li key={p.id}>
+              <button type="button" className="link-btn" onClick={() => onPick(p)}>
+                {projectLabel(p)}
+              </button>
+              {p.partner && <small className="muted"> {p.partner}</small>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 

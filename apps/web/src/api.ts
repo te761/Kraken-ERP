@@ -143,7 +143,7 @@ export interface FieldMeta {
   hidden?: boolean;
   widget?: string;
   /** Auswahl einschränken: Zielfeld = Wert aus diesem Datensatz (field) bzw. aus dem verknüpften (via) */
-  domain?: { target: string; field: string; via?: { model: string; field: string } }[];
+  domain?: { target: string; field: string; via?: { model: string; field: string }; value?: string }[];
   /** decimal: Nachkommastellen */
   digits?: number;
   /** Feldrecht: ohne canSee sind die Werte leer (außer in der eigenen Zeile, `self` = Feld mit dem Benutzer des Datensatzes) */
@@ -162,6 +162,8 @@ export interface ModelMeta {
   defaultView: 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
   /** Speichern ändert die Modellbeschreibung (eigene Felder) */
   reloadsMeta?: boolean;
+  /** Dateiauswahl unter „Fotos und Dateien“; '' = jede Datei, fehlt = Standard */
+  attachAccept?: string;
   /** beim Anlegen auf Dubletten prüfen (Kontakte, Leads) */
   duplicateCheck?: boolean;
   kanban?: { groupBy: string; fields: string[]; date?: string; people?: string; doneIf?: Record<string, unknown> };
@@ -205,6 +207,8 @@ export interface ActionMeta {
   visibleIf?: Record<string, unknown>;
   confirm?: string;
   primary: boolean;
+  /** auch für mehrere ausgewählte Datensätze in der Liste */
+  bulk?: boolean;
   hasDefaults?: boolean;
   input: FieldMeta[];
 }
@@ -251,8 +255,11 @@ export interface HistoryEntry {
 
 /* ───────────── Dateien (Export, PDF) ───────────── */
 
-async function fetchFile(path: string): Promise<{ blob: Blob; name: string }> {
-  const res = await fetch(`/api${path}`, { headers: authHeaders() });
+async function fetchFile(path: string, body?: unknown): Promise<{ blob: Blob; name: string }> {
+  const res = await fetch(
+    `/api${path}`,
+    body === undefined ? { headers: authHeaders() } : { method: 'POST', headers: { ...authHeaders(), 'content-type': 'application/json' }, body: JSON.stringify(body) },
+  );
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new ApiError(data.message ?? `Fehler ${res.status}`, res.status);
@@ -263,9 +270,9 @@ async function fetchFile(path: string): Promise<{ blob: Blob; name: string }> {
   return { blob: await res.blob(), name: star ? decodeURIComponent(star) : (plain ?? 'download') };
 }
 
-/** Datei herunterladen (mit Anmeldung, daher nicht über einen einfachen Link). */
-export async function download(path: string) {
-  const { blob, name } = await fetchFile(path);
+/** Datei herunterladen (mit Anmeldung, daher nicht über einen einfachen Link); mit `body` als POST (z. B. Datenauskunft). */
+export async function download(path: string, body?: unknown) {
+  const { blob, name } = await fetchFile(path, body);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

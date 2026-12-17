@@ -4,10 +4,11 @@
  */
 import { and, eq, sql } from 'drizzle-orm';
 import { serviceContractDevices, serviceContractLines, serviceContracts } from '../db/schema';
-import { defineModel, Options } from '../core/model';
+import { defineModel, HookContext, Options } from '../core/model';
 import { UserError } from '../core/errors';
 import { ensureProject, invoiceContract, runContractJobs, scheduleContract, today } from '../contracts/contracts';
 import { fromProduct, needDescription, TAX } from './billing';
+import { listPrice, partnerPriceList } from './pricing';
 
 const STATES: Options = [
   ['draft', 'Entwurf'],
@@ -243,19 +244,31 @@ export const serviceContractLineModel = defineModel({
     description: { label: 'Beschreibung', type: 'char', maxLength: 500, list: true, search: true, help: 'Leer = Produktname' },
     quantity: { label: 'Menge', type: 'decimal', required: true, list: true },
     uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true },
-    unitPrice: { label: 'Preis je Zeitraum (netto)', type: 'money', list: true, help: 'Leer = Verkaufspreis des Produkts' },
+    unitPrice: { label: 'Preis je Zeitraum (netto)', type: 'money', list: true, help: 'Leer = Preis aus der Preisliste des Kunden, sonst Verkaufspreis des Produkts' },
     taxRate: { label: 'Umsatzsteuer', type: 'selection', options: TAX, help: 'Leer = Steuer des Produkts' },
     subtotal: { label: 'Betrag (netto)', type: 'money', readonly: true, list: true },
     sequence: { label: 'Reihenfolge', type: 'int' },
   },
   hooks: {
     async beforeCreate(data, ctx) {
+      if (data.productId && (data.unitPrice === undefined || data.unitPrice === null)) await contractPrice(data, ctx, data.contractId as number);
       await fromProduct(data, ctx);
       needDescription(data);
     },
     async beforeWrite(data, old, ctx) {
-      if (data.productId && data.productId !== old.productId) await fromProduct(data, ctx);
+      if (data.productId && data.productId !== old.productId) {
+        if (data.unitPrice === undefined) await contractPrice(data, ctx, old.contractId as number);
+        await fromProduct(data, ctx);
+      }
     },
   },
 });
+
+/** Preis aus der Preisliste des Kunden (Verträge haben keinen Rabatt: er steckt im Preis) */
+async function contractPrice(data: Record<string, unknown>, ctx: HookContext, contractId: number) {
+  const [c] = await ctx.tx.select({ partnerId: serviceContracts.partnerId, companyId: serviceContracts.companyId }).from(serviceContracts).where(eq(serviceContracts.id, contractId));
+  if (!c) return;
+  const p = await listPrice(ctx.tx, await partnerPriceList(ctx.tx, c.partnerId, c.companyId), data.productId as number, data.quantity, null);
+  if (p) data.unitPrice = (Math.round(Number(p.unitPrice) * (1 - Number(p.discount) / 100) * 100) / 100).toFixed(2);
+}
 

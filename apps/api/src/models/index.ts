@@ -1,5 +1,5 @@
 import { registerModels } from '../core/registry';
-import { apiKeyModel, companyModel, roleModel, sequenceModel, userModel } from './base';
+import { apiKeyModel, calendarFeedModel, companyModel, roleModel, sequenceModel, userModel } from './base';
 import { partnerBankModel, partnerModel } from './contacts';
 import { departmentModel, employeeModel } from './hr';
 import { productCategoryModel, productModel, uomModel } from './products';
@@ -8,6 +8,8 @@ import { assignmentModel } from './planning';
 import { maintenanceTagModel, vehicleAccidentModel, vehicleCardModel, vehicleContractModel, vehicleContractTypeModel, vehicleFuelingModel, vehicleMaintenanceModel, vehicleModel, vehicleOdometerModel, vehicleServicePlanModel } from './fleet';
 import { cableCutModel, cablePieceModel, stockInventoryLineModel, stockInventoryModel, stockLocationModel, stockMoveModel, stockQuantModel } from './stock';
 import { materialRequestLineModel, materialRequestModel, purchaseOrderLineModel, purchaseOrderModel } from './purchase';
+import { stockReorderRuleModel } from './reorder';
+import { datanormImportModel, supplierDiscountModel, supplierItemModel } from './supplier';
 import { inboxMessageModel, vendorBillLineModel, vendorBillModel, vendorBillPaymentModel } from './vendorbills';
 import { attendanceDayModel, attendanceModel } from './attendance';
 import { expenseAdvanceModel, expenseCountryModel, expenseModel, expenseRateModel, expenseTripModel } from './expense';
@@ -16,6 +18,8 @@ import { datevPaymentExportModel } from './datev';
 import { workOrderModel, workOutputModel, workQuotaModel, workTargetModel, workUnitTypeModel } from './performance';
 import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payrollSurchargeModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
+import { equipmentKindModel, equipmentModel, equipmentTestModel } from './equipment';
+import { priceListItemModel, priceListModel, textSnippetModel } from './pricing';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
@@ -24,6 +28,8 @@ import { customFieldModel } from './customFields';
 import { deviceKindModel, taxNoteModel } from './lookups';
 import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
+import { paymentRunLineModel, paymentRunModel } from './transfer';
+import { constructionTaxReturnModel, guaranteeModel, taxExemptionModel } from './securities';
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
 import {
@@ -56,6 +62,11 @@ export function registerAllModels() {
     serviceContractModel,
   debitRunModel,
   debitRunLineModel,
+  paymentRunModel,
+  paymentRunLineModel,
+  guaranteeModel,
+  taxExemptionModel,
+  constructionTaxReturnModel,
   ticketModel,
   ticketTeamModel,
   qmDocumentModel,
@@ -93,6 +104,9 @@ export function registerAllModels() {
     measurementLineModel,
     invoiceModel,
     invoiceLineModel,
+    priceListModel,
+    priceListItemModel,
+    textSnippetModel,
     invoicePaymentModel,
     bankStatementModel,
     bankStatementLineModel,
@@ -107,6 +121,9 @@ export function registerAllModels() {
     materialRequestLineModel,
     purchaseOrderModel,
     purchaseOrderLineModel,
+    supplierItemModel,
+    supplierDiscountModel,
+    datanormImportModel,
     vendorBillModel,
     vendorBillLineModel,
     vendorBillPaymentModel,
@@ -145,6 +162,7 @@ export function registerAllModels() {
     stockInventoryModel,
     stockInventoryLineModel,
     stockLocationModel,
+    stockReorderRuleModel,
     vehicleModel,
     vehicleMaintenanceModel,
     vehicleAccidentModel,
@@ -152,6 +170,9 @@ export function registerAllModels() {
     findingModel,
     injuryModel,
     healthCheckModel,
+    equipmentModel,
+    equipmentTestModel,
+    equipmentKindModel,
     companyModel,
     userModel,
     roleModel,
@@ -165,6 +186,7 @@ export function registerAllModels() {
     bodyPartModel,
     maintenanceTagModel,
     apiKeyModel,
+    calendarFeedModel,
     customFieldModel,
     termModel,
     authProviderModel,

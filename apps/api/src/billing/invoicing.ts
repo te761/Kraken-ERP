@@ -21,6 +21,7 @@ import {
   partners,
   projects,
   saleOrderLines,
+  type GaebLineInfo,
   saleOrders,
   tasks,
   taxNotes,
@@ -36,6 +37,8 @@ import { splitTax } from './tax-split';
 import type { UserContext } from '../core/model';
 import { BRAND, formatDate, formatIban, GREY, mm, money, renderLetter } from '../core/pdf';
 import { buildXRechnung } from './xrechnung';
+import { lvStructure, type LvLine, type LvRow } from './structure';
+import { defaultSnippet, fillPlaceholders, snippetDocuments, type SnippetValues } from './snippets';
 
 type Row = Record<string, unknown>;
 const num = (v: unknown) => Number(v ?? 0);
@@ -82,7 +85,7 @@ export async function importReportLines(tx: Tx, m: Row) {
       measurementId: m.id as number,
       orderLineId: ol?.id ?? null,
       productId: f.productId,
-      description: ol?.description ?? f.description ?? 'Leistung',
+      description: (ol ? withOz(ol) : (f.description ?? 'Leistung')).slice(0, 500),
       quantity: f.quantity,
       uomId: f.uomId ?? ol?.uomId ?? null,
       unitPrice: ol?.unitPrice ?? '0',
@@ -160,7 +163,7 @@ export async function importFormServices(tx: Tx, m: Row, order: Row) {
       measurementId: m.id as number,
       orderLineId: ol?.id ?? null,
       productId: f.productId,
-      description: (ol?.description ?? f.productName ?? f.label).slice(0, 500),
+      description: (ol ? withOz(ol) : (f.productName ?? f.label)).slice(0, 500),
       quantity: f.quantity,
       uomId: ol?.uomId ?? f.uomId ?? null,
       unitPrice: ol?.unitPrice ?? '0',
@@ -207,6 +210,9 @@ export interface InvoiceOptions {
 
 type NewLine = typeof invoiceLines.$inferInsert;
 
+/** Beschreibung mit Ordnungszahl, damit Rechnung und Aufmaß des Kunden zum Leistungsverzeichnis passen */
+export const withOz = (l: { positionNo: string | null; description: string }) => (l.positionNo ? `${l.positionNo} ${l.description}` : l.description);
+
 export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: Row, opts: InvoiceOptions): Promise<number> {
   const ids = [order.id as number, ...(opts.extraOrderIds ?? []).filter((id) => id !== order.id)];
   const orders = await tx.select().from(saleOrders).where(inArray(saleOrders.id, ids));
@@ -241,7 +247,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     const byRate = await tx
       .select({ taxRate: saleOrderLines.taxRate, net: sql<string>`sum(${saleOrderLines.subtotal})` })
       .from(saleOrderLines)
-      .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true)))
+      .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true), eq(saleOrderLines.displayType, 'item'), eq(saleOrderLines.optional, false)))
       .groupBy(saleOrderLines.taxRate);
     let rest = total;
     byRate.forEach((g, i) => {
@@ -254,7 +260,12 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     const basis = opts.basis ?? (order.billingMethod as 'measured' | 'ordered');
     for (const o of orders) {
       const before = lines.length;
-      const olines = await tx.select().from(saleOrderLines).where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true))).orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id));
+      // nur echte Positionen – Überschriften und Hinweistexte haben weder Menge noch Preis
+      const olines = await tx
+        .select()
+        .from(saleOrderLines)
+        .where(and(eq(saleOrderLines.orderId, o.id), eq(saleOrderLines.active, true), eq(saleOrderLines.displayType, 'item')))
+        .orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id));
       const prefix = multi ? `${o.number}: ` : '';
       if (basis === 'measured') {
         const ms = await tx.select().from(measurements).where(and(eq(measurements.orderId, o.id), eq(measurements.state, 'approved'))).orderBy(asc(measurements.periodStart), asc(measurements.id));
@@ -289,7 +300,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
             lines.push({
               invoiceId: 0,
               productId: g.ol.productId,
-              description: `${prefix}${g.ol.description}${suffix ? ` (${suffix})` : ''}`,
+              description: `${prefix}${withOz(g.ol)}${suffix ? ` (${suffix})` : ''}`.slice(0, 500),
               quantity: g.qty.toFixed(2),
               uomId: g.ol.uomId,
               unitPrice: g.ol.unitPrice,
@@ -350,7 +361,7 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
           lines.push({
             invoiceId: 0,
             productId: ol.productId,
-            description: `${prefix}${ol.description}`,
+            description: `${prefix}${withOz(ol)}`.slice(0, 500),
             quantity: open.toFixed(2),
             uomId: ol.uomId,
             unitPrice: ol.unitPrice,
@@ -414,6 +425,11 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     );
   }
 
+  // Standardtexte (Textbausteine) der Rechnungsart, sonst die eingebauten; Platzhalter füllt erst der Druck
+  const docs = snippetDocuments({ model: 'invoice', invoiceType: opts.invoiceType });
+  const area = (order.businessAreaId as number | null) ?? null;
+  const intro = (await defaultSnippet(tx, 'intro', docs, order.companyId as number, area)) ?? INTRO[opts.invoiceType];
+  const footer = await defaultSnippet(tx, 'footer', docs, order.companyId as number, area);
   const [inv] = await tx
     .insert(invoices)
     .values({
@@ -430,7 +446,9 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
       customerRef: (order.customerRef as string) ?? null,
       frameOrderRef: (order.frameOrderRef as string) ?? null,
       reverseCharge: !!partner?.reverseCharge,
-      introText: INTRO[opts.invoiceType],
+      introText: intro,
+      footerText: footer,
+      priceListId: (order.priceListId as number | null) ?? null,
       companyId: order.companyId as number,
       createdBy: user.id,
       updatedBy: user.id,
@@ -572,7 +590,7 @@ export async function loadInvoice(tx: Tx, id: number) {
     .orderBy(asc(invoiceLines.sequence), asc(invoiceLines.id));
   const [partner] = await tx.select().from(partners).where(eq(partners.id, inv.partnerId));
   const [company] = await tx.select().from(companies).where(eq(companies.id, inv.companyId ?? 0));
-  const [order] = inv.orderId ? await tx.select({ number: saleOrders.number }).from(saleOrders).where(eq(saleOrders.id, inv.orderId)) : [];
+  const [order] = inv.orderId ? await tx.select({ number: saleOrders.number, name: saleOrders.name }).from(saleOrders).where(eq(saleOrders.id, inv.orderId)) : [];
   const [project] = inv.projectId ? await tx.select({ name: projects.name }).from(projects).where(eq(projects.id, inv.projectId)) : [];
   const [reversed] = inv.reversalOfId ? await tx.select({ number: invoices.number, invoiceDate: invoices.invoiceDate }).from(invoices).where(eq(invoices.id, inv.reversalOfId)) : [];
   // Pflichttexte der Steuerhinweise an den Positionen (z. B. Steuerbefreiung)
@@ -584,6 +602,25 @@ export async function loadInvoice(tx: Tx, id: number) {
 }
 
 type Loaded = Awaited<ReturnType<typeof loadInvoice>>;
+
+/** Werte der Platzhalter in Einleitung und Schlusstext einer Rechnung */
+function invoiceSnippetValues(d: Loaded): SnippetValues {
+  const { inv } = d;
+  const period = inv.serviceStart ? (inv.serviceEnd && inv.serviceEnd !== inv.serviceStart ? `${formatDate(inv.serviceStart)} – ${formatDate(inv.serviceEnd)}` : formatDate(inv.serviceStart)) : '';
+  return {
+    kunde: d.partner.name,
+    projekt: d.project?.name,
+    // Rechnung ohne Auftrag (oder Auftrag ohne Bezeichnung): das Projekt – sonst stünde „für berechnen wir …“ im Text
+    bezeichnung: d.order?.name || d.project?.name,
+    nummer: inv.number ?? 'Entwurf',
+    datum: formatDate(inv.invoiceDate ?? today()),
+    zahlungsziel: inv.paymentTermDays,
+    faellig_am: inv.dueDate ? formatDate(inv.dueDate) : '',
+    bestellnummer: inv.customerRef,
+    leistungszeitraum: period,
+    firma: d.company?.name,
+  };
+}
 
 export function invoiceTitle(inv: Loaded['inv']) {
   if (inv.kind === 'credit_note') return 'Gutschrift (Storno)';
@@ -623,6 +660,86 @@ export function positionsTable(lines: PdfLine[], prefix = ''): Content {
   };
 }
 
+type LvPdfLine = PdfLine & LvLine & { longText: string | null; displayType: string };
+
+/**
+ * Positionstabelle des Angebots mit Gliederung: Titel (fett, mit Zwischensumme), Positionen mit Ordnungszahl und Langtext,
+ * Hinweistexte (kursiv, ohne Menge und Preis). Wahl-/Bedarfspositionen im gegliederten Angebot: Betrag in Klammern.
+ */
+export function lvTable(rows: LvRow<LvPdfLine>[], opts: { longText: boolean; prefix?: string }): Content {
+  const prefix = opts.prefix ?? '';
+  const head = ['Pos.', 'Beschreibung', 'Menge', 'Einheit', 'Einzelpreis', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i >= 2 && i !== 3 ? 'right' : 'left' }));
+  // Ordnungszahlen wie 01.02.0010 brauchen eine breitere Spalte als 1, 2, 3
+  const longest = Math.max(1, ...rows.map((r) => (prefix + r.oz).length));
+  const posWidth = mm(Math.min(24, Math.max(9, 1.75 * longest + 2)));
+  const long = (t: string | null) => (opts.longText && t?.trim() ? [{ text: t.trim(), fontSize: 7.5, color: '#3c4a4c', margin: [0, 1, 0, 0] }] : []);
+  const span = (content: Record<string, unknown>, n: number) => [{ ...content, colSpan: n }, ...Array.from({ length: n - 1 }, () => ({}))];
+  const body: unknown[][] = [head];
+  for (const r of rows) {
+    const l = r.line;
+    if (r.kind === 'section') {
+      body.push([cell(r.oz, { bold: true }), ...span({ stack: [{ text: l.description, bold: true, fontSize: r.depth ? 8.5 : 9.5 }, ...long(l.longText)], fontSize: 8.5 }, 5)]);
+    } else if (r.kind === 'sum') {
+      body.push([
+        cell(''),
+        ...span(cell(`Summe ${r.oz} ${l.description}`, { bold: true, alignment: 'right' }), 4),
+        cell(money.format(r.sum ?? 0), { bold: true, alignment: 'right' }),
+      ]);
+    } else if (r.kind === 'note') {
+      body.push([cell(r.oz), ...span({ stack: [{ text: l.description, italics: true }, ...long(l.longText)], fontSize: 8.5 }, 5)]);
+    } else {
+      const option = l.optional && !prefix;
+      body.push([
+        cell(`${prefix}${r.oz}`),
+        {
+          stack: [
+            { text: l.description },
+            ...(num(l.discount) ? [{ text: `abzüglich ${num(l.discount).toLocaleString('de-DE')} % Rabatt` }] : []),
+            ...long(l.longText),
+            ...(option ? [{ text: 'Wahlposition – nicht in der Summe enthalten', italics: true, color: GREY }] : []),
+          ],
+          fontSize: 8.5,
+        },
+        cell(num(l.quantity).toLocaleString('de-DE', { maximumFractionDigits: 2 }), { alignment: 'right' }),
+        cell(l.uom ?? ''),
+        cell(money.format(num(l.unitPrice)), { alignment: 'right' }),
+        cell(option ? `(${money.format(num(l.subtotal))})` : money.format(num(l.subtotal)), { alignment: 'right' }),
+      ]);
+    }
+  }
+  return {
+    table: { headerRows: 1, widths: [posWidth, '*', mm(16), mm(13), mm(22), mm(24)], body },
+    layout: {
+      hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === 1 || i === node.table.body.length ? 0.6 : 0.2),
+      vLineWidth: () => 0,
+      hLineColor: () => '#c9d3d4',
+      paddingTop: () => 3,
+      paddingBottom: () => 3,
+    },
+  } as Content;
+}
+
+/** Zusammenstellung: oberste Titel mit ihren Summen vor dem Summenblock */
+function summaryTable(top: { line: { description: string }; oz: string; sum: number }[], net: number): Content {
+  return {
+    unbreakable: true,
+    margin: [0, mm(4), 0, 0],
+    stack: [
+      { text: 'Zusammenstellung', bold: true, fontSize: 9.5, margin: [0, 0, 0, mm(1)] },
+      {
+        table: {
+          widths: [mm(18), '*', mm(28)],
+          body: [
+            ...top.map((t) => [cell(t.oz), cell(t.line.description), cell(money.format(t.sum), { alignment: 'right' })]),
+            [cell(''), cell('Summe aller Titel (netto)', { bold: true }), cell(money.format(net), { bold: true, alignment: 'right' })],
+          ],
+        },
+        layout: { hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === node.table.body.length - 1 ? 0.6 : 0), vLineWidth: () => 0, hLineColor: () => '#c9d3d4' },
+      },
+    ],
+  } as Content;
+}
+
 /** Summenblock; Steuer je Satz gerundet wie in der Datenbank */
 export function totalsBlock(lines: { taxRate: string; subtotal: string | null }[], net: number, total: number | null, reverseCharge: boolean, label: string): Content {
   const rates = new Map<string, number>();
@@ -660,6 +777,22 @@ export function totalsBlock(lines: { taxRate: string; subtotal: string | null }[
 export const addressOf = (p: { name: string; street: string | null; street2: string | null; zip: string | null; city: string | null }) =>
   [p.name, p.street, p.street2, [p.zip, p.city].filter(Boolean).join(' ')].filter((x): x is string => !!x);
 
+/**
+ * Hinweis zum Sicherheitseinbehalt (PDF und XRechnung): der Rechnungsbetrag bleibt unverändert, zahlbar ist er zunächst ohne
+ * den Einbehalt. Gebucht: Betrag und Frist stehen fest; Entwurf: aus dem Prozentsatz.
+ */
+export function retentionNote(inv: { kind: string; amountTotal: string | null; retentionPercent: string | null; retentionAmount: string | null; retentionUntil: string | null }) {
+  const total = num(inv.amountTotal);
+  if (inv.kind !== 'invoice' || total <= 0 || !inv.retentionPercent) return null;
+  const amount = num(inv.retentionAmount) > 0 ? num(inv.retentionAmount) : r2((total * num(inv.retentionPercent)) / 100);
+  if (amount <= 0) return null;
+  const pct = num(inv.retentionPercent).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+  return (
+    `Vereinbarter Sicherheitseinbehalt ${pct} % (${money.format(amount)})${inv.retentionUntil ? ` bis ${formatDate(inv.retentionUntil)}` : ''}: ` +
+    `zahlbar sind jetzt ${money.format(r2(total - amount))}. Der Einbehalt ist nach Ablauf der Gewährleistung oder gegen eine Bürgschaft auszuzahlen.`
+  );
+}
+
 export function invoiceDocument(d: Loaded) {
   const { inv, lines, partner } = d;
   const draft = inv.state === 'draft';
@@ -681,7 +814,8 @@ export function invoiceDocument(d: Loaded) {
     body.push({ text: `Hiermit stornieren wir die Rechnung ${d.reversed.number} vom ${formatDate(d.reversed.invoiceDate)} vollständig.`, margin: [0, 0, 0, mm(3)] });
   }
   body.push({ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] });
-  if (inv.introText) body.push({ text: inv.introText, margin: [0, 0, 0, mm(4)] });
+  const values = invoiceSnippetValues(d);
+  if (inv.introText) body.push({ text: fillPlaceholders(inv.introText, values), margin: [0, 0, 0, mm(4)] });
   body.push(positionsTable(lines.map(({ l, uom }) => ({ ...l, uom }))));
   body.push(
     totalsBlock(
@@ -726,10 +860,12 @@ export function invoiceDocument(d: Loaded) {
           : `Bei Zahlung innerhalb von ${inv.skontoDays} Tagen gewähren wir ${pct} % Skonto.`,
       );
     }
+    const retention = retentionNote(inv);
+    if (retention) notes.push(retention);
   } else {
     notes.push('Der Betrag wird mit offenen Forderungen verrechnet bzw. erstattet.');
   }
-  if (inv.footerText) notes.push(inv.footerText);
+  if (inv.footerText) notes.push(fillPlaceholders(inv.footerText, values));
   if (d.company?.invoiceNote) notes.push(d.company.invoiceNote);
   body.push({ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 });
   body.push({ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] });
@@ -831,7 +967,7 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
     frameOrderRef: d.inv.frameOrderRef,
     projectName: d.project?.name ?? null,
     reverseCharge: d.inv.reverseCharge,
-    note: d.inv.introText,
+    note: [fillPlaceholders(d.inv.introText, invoiceSnippetValues(d)), retentionNote(d.inv)].filter(Boolean).join('\n\n') || null,
     precedingInvoice: d.reversed?.number ? { number: d.reversed.number, date: d.reversed.invoiceDate! } : null,
     skonto: d.inv.skontoDays && d.inv.skontoPercent ? { days: d.inv.skontoDays, percent: Number(d.inv.skontoPercent) } : null,
     amountUntaxed: num(d.inv.amountUntaxed),
@@ -960,18 +1096,50 @@ export async function orderDocument(tx: Tx, id: number) {
   // Privatkunden mit Namen ansprechen, Firmen allgemein
   const salutation = partner.isCompany || partner.parentId ? 'Sehr geehrte Damen und Herren,' : `Guten Tag ${partner.name},`;
   const body: Content[] = [{ text: salutation, margin: [0, 0, 0, mm(2)] }];
-  body.push({
-    text: o.introText || (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:'),
-    margin: [0, 0, 0, mm(4)],
-  });
-  const fixed = lines.filter(({ l }) => !l.optional);
-  const options = lines.filter(({ l }) => l.optional);
-  body.push(positionsTable(fixed.map(({ l, uom }) => ({ ...l, uom }))));
-  body.push(totalsBlock(fixed.map(({ l }) => l), num(o.amountUntaxed), null, !!partner.reverseCharge, quote ? 'Angebotssumme' : 'Auftragssumme'));
-  if (options.length) {
-    body.push({ text: 'Wahlpositionen', bold: true, margin: [0, mm(2), 0, mm(1)] });
-    body.push({ text: 'Nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
-    body.push({ stack: [positionsTable(options.map(({ l, uom }) => ({ ...l, uom })), 'W')], margin: [0, 0, 0, mm(4)] });
+  // Einleitung und Schlusstext: eigener Text, sonst Standardtext (Textbausteine); Platzhalter jetzt füllen
+  const docs = snippetDocuments({ model: 'sale_order', state: o.state });
+  const [project] = o.projectId ? await tx.select({ name: projects.name }).from(projects).where(eq(projects.id, o.projectId)) : [];
+  const [company] = o.companyId ? await tx.select({ name: companies.name }).from(companies).where(eq(companies.id, o.companyId)) : [];
+  const values: SnippetValues = {
+    kunde: partner.name,
+    projekt: project?.name,
+    bezeichnung: o.name || project?.name,
+    nummer: o.number,
+    datum: formatDate(o.date),
+    gueltig_bis: o.validUntil ? formatDate(o.validUntil) : '',
+    zahlungsziel: o.paymentTermDays,
+    bestellnummer: o.customerRef,
+    firma: company?.name,
+  };
+  const intro =
+    o.introText ||
+    (await defaultSnippet(tx, 'intro', docs, o.companyId, o.businessAreaId)) ||
+    (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:');
+  const footer = o.footerText || (await defaultSnippet(tx, 'footer', docs, o.companyId, o.businessAreaId));
+  body.push({ text: fillPlaceholders(intro, values), margin: [0, 0, 0, mm(4)] });
+  // Einheit: aus Kraken, sonst wie im eingelesenen Leistungsverzeichnis
+  const all = lines.map(({ l, uom }) => ({ ...l, uom: uom ?? (l.gaeb as GaebLineInfo | null)?.qu ?? null }));
+  const items = all.filter((l) => l.displayType === 'item');
+  const fixed = items.filter((l) => !l.optional);
+  const lv = lvStructure(all);
+  const longText = o.printLongText;
+  const sumLabel = quote ? 'Angebotssumme' : 'Auftragssumme';
+  if (lv.structured) {
+    // gegliedert (Titel, OZ wie im Leistungsverzeichnis): Wahl-/Bedarfspositionen stehen an ihrem Platz, Summe je Titel
+    body.push(lvTable(lv.rows, { longText }));
+    if (lv.top.length > 1) body.push(summaryTable(lv.top, num(o.amountUntaxed)));
+    body.push(totalsBlock(fixed, num(o.amountUntaxed), null, !!partner.reverseCharge, sumLabel));
+    if (items.some((l) => l.optional)) body.push({ text: 'Mit „Wahlposition“ gekennzeichnete Positionen sind nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
+  } else {
+    const plain = all.filter((l) => l.displayType !== 'section');
+    body.push(lvTable(lvStructure(plain.filter((l) => !l.optional)).rows, { longText }));
+    body.push(totalsBlock(fixed, num(o.amountUntaxed), null, !!partner.reverseCharge, sumLabel));
+    const options = items.filter((l) => l.optional);
+    if (options.length) {
+      body.push({ text: 'Wahlpositionen', bold: true, margin: [0, mm(2), 0, mm(1)] });
+      body.push({ text: 'Nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
+      body.push({ stack: [lvTable(lvStructure(options).rows, { longText, prefix: 'W' })], margin: [0, 0, 0, mm(4)] });
+    }
   }
   const notes: string[] = [];
   if (o.billingMethod === 'measured') notes.push('Abgerechnet wird nach tatsächlichem Aufmaß zu den genannten Einheitspreisen.');
@@ -979,6 +1147,7 @@ export async function orderDocument(tx: Tx, id: number) {
   if (o.paymentTermDays) notes.push(`Zahlungsziel: ${o.paymentTermDays} Tage nach Rechnungsdatum ohne Abzug.`);
   if (quote && o.validUntil) notes.push(`Dieses Angebot gilt bis zum ${formatDate(o.validUntil)}.`);
   body.push({ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 });
+  if (footer) body.push({ text: fillPlaceholders(footer, values), margin: [0, mm(2), 0, 0] });
   body.push({ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] });
   return { subject: `${title} ${o.number}${o.name ? ` – ${o.name}` : ''}`, recipient: addressOf(partner), info, body, fileName: `${title}_${o.number}.pdf` };
 }
@@ -1012,13 +1181,21 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
   const step = DUNNING[level];
   if (!step) throw new UserError('Unbekannte Mahnstufe', 400);
   if (d.inv.kind !== 'invoice' || d.inv.state !== 'posted' || !(num(d.inv.amountResidual) > 0)) throw new UserError('Gemahnt werden nur gebuchte, offene Rechnungen', 409);
+  // laufender Sicherheitseinbehalt ist nicht fällig: gemahnt wird nur der Rest
+  const held = num(d.inv.retentionHeld);
+  if (!(num(d.inv.amountDue) > 0)) {
+    throw new UserError(
+      `Offen ist nur noch der Sicherheitseinbehalt (${money.format(held)}${d.inv.retentionUntil ? ` bis ${formatDate(d.inv.retentionUntil)}` : ''}) – er ist noch nicht fällig. Nach Ablauf „Einbehalt freigeben“, dann mahnen`,
+      409,
+    );
+  }
   if (num(d.inv.amountTotal) < 0) throw new UserError('Die Rechnung ist ein Guthaben des Kunden – offen ist die Erstattung, gemahnt wird nicht', 409);
   const due = d.inv.dueDate;
   if (!due || Number.isNaN(Date.parse(due))) throw new UserError(`${d.inv.number ?? 'Die Rechnung'} hat kein Fälligkeitsdatum – ohne Fälligkeit keine Mahnung`, 409);
   const daysOver = Math.max(0, Math.round((Date.parse(today()) - Date.parse(due)) / 86_400_000));
   // Gebühren früherer Schreiben, die noch nicht bezahlt sind, stehen weiter im offenen Betrag
   const earlierFees = openDunningFees(d.inv);
-  const open = r2(num(d.inv.amountResidual) + earlierFees + step.fee);
+  const open = r2(num(d.inv.amountDue) + earlierFees + step.fee);
   const text = level === 3 ? `${step.text} ${interestNote(d.partner)}` : step.text;
   const body: Content[] = [
     { text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] },
@@ -1032,6 +1209,9 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
           [cell(d.inv.number!), cell(formatDate(d.inv.invoiceDate)), cell(formatDate(d.inv.dueDate)), cell(String(daysOver)), cell(money.format(num(d.inv.amountTotal)), { alignment: 'right' })],
           ...(num(d.inv.amountPaid) > 0 || num(d.inv.amountResidual) < num(d.inv.amountTotal)
             ? [[cell('bereits gezahlt'), cell(''), cell(''), cell(''), cell(`− ${money.format(num(d.inv.amountTotal) - num(d.inv.amountResidual))}`, { alignment: 'right' })]]
+            : []),
+          ...(held > 0
+            ? [[cell(`Sicherheitseinbehalt${d.inv.retentionUntil ? ` bis ${formatDate(d.inv.retentionUntil)}` : ''} (noch nicht fällig)`, { colSpan: 4 }), cell(''), cell(''), cell(''), cell(`− ${money.format(held)}`, { alignment: 'right' })]]
             : []),
           ...(earlierFees ? [[cell('Mahngebühren bisher'), cell(''), cell(''), cell(''), cell(money.format(earlierFees), { alignment: 'right' })]] : []),
           ...(step.fee ? [[cell('Mahngebühr'), cell(''), cell(''), cell(''), cell(money.format(step.fee), { alignment: 'right' })]] : []),

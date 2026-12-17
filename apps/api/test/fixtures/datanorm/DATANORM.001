@@ -1,0 +1,16 @@
+V 151226Elektro-Gro·handel Muster KG            Kundenstamm 4711                        Ansprechpartner Tel. 0123 4567     04EUR
+A;N;100200;00;NYM-J 3x1,5 mm˝ Mantelleitung grau;Ring 100 m;1;2;m;8950;KAB1;01;LT1;
+B;N;100200;NYMJ3X15;;;1;0;0;4012345000017;;0101;0;100;;;
+A;N;100300;00;Abzweigdose AP IP54 grau;;1;0;Stk;450;INS;02;;
+B;N;100300;ABZWDOSE;;;0;0;0;4012345000024;;0201;0;10;;;
+A;N;100400;01;Kabelbinder 200x4,8 schwarz;Beutel mit 100 StÅck;2;0;Btl;390;;02;;
+B;N;100400;KABELBINDER;;;0;0;0;;;0202;0;1;;;
+A;N;100500;00;Schutzrohr DN 50 öbergrî·e;LÑnge 6 m;1;0;St;1250;ROHR;03;;
+B;N;100500;SCHUTZROHR50;;;0;0;0;4012345000048;;;0;1;;;
+A;N;100600;00;Erdungsband feuerverzinkt 30x3,5;;1;0;kg;780;XYZ;03;;
+B;N;100600;ERDBAND;;;0;0;0;;;;0;25;;;
+T;N;LT1;1;0;Mantelleitung fÅr feste Verlegung;2;0;Åber, auf, im und unter Putz;
+T;N;LT1;3;0;in trockenen, feuchten und nassen RÑumen;;;;
+D;N;100300;1;0;Ma·e 85 x 85 x 50 mm;;;;
+A;L;999999;00;Entfallener Artikel;;1;0;Stk;100;;;;
+

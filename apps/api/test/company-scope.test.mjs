@@ -16,11 +16,11 @@ const GLOBAL = new Set([
   // Auswahllisten und Stufen
   'lead_stage', 'lead_source', 'lead_lost_reason', 'qm_doc_type', 'qm_chapter', 'employee_function', 'ticket_category', 'ticket_stage',
   'task_stage', 'product_category', 'uom', 'leave_type', 'vehicle_contract_type', 'expense_country', 'business_area', 'finding_stage',
-  'injury_stage', 'body_part', 'maintenance_tag', 'device_kind', 'tax_note', 'term',
+  'injury_stage', 'body_part', 'maintenance_tag', 'device_kind', 'tax_note', 'term', 'equipment_kind', 'text_snippet',
   // Vorlagen
   'project_template', 'project_template_step', 'form_template',
   // Verwaltung (nur Administratoren)
-  'role', 'sequence', 'api_key', 'custom_field', 'auth_provider', 'auth_group_role',
+  'role', 'sequence', 'api_key', 'calendar_feed', 'custom_field', 'auth_provider', 'auth_group_role',
 ]);
 
 registerAllModels();

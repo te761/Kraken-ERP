@@ -39,7 +39,10 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
     case 'bool':
       return value ? 'Ja' : 'Nein';
     case 'money':
-      return money.format(Number(value));
+      // Einkaufspreise je Einheit mit bis zu 4 Nachkommastellen (0,4530 €/m)
+      return f.digits && f.digits > 2
+        ? Number(value).toLocaleString('de-DE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: f.digits })
+        : money.format(Number(value));
     case 'decimal':
       return Number(value).toLocaleString('de-DE', { maximumFractionDigits: f.digits ?? 2 });
     case 'minutes':
@@ -87,9 +90,16 @@ export function fromLocalInput(v: string): string | null {
 }
 
 /** Bedingung { feld: wert } bzw. { feld: [werte] } gegen Werte prüfen (wie der Server). */
+/** wie matchesCondition in der API: Wert, Liste oder `{ not: … }` (z. B. `{ not: null }` = Feld gesetzt) */
 export function matches(cond: Record<string, unknown> | undefined, values: Record<string, unknown> | undefined): boolean {
   if (!cond) return true;
-  return Object.entries(cond).every(([k, v]) => (Array.isArray(v) ? v.includes(values?.[k]) : (values?.[k] ?? false) === v));
+  return Object.entries(cond).every(([k, v]) => matchesValue(v, values?.[k]));
+}
+function matchesValue(v: unknown, value: unknown): boolean {
+  if (Array.isArray(v)) return v.includes(value);
+  if (v !== null && typeof v === 'object' && 'not' in v) return !matchesValue((v as { not: unknown }).not, value ?? null);
+  if (v === null) return value === null || value === undefined;
+  return (value ?? false) === v;
 }
 
 /** Minuten als „8:09“, negativ „−1:30“ */

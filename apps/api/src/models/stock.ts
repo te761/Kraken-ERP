@@ -9,6 +9,7 @@ import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { renderLabels } from '../core/pdf';
 import type { Tx } from '../db/client';
+import { copyReorderRulesAction } from './reorder';
 
 const APP = 'Lager';
 
@@ -36,6 +37,7 @@ export const stockLocationModel = defineModel({
     { key: 'bins', label: 'Regale und Fächer' },
     { key: 'stock', label: 'Bestand an diesem Platz' },
     { key: 'all', label: 'Bestand im ganzen Lager (alle Plätze)' },
+    { key: 'reorder', label: 'Meldebestände' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, maxLength: 100, search: true, group: 'main', help: 'z. B. Hauptlager, Regal A, Fach A-03' },
@@ -56,8 +58,10 @@ export const stockLocationModel = defineModel({
       group: 'all',
       showIf: { parentId: false },
     },
+    reorderRuleIds: { label: 'Meldebestände', type: 'one2many', relation: 'stock_reorder_rule', inverse: 'locationId', group: 'reorder', showIf: { kind: ['internal', 'vehicle'] } },
   },
   actions: [
+    copyReorderRulesAction,
     {
       key: 'labels',
       label: 'Etiketten drucken',

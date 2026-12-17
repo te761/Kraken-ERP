@@ -19,7 +19,7 @@ import { Reflector } from '@nestjs/core';
 import { and, eq, inArray, lt } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { apiKeys, authVersion, companies, employees, revokedTokens, roles, userCompanies, userRoles, users } from '../db/schema';
+import { apiKeys, authVersion, companies, employees, messages, revokedTokens, roles, userCompanies, userRoles, users } from '../db/schema';
 import { createHash } from 'node:crypto';
 import { UserError } from '../core/errors';
 import { UserContext } from '../core/model';
@@ -29,6 +29,7 @@ import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
 import { authProviders } from '../db/schema';
 import { appUrl, endSessionUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser, publicMessage } from './sso';
+import { checkAppCode, checkSecondFactor, clearTwoFactor, finishSetup, noteRecoveryUsed, renewRecovery, startSetup, twoFactorRequired, warnWrongCode } from './two-factor';
 
 export const PUBLIC = 'isPublic';
 /** Route ohne Anmeldung erreichbar. */
@@ -206,6 +207,10 @@ const failures = new Map<string, { count: number; until: number }>();
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_PER_LOGIN = 10;
 const MAX_PER_IP = 40;
+/** falsche Codes (zweiter Faktor) bzw. Passwörter bei Änderungen am eigenen Zugang – je Benutzer, egal unter welchem Anmeldenamen */
+const MAX_PER_USER = 5;
+const userKey = (id: number) => `user#${id}`;
+const TOO_MANY = 'Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.';
 
 /** abgelaufene Einträge entfernen, damit die Liste bei Angriffen mit vielen Namen nicht wächst */
 function prune() {
@@ -225,7 +230,29 @@ const bump = (key: string) => {
   failures.set(key, { count: cur.count + 1, until: cur.until });
 };
 
-const loginSchema = z.object({ login: z.string().trim().toLowerCase().min(1), password: z.string().min(1) });
+const loginSchema = z.object({
+  login: z.string().trim().toLowerCase().min(1),
+  password: z.string().min(1),
+  /** zweiter Faktor: Code aus der Authenticator-App oder ein Wiederherstellungscode */
+  code: z.string().trim().max(40).optional(),
+  /** Prozess-Editor (Node-RED) hat nur ein Passwortfeld: wer den zweiten Faktor nutzt, hängt den Code ans Passwort an */
+  codeInPassword: z.boolean().optional(),
+});
+
+/** zweiter Faktor fehlt noch: `code` = Code eingeben, `setup` = Pflicht laut Rolle, App jetzt einrichten */
+export type LoginStep = { twoFactor: 'code' } | { twoFactor: 'setup'; setup: Awaited<ReturnType<typeof startSetup>> };
+
+const passwordSchema = z.object({ current: z.string().min(1), password: z.string().min(1).max(200) });
+const setupSchema = z.object({ password: z.string().min(1) });
+const codeSchema = z.object({ code: z.string().trim().min(1).max(40) });
+
+/** neues Passwort taugt? sonst Grund */
+function passwordProblem(next: string, current: string): string | null {
+  if (next.length < 8) return 'Mindestens 8 Zeichen';
+  if (new Set(next).size < 5) return 'Besteht fast nur aus gleichen Zeichen';
+  if (next === current) return 'Gleich wie das bisherige';
+  return null;
+}
 
 @Controller('auth')
 export class AuthController {
@@ -233,7 +260,7 @@ export class AuthController {
   @Post('login')
   @HttpCode(200)
   async login(@Body() body: unknown, @Req() req: Request) {
-    const { login, password } = loginSchema.parse(body);
+    const { login, password: given, code: codeGiven, codeInPassword } = loginSchema.parse(body);
     const ipKey = `ip:${req.ip ?? 'unbekannt'}`;
     prune();
     if (blocked(login, MAX_PER_LOGIN) || blocked(ipKey, MAX_PER_IP)) {
@@ -245,6 +272,15 @@ export class AuthController {
       return new UserError('Anmeldename oder Passwort falsch', 401);
     };
     const [u] = await db.select().from(users).where(and(eq(users.login, login), eq(users.active, true)));
+    let password = given;
+    const code = codeGiven || null;
+    // Prozess-Editor: „Passwort123456“ oder „Passwort 123456“ – die letzten sechs Ziffern sind der Code aus der App.
+    // Eigene Variable: was aus dem Passwortfeld kommt, prüft nur checkAppCode (nie als Wiederherstellungscode)
+    let appCode: string | null = null;
+    if (codeInPassword && !code && u?.totpEnabledAt) {
+      const m = /^(.*?)\s?(\d{6})$/s.exec(given);
+      if (m?.[1]) [password, appCode] = [m[1], m[2]];
+    }
     let userId: number | null = null;
     if (u && !u.authProviderId && u.passwordHash) {
       // lokaler Benutzer mit Kraken-Passwort (z. B. Administrator als Notzugang)
@@ -263,9 +299,168 @@ export class AuthController {
       if (!userId && !u?.authProviderId) await verifyDecoy(password);
     }
     if (!userId) throw fail();
+
+    // zweiter Faktor – das Fehlerzählen für den Anmeldenamen endet erst danach (sonst setzte jede Anmeldung ohne Code es zurück)
+    const [acct] = await db.select().from(users).where(eq(users.id, userId));
+    const extra: { recoveryCodes?: string[]; recoveryLeft?: number } = {};
+    const wrongCode = (message: string) => {
+      bump(userKey(userId!));
+      bump(login);
+      bump(ipKey);
+      return new UserError(message, 401, { code: 'Falsch' });
+    };
+    if (acct.totpEnabledAt) {
+      if (!code && !appCode) return { twoFactor: 'code' } satisfies LoginStep;
+      if (blocked(userKey(userId), MAX_PER_USER)) throw new UserError(TOO_MANY, 429);
+      const r = code ? await checkSecondFactor(acct, code) : await checkAppCode(acct, appCode!);
+      if (!r) {
+        await warnWrongCode(userId);
+        throw wrongCode('Code falsch oder schon benutzt – bitte den aktuellen Code aus der App eingeben');
+      }
+      if (r.kind === 'recovery') {
+        await noteRecoveryUsed(userId, r.recoveryLeft);
+        extra.recoveryLeft = r.recoveryLeft;
+      }
+    } else if (await twoFactorRequired(userId)) {
+      if (codeInPassword) throw new UserError('Für dieses Konto ist der zweite Faktor Pflicht – bitte zuerst in Kraken anmelden und die App einrichten', 403);
+      if (!code) return { twoFactor: 'setup', setup: await startSetup(acct, true) } satisfies LoginStep;
+      if (blocked(userKey(userId), MAX_PER_USER)) throw new UserError(TOO_MANY, 429);
+      const r = await finishSetup(acct, code);
+      if (!r) throw wrongCode('Code falsch – bitte prüfen, ob die Uhrzeit am Handy stimmt, und den aktuellen Code eingeben');
+      extra.recoveryCodes = r.recoveryCodes;
+      await db.insert(messages).values({ model: 'user', recordId: userId, body: 'Zwei-Faktor bei der Anmeldung eingerichtet (Pflicht laut Rolle).', createdBy: userId });
+    }
     failures.delete(login);
+    failures.delete(userKey(userId));
     await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
-    return { token: issueToken(userId), user: await this.describe(userId) };
+    return { token: issueToken(userId), user: await this.describe(userId), ...extra };
+  }
+
+  /* ───────────── eigener Zugang: Passwort und zweiter Faktor (Seite „Anmeldung & Sicherheit“) ───────────── */
+
+  /** nur mit eigener Anmeldung – nicht mit einem API-Schlüssel */
+  private async own(user: UserContext, req: Request & { session?: TokenClaims }) {
+    if (!req.session) throw new UserError('Nur mit eigener Anmeldung möglich, nicht mit einem API-Schlüssel', 403);
+    const [u] = await db.select().from(users).where(eq(users.id, user.id));
+    let method: 'password' | 'ldap' | 'oidc' = 'password';
+    let provider: string | null = null;
+    if (u.authProviderId) {
+      const [p] = await db.select({ kind: authProviders.kind, name: authProviders.name, label: authProviders.buttonLabel }).from(authProviders).where(eq(authProviders.id, u.authProviderId));
+      method = p?.kind === 'oidc' ? 'oidc' : 'ldap';
+      provider = p ? p.label || p.name : null;
+    }
+    return { u, method, provider };
+  }
+
+  /** zu viele Fehlversuche bei Änderungen am eigenen Zugang? */
+  private guard(userId: number) {
+    if (blocked(userKey(userId), MAX_PER_USER)) throw new UserError(TOO_MANY, 429);
+  }
+
+  /** eigenes Passwort zur Bestätigung (Kraken-Passwort oder Verzeichnisdienst) */
+  private async confirmPassword(u: typeof users.$inferSelect, method: string, password: string) {
+    this.guard(u.id);
+    const ok = method === 'password' ? await verifyPassword(password, u.passwordHash) : (await ldapLogin(u.login, password, u)) === u.id;
+    if (!ok) {
+      bump(userKey(u.id));
+      // 400, nicht 401: die Oberfläche meldet bei 401 ab
+      throw new UserError('Passwort falsch', 400, { password: 'Falsch' });
+    }
+  }
+
+  @Get('security')
+  async security(@CurrentUser() user: UserContext, @Req() req: Request & { session?: TokenClaims }) {
+    const { u, method, provider } = await this.own(user, req);
+    return {
+      method,
+      provider,
+      twoFactor: {
+        // bei Microsoft & Co. regelt der Anbieter den zweiten Faktor
+        available: method !== 'oidc',
+        enabled: !!u.totpEnabledAt,
+        enabledAt: u.totpEnabledAt,
+        recoveryLeft: u.totpRecovery?.length ?? 0,
+        required: await twoFactorRequired(u.id),
+      },
+    };
+  }
+
+  /** eigenes Kraken-Passwort ändern; alle anderen Sitzungen enden, diese bekommt ein neues Token */
+  @Post('password')
+  @HttpCode(200)
+  async changePassword(@CurrentUser() user: UserContext, @Req() req: Request & { session?: TokenClaims }, @Body() body: unknown) {
+    const { u, method, provider } = await this.own(user, req);
+    if (method !== 'password') throw new UserError(`Ihr Passwort gehört zur Anmeldung über ${provider ?? 'den Verzeichnisdienst'} – bitte dort ändern`, 400);
+    const { current, password } = passwordSchema.parse(body);
+    this.guard(u.id);
+    if (!(await verifyPassword(current, u.passwordHash))) {
+      bump(userKey(u.id));
+      throw new UserError('Bisheriges Passwort falsch', 400, { current: 'Falsch' });
+    }
+    const problem = passwordProblem(password, current);
+    if (problem) throw new UserError(`Neues Passwort: ${problem}`, 400, { password: problem });
+    await db.update(users).set({ passwordHash: await hashPassword(password), sessionsValidFrom: new Date(), updatedAt: new Date(), updatedBy: u.id }).where(eq(users.id, u.id));
+    await db.insert(messages).values({ model: 'user', recordId: u.id, body: 'Passwort selbst geändert, alle anderen Sitzungen beendet.', createdBy: u.id });
+    return { token: issueToken(u.id), message: 'Passwort geändert – auf anderen Geräten bitte neu anmelden' };
+  }
+
+  /** App einrichten (auch: neues Handy) – Passwort zur Bestätigung; scharf erst mit dem ersten Code (twoFactorEnable) */
+  @Post('2fa/setup')
+  @HttpCode(200)
+  async twoFactorSetup(@CurrentUser() user: UserContext, @Req() req: Request & { session?: TokenClaims }, @Body() body: unknown) {
+    const { u, method, provider } = await this.own(user, req);
+    if (method === 'oidc') throw new UserError(`Sie melden sich über ${provider ?? 'einen Anmeldedienst'} an – den zweiten Faktor bitte dort einrichten`, 400);
+    await this.confirmPassword(u, method, setupSchema.parse(body).password);
+    return startSetup(u);
+  }
+
+  @Post('2fa/enable')
+  @HttpCode(200)
+  async twoFactorEnable(@CurrentUser() user: UserContext, @Req() req: Request & { session?: TokenClaims }, @Body() body: unknown) {
+    const { u } = await this.own(user, req);
+    this.guard(u.id);
+    const r = await finishSetup(u, codeSchema.parse(body).code);
+    if (!r) {
+      bump(userKey(u.id));
+      throw new UserError('Code falsch – bitte prüfen, ob die Uhrzeit am Handy stimmt, und den aktuellen Code eingeben', 400, { code: 'Falsch' });
+    }
+    await db.insert(messages).values({ model: 'user', recordId: u.id, body: u.totpEnabledAt ? 'Zwei-Faktor auf ein neues Gerät umgestellt.' : 'Zwei-Faktor eingerichtet.', createdBy: u.id });
+    return r;
+  }
+
+  /** neue Wiederherstellungscodes – mit einem aktuellen Code */
+  @Post('2fa/recovery')
+  @HttpCode(200)
+  async twoFactorRecovery(@CurrentUser() user: UserContext, @Req() req: Request & { session?: TokenClaims }, @Body() body: unknown) {
+    const { u } = await this.own(user, req);
+    if (!u.totpEnabledAt) throw new UserError('Der zweite Faktor ist nicht eingerichtet', 409);
+    await this.confirmCode(u, codeSchema.parse(body).code);
+    const recoveryCodes = await renewRecovery(u.id);
+    await db.insert(messages).values({ model: 'user', recordId: u.id, body: 'Neue Wiederherstellungscodes erzeugt (die alten gelten nicht mehr).', createdBy: u.id });
+    return { recoveryCodes };
+  }
+
+  /** ausschalten – mit einem aktuellen Code; nicht, wenn eine Rolle ihn verlangt */
+  @Post('2fa/disable')
+  @HttpCode(200)
+  async twoFactorDisable(@CurrentUser() user: UserContext, @Req() req: Request & { session?: TokenClaims }, @Body() body: unknown) {
+    const { u } = await this.own(user, req);
+    if (!u.totpEnabledAt) throw new UserError('Der zweite Faktor ist nicht eingerichtet', 409);
+    if (await twoFactorRequired(u.id)) throw new UserError('Ihre Rolle verlangt den zweiten Faktor – möglich ist nur, ein neues Gerät einzurichten', 409);
+    await this.confirmCode(u, codeSchema.parse(body).code);
+    await clearTwoFactor(db, u.id);
+    await db.insert(messages).values({ model: 'user', recordId: u.id, body: 'Zwei-Faktor ausgeschaltet.', createdBy: u.id });
+    return { ok: true };
+  }
+
+  private async confirmCode(u: typeof users.$inferSelect, code: string) {
+    this.guard(u.id);
+    const r = await checkSecondFactor(u, code);
+    if (!r) {
+      bump(userKey(u.id));
+      throw new UserError('Code falsch oder schon benutzt', 400, { code: 'Falsch' });
+    }
+    if (r.kind === 'recovery') await noteRecoveryUsed(u.id, r.recoveryLeft);
   }
 
   /**

@@ -8,6 +8,7 @@
 import { sql } from 'drizzle-orm';
 import { ticketCategories, tickets, ticketStages, ticketTeamMembers, ticketTeams } from '../db/schema';
 import { defineModel, Options, UserContext } from '../core/model';
+import { anonymizedAtField, privacyAction } from './privacy';
 import { replyTicket, stageOf, ticketTask } from '../helpdesk/helpdesk';
 import { UserError } from '../core/errors';
 
@@ -200,6 +201,7 @@ export const ticketModel = defineModel({
     solvedAt: { label: 'Gelöst am', type: 'datetime', readonly: true, group: 'sla' },
     createdAt: { label: 'Eingegangen', type: 'datetime', readonly: true, group: 'sla' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
+    anonymizedAt: anonymizedAtField('main'),
   },
   hooks: {
     async beforeCreate(data, ctx) {
@@ -269,5 +271,6 @@ export const ticketModel = defineModel({
         return 'Ticket wieder in Bearbeitung';
       },
     },
+    privacyAction('ticket'),
   ],
 });

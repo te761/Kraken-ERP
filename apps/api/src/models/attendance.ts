@@ -1,6 +1,7 @@
 /**
  * Zeiterfassung: Anwesenheiten (Kommen/Gehen) und die Tagesübersicht.
  * Gestempelt wird am Kiosk mit RFID-Ausweis, an Terminals oder in der App; Korrekturen von Hand mit Begründung.
+ * In der App lässt sich die Zeit auf ein Projekt buchen (Projektzeit) – sonst verteilt sie sich nach dem Einsatzplan.
  * Alle Regeln (keine Überschneidung, Pausen nach ArbZG, Feiertage, Hinweise, Saldo) rechnet die Datenbank.
  */
 import { sql } from 'drizzle-orm';
@@ -54,6 +55,13 @@ export const attendanceModel = defineModel({
     checkOutSource: { label: 'Gehen über', type: 'selection', options: SOURCES, readonly: true },
     device: { label: 'Gerät', type: 'char', readonly: true },
     autoClosed: { label: 'Automatisch beendet', type: 'bool', readonly: true, list: true },
+    projectId: {
+      label: 'Projekt',
+      type: 'many2one',
+      relation: 'project',
+      list: true,
+      help: 'Gebucht auf dieses Projekt (in der App beim Kommen gewählt oder gewechselt). Leer = die Zeit verteilt sich nach dem Einsatzplan des Tages.',
+    },
     note: { label: 'Begründung', type: 'char', maxLength: 500, help: 'Bei Korrekturen von Hand Pflicht' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', readonly: true, hidden: true },
   },

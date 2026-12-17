@@ -3,9 +3,12 @@ import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
 import { recomputeAction } from './attendance';
 import { HOLIDAY_STATES } from './base';
+import { anonymizedAtField, privacyAction } from './privacy';
 
 /** Privatdaten: nur mit dem Recht „employee.private“ – die eigene Zeile sieht die Person selbst */
 const PRIV = { perm: 'employee.private', self: 'userId' } as const;
+/** Kostensatz für die Nachkalkulation: nur mit dem Recht „project.costing“ – auch nicht in der eigenen Zeile */
+const COSTING = { perm: 'project.costing' } as const;
 
 export const departmentModel = defineModel({
   name: 'department',
@@ -58,6 +61,7 @@ export const employeeModel = defineModel({
     { key: 'leave', label: 'Urlaub und Abwesenheiten' },
     { key: 'private', label: 'Privat' },
     { key: 'safety', label: 'Arbeitsmedizinische Vorsorge' },
+    { key: 'equipment', label: 'Arbeitsmittel' },
     { key: 'notes', label: 'Notizen' },
   ],
   fields: {
@@ -133,6 +137,13 @@ export const employeeModel = defineModel({
       ],
       group: 'time',
     },
+    hourlyCost: {
+      restricted: COSTING,
+      label: 'Kostensatz je Stunde',
+      type: 'money',
+      group: 'contract',
+      help: 'Für die Nachkalkulation der Projekte: Lohn mit Lohnnebenkosten je Arbeitsstunde. Leer = Vorgabe des Unternehmens.',
+    },
     vacationDays: { restricted: PRIV, label: 'Urlaubstage im Jahr', type: 'decimal', group: 'leave', help: 'Leer = Wert des Unternehmens, anteilig nach Arbeitstagen' },
     vacationDaysLeft: { restricted: PRIV, label: 'Resturlaub (dieses Jahr)', type: 'decimal', readonly: true, list: true, group: 'leave', help: 'Anspruch + Übertrag + Korrekturen − genommen (genehmigt)' },
     leaveApproverId: { label: 'Abwesenheiten genehmigt durch', type: 'many2one', relation: 'user', group: 'leave', help: 'Leer = Benutzer der/des Vorgesetzten, sonst Rolle Personal' },
@@ -147,9 +158,11 @@ export const employeeModel = defineModel({
     privateCity: { restricted: PRIV, label: 'Ort', type: 'char', group: 'private' },
     birthday: { restricted: PRIV, label: 'Geburtsdatum', type: 'date', group: 'private' },
     healthCheckIds: { label: 'Vorsorge', type: 'one2many', relation: 'health_check', inverse: 'employeeId', group: 'safety' },
+    equipmentIds: { label: 'Arbeitsmittel', type: 'one2many', relation: 'equipment', inverse: 'employeeId', readonly: true, group: 'equipment' },
     notes: { restricted: PRIV, label: 'Notizen', type: 'text', group: 'notes' },
+    anonymizedAt: anonymizedAtField('main'),
   },
-  actions: [recomputeAction],
+  actions: [recomputeAction, privacyAction('employee')],
   hooks: {
     async beforeCreate(data, ctx) {
       if (!data.personnelNumber) data.personnelNumber = await ctx.nextSequence('employee');

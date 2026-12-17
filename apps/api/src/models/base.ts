@@ -1,7 +1,8 @@
 import { and, eq } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { API_KEY_PREFIX, endSessions, hashApiKey } from '../auth/auth';
-import { apiKeys, companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
+import { clearTwoFactor } from '../auth/two-factor';
+import { apiKeys, calendarFeeds, companies, roles, sequences, userCompanies, userRoles, users } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { permissionOptions } from '../core/registry';
@@ -45,6 +46,7 @@ export const companyModel = defineModel({
     { key: 'address', label: 'Adresse' },
     { key: 'tax', label: 'Steuer & Kontakt' },
     { key: 'legal', label: 'Briefbogen: Register & Bank' },
+    { key: 'privacy', label: 'Datenschutz' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true, group: 'main' },
@@ -101,6 +103,19 @@ export const companyModel = defineModel({
       group: 'legal',
     },
     datevBankAccount: { label: 'DATEV-Bankkonto', type: 'char', maxLength: 9, group: 'legal', help: 'Sachkonto der Bank im Zahlungs-Buchungsstapel; leer = 1200 (SKR 03) bzw. 1800 (SKR 04)' },
+    datevConstructionTaxAccount: {
+      label: 'DATEV-Konto Bauabzugsteuer',
+      type: 'char',
+      maxLength: 9,
+      group: 'legal',
+      help: 'Sachkonto für die bei Bauleistungen einbehaltene Bauabzugsteuer (Verbindlichkeit gegenüber dem Finanzamt) – bitte mit dem Steuerbüro abstimmen; leer = nicht übergeben, Hinweis im Export',
+    },
+    constructionTaxLimit: {
+      label: 'Freigrenze Bauabzugsteuer (je Lieferant und Jahr)',
+      type: 'money',
+      group: 'legal',
+      help: '§ 48 Abs. 2 EStG: 5.000 €; 15.000 €, wenn wir ausschließlich steuerfreie Vermietungsumsätze ausführen',
+    },
     fiscalYearStart: {
       label: 'Wirtschaftsjahr beginnt im Monat',
       type: 'int',
@@ -171,6 +186,55 @@ export const companyModel = defineModel({
       group: 'legal',
       help: 'Vorgabe für Fremdkosten aus Eingangsrechnungen, die an Kunden weiterberechnet werden; je Position änderbar',
     },
+    defaultHourlyCost: {
+      restricted: { perm: 'project.costing' },
+      label: 'Kostensatz je Stunde (Vorgabe)',
+      type: 'money',
+      group: 'legal',
+      help: 'Nachkalkulation: Lohnkosten je Arbeitsstunde für Mitarbeiter ohne eigenen Kostensatz (am Mitarbeiter unter „Beschäftigung“)',
+    },
+    privacyContact: {
+      label: 'Ansprechpartner Datenschutz',
+      type: 'text',
+      group: 'privacy',
+      help: 'Name und Kontakt des Datenschutzbeauftragten bzw. der zuständigen Stelle – steht in jeder Datenauskunft',
+    },
+    privacyNotice: {
+      label: 'Hinweise in der Datenauskunft',
+      type: 'text',
+      group: 'privacy',
+      help: 'z. B. Zwecke, Empfänger, Herkunft der Daten und Rechte der Person (Art. 15 DSGVO) – erscheint am Anfang jeder Auskunft',
+    },
+    retentionVouchersYears: {
+      label: 'Aufbewahrung Buchungsbelege (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Rechnungen, Eingangsrechnungen, Zahlungen, Spesen: 8 Jahre seit 1.1.2025 (§ 147 Abs. 3 AO, § 257 Abs. 4 HGB), gerechnet ab Ende des Kalenderjahres. Nur ändern, wenn das Steuerbüro es sagt.',
+    },
+    retentionLettersYears: {
+      label: 'Aufbewahrung Handels- und Geschäftsbriefe (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Angebote, Aufträge, Bestellungen, Verträge: 6 Jahre (§ 257 Abs. 4 HGB, § 147 Abs. 3 AO)',
+    },
+    retentionStaffYears: {
+      label: 'Aufbewahrung Personalunterlagen nach Austritt (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Lohnkonto bis Ende des 6. Kalenderjahres nach der letzten Eintragung (§ 41 EStG); mögliche Ansprüche verjähren in 3 Jahren',
+    },
+    retentionRequestsYears: {
+      label: 'Aufbewahrung Anfragen ohne Auftrag (Jahre)',
+      type: 'int',
+      group: 'privacy',
+      help: 'Leads, Tickets und Kontakte ohne Geschäft: so lange nach der letzten Änderung, dann zum Anonymisieren vorgeschlagen (Verjährung 3 Jahre, § 195 BGB)',
+    },
+    calendarFeeds: {
+      label: 'Kalender-Abos erlauben',
+      type: 'bool',
+      group: 'privacy',
+      help: 'Benutzer können eigene Termine und Kalender als Abo (ICS) in Outlook, Google oder dem Handy einbinden. Die Termine liegen dann auch beim Anbieter des Kalenders. Aus: alle Abos von Benutzern mit diesem Hauptunternehmen liefern nichts mehr.',
+    },
   },
   hooks: {
     beforeCreate: normalizeIban,
@@ -195,7 +259,7 @@ export const userModel = defineModel({
   groups: [
     { key: 'main', label: 'Zugang' },
     { key: 'access', label: 'Rechte & Unternehmen' },
-    { key: 'keys', label: 'Dienstzugänge' },
+    { key: 'keys', label: 'Dienstzugänge und Kalender-Abos' },
   ],
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true, group: 'main' },
@@ -217,6 +281,14 @@ export const userModel = defineModel({
     },
     externalId: { label: 'Kennung im Verzeichnis', type: 'char', readonly: true, group: 'main' },
     lastLoginAt: { label: 'Letzte Anmeldung', type: 'datetime', readonly: true, list: true, group: 'main' },
+    totpEnabledAt: {
+      label: 'Zwei-Faktor seit',
+      type: 'datetime',
+      readonly: true,
+      list: true,
+      group: 'main',
+      help: 'Code aus einer Authenticator-App nach dem Passwort. Richtet jeder selbst ein (Menü oben rechts › Anmeldung & Sicherheit); Pflicht über die Rolle.',
+    },
     notifyChannel: {
       label: 'Benachrichtigen',
       type: 'selection',
@@ -246,6 +318,7 @@ export const userModel = defineModel({
       group: 'access',
     },
     apiKeyIds: { label: 'API-Schlüssel (Dienstzugänge)', type: 'one2many', relation: 'api_key', inverse: 'userId', group: 'keys' },
+    calendarFeedIds: { label: 'Kalender-Abos', type: 'one2many', relation: 'calendar_feed', inverse: 'userId', readonly: true, group: 'keys', help: 'Legt jeder selbst an (Benutzermenü › Kalender-Abos); sperren über „Kalender-Abos sperren“' },
   },
   actions: [
     {
@@ -276,6 +349,34 @@ export const userModel = defineModel({
         await endSessions(record.id as number, ctx.tx);
         await ctx.note('Alle Sitzungen beendet.');
         return record.id === ctx.user.id ? 'Alle Sitzungen beendet – bitte neu anmelden' : 'Alle Sitzungen beendet';
+      },
+    },
+    {
+      key: 'revokeCalendarFeeds',
+      label: 'Kalender-Abos sperren',
+      confirm: 'Alle Kalender-Abos dieses Benutzers sperren? Outlook, Google und Handy erhalten über die Adressen keine Termine mehr.',
+      async run(record, _input, ctx) {
+        if (!ctx.user.permissions.has('*')) throw new UserError('Nur Administratoren sperren Kalender-Abos', 403);
+        const r = await ctx.tx
+          .update(calendarFeeds)
+          .set({ active: false, updatedBy: ctx.user.id, updatedAt: new Date() })
+          .where(and(eq(calendarFeeds.userId, record.id as number), eq(calendarFeeds.active, true)))
+          .returning({ id: calendarFeeds.id });
+        await ctx.note(`${r.length} Kalender-Abo(s) gesperrt.`);
+        return r.length ? `${r.length === 1 ? '1 Kalender-Abo' : `${r.length} Kalender-Abos`} gesperrt` : 'Keine aktiven Kalender-Abos';
+      },
+    },
+    {
+      key: 'resetTwoFactor',
+      label: 'Zwei-Faktor zurücksetzen',
+      confirm:
+        'Zweiten Faktor dieses Benutzers zurücksetzen (z. B. Handy verloren)? Danach meldet er sich nur mit Passwort an – verlangt eine seiner Rollen den zweiten Faktor, richtet er die App bei der nächsten Anmeldung neu ein.',
+      async run(record, _input, ctx) {
+        if (!ctx.user.permissions.has('*')) throw new UserError('Nur Administratoren setzen den zweiten Faktor zurück', 403);
+        if (!record.totpEnabledAt) return 'Der zweite Faktor ist nicht eingerichtet';
+        await clearTwoFactor(ctx.tx, record.id as number);
+        await ctx.note('Zwei-Faktor zurückgesetzt.');
+        return 'Zwei-Faktor zurückgesetzt';
       },
     },
     {
@@ -326,6 +427,12 @@ export const roleModel = defineModel({
   fields: {
     name: { label: 'Name', type: 'char', required: true, list: true, search: true },
     description: { label: 'Beschreibung', type: 'text', list: true },
+    requireTwoFactor: {
+      label: 'Zwei-Faktor verlangen',
+      type: 'bool',
+      list: true,
+      help: 'Wer diese Rolle hat, meldet sich mit Passwort nur noch mit Code aus einer Authenticator-App an und richtet sie bei der nächsten Anmeldung ein. Bestehende Sitzungen laufen weiter („Überall abmelden“ beendet sie). Anmeldung über Microsoft & Co.: dort einstellen.',
+    },
     permissions: {
       label: 'Rechte',
       type: 'multiselect',
@@ -351,6 +458,27 @@ export const sequenceModel = defineModel({
     padding: { label: 'Stellen', type: 'int', list: true },
     nextNumber: { label: 'Nächste Nummer', type: 'int', required: true, list: true },
     step: { label: 'Schrittweite', type: 'int' },
+  },
+});
+
+/** Nur Anzeige; Abos legt jeder unter „Kalender-Abos“ selbst an, gesperrt werden sie über die Aktion am Benutzer */
+export const calendarFeedModel = defineModel({
+  name: 'calendar_feed',
+  label: 'Kalender-Abo',
+  labelPlural: 'Kalender-Abos',
+  app: 'Einstellungen',
+  icon: 'calendar',
+  table: calendarFeeds,
+  displayField: 'name',
+  hideInMenu: true,
+  fields: {
+    userId: { label: 'Benutzer', type: 'many2one', relation: 'user', readonly: true, list: true },
+    name: { label: 'Name', type: 'char', readonly: true, list: true },
+    kind: { label: 'Art', type: 'selection', options: [['personal', 'Mein Kalender'], ['view', 'Kalender einer Ansicht']], readonly: true, list: true },
+    model: { label: 'Modell', type: 'char', readonly: true },
+    prefix: { label: 'Adresse beginnt mit', type: 'char', readonly: true },
+    lastUsedAt: { label: 'Zuletzt abgerufen', type: 'datetime', readonly: true, list: true },
+    lastClient: { label: 'Abgerufen von', type: 'char', readonly: true, list: true },
   },
 });
 

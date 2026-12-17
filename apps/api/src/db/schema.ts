@@ -92,6 +92,8 @@ export const companies = pgTable('companies', {
     supportInbox: varchar('support_inbox', { length: 200 }).unique(),
     /** Zuschlag beim Weiterberechnen von Fremdkosten an Kunden, in % */
     rebillMarkup: numeric('rebill_markup', { precision: 6, scale: 2 }).notNull().default('10'),
+    /** Nachkalkulation: Kostensatz je Stunde für Mitarbeiter ohne eigenen Satz */
+    defaultHourlyCost: numeric('default_hourly_cost', { precision: 10, scale: 2 }),
     /** Bundesland für die Feiertage (ISO 3166-2 ohne „DE-“, z. B. NW) */
     holidayState: varchar('holiday_state', { length: 2 }).notNull().default('NW'),
     /** Anmeldungen vor dieser Uhrzeit werden markiert (Stunde, Ortszeit) */
@@ -106,6 +108,10 @@ export const companies = pgTable('companies', {
     vacationExitRule: varchar('vacation_exit_rule', { length: 10 }).notNull().default('statutory'),
     /** DATEV LODAS: eigene Lohnart für Arbeitsstunden (Stundenlöhner) */
     lodasHoursWageType: varchar('lodas_hours_wage_type', { length: 10 }),
+    /** Steuerabzug bei Bauleistungen: Freigrenze je Leistendem und Jahr (§ 48 Abs. 2 EStG: 5.000 €, bei ausschließlich steuerfreier Vermietung 15.000 €) */
+    constructionTaxLimit: numeric('construction_tax_limit', { precision: 14, scale: 2 }).notNull().default('5000'),
+    /** DATEV-Konto für einbehaltene Bauabzugsteuer (Verbindlichkeit gegenüber dem Finanzamt); leer = nicht übergeben, Hinweis */
+    datevConstructionTaxAccount: varchar('datev_construction_tax_account', { length: 9 }),
     /** DATEV LODAS: Stunden als Monatssumme (sum) oder je Tag im Kalendarium (daily) */
     lodasHoursMode: varchar('lodas_hours_mode', { length: 5 }).notNull().default('sum'),
     /** DATEV LODAS: Lohnart für ausgezahlte Überstunden */
@@ -115,6 +121,16 @@ export const companies = pgTable('companies', {
     lodasCostCenters: boolean('lodas_cost_centers').notNull().default(false),
     /** Kostenstelle für Stunden ohne Einsatz auf einem Projekt */
     lodasDefaultCostCenter: varchar('lodas_default_cost_center', { length: 20 }),
+    /** Datenschutz: Ansprechpartner und Hinweise (Zwecke, Empfänger, Rechtsgrundlagen) für die Datenauskunft */
+    privacyContact: text('privacy_contact'),
+    privacyNotice: text('privacy_notice'),
+    /** Löschfristen in Jahren ab Ende des Kalenderjahres: Buchungsbelege, Geschäftsbriefe, Personalunterlagen, Anfragen/Tickets */
+    retentionVouchersYears: smallint('retention_vouchers_years').notNull().default(8),
+    retentionLettersYears: smallint('retention_letters_years').notNull().default(6),
+    retentionStaffYears: smallint('retention_staff_years').notNull().default(6),
+    retentionRequestsYears: smallint('retention_requests_years').notNull().default(3),
+    /** Kalender-Abos (ICS) für Benutzer mit diesem Hauptunternehmen erlaubt */
+    calendarFeeds: boolean('calendar_feeds').notNull().default(true),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -143,6 +159,17 @@ export const users = pgTable(
   notifyEmail: varchar('notify_email', { length: 200 }),
   /** Sitzungen, die vorher begonnen haben, gelten nicht mehr (Passwort geändert, „überall abmelden“, archiviert) */
   sessionsValidFrom: timestamp('sessions_valid_from', { withTimezone: true }),
+  /** Zwei-Faktor (TOTP, Migration 0163): Geheimnis verschlüsselt, nie über die API */
+  totpSecretEnc: text('totp_secret_enc'),
+  totpEnabledAt: timestamp('totp_enabled_at', { withTimezone: true }),
+  /** neues Gerät in Einrichtung – gilt erst nach dem ersten richtigen Code */
+  totpPendingEnc: text('totp_pending_enc'),
+  /** zuletzt angenommener Zeitschritt (jeder Code gilt nur einmal) */
+  totpLastStep: bigint('totp_last_step', { mode: 'number' }),
+  /** Wiederherstellungscodes als SHA-256 (hex); benutzte werden entfernt */
+  totpRecovery: text('totp_recovery').array(),
+  /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+  anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
   ...tracking,
   },
   (t) => [uniqueIndex('users_external_uq').on(t.authProviderId, t.externalId)],
@@ -256,6 +283,8 @@ export const roles = pgTable('roles', {
   name: varchar('name', { length: 100 }).notNull().unique(),
   description: text('description'),
   permissions: text('permissions').array().notNull().default(sql`'{}'::text[]`),
+  /** Benutzer mit dieser Rolle melden sich mit Passwort nur mit zweitem Faktor an (Migration 0163) */
+  requireTwoFactor: boolean('require_two_factor').notNull().default(false),
   active: boolean('active').notNull().default(true),
   ...tracking,
 });
@@ -299,6 +328,8 @@ export const partners = pgTable(
     mobile: varchar('mobile', { length: 50 }),
     website: varchar('website', { length: 200 }),
     vatId: varchar('vat_id', { length: 30 }),
+    /** Preisliste des Kunden (Kundenpreise, Rabatte); Aufträge und Rechnungen übernehmen sie */
+    priceListId: integer('price_list_id').references((): AnyPgColumn => priceLists.id),
     isCustomer: boolean('is_customer').notNull().default(false),
     isSupplier: boolean('is_supplier').notNull().default(false),
     debitorNumber: integer('debitor_number'),
@@ -314,6 +345,14 @@ export const partners = pgTable(
     paymentTermDays: integer('payment_term_days'),
     /** Bauleistungen nach § 13b UStG: Leistungsempfänger schuldet die Steuer */
     reverseCharge: boolean('reverse_charge').notNull().default(false),
+    /** Sicherheitseinbehalt in % (Vorgabe für die Rechnungen; leer = keiner) und Gewährleistung in Jahren (leer = 5) */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionYears: smallint('retention_years'),
+    /** Lieferant erbringt Bauleistungen: Steuerabzug nach § 48 EStG, wenn keine Freistellungsbescheinigung vorliegt */
+    constructionServices: boolean('construction_services').notNull().default(false),
+    /** zuständiges Finanzamt und Steuernummer (Anmeldung und Abrechnungsbeleg der Bauabzugsteuer) */
+    taxOffice: varchar('tax_office', { length: 100 }),
+    taxNumber: varchar('tax_number', { length: 30 }),
     /** Leitweg-ID / Käuferreferenz für XRechnung (BT-10) */
     buyerReference: varchar('buyer_reference', { length: 100 }),
     /** Rechnungen und Mahnungen per E-Mail an diese Adresse(n); leer = E-Mail des Kontakts */
@@ -326,6 +365,8 @@ export const partners = pgTable(
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [
@@ -431,11 +472,15 @@ export const employees = pgTable(
     vacationDaysLeft: numeric('vacation_days_left', { precision: 5, scale: 1 }).notNull().default('0'),
     /** Entlohnung: hourly = Stundenlohn (Stunden gehen an die Lohnabrechnung), salary = Gehalt (nur Abwesenheiten) */
     wageType: varchar('wage_type', { length: 10 }).notNull().default('hourly'),
+    /** Kostensatz je Stunde für die Nachkalkulation (Lohn mit Nebenkosten; leer = Vorgabe des Unternehmens) */
+    hourlyCost: numeric('hourly_cost', { precision: 10, scale: 2 }),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [
@@ -483,7 +528,8 @@ export const products = pgTable(
       .notNull()
       .references(() => uoms.id),
     salePrice: numeric('sale_price', { precision: 14, scale: 2 }).notNull().default('0'),
-    costPrice: numeric('cost_price', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** Einkaufspreis je Einheit; mit Lieferantenpreisen hält ihn die Datenbank beim Preis des Hauptlieferanten */
+    costPrice: numeric('cost_price', { precision: 14, scale: 4 }).notNull().default('0'),
     taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
     /** Art des Geräts beim Kunden (Nachschlagetabelle device_kinds) */
     deviceKindId: integer('device_kind_id').references((): AnyPgColumn => deviceKinds.id),
@@ -534,6 +580,24 @@ export const sequences = pgTable('sequences', {
 });
 
 /** Änderungsprotokoll (entspricht dem Odoo-Chatter-Tracking, Grundlage für GoBD-Nachvollziehbarkeit). */
+/** Datenschutz-Protokoll: Auskünfte und Anonymisierungen (ohne Namen, nur Nummern) – Migration 0168 */
+export const privacyLog = pgTable(
+  'privacy_log',
+  {
+    id: serial('id').primaryKey(),
+    action: varchar('action', { length: 20 }).notNull(),
+    model: varchar('model', { length: 40 }),
+    recordId: integer('record_id'),
+    label: varchar('label', { length: 200 }).notNull(),
+    reason: text('reason'),
+    details: text('details'),
+    userId: integer('user_id').references((): AnyPgColumn => users.id),
+    companyId: integer('company_id').references((): AnyPgColumn => companies.id),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('privacy_log_at_idx').on(t.at), index('privacy_log_user_idx').on(t.userId)],
+);
+
 export const auditLog = pgTable(
   'audit_log',
   {
@@ -871,6 +935,9 @@ export const saleOrders = pgTable(
     date: date('date').notNull().default(sql`current_date`),
     validUntil: date('valid_until'),
     introText: text('intro_text'),
+    /** Schlusstext des Angebots bzw. der Auftragsbestätigung; leer = Standardtext (Textbausteine) */
+    footerText: text('footer_text'),
+    priceListId: integer('price_list_id').references((): AnyPgColumn => priceLists.id),
     state: varchar('state', { length: 20 }).notNull().default('draft'),
     /** measured = nach Aufmaß (Einheitspreise), ordered = nach Auftrag (Pauschal/Festpreis) */
     billingMethod: varchar('billing_method', { length: 20 }).notNull().default('measured'),
@@ -878,9 +945,16 @@ export const saleOrders = pgTable(
     frameOrderRef: varchar('frame_order_ref', { length: 100 }),
     paymentTermDays: integer('payment_term_days'),
     handlingFeePercent: numeric('handling_fee_percent', { precision: 5, scale: 2 }),
+    /** Sicherheitseinbehalt in % (vereinbart; Vorgabe vom Kunden; leer = keiner) und Gewährleistung in Jahren (leer = 5) */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionYears: smallint('retention_years'),
     amountUntaxed: amount('amount_untaxed'),
     amountInvoiced: amount('amount_invoiced'),
     notes: text('notes'),
+    /** Kopf des eingelesenen GAEB-Leistungsverzeichnisses – für die Angebotsabgabe (X84) */
+    gaeb: jsonb('gaeb').$type<GaebOrderInfo>(),
+    /** Langtexte der Positionen im Angebot drucken (aus = Kurztext-Angebot) */
+    printLongText: boolean('print_long_text').notNull().default(true),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...custom,
@@ -893,6 +967,51 @@ export const saleOrders = pgTable(
     index('sale_orders_business_area_idx').on(t.businessAreaId),
   ],
 );
+
+/** Gliederungsstufe der Ordnungszahl (GAEB BoQBkdn) */
+export interface GaebBreakdown {
+  type: 'Lot' | 'BoQLevel' | 'Item' | 'Index';
+  length: number;
+  num: boolean;
+  label?: string;
+}
+
+/** Kopf eines eingelesenen GAEB-Leistungsverzeichnisses */
+export interface GaebOrderInfo {
+  /** Austauschphase der eingelesenen Datei, z. B. 83 */
+  phase: string;
+  /** DA-XML-Version, z. B. 3.3 */
+  version: string;
+  file?: string;
+  boqId?: string;
+  name?: string;
+  label?: string;
+  projectName?: string;
+  projectLabel?: string;
+  projectId?: string;
+  awardNo?: string;
+  dpNo?: string;
+  currency?: string;
+  currencyLabel?: string;
+  bkdn: GaebBreakdown[];
+}
+
+/** GAEB-Angaben einer Zeile */
+export interface GaebLineInfo {
+  id?: string;
+  /** eigener Teil der OZ (RNoPart) */
+  rno?: string;
+  rnoIndex?: string;
+  /** Einheit laut LV (QU), falls keine passende Einheit vorhanden ist */
+  qu?: string;
+  /** Menge laut LV, wenn genauer als zwei Nachkommastellen (die Angebotsabgabe rechnet damit) */
+  qty?: string;
+  /** Bedarfsposition (Provis: WithTotal/WithoutTotal), Wahlposition, Pauschalposition, Menge noch offen */
+  provis?: string;
+  alternative?: boolean;
+  lumpSum?: boolean;
+  qtyTbd?: boolean;
+}
 
 export const saleOrderLines = pgTable(
   'sale_order_lines',
@@ -913,9 +1032,21 @@ export const saleOrderLines = pgTable(
     taxNoteId: integer('tax_note_id').references((): AnyPgColumn => taxNotes.id),
     /** Wahlposition: im Angebot gesondert, nicht in der Summe; beim Beauftragen ohne Häkchen entfernt */
     optional: boolean('optional').notNull().default(false),
+    /** item = Position, section = Überschrift (Titel/Los), note = Hinweistext – nur Positionen haben Menge und Preis */
+    displayType: varchar('display_type', { length: 10 }).notNull().default('item'),
+    /** Ordnungszahl wie im Leistungsverzeichnis, z. B. 01.02.0010 */
+    positionNo: varchar('position_no', { length: 30 }),
+    longText: text('long_text'),
+    /** Gliederungsebene einer Überschrift (1 = Titel/Los) */
+    level: smallint('level').notNull().default(1),
+    /** aus GAEB: ID und RNoPart des Elements, Einheit laut LV, Positionsart */
+    gaeb: jsonb('gaeb').$type<GaebLineInfo>(),
     subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
     qtyMeasured: qty('qty_measured'),
     qtyInvoiced: qty('qty_invoiced'),
+    /** Preis aus dieser Regel einer Preisliste; „von Hand“ = Preis oder Rabatt selbst eingetragen */
+    priceRuleId: integer('price_rule_id').references((): AnyPgColumn => priceListItems.id),
+    priceManual: boolean('price_manual').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...custom,
     ...tracking,
@@ -1026,6 +1157,7 @@ export const invoices = pgTable(
     frameOrderRef: varchar('frame_order_ref', { length: 100 }),
     reverseCharge: boolean('reverse_charge').notNull().default(false),
     introText: text('intro_text'),
+    priceListId: integer('price_list_id').references((): AnyPgColumn => priceLists.id),
     footerText: text('footer_text'),
     state: varchar('state', { length: 20 }).notNull().default('draft'),
     amountUntaxed: amount('amount_untaxed'),
@@ -1051,6 +1183,19 @@ export const invoices = pgTable(
     /** aus dem Kunden übernommen; debit = wird per Lastschrift eingezogen */
     paymentMethod: varchar('payment_method', { length: 10 }).notNull().default('transfer'),
     debitRunId: integer('debit_run_id').references((): AnyPgColumn => debitRuns.id),
+    /** Sicherheitseinbehalt: Prozentsatz, Betrag (beim Buchen vom Bruttobetrag), läuft bis, freigegeben am, abgelöst durch Bürgschaft */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionAmount: amount('retention_amount'),
+    retentionUntil: date('retention_until'),
+    retentionReleasedOn: date('retention_released_on'),
+    retentionGuaranteeId: integer('retention_guarantee_id').references((): AnyPgColumn => guarantees.id),
+    /** noch einbehalten (Datenbank) – und was ohne Einbehalt offen ist: das wird gemahnt, eingezogen bzw. überwiesen */
+    retentionHeld: numeric('retention_held', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`CASE WHEN state IN ('posted', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
+    amountDue: numeric('amount_due', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`amount_residual - CASE WHEN state IN ('posted', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
     /** zuletzt per E-Mail versendet */
     sentAt: timestamp('sent_at', { withTimezone: true }),
     sentTo: varchar('sent_to', { length: 300 }),
@@ -1099,6 +1244,8 @@ export const invoiceLines = pgTable(
     /** weiterberechnete Kosten aus einer Eingangsrechnung */
     vendorBillLineId: integer('vendor_bill_line_id').references((): AnyPgColumn => vendorBillLines.id),
     locked: boolean('locked').notNull().default(false),
+    priceRuleId: integer('price_rule_id').references((): AnyPgColumn => priceListItems.id),
+    priceManual: boolean('price_manual').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...custom,
     ...tracking,
@@ -1463,6 +1610,194 @@ export const healthChecks = pgTable(
   (t) => [index('health_checks_employee_idx').on(t.employeeId), index('health_checks_due_idx').on(t.nextDue)],
 );
 
+/** Prüfpflichtige Arbeitsmittel (Migration 0170): Geräteart mit Prüfverfahren und Frist */
+export const equipmentKinds = pgTable('equipment_kinds', {
+  id: serial('id').primaryKey(),
+  name: varchar('name', { length: 150 }).notNull(),
+  method: varchar('method', { length: 12 }).notNull().default('visual'),
+  intervalMonths: integer('interval_months').notNull(),
+  siteIntervalMonths: integer('site_interval_months'),
+  basis: varchar('basis', { length: 300 }),
+  tester: varchar('tester', { length: 200 }),
+  userCheck: varchar('user_check', { length: 300 }),
+  sequence: integer('sequence').notNull().default(10),
+  tests12m: integer('tests_12m').notNull().default(0),
+  failed12m: integer('failed_12m').notNull().default(0),
+  errorRate: numeric('error_rate', { precision: 5, scale: 1 }),
+  active: boolean('active').notNull().default(true),
+  ...tracking,
+});
+
+/** Arbeitsmittel mit Inventarnummer; Fälligkeit, Zustand und Sperre pflegt die Datenbank */
+export const equipment = pgTable(
+  'equipment',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull(),
+    name: varchar('name', { length: 200 }).notNull(),
+    displayName: varchar('display_name', { length: 240 }),
+    kindId: integer('kind_id')
+      .notNull()
+      .references(() => equipmentKinds.id),
+    manufacturer: varchar('manufacturer', { length: 100 }),
+    model: varchar('model', { length: 100 }),
+    serialNumber: varchar('serial_number', { length: 100 }),
+    protectionClass: varchar('protection_class', { length: 3 }),
+    cableLengthM: numeric('cable_length_m', { precision: 6, scale: 1 }),
+    heating: boolean('heating').notNull().default(false),
+    powerKw: numeric('power_kw', { precision: 7, scale: 2 }),
+    purchasedOn: date('purchased_on'),
+    inServiceOn: date('in_service_on'),
+    firstDue: date('first_due'),
+    useArea: varchar('use_area', { length: 10 }).notNull().default('site'),
+    intervalMonths: integer('interval_months'),
+    intervalEffective: integer('interval_effective'),
+    employeeId: integer('employee_id').references(() => employees.id),
+    vehicleId: integer('vehicle_id').references(() => vehicles.id),
+    projectId: integer('project_id').references(() => projects.id),
+    location: varchar('location', { length: 200 }),
+    lastTestOn: date('last_test_on'),
+    lastResult: varchar('last_result', { length: 10 }),
+    nextDue: date('next_due'),
+    state: varchar('state', { length: 10 }).notNull().default('unknown'),
+    blocked: boolean('blocked').notNull().default(false),
+    defectReportedAt: timestamp('defect_reported_at', { withTimezone: true }),
+    defectReportedBy: integer('defect_reported_by').references(() => users.id),
+    defectNote: text('defect_note'),
+    retiredOn: date('retired_on'),
+    retiredReason: varchar('retired_reason', { length: 300 }),
+    notifiedState: varchar('notified_state', { length: 10 }),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('equipment_number_idx').on(t.companyId, t.number),
+    index('equipment_employee_idx').on(t.employeeId),
+    index('equipment_vehicle_idx').on(t.vehicleId),
+    index('equipment_project_idx').on(t.projectId),
+    index('equipment_due_idx').on(t.nextDue).where(sql`active`),
+  ],
+);
+
+/** Prüfprotokoll eines Arbeitsmittels (Sicht-, Funktions- und Messprüfung) */
+export const equipmentTests = pgTable(
+  'equipment_tests',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    equipmentId: integer('equipment_id')
+      .notNull()
+      .references(() => equipment.id),
+    testedOn: date('tested_on').notNull(),
+    testType: varchar('test_type', { length: 10 }).notNull().default('repeat'),
+    method: varchar('method', { length: 12 }),
+    testerName: varchar('tester_name', { length: 150 }).notNull(),
+    testerUserId: integer('tester_user_id').references(() => users.id),
+    testerPartnerId: integer('tester_partner_id').references(() => partners.id),
+    instrument: varchar('instrument', { length: 150 }),
+    visualOk: boolean('visual_ok'),
+    functionOk: boolean('function_ok'),
+    peResistance: numeric('pe_resistance', { precision: 8, scale: 3 }),
+    insulation: numeric('insulation', { precision: 9, scale: 2 }),
+    peCurrent: numeric('pe_current', { precision: 8, scale: 3 }),
+    touchCurrent: numeric('touch_current', { precision: 8, scale: 3 }),
+    rcdTripMs: numeric('rcd_trip_ms', { precision: 7, scale: 1 }),
+    rcdTripMa: numeric('rcd_trip_ma', { precision: 7, scale: 1 }),
+    limitsOk: boolean('limits_ok'),
+    limitNotes: text('limit_notes'),
+    result: varchar('result', { length: 10 }).notNull(),
+    defects: text('defects'),
+    nextDue: date('next_due'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('equipment_tests_equipment_idx').on(t.equipmentId, t.testedOn.desc()), index('equipment_tests_partner_idx').on(t.testerPartnerId)],
+);
+
+/** Letzte Sammel-Erinnerung je Unternehmen an die Prüfverantwortlichen */
+export const equipmentReminders = pgTable('equipment_reminders', {
+  companyId: integer('company_id')
+    .primaryKey()
+    .references(() => companies.id, { onDelete: 'cascade' }),
+  sentOn: date('sent_on').notNull(),
+  overdue: integer('overdue').notNull().default(0),
+});
+
+/* ───────────── Preislisten und Textbausteine ───────────── */
+
+/** Preisliste (Kundenpreise): Regeln je Produkt, Kategorie oder für alle Produkte – Preis ermittelt price_list_price() */
+export const priceLists = pgTable(
+  'price_lists',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 150 }).notNull(),
+    validFrom: date('valid_from'),
+    validTo: date('valid_to'),
+    /** Rabatt als eigene Spalte auf dem Beleg (sonst gleich im Einzelpreis) */
+    showDiscount: boolean('show_discount').notNull().default(true),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('price_lists_company_idx').on(t.companyId)],
+);
+
+export const priceListItems = pgTable(
+  'price_list_items',
+  {
+    id: serial('id').primaryKey(),
+    priceListId: integer('price_list_id')
+      .notNull()
+      .references(() => priceLists.id, { onDelete: 'cascade' }),
+    /** product | category | all */
+    appliesTo: varchar('applies_to', { length: 10 }).notNull().default('product'),
+    productId: integer('product_id').references(() => products.id, { onDelete: 'cascade' }),
+    categoryId: integer('category_id').references(() => productCategories.id, { onDelete: 'cascade' }),
+    minQuantity: numeric('min_quantity', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** fixed (Festpreis) | discount (Rabatt auf den Verkaufspreis) | markup (Aufschlag auf den Einkaufspreis) */
+    method: varchar('method', { length: 10 }).notNull().default('fixed'),
+    fixedPrice: numeric('fixed_price', { precision: 14, scale: 2 }),
+    percent: numeric('percent', { precision: 6, scale: 2 }),
+    validFrom: date('valid_from'),
+    validTo: date('valid_to'),
+    note: varchar('note', { length: 300 }),
+    displayName: varchar('display_name', { length: 400 }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('price_list_items_list_idx').on(t.priceListId, t.appliesTo),
+    index('price_list_items_product_idx').on(t.productId),
+    index('price_list_items_category_idx').on(t.categoryId),
+  ],
+);
+
+/** Textbaustein für Einleitung, Schlusstext oder Positionen; je Belegart ein Standardtext */
+export const textSnippets = pgTable(
+  'text_snippets',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    /** intro | footer | line */
+    usage: varchar('usage', { length: 10 }).notNull().default('intro'),
+    /** all | quote | confirmation | invoice | down_payment | final */
+    document: varchar('document', { length: 20 }).notNull().default('all'),
+    body: text('body').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
+    sequence: integer('sequence').notNull().default(10),
+    companyId: integer('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('text_snippets_company_idx').on(t.companyId)],
+);
+
 /* ───────────── Ereignisse und Dienstzugänge (Node-RED und andere Anbindungen) ───────────── */
 
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => 'xid8' });
@@ -1492,6 +1827,32 @@ export const events = pgTable(
 );
 
 /** Zugangsschlüssel für Dienste (z. B. Node-RED); gespeichert wird nur der SHA-256-Wert. */
+/** Kalender-Abos (ICS): geheime Adresse je Abo; Nachschlagen über den SHA-256-Wert, die Adresse selbst verschlüsselt für den Besitzer */
+export const calendarFeeds = pgTable(
+  'calendar_feeds',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 100 }).notNull(),
+    /** personal = eigene Termine, view = Kalender eines Modells mit Filtern */
+    kind: varchar('kind', { length: 10 }).notNull(),
+    model: varchar('model', { length: 50 }),
+    filters: jsonb('filters').$type<Record<string, string>>().notNull().default({}),
+    sources: text('sources').array().notNull().default(sql`'{}'::text[]`),
+    details: boolean('details').notNull().default(true),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    tokenEnc: text('token_enc').notNull(),
+    prefix: varchar('prefix', { length: 12 }).notNull(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    lastClient: varchar('last_client', { length: 100 }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('calendar_feeds_user_idx').on(t.userId)],
+);
+
 export const apiKeys = pgTable(
   'api_keys',
   {
@@ -1628,6 +1989,9 @@ export const purchaseOrders = pgTable(
     receiptState: varchar('receipt_state', { length: 10 }).notNull().default('none'),
     /** none / partial / full – aus den erfassten Eingangsrechnungen */
     billState: varchar('bill_state', { length: 10 }).notNull().default('none'),
+    /** Sicherheitseinbehalt in % (vereinbart; Vorgabe vom Lieferanten; leer = keiner) und Gewährleistung in Jahren (leer = 5) */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionYears: smallint('retention_years'),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
@@ -1664,6 +2028,8 @@ export const purchaseOrderLines = pgTable(
     receiveNow: numeric('receive_now', { precision: 14, scale: 3 }),
     projectId: integer('project_id').references(() => projects.id),
     requestLineId: integer('request_line_id').references((): AnyPgColumn => materialRequestLines.id),
+    /** aus einem Meldebestand nachbestellt */
+    reorderRuleId: integer('reorder_rule_id').references((): AnyPgColumn => stockReorderRules.id),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
     ...custom,
@@ -1672,8 +2038,118 @@ export const purchaseOrderLines = pgTable(
   (t) => [
     index('purchase_order_lines_order_idx').on(t.orderId),
     index('purchase_order_lines_request_idx').on(t.requestLineId),
+    index('purchase_order_lines_reorder_rule_idx').on(t.reorderRuleId),
     index('purchase_order_lines_product_idx').on(t.productId),
     index('purchase_order_lines_project_idx').on(t.projectId),
+  ],
+);
+
+/* ───────────── Lieferantenpreise und Datanorm ───────────── */
+
+/** Rabattgruppe eines Lieferanten (Konditionen; aus DATANORM.RAB oder von Hand). Rabatt in %, negativ = Zuschlag. */
+export const supplierDiscounts = pgTable(
+  'supplier_discounts',
+  {
+    id: serial('id').primaryKey(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id, { onDelete: 'cascade' }),
+    code: varchar('code', { length: 20 }).notNull(),
+    name: varchar('name', { length: 100 }),
+    discount: numeric('discount', { precision: 9, scale: 5 }).notNull().default('0'),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('supplier_discounts_uq').on(t.partnerId, t.code)],
+);
+
+/** Eine Datanorm-Lieferung des Großhändlers: Dateien als Anhang, Optionen, Zähler nach dem Einlesen. */
+export const datanormImports = pgTable(
+  'datanorm_imports',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    createProducts: boolean('create_products').notNull().default(false),
+    productType: varchar('product_type', { length: 20 }).notNull().default('consu'),
+    categoryId: integer('category_id').references(() => productCategories.id),
+    /** Aufschlag in % auf den Einkaufspreis für den Verkaufspreis neuer Produkte; leer = Listenpreis */
+    markup: numeric('markup', { precision: 7, scale: 2 }),
+    /** aus dem Vorlaufsatz */
+    fileDate: date('file_date'),
+    info: varchar('info', { length: 300 }),
+    version: varchar('version', { length: 5 }),
+    files: varchar('files', { length: 500 }),
+    articleCount: integer('article_count').notNull().default(0),
+    newCount: integer('new_count').notNull().default(0),
+    changedCount: integer('changed_count').notNull().default(0),
+    deletedCount: integer('deleted_count').notNull().default(0),
+    priceCount: integer('price_count').notNull().default(0),
+    discountCount: integer('discount_count').notNull().default(0),
+    linkedCount: integer('linked_count').notNull().default(0),
+    productCount: integer('product_count').notNull().default(0),
+    /** Artikel mit Listenpreis ohne Rabatt (Rabattgruppe fehlt) */
+    listOnlyCount: integer('list_only_count').notNull().default(0),
+    importedAt: timestamp('imported_at', { withTimezone: true }),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('datanorm_imports_partner_idx').on(t.partnerId), index('datanorm_imports_company_idx').on(t.companyId)],
+);
+
+/**
+ * Artikel eines Lieferanten mit Preis. Mit Produkt = Lieferantenpreis des Produkts, ohne = Katalogartikel (Datanorm).
+ * price (je Einheit), discount und priceBasis rechnet die Datenbank aus Netto- oder Listenpreis, Rabatt und Preiseinheit.
+ */
+export const supplierItems = pgTable(
+  'supplier_items',
+  {
+    id: serial('id').primaryKey(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id, { onDelete: 'cascade' }),
+    code: varchar('code', { length: 50 }),
+    name: varchar('name', { length: 200 }),
+    longText: text('long_text'),
+    productId: integer('product_id').references(() => products.id, { onDelete: 'set null' }),
+    /** Mengeneinheit des Lieferanten (Text aus Datanorm) */
+    uom: varchar('uom', { length: 10 }),
+    /** Preise gelten je 1, 10, 100 oder 1000 Einheiten */
+    priceUnit: integer('price_unit').notNull().default(1),
+    listPrice: numeric('list_price', { precision: 14, scale: 2 }),
+    netPrice: numeric('net_price', { precision: 14, scale: 4 }),
+    /** Rabatt des Artikels aus dem Preissatz (P), % */
+    itemDiscount: numeric('item_discount', { precision: 9, scale: 5 }),
+    discountGroup: varchar('discount_group', { length: 20 }),
+    discount: numeric('discount', { precision: 9, scale: 5 }),
+    price: numeric('price', { precision: 14, scale: 4 }),
+    priceBasis: varchar('price_basis', { length: 10 }),
+    ean: varchar('ean', { length: 20 }),
+    matchcode: varchar('matchcode', { length: 30 }),
+    mainGroup: varchar('main_group', { length: 10 }),
+    productGroup: varchar('product_group', { length: 20 }),
+    groupName: varchar('group_name', { length: 200 }),
+    packQty: numeric('pack_qty', { precision: 14, scale: 3 }),
+    minQty: numeric('min_qty', { precision: 14, scale: 3 }),
+    leadDays: integer('lead_days'),
+    sequence: integer('sequence').notNull().default(10),
+    validFrom: date('valid_from'),
+    source: varchar('source', { length: 10 }).notNull().default('manual'),
+    importId: integer('import_id').references(() => datanormImports.id, { onDelete: 'set null' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('supplier_items_code_uq').on(t.partnerId, t.code),
+    index('supplier_items_product_idx').on(t.productId),
+    index('supplier_items_import_idx').on(t.importId),
+    index('supplier_items_ean_idx').on(t.ean),
+    index('supplier_items_group_idx').on(t.partnerId, t.discountGroup),
   ],
 );
 
@@ -1732,6 +2208,8 @@ export const materialRequestLines = pgTable(
     qtyDelivered: numeric('qty_delivered', { precision: 14, scale: 3 }).notNull().default('0'),
     qtyReserved: numeric('qty_reserved', { precision: 14, scale: 3 }).notNull().default('0'),
     qtyOrdered: numeric('qty_ordered', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** Nachfüllung aus einem Meldebestand */
+    reorderRuleId: integer('reorder_rule_id').references((): AnyPgColumn => stockReorderRules.id),
     sequence: integer('sequence').notNull().default(10),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -1739,6 +2217,51 @@ export const materialRequestLines = pgTable(
   (t) => [
     index('material_request_lines_request_idx').on(t.requestId),
     index('material_request_lines_product_idx').on(t.productId),
+    index('material_request_lines_reorder_rule_idx').on(t.reorderRuleId),
+  ],
+);
+
+/**
+ * Meldebestand je Produkt und Lagerort (Lager oder Fahrzeug samt Plätzen). Bestand, Erwartet, „nachbestellen“ und die
+ * Menge bis zum Höchstbestand rechnet die Datenbank (Migration 0167) und hält sie aktuell.
+ */
+export const stockReorderRules = pgTable(
+  'stock_reorder_rules',
+  {
+    id: serial('id').primaryKey(),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    locationId: integer('location_id')
+      .notNull()
+      .references(() => stockLocations.id),
+    minQty: numeric('min_qty', { precision: 14, scale: 3 }).notNull().default('0'),
+    maxQty: numeric('max_qty', { precision: 14, scale: 3 }).notNull(),
+    multiple: numeric('multiple', { precision: 14, scale: 3 }),
+    supplierId: integer('supplier_id').references(() => partners.id),
+    /** Fahrzeuge: aus diesem Lager nachfüllen (Materialanforderung) statt bestellen */
+    sourceLocationId: integer('source_location_id').references(() => stockLocations.id),
+    notes: text('notes'),
+    /** „Produkt – Lagerort“, von der Datenbank gesetzt */
+    displayName: text('display_name'),
+    qtyOnHand: numeric('qty_on_hand', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyReserved: numeric('qty_reserved', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyIncoming: numeric('qty_incoming', { precision: 14, scale: 3 }).notNull().default('0'),
+    qtyForecast: numeric('qty_forecast', { precision: 14, scale: 3 }).notNull().default('0'),
+    triggered: boolean('triggered').notNull().default(false),
+    qtyToOrder: numeric('qty_to_order', { precision: 14, scale: 3 }).notNull().default('0'),
+    notifiedOn: date('notified_on'),
+    refreshedAt: timestamp('refreshed_at', { withTimezone: true }),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('stock_reorder_rules_product_idx').on(t.productId),
+    index('stock_reorder_rules_location_idx').on(t.locationId),
+    index('stock_reorder_rules_supplier_idx').on(t.supplierId),
+    index('stock_reorder_rules_source_idx').on(t.sourceLocationId),
+    index('stock_reorder_rules_company_idx').on(t.companyId),
   ],
 );
 
@@ -1895,8 +2418,26 @@ export const vendorBills = pgTable(
     amountPaid: numeric('amount_paid', { precision: 14, scale: 2 }).notNull().default('0'),
     /** Summe Skonto/Abzug der Zahlungen – pflegt die Datenbank */
     discount: numeric('discount', { precision: 14, scale: 2 }).notNull().default('0'),
-    /** noch offen: Rechnungsbetrag − gezahlt − Skonto */
+    /** Steuerabzug bei Bauleistungen (§ 48 EStG) aus den Zahlungen – pflegt die Datenbank */
+    taxWithheld: numeric('tax_withheld', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** noch offen: Rechnungsbetrag − gezahlt − Skonto − Steuerabzug */
     amountResidual: numeric('amount_residual', { precision: 14, scale: 2 }).notNull().default('0'),
+    /** Bauleistung: bei Zahlungen 15 % Steuerabzug, wenn keine Freistellungsbescheinigung vorliegt (Vorgabe vom Lieferanten) */
+    constructionTax: boolean('construction_tax').notNull().default(false),
+    /** Sicherheitseinbehalt: Prozentsatz, Betrag (beim Freigeben vom Bruttobetrag), läuft bis, freigegeben am, abgelöst durch Bürgschaft */
+    retentionPercent: numeric('retention_percent', { precision: 5, scale: 2 }),
+    retentionAmount: amount('retention_amount'),
+    retentionUntil: date('retention_until'),
+    retentionReleasedOn: date('retention_released_on'),
+    retentionGuaranteeId: integer('retention_guarantee_id').references((): AnyPgColumn => guarantees.id),
+    /** noch einbehalten (Datenbank) – und was ohne Einbehalt offen ist: das wird gemahnt, eingezogen bzw. überwiesen */
+    retentionHeld: numeric('retention_held', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`CASE WHEN state IN ('approved', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
+    amountDue: numeric('amount_due', { precision: 14, scale: 2 }).generatedAlwaysAs(
+      sql`amount_residual - CASE WHEN state IN ('approved', 'paid') AND retention_released_on IS NULL AND retention_amount > 0 THEN greatest(least(retention_amount, amount_residual), 0) ELSE 0 END`,
+    ),
+
     projectId: integer('project_id').references(() => projects.id),
     notes: text('notes'),
     companyId: integer('company_id').references(() => companies.id),
@@ -1945,6 +2486,7 @@ export const vendorBillLines = pgTable(
     index('vendor_bill_lines_bill_idx').on(t.billId),
     index('vendor_bill_lines_po_line_idx').on(t.purchaseLineId),
     index('vendor_bill_lines_rebill_idx').on(t.projectId).where(sql`rebill AND rebill_invoice_id IS NULL`),
+    index('vendor_bill_lines_project_idx').on(t.projectId).where(sql`project_id IS NOT NULL`),
     index('vendor_bill_lines_product_idx').on(t.productId),
     index('vendor_bill_lines_rebill_invoice_idx').on(t.rebillInvoiceId),
   ],
@@ -1994,11 +2536,13 @@ export const attendances = pgTable(
     /** automatisch beendet (Abmeldung vergessen) – bitte prüfen */
     autoClosed: boolean('auto_closed').notNull().default(false),
     note: varchar('note', { length: 500 }),
+    /** gebucht auf dieses Projekt (App: beim Kommen gewählt oder gewechselt); leer = nach Einsatzplan verteilt */
+    projectId: integer('project_id').references(() => projects.id),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
-  (t) => [index('attendances_employee_idx').on(t.employeeId, t.checkIn)],
+  (t) => [index('attendances_employee_idx').on(t.employeeId, t.checkIn), index('attendances_project_idx').on(t.projectId).where(sql`project_id IS NOT NULL`)],
 );
 
 /** Tagesübersicht je Mitarbeiter – von der Datenbank aus den Anwesenheiten berechnet */
@@ -2531,6 +3075,76 @@ export const debitRunLines = pgTable(
   ],
 );
 
+/** Zahlungslauf (SEPA-Überweisung, pain.001): fällige Eingangsrechnungen an Lieferanten bezahlen */
+export const paymentRuns = pgTable(
+  'payment_runs',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    /** draft = zusammenstellen, done = Datei erzeugt und Zahlungen verbucht, cancelled = storniert (Zahlungen zurückgenommen) */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    cancelReason: varchar('cancel_reason', { length: 300 }),
+    /** Tag, an dem die Bank überweist */
+    executionDate: date('execution_date').notNull(),
+    /** Rechnungen, die bis hierhin fällig werden oder deren Skontofrist bis hierhin abläuft (bis zum nächsten Lauf) */
+    dueUntil: date('due_until').notNull(),
+    amountTotal: amount('amount_total'),
+    /** genutztes Skonto aller Überweisungen */
+    discountTotal: amount('discount_total'),
+    /** einbehaltene Bauabzugsteuer aller Überweisungen */
+    taxTotal: amount('tax_total'),
+    lineCount: integer('line_count').notNull().default(0),
+    /** erzeugte pain.001-Datei */
+    fileId: integer('file_id').references((): AnyPgColumn => attachments.id),
+    notes: text('notes'),
+    companyId: integer('company_id')
+      .notNull()
+      .references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('payment_runs_state_idx').on(t.state),
+    index('payment_runs_file_idx').on(t.fileId),
+    index('payment_runs_company_idx').on(t.companyId),
+  ],
+);
+
+/** eine Überweisung je Eingangsrechnung */
+export const paymentRunLines = pgTable(
+  'payment_run_lines',
+  {
+    id: serial('id').primaryKey(),
+    runId: integer('run_id')
+      .notNull()
+      .references(() => paymentRuns.id, { onDelete: 'cascade' }),
+    billId: integer('bill_id')
+      .notNull()
+      .references(() => vendorBills.id),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** überwiesener Betrag */
+    amount: amount('amount'),
+    /** genutztes Skonto (gilt mit der Überweisung als ausgeglichen) */
+    discount: amount('discount'),
+    /** einbehaltene Bauabzugsteuer (gilt mit der Überweisung als ausgeglichen) */
+    taxWithheld: amount('tax_withheld'),
+    iban: varchar('iban', { length: 34 }).notNull(),
+    bic: varchar('bic', { length: 11 }),
+    accountHolder: varchar('account_holder', { length: 70 }).notNull(),
+    /** Verwendungszweck (Rechnungsnummer des Lieferanten) */
+    remittance: varchar('remittance', { length: 140 }).notNull(),
+    companyId: integer('company_id').references(() => companies.id),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('payment_run_lines_uq').on(t.runId, t.billId),
+    index('payment_run_lines_bill_idx').on(t.billId),
+    index('payment_run_lines_partner_idx').on(t.partnerId),
+  ],
+);
+
 export const invoicePayments = pgTable(
   'invoice_payments',
   {
@@ -2577,10 +3191,14 @@ export const vendorBillPayments = pgTable(
     amount: amount('amount'),
     /** zusätzlich ausgeglichen ohne Geldfluss: Skonto oder anderer Abzug */
     discount: amount('discount'),
+    /** Steuerabzug bei Bauleistungen: 15 % der Gegenleistung, geht an das Finanzamt des Lieferanten */
+    taxWithheld: amount('tax_withheld'),
     bankLineId: integer('bank_line_id').references((): AnyPgColumn => bankStatementLines.id),
     note: varchar('note', { length: 300 }),
     /** Rückbuchung nach der DATEV-Übergabe: hebt diese Zahlung mit umgekehrten Beträgen auf */
     reversalOfId: integer('reversal_of_id').references((): AnyPgColumn => vendorBillPayments.id),
+    /** Überweisung aus einem Zahlungslauf (der Kontoumsatz wird nur verknüpft) */
+    paymentRunLineId: integer('payment_run_line_id').references((): AnyPgColumn => paymentRunLines.id),
     companyId: integer('company_id').references(() => companies.id),
     ...tracking,
   },
@@ -2588,7 +3206,124 @@ export const vendorBillPayments = pgTable(
     index('vendor_bill_payments_bill_idx').on(t.billId),
     index('vendor_bill_payments_bank_idx').on(t.bankLineId),
     uniqueIndex('vendor_bill_payments_reversal_uq').on(t.reversalOfId),
+    uniqueIndex('vendor_bill_payments_run_line_uq').on(t.paymentRunLineId).where(sql`reversal_of_id IS NULL`),
   ],
+);
+
+/* ───────────── Sicherheiten und Steuerabzug bei Bauleistungen ───────────── */
+
+/** Bürgschaft: gestellt (unsere Bank bürgt gegenüber dem Kunden, Aval) oder erhalten (vom Nachunternehmer) */
+export const guarantees = pgTable(
+  'guarantees',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    /** given = von uns gestellt, received = vom Lieferanten erhalten */
+    direction: varchar('direction', { length: 10 }).notNull(),
+    /** performance = Vertragserfüllung, warranty = Mängelansprüche, advance = Vorauszahlung/Abschlag, payment = Zahlung (§ 650f BGB) */
+    kind: varchar('kind', { length: 20 }).notNull().default('warranty'),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** Bank oder Versicherer und deren Nummer der Bürgschaft */
+    guarantor: varchar('guarantor', { length: 200 }),
+    guarantorRef: varchar('guarantor_ref', { length: 100 }),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    issuedOn: date('issued_on'),
+    /** befristet bis (leer = unbefristet) */
+    expiresOn: date('expires_on'),
+    /** Rückgabe fällig ab (Ende der Gewährleistung bzw. Abnahme) */
+    returnDue: date('return_due'),
+    projectId: integer('project_id').references(() => projects.id),
+    saleOrderId: integer('sale_order_id').references(() => saleOrders.id),
+    purchaseOrderId: integer('purchase_order_id').references(() => purchaseOrders.id),
+    /** active / returned / claimed (in Anspruch genommen) */
+    state: varchar('state', { length: 10 }).notNull().default('active'),
+    returnedOn: date('returned_on'),
+    /** Avalprovision in % im Jahr (nur gestellte) */
+    feePercent: numeric('fee_percent', { precision: 6, scale: 3 }),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('guarantees_partner_idx').on(t.partnerId),
+    index('guarantees_project_idx').on(t.projectId),
+    index('guarantees_sale_order_idx').on(t.saleOrderId),
+    index('guarantees_purchase_order_idx').on(t.purchaseOrderId),
+    index('guarantees_open_idx').on(t.returnDue).where(sql`state = 'active' AND active`),
+  ],
+);
+
+/** Freistellungsbescheinigung (§ 48b EStG) eines Nachunternehmers – allgemein oder nur für eine Bestellung */
+export const taxExemptions = pgTable(
+  'tax_exemptions',
+  {
+    id: serial('id').primaryKey(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id, { onDelete: 'cascade' }),
+    number: varchar('number', { length: 50 }).notNull(),
+    taxOffice: varchar('tax_office', { length: 100 }),
+    validFrom: date('valid_from').notNull(),
+    validUntil: date('valid_until').notNull(),
+    purchaseOrderId: integer('purchase_order_id').references(() => purchaseOrders.id),
+    /** beim Bundeszentralamt für Steuern geprüft am */
+    checkedOn: date('checked_on'),
+    notes: text('notes'),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('tax_exemptions_partner_idx').on(t.partnerId, t.validUntil), index('tax_exemptions_order_idx').on(t.purchaseOrderId)],
+);
+
+/** Anmeldung des Steuerabzugs je Leistendem und Monat – führt die Datenbank aus den Zahlungen mit Steuerabzug */
+export const constructionTaxReturns = pgTable(
+  'construction_tax_returns',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 250 }).notNull(),
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** Anmeldungszeitraum: erster Tag des Monats */
+    period: date('period').notNull(),
+    taxOffice: varchar('tax_office', { length: 100 }),
+    partnerTaxNumber: varchar('partner_tax_number', { length: 30 }),
+    /** Gegenleistungen (gezahlt + Abzug) und Steuerabzug */
+    gross: amount('gross'),
+    amount: amount('amount'),
+    paymentCount: integer('payment_count').notNull().default(0),
+    /** 10. des Folgemonats */
+    dueDate: date('due_date').notNull(),
+    /** open / filed (angemeldet) / paid (abgeführt) */
+    state: varchar('state', { length: 10 }).notNull().default('open'),
+    filedOn: date('filed_on'),
+    paidOn: date('paid_on'),
+    /** nach der Anmeldung geändert: berichtigte Anmeldung nötig */
+    corrected: boolean('corrected').notNull().default(false),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('construction_tax_returns_uq').on(sql`coalesce(company_id, 0)`, t.partnerId, t.period),
+    index('construction_tax_returns_partner_idx').on(t.partnerId),
+    index('construction_tax_returns_due_idx').on(t.dueDate).where(sql`state = 'open' OR corrected`),
+  ],
+);
+
+/** Merker der Erinnerungen (fällige Einbehalte, Bürgschaften, Anmeldungen, Freistellungsbescheinigungen) */
+export const billingReminders = pgTable(
+  'billing_reminders',
+  {
+    kind: varchar('kind', { length: 20 }).notNull(),
+    targetId: integer('target_id').notNull(),
+    sentOn: date('sent_on').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.targetId] })],
 );
 
 /** eingelesener Kontoauszug (camt.053 / camt.052 / camt.054) */
@@ -2894,6 +3629,8 @@ export const leads = pgTable(
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [
@@ -3260,6 +3997,8 @@ export const tickets = pgTable(
       .notNull()
       .references(() => companies.id),
     ...custom,
+    /** Datenschutz: anonymisiert am (danach nicht wieder aktivierbar), Migration 0168 */
+    anonymizedAt: timestamp('anonymized_at', { withTimezone: true }),
     ...tracking,
   },
   (t) => [

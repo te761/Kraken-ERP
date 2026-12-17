@@ -2,6 +2,7 @@ import { partnerBanks, partners } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, HookContext } from '../core/model';
 import { COUNTRIES } from './base';
+import { anonymizedAtField, privacyAction } from './privacy';
 
 const COUNTRY_NAME = (code: string) => (COUNTRIES.find(([k]) => k === code)?.[1] ?? code).toUpperCase();
 import { normalizeIban } from './iban';
@@ -47,6 +48,7 @@ export const partnerModel = defineModel({
     { key: 'contacts', label: 'Ansprechpartner' },
     { key: 'banks', label: 'Bankverbindungen' },
     { key: 'payment', label: 'Zahlung (Lastschrift)' },
+    { key: 'security', label: 'Sicherheitseinbehalt und Bauabzugsteuer' },
     { key: 'devices', label: 'Geräte beim Kunden' },
     { key: 'leads', label: 'Vertrieb' },
     { key: 'notes', label: 'Notizen' },
@@ -87,8 +89,19 @@ export const partnerModel = defineModel({
     vatId: { label: 'USt-IdNr.', type: 'char', maxLength: 30, search: true, group: 'sales' },
     debitorNumber: { label: 'Debitorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Kunden automatisch vergeben' },
     creditorNumber: { label: 'Kreditorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Lieferanten automatisch vergeben' },
+    supplierDiscountIds: { label: 'Rabattgruppen (Einkauf)', type: 'one2many', relation: 'supplier_discount', inverse: 'partnerId', group: 'sales', showIf: { isSupplier: true } },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'sales' },
-    skontoDays: { label: 'Skonto bei Zahlung binnen (Tage)', type: 'int', group: 'sales', help: 'z. B. 10 Tage – gilt für neue Rechnungen' },
+    priceListId: {
+      label: 'Preisliste',
+      type: 'many2one',
+      relation: 'price_list',
+      group: 'sales',
+      showIf: { isCustomer: true },
+      // der Name verrät oft schon den Rabatt („Wohnungsbau −5 %“): nur wer Preislisten sieht
+      restricted: { perm: 'price_list.read' },
+      help: 'Kundenpreise und Rabatte (z. B. Rahmenvertrag oder Kundengruppe) – gilt für neue Angebote, Rechnungen und Vertragspositionen',
+    },
+    skontoDays: { label: 'Skonto bei Zahlung binnen (Tage)', type: 'int', group: 'sales', help: 'z. B. 10 Tage ab Rechnungsdatum – gilt für neue Rechnungen; bei Lieferanten zieht der Zahlungslauf das Skonto ab, solange die Frist läuft' },
     skontoPercent: { label: 'Skonto (%)', type: 'decimal', group: 'sales', help: 'z. B. 2' },
     invoiceEmail: {
       label: 'Rechnungen an (E-Mail)',
@@ -104,6 +117,23 @@ export const partnerModel = defineModel({
       help: 'Kunde ist selbst Bauleister: Rechnungen ohne Umsatzsteuer (Reverse Charge)',
     },
     buyerReference: { label: 'Leitweg-ID / Käuferreferenz', type: 'char', maxLength: 100, group: 'sales', help: 'Für XRechnung an öffentliche Auftraggeber' },
+    retentionPercent: {
+      label: 'Sicherheitseinbehalt (%)',
+      type: 'decimal',
+      group: 'security',
+      help: 'Vereinbarter Einbehalt, z. B. 5 – Vorgabe für neue Aufträge, Bestellungen und Rechnungen. Kunde: er behält ihn von unseren Rechnungen ein; Lieferant: wir von seinen',
+    },
+    retentionYears: { label: 'Gewährleistung (Jahre)', type: 'int', group: 'security', showIf: { retentionPercent: { not: null } }, help: 'So lange läuft der Einbehalt; leer = 5 (VOB/B: 4)' },
+    constructionServices: {
+      label: 'Erbringt Bauleistungen (§ 48 EStG)',
+      type: 'bool',
+      group: 'security',
+      showIf: { isSupplier: true },
+      help: 'Eingangsrechnungen sind Bauleistungen: ohne gültige Freistellungsbescheinigung und über der Freigrenze behalten wir 15 % Bauabzugsteuer ein',
+    },
+    taxOffice: { label: 'Zuständiges Finanzamt', type: 'char', maxLength: 100, group: 'security', showIf: { constructionServices: true }, help: 'z. B. „Finanzamt Essen-Süd“ – dort wird die einbehaltene Bauabzugsteuer angemeldet und gezahlt' },
+    taxNumber: { label: 'Steuernummer', type: 'char', maxLength: 30, group: 'security', showIf: { constructionServices: true } },
+    taxExemptionIds: { label: 'Freistellungsbescheinigungen', type: 'one2many', relation: 'tax_exemption', inverse: 'partnerId', group: 'security', showIf: { constructionServices: true } },
     childIds: {
       label: 'Ansprechpartner',
       type: 'one2many',
@@ -137,7 +167,9 @@ export const partnerModel = defineModel({
     deviceIds: { label: 'Geräte beim Kunden', type: 'one2many', relation: 'device', inverse: 'partnerId', group: 'devices' },
     leadIds: { label: 'Leads', type: 'one2many', relation: 'lead', inverse: 'partnerId', group: 'leads' },
     notes: { label: 'Notizen', type: 'text', group: 'notes' },
+    anonymizedAt: anonymizedAtField('main'),
   },
+  actions: [privacyAction('partner')],
   hooks: {
     async beforeCreate(data, ctx) {
       checkMandate(data);

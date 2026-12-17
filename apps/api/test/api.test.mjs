@@ -232,7 +232,7 @@ describe('Mitarbeiter und Produkte', () => {
     const r = await admin.post('/models/product', { name: 'Hauseinführung', uomId: units.items[0].id, salePrice: '189,5' });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.equal(r.data.salePrice, '189.50');
-    assert.equal(r.data.costPrice, '0.00');
+    assert.equal(r.data.costPrice, '0.0000', 'Einkaufspreis mit 4 Nachkommastellen (Preise je Meter)');
     assert.equal(r.data.taxRate, '19');
     assert.equal(r.data.type, 'consu');
     assert.equal(r.data.canBeSold, true);
@@ -4434,9 +4434,12 @@ ${entries.map((e) => `<Ntry><Amt Ccy="${e.ccy ?? 'EUR'}">${e.amount}</Amt><CdtDb
     // nicht zweimal, und übernommene Blätter bleiben
     assert.equal((await admin.post('/measurement-sheets/takeover', { sheetIds: [s1], lines: [{ orderLineId: l1, quantity: 1 }] })).status, 409);
     assert.equal((await admin.del(`/models/measurement_sheet/${s1}`)).status, 409);
-    // nur Positionen des eigenen Auftrags: Auswahl eingeschränkt, Datenbank prüft
+    // nur Positionen (keine Überschriften) des eigenen Auftrags: Auswahl eingeschränkt, Datenbank prüft
     const meta = (await admin.get('/meta')).data.find((x) => x.name === 'measurement_line');
-    assert.deepEqual(meta.fields.find((f) => f.key === 'orderLineId').domain, [{ target: 'orderId', field: 'measurementId', via: { model: 'measurement', field: 'orderId' } }]);
+    assert.deepEqual(meta.fields.find((f) => f.key === 'orderLineId').domain, [
+      { target: 'orderId', field: 'measurementId', via: { model: 'measurement', field: 'orderId' } },
+      { target: 'displayType', field: '', value: 'item' },
+    ]);
     const other = (await admin.get('/models/sale_order_line?limit=1&sort=id')).data.items[0];
     const bad = await admin.post('/models/measurement_line', { measurementId: t.data.measurementId, orderLineId: other.id, quantity: '1' });
     assert.equal(bad.status, 400);
@@ -4629,44 +4632,6 @@ describe('Geschäftsbereiche, Projektvorlagen mit Fristen, Geräte beim Kunden, 
     assert.equal((await max.get('/business-areas/report')).status, 403);
     // Monteur erfasst Geräte
     assert.equal((await max.get('/models/device?limit=1')).status, 200);
-  });
-});
-
-// Offizielle Prüfregeln (XSD, EN 16931, XRechnung) über tools/einvoice-check – braucht Python mit saxonche/lxml/pypdf
-// und die Regeln im Cache (erster Lauf klont sie). Ohne diese Voraussetzungen wird der Test übersprungen; EINVOICE_CHECK=1 erzwingt ihn.
-describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
-  test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
-    const { spawnSync } = await import('node:child_process');
-    const { mkdtempSync, writeFileSync, existsSync } = await import('node:fs');
-    const os = await import('node:os');
-    const deps = spawnSync('python3', ['-I', '-c', 'import saxonche, lxml, pypdf'], { encoding: 'utf8' });
-    const cache = path.join(process.env.KRAKEN_EINVOICE_CACHE ?? path.join(os.homedir(), '.cache', 'kraken-einvoice'));
-    if (!process.env.EINVOICE_CHECK && (deps.status !== 0 || !existsSync(cache))) {
-      t.skip('Prüfwerkzeug nicht eingerichtet (siehe tools/einvoice-check)');
-      return;
-    }
-    const c = new pg.Client(DB);
-    await c.connect();
-    const { rows } = await c.query(
-      `SELECT a.data, i.number FROM attachments a JOIN invoices i ON i.id = a.record_id WHERE a.model = 'invoice' AND a.purpose = 'invoice_pdf' ORDER BY i.id`,
-    );
-    await c.end();
-    assert.ok(rows.length >= 5, `nur ${rows.length} Rechnungen`);
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'kraken-einv-'));
-    const files = rows.map((r) => {
-      const f = path.join(dir, `${r.number}.pdf`);
-      writeFileSync(f, r.data);
-      return f;
-    });
-    const script = path.join(import.meta.dirname, '..', '..', '..', 'tools', 'einvoice-check', 'check.py');
-    const res = spawnSync('python3', ['-I', script, ...files], { encoding: 'utf8', env: { ...process.env, KRAKEN_EINVOICE_JSON: '1' }, timeout: 600_000 });
-    assert.ok(res.stdout, res.stderr);
-    const report = JSON.parse(res.stdout);
-    const bad = report.filter((r) => !r.valid).map((r) => `${path.basename(r.file)}: ${r.errors.map((e) => `${e.rule} ${e.text}`).join(' | ')}`);
-    assert.deepEqual(bad, []);
-    // Hinweise (warning) sollen auch nicht auftreten
-    const warn = report.flatMap((r) => r.errors.map((e) => `${path.basename(r.file)}: ${e.rule} ${e.text}`));
-    assert.deepEqual(warn, []);
   });
 });
 
@@ -11180,5 +11145,3177 @@ describe('Logikprüfung (Rest): Feiertage am Arbeitsort, halbe Tage, Buchen in �
     const fresh = await mk(today);
     r = await act('invoice', fresh.id, 'post');
     assert.doesNotMatch(r.data.message, /DATEV/);
+  });
+});
+
+describe('Nachkalkulation je Projekt: Erlöse, Lohn, Material, Fremdleistungen, Spesen, Obligo', () => {
+  let pgc, saved, project, other, empA, empB, empC, empD, faktura, viewer, monteur, monteurEmp;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const D1 = '2026-10-06'; // Dienstag, Einsätze
+  const D2 = '2026-10-07'; // Mittwoch, nur Bautagesbericht
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    saved = (await admin.get('/models/company/1')).data;
+    // Freigabegrenze hoch, damit der Admin Bestellungen und Rechnungen ohne zweite Person freigibt
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund', defaultHourlyCost: '50', purchaseApprovalThreshold: '100000' });
+    const customer = (await admin.post('/models/partner', { name: 'Stadtwerke Kalkulation', isCustomer: true, street: 'Am Werk 1', zip: '44135', city: 'Dortmund', email: 'rechnung@sw-kalk.example' })).data.id;
+    const supplier = (await admin.post('/models/partner', { name: 'Tiefbau Kalkulation GmbH', isCompany: true, isSupplier: true })).data.id;
+    project = (await admin.post('/models/project', { name: 'Kalkulation Glasfaser Süd', code: 'KGS', partnerId: customer, state: 'active' })).data;
+    other = (await admin.post('/models/project', { name: 'Kalkulation Nachbarprojekt', partnerId: customer, state: 'active' })).data;
+    const task = (await admin.post('/models/task', { name: 'Trasse Los 1', projectId: project.id })).data.id;
+
+    // Mitarbeiter: A mit eigenem Satz (60), B mit Vorgabe des Unternehmens (50), C nur im Bautagesbericht (40), D ohne Einsatz
+    empA = (await admin.post('/models/employee', { firstName: 'Anna', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01', hourlyCost: '60' })).data;
+    empB = (await admin.post('/models/employee', { firstName: 'Bernd', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    empC = (await admin.post('/models/employee', { firstName: 'Carla', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01', hourlyCost: '40' })).data;
+    empD = (await admin.post('/models/employee', { firstName: 'Dirk', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+    // A: 8 Std. geplant, nicht gestempelt → geplante Zeit; B: halber Tag auf dem Projekt, halber Tag woanders, gestempelt
+    const asg = (employeeId, projectId, from, to) => admin.post('/models/assignment', { employeeId, projectId, start: `${D1}T${from}:00+02:00`, end: `${D1}T${to}:00+02:00` });
+    assert.equal((await asg(empA.id, project.id, '07:00', '15:00')).status, 201);
+    assert.equal((await asg(empB.id, project.id, '07:00', '11:00')).status, 201);
+    assert.equal((await asg(empB.id, other.id, '11:00', '15:00')).status, 201);
+    // geplant in der Zukunft: zählt nur als geplant
+    assert.equal((await admin.post('/models/assignment', { employeeId: empA.id, projectId: project.id, start: '2027-03-02T07:00:00+01:00', end: '2027-03-02T11:00:00+01:00' })).status, 201);
+    assert.equal((await admin.post('/models/attendance', { employeeId: empB.id, checkIn: `${D1}T07:00:00+02:00`, checkOut: `${D1}T14:30:00+02:00`, note: 'Test Kalkulation' })).status, 201);
+    // C: Bautagesbericht ohne Einsatz, 07:00–12:30 mit 30 Min. Pause = 5 Std.
+    const rep = await admin.post('/models/work_report', { taskId: task, date: D2, workStart: '07:00', workEnd: '12:30', breakMinutes: 30, crewIds: [empC.id] });
+    assert.equal(rep.status, 201, JSON.stringify(rep.data));
+
+    // Erlöse: Rechnung 3000 auf das Projekt; Rechnung 1000 storniert; Auftrag 2 × 500 über eine Sammelrechnung des Nachbarprojekts
+    const inv = async (amount) => {
+      const i = (await admin.post('/models/invoice', { partnerId: customer, projectId: project.id })).data.id;
+      await admin.post('/models/invoice_line', { invoiceId: i, description: 'Pauschale', quantity: '1', unitPrice: amount, taxRate: '19' });
+      const p = await act('invoice', i, 'post');
+      assert.equal(p.status, 200, JSON.stringify(p.data));
+      return i;
+    };
+    await inv('3000');
+    assert.equal((await act('invoice', await inv('1000'), 'reverse')).status, 200);
+    const order = async (projectId, qty, price) => {
+      const o = (await admin.post('/models/sale_order', { partnerId: customer, projectId, billingMethod: 'ordered' })).data.id;
+      await admin.post('/models/sale_order_line', { orderId: o, description: 'Leistung', quantity: qty, unitPrice: price, taxRate: '19' });
+      assert.equal((await act('sale_order', o, 'confirm')).status, 200);
+      return o;
+    };
+    const oP = await order(project.id, '2', '500');
+    const oQ = await order(other.id, '1', '700');
+    // dazu ein beauftragter, noch nicht berechneter Auftrag
+    await order(project.id, '1', '2500');
+    const sammel = await act('sale_order', oQ, 'invoice', { invoiceType: 'standard', basis: 'ordered', extraOrderIds: [oP] });
+    assert.equal(sammel.status, 200, JSON.stringify(sammel.data));
+    assert.equal((await act('invoice', sammel.data.open.id, 'post')).status, 200);
+    assert.equal((await admin.get(`/models/invoice/${sammel.data.open.id}`)).data.projectId, other.id, 'Sammelrechnung läuft über das Nachbarprojekt');
+
+    // Material: Lagerprodukt 12,50 €; 10 an den Einsatzort, 2 zurück
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    const stk = uoms.find((u) => u.symbol === 'Stk').id;
+    const rohr = (await admin.post('/models/product', { name: 'Schutzrohr Kalkulation', type: 'storable', uomId: stk, costPrice: '12.50' })).data.id;
+    const locs = (await admin.get('/models/stock_location?limit=100')).data.items;
+    const main = locs.find((l) => l.code === 'LAGER').id;
+    const site = locs.find((l) => l.kind === 'site').id;
+    const inventory = locs.find((l) => l.kind === 'inventory').id;
+    const move = async (from, to, quantity, projectId) => {
+      const m = (await admin.post('/models/stock_move', { productId: rohr, quantity, fromLocationId: from, toLocationId: to, projectId })).data.id;
+      assert.equal((await act('stock_move', m, 'book')).status, 200);
+    };
+    await move(inventory, main, '100', null);
+    await move(main, site, '10', project.id);
+    await move(site, main, '2', project.id);
+
+    // Eingangsrechnungen: Kopf mit Projekt (800) und Position mit Projekt auf fremder Rechnung (200); Entwurf zählt nicht
+    const bill = async (projectId, lines, approve = true) => {
+      const b = (await admin.post('/models/vendor_bill', { partnerId: supplier, vendorRef: `KALK-${Math.random()}`, invoiceDate: '2026-10-10', projectId })).data.id;
+      for (const l of lines) await admin.post('/models/vendor_bill_line', { billId: b, quantity: '1', taxRate: '19', ...l });
+      if (approve) { const a = await act('vendor_bill', b, 'approve', {}); assert.equal(a.status, 200, JSON.stringify(a.data)); }
+    };
+    await bill(project.id, [{ description: 'Minibagger Miete', unitPrice: '800' }]);
+    await bill(null, [{ description: 'Spülbohrung', unitPrice: '200', projectId: project.id }, { description: 'Anderes', unitPrice: '999' }]);
+    await bill(project.id, [{ description: 'noch in Prüfung', unitPrice: '5000' }], false);
+
+    // Obligo: bestellte Dienstleistung 300, noch ohne Eingangsrechnung
+    const po = (await admin.post('/models/purchase_order', { partnerId: supplier, projectId: project.id })).data.id;
+    await admin.post('/models/purchase_order_line', { orderId: po, description: 'Verkehrssicherung', quantity: '1', unitPrice: '300' });
+    const sub = await act('purchase_order', po, 'submit');
+    assert.equal(sub.status, 200, JSON.stringify(sub.data));
+    if (sub.data.record.state !== 'approved') assert.equal((await act('purchase_order', po, 'approve')).status, 200);
+    assert.equal((await act('purchase_order', po, 'send', {})).status, 200);
+
+    // Spesen: Beleg mit Projekt, genehmigt
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    const uMon = (await admin.post('/models/user', { name: 'Mona Kalk', login: 'mona.kalk@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Monteur')] })).data;
+    monteurEmp = (await admin.post('/models/employee', { firstName: 'Mona', lastName: 'Kalk', weeklyHours: '40', entryDate: '2020-01-01', userId: uMon.id })).data;
+    monteur = await login('mona.kalk@example.com', 'geheim-1234');
+    const day = new Date(Date.now() - 3 * 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    const ex = await monteur.post('/expenses/self', { kind: 'receipt', day, category: 'material', receiptAmount: 45.5, merchant: 'Baumarkt', projectId: project.id, files: [{ name: 'bon.png', mimeType: 'image/png', data: PNG }] });
+    assert.equal(ex.status, 201, JSON.stringify(ex.data));
+    const ap = await admin.post(`/expenses/approvals/${ex.data.id}`, { decision: 'approve' });
+    assert.equal(ap.status, 200, JSON.stringify(ap.data));
+
+    await admin.post('/models/user', { name: 'Fritzi Faktura', login: 'fritzi.kalk@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Faktura')] });
+    faktura = await login('fritzi.kalk@example.com', 'geheim-1234');
+    await admin.post('/models/user', { name: 'Paul Projekte', login: 'paul.kalk@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role('Disposition')] });
+    viewer = await login('paul.kalk@example.com', 'geheim-1234');
+  });
+  after(async () => {
+    await admin.patch('/models/company/1', { defaultHourlyCost: saved.defaultHourlyCost ?? null, purchaseApprovalThreshold: saved.purchaseApprovalThreshold ?? null });
+    await pgc.end();
+  });
+
+  test('Erlöse je Position: Sammelrechnung zählt beim Projekt des Auftrags, Storno hebt sich auf', async () => {
+    const r = await admin.get(`/projects/${project.id}/costing`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const s = r.data.summary;
+    assert.equal(s.revenue, 4000, '3000 + 1000 − 1000 (Storno) + 2 × 500 aus der Sammelrechnung');
+    assert.equal(s.orderValue, 3500);
+    assert.equal(s.unbilled, 2500);
+    assert.equal(r.data.invoices.length, 4);
+    const other_ = (await admin.get(`/projects/${other.id}/costing`)).data.summary;
+    assert.equal(other_.revenue, 700, 'das Nachbarprojekt behält nur seine eigene Position');
+  });
+
+  test('Lohn: gestempelte Zeit verteilt auf die Einsätze, sonst geplante Zeit, Bautagesbericht an Tagen ohne Einsatz', async () => {
+    const d = (await admin.get(`/projects/${project.id}/costing`)).data;
+    const by = Object.fromEntries(d.labour.map((l) => [l.employeeId, l]));
+    // A: nicht gestempelt → 8 Std. aus dem Einsatz; die 4 Std. im März 2027 sind nur geplant
+    assert.deepEqual([by[empA.id].hours, by[empA.id].unclockedHours, by[empA.id].plannedHours, by[empA.id].rate, by[empA.id].cost], [8, 8, 12, 60, 480]);
+    // B: gestempelte Arbeitszeit des Tages zur Hälfte (4 von 8 geplanten Stunden) auf dem Projekt, Satz des Unternehmens
+    const net = Number((await pgc.query('SELECT net_minutes FROM attendance_days WHERE employee_id = $1 AND day = $2', [empB.id, D1])).rows[0].net_minutes);
+    assert.ok(net > 0);
+    assert.equal(by[empB.id].clockedHours, Math.round((net / 2 / 60) * 100) / 100);
+    assert.equal(by[empB.id].rate, 50);
+    assert.equal(by[empB.id].ownRate, false);
+    // C: 5 Std. laut Bautagesbericht
+    assert.deepEqual([by[empC.id].reportHours, by[empC.id].cost], [5, 200]);
+    assert.equal(by[empD.id], undefined);
+    const labour = 480 + Math.round((net / 2 / 60) * 50 * 100) / 100 + 200;
+    assert.equal(d.summary.labour, Math.round(labour * 100) / 100);
+  });
+
+  test('Material, Fremdleistungen, Spesen, Obligo und Ergebnis', async () => {
+    const d = (await admin.get(`/projects/${project.id}/costing`)).data;
+    const s = d.summary;
+    assert.equal(s.material, 100, '8 × 12,50 €');
+    assert.deepEqual(d.material.map((m) => [m.name, m.qty]), [['Schutzrohr Kalkulation', 8]]);
+    assert.equal(s.vendor, 1000, '800 (Kopf) + 200 (Position); Entwurf und fremde Position zählen nicht');
+    assert.equal(s.expenses, 45.5);
+    assert.equal(s.commitments, 300);
+    assert.equal(s.costs, Math.round((s.labour + s.material + s.vendor + s.expenses + s.bonus) * 100) / 100);
+    assert.equal(s.result, Math.round((s.revenue - s.costs) * 100) / 100);
+    assert.equal(s.margin, Math.round((s.result / s.revenue) * 1000) / 10);
+  });
+
+  test('Lagerware aus einer Bestellung zählt einmal: beim Ausgeben, nicht noch einmal mit der Eingangsrechnung', async () => {
+    const before = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    const supplier = (await admin.post('/models/partner', { name: 'Kabelhandel Kalk', isCompany: true, isSupplier: true })).data.id;
+    const stk = (await admin.get('/models/uom?limit=50')).data.items.find((u) => u.symbol === 'Stk').id;
+    const muffe = (await admin.post('/models/product', { name: 'Muffe Kalkulation', type: 'storable', uomId: stk, costPrice: '20' })).data.id;
+    const po = (await admin.post('/models/purchase_order', { partnerId: supplier, projectId: project.id })).data.id;
+    await admin.post('/models/purchase_order_line', { orderId: po, productId: muffe, quantity: '5', unitPrice: '20' });
+    const sub = await act('purchase_order', po, 'submit');
+    if (sub.data.record.state !== 'approved') await act('purchase_order', po, 'approve');
+    await act('purchase_order', po, 'send', {});
+    assert.equal((await admin.get(`/projects/${project.id}/costing`)).data.summary.commitments, before.commitments + 100, 'Lagerware bis zum Wareneingang im Obligo');
+    assert.equal((await act('purchase_order', po, 'receive', { mode: 'all' })).status, 200);
+    const b = (await act('purchase_order', po, 'bill', { vendorRef: 'KALK-MUFFE-1', invoiceDate: '2026-10-12' })).data;
+    const billId = b.open?.id ?? (await admin.get(`/models/vendor_bill?f.purchaseOrderId=${po}`)).data.items[0]?.id;
+    assert.ok(billId, JSON.stringify(b));
+    assert.equal((await act('vendor_bill', billId, 'approve', {})).status, 200);
+    let s = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    assert.equal(s.vendor, before.vendor, 'Wareneingang ins Lager: Eingangsrechnung zählt nicht');
+    assert.equal(s.material, before.material, 'noch im Lager');
+    assert.equal(s.commitments, before.commitments);
+    const locs = (await admin.get('/models/stock_location?limit=100')).data.items;
+    const m = (await admin.post('/models/stock_move', { productId: muffe, quantity: '3', fromLocationId: locs.find((l) => l.code === 'LAGER').id, toLocationId: locs.find((l) => l.kind === 'site').id, projectId: project.id })).data.id;
+    assert.equal((await act('stock_move', m, 'book')).status, 200);
+    s = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    assert.equal(s.material, before.material + 60, 'beim Ausgeben: 3 × 20 €');
+  });
+
+  test('Übersicht: Filter wie in der Projektliste, Summen wie im Einzelprojekt', async () => {
+    const r = await admin.get('/projects/costing?f.state=active&q=Kalkulation');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const row = r.data.items.find((p) => p.id === project.id);
+    const detail = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
+    assert.equal(row.name, 'Kalkulation Glasfaser Süd');
+    assert.equal(row.partner, 'Stadtwerke Kalkulation');
+    for (const k of ['revenue', 'costs', 'result', 'labour', 'material', 'vendor', 'expenses', 'commitments', 'hours']) assert.equal(row[k], detail[k], k);
+    assert.ok(r.data.items.some((p) => p.id === other.id));
+    assert.ok(!(await admin.get('/projects/costing?f.state=done&q=Kalkulation')).data.items.some((p) => p.id === project.id));
+  });
+
+  test('Rechte: Faktura darf, Disposition nicht; Kostensatz nur mit dem Recht sichtbar, auch nicht im eigenen Verlauf', async () => {
+    assert.equal((await faktura.get(`/projects/${project.id}/costing`)).status, 200);
+    assert.equal((await faktura.get('/projects/costing')).status, 200);
+    assert.equal((await viewer.get(`/projects/${project.id}/costing`)).status, 403);
+    assert.equal((await viewer.get('/projects/costing')).status, 403);
+    // Knopf am Projekt nur mit dem Recht
+    const meta = async (who) => (await who.get('/meta')).data.find((m) => m.name === 'project').actions.map((a) => a.key);
+    assert.ok((await meta(faktura)).includes('costing'));
+    assert.ok(!(await meta(viewer)).includes('costing'));
+    const open = await act('project', project.id, 'costing');
+    assert.equal(open.data.url, `/projekte/nachkalkulation/${project.id}`);
+    // Feldrecht: Disposition liest Mitarbeiter, sieht den Satz aber nicht und kann ihn nicht ändern
+    assert.equal((await viewer.get(`/models/employee/${empA.id}`)).data.hourlyCost, null);
+    assert.equal((await viewer.get(`/models/company/1`)).data.defaultHourlyCost ?? null, null);
+    assert.equal((await admin.get(`/models/employee/${empA.id}`)).data.hourlyCost, '60.00');
+    // die eigene Zeile: Privatdaten sichtbar, der Kostensatz nicht – auch nicht im Verlauf
+    await admin.patch(`/models/employee/${monteurEmp.id}`, { hourlyCost: '55', privateCity: 'Hagen' });
+    const own = (await monteur.get(`/models/employee/${monteurEmp.id}`)).data;
+    assert.equal(own.privateCity, 'Hagen');
+    assert.equal(own.hourlyCost, null);
+    const hist = (await monteur.get(`/models/employee/${monteurEmp.id}/history`)).data;
+    assert.ok(hist.some((h) => h.changes && 'privateCity' in h.changes), 'eigene Privatdaten im Verlauf');
+    assert.ok(!hist.some((h) => h.changes && 'hourlyCost' in h.changes), 'Kostensatz nicht im Verlauf');
+    assert.equal((await pgc.query(`SELECT 1 FROM roles WHERE name = 'Faktura' AND permissions @> ARRAY['project.costing']`)).rowCount, 1);
+    // nicht negativ
+    assert.equal((await admin.patch(`/models/employee/${empA.id}`, { hourlyCost: '-1' })).status >= 400, true);
+  });
+});
+
+describe('Projektzeit: Stempelzeit auf Projekte buchen – App, Lohnexport je Kostenstelle, Nachkalkulation', () => {
+  let pgc, pa, pb, pc, task, theo, theoEmp, emma;
+  const D = '2026-11-03'; // Dienstag
+  const D2 = '2026-11-04';
+  const at = (day, hm) => `${day}T${hm}:00+01:00`;
+  const manual = async (employeeId, day, from, to, projectId) => {
+    const r = await admin.post('/models/attendance', { employeeId, checkIn: at(day, from), checkOut: at(day, to), note: 'Test Projektzeit', ...(projectId ? { projectId } : {}) });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const split = async (emp, from, to = from) =>
+    (await pgc.query('SELECT day::text, project_id, booked, round(minutes, 2)::float AS m FROM attendance_project_minutes($1, $2, $3) ORDER BY day, booked DESC, project_id', [emp, from, to])).rows;
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    pa = (await admin.post('/models/project', { name: 'Projektzeit Nord', code: 'PZN', state: 'active', costCenter: '4510' })).data;
+    pb = (await admin.post('/models/project', { name: 'Projektzeit Süd', code: 'PZS', state: 'active', costCenter: '4520' })).data;
+    pc = (await admin.post('/models/project', { name: 'Projektzeit storniert', state: 'cancelled' })).data;
+    task = (await admin.post('/models/task', { name: 'Projektzeit Bericht', projectId: pb.id })).data.id;
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const u = (await admin.post('/models/user', { name: 'Theo Takt', login: 'theo.takt@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Monteur').id] })).data;
+    theoEmp = (await admin.post('/models/employee', { firstName: 'Theo', lastName: 'Takt', weeklyHours: '40', entryDate: '2020-01-01', userId: u.id, hourlyCost: '40' })).data;
+    theo = await login('theo.takt@example.com', 'geheim-1234');
+    emma = (await admin.post('/models/employee', { firstName: 'Emma', lastName: 'Takt', weeklyHours: '40', entryDate: '2020-01-01', hourlyCost: '45' })).data;
+  });
+  after(() => pgc.end());
+
+  test('App: Kommen mit Projekt, Wechsel ohne Lücke, Vorschläge und Suche', async () => {
+    // heute auf Nord eingeplant → Vorschlag oben
+    const now = Date.now();
+    const asg = await admin.post('/models/assignment', { employeeId: theoEmp.id, projectId: pa.id, start: new Date(now - 2 * 3_600_000).toISOString(), end: new Date(now + 2 * 3_600_000).toISOString() });
+    assert.equal(asg.status, 201, JSON.stringify(asg.data));
+    let s = (await theo.get('/attendance/self')).data;
+    assert.equal(s.openProject, null);
+    assert.equal(s.projects[0].id, pa.id);
+    assert.equal(s.projects[0].today, true);
+
+    let r = await theo.post('/attendance/self', { projectId: pa.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([r.data.status, r.data.projectId], ['in', pa.id]);
+    assert.equal((await theo.get('/attendance/self')).data.openProject.id, pa.id);
+
+    // in der ersten Minute: nur das Projekt des laufenden Abschnitts ändern
+    r = await theo.post('/attendance/self/project', { projectId: pb.id });
+    assert.equal(r.data.status, 'switched', JSON.stringify(r.data));
+    const rows = async () => (await pgc.query('SELECT project_id, check_in, check_out, minutes FROM attendances WHERE employee_id = $1 AND active ORDER BY check_in', [theoEmp.id])).rows;
+    assert.deepEqual((await rows()).map((x) => [x.project_id, x.check_out]), [[pb.id, null]]);
+    assert.equal((await theo.post('/attendance/self/project', { projectId: pb.id })).data.status, 'same');
+
+    // stornierte Projekte und Unsinn werden abgelehnt
+    r = await theo.post('/attendance/self/project', { projectId: pc.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /keine Zeit buchen/);
+    assert.equal((await theo.post('/attendance/self/project', { projectId: 'Nord' })).status, 400);
+    r = await theo.post('/attendance/self/project', { projectId: 999999 });
+    assert.deepEqual([r.status, r.data.message], [400, 'Projekt nicht gefunden']);
+
+    // zwei Stunden später auf „ohne Projekt“: Abschnitt endet, neuer beginnt im selben Augenblick
+    await pgc.query(`UPDATE attendances SET check_in = check_in - interval '2 hours' WHERE employee_id = $1 AND check_out IS NULL`, [theoEmp.id]);
+    r = await theo.post('/attendance/self/project', { projectId: null });
+    assert.equal(r.data.status, 'switched');
+    const [first, second] = await rows();
+    assert.equal(first.project_id, pb.id);
+    assert.equal(first.minutes, 120);
+    assert.equal(second.project_id, null);
+    assert.equal(second.check_out, null);
+    assert.equal(first.check_out.getTime(), second.check_in.getTime(), 'keine Lücke, also keine Pause');
+    assert.equal((await theo.get('/attendance/self')).data.openProject, null);
+    // zuletzt gebucht: Süd steht jetzt auch zur Auswahl
+    assert.ok((await theo.get('/attendance/self')).data.projects.some((p) => p.id === pb.id && !p.today));
+
+    // Suche: laufende Projekte, kein storniertes
+    const found = (await theo.get('/attendance/self/projects?q=Projektzeit')).data.items.map((p) => p.id);
+    assert.ok(found.includes(pa.id) && found.includes(pb.id));
+    assert.ok(!found.includes(pc.id));
+    assert.deepEqual((await theo.get('/attendance/self/projects?q=PZS')).data.items.map((p) => p.id), [pb.id]);
+    assert.equal((await theo.get('/attendance/self/projects?q=100%25')).status, 200, 'Platzhalter werden wörtlich gesucht');
+
+    // Gehen wie bisher (Kiosk und App ohne Projekt unverändert)
+    await pgc.query(`UPDATE attendances SET check_in = check_in - interval '5 minutes', check_out = check_out - interval '5 minutes' WHERE employee_id = $1 AND check_out IS NOT NULL`, [theoEmp.id]);
+    await pgc.query(`UPDATE attendances SET check_in = check_in - interval '5 minutes' WHERE employee_id = $1 AND check_out IS NULL`, [theoEmp.id]);
+    r = await theo.post('/attendance/self', {});
+    assert.equal(r.data.status, 'out', JSON.stringify(r.data));
+    assert.equal((await theo.post('/attendance/self/project', { projectId: pa.id })).status, 400, 'nicht angemeldet: kein Wechsel');
+  });
+
+  test('Aufteilung: gebuchte Zeit beim Projekt, der Rest nach Einsatzplan – im Lohnexport je Kostenstelle wie in der Nachkalkulation', async () => {
+    // Einsatz Nord 07–15 Uhr; gestempelt 07–10 auf Süd, 10–15:30 ohne Projekt → 510 Min., 30 Min. Pause nach ArbZG, 480 Min. Arbeitszeit
+    assert.equal((await admin.post('/models/assignment', { employeeId: emma.id, projectId: pa.id, start: at(D, '07:00'), end: at(D, '15:00') })).status, 201);
+    await manual(emma.id, D, '07:00', '10:00', pb.id);
+    await manual(emma.id, D, '10:00', '15:30');
+    const day = (await pgc.query('SELECT net_minutes, deducted_minutes FROM attendance_days WHERE employee_id = $1 AND day = $2', [emma.id, D])).rows[0];
+    assert.deepEqual([day.net_minutes, day.deducted_minutes], [480, 30]);
+    const south = Math.round(((480 * 180) / 510) * 100) / 100;
+    const north = Math.round(((480 * 330) / 510) * 100) / 100;
+    assert.deepEqual(await split(emma.id, D), [
+      { day: D, project_id: pb.id, booked: true, m: south },
+      { day: D, project_id: pa.id, booked: false, m: north },
+    ]);
+    const cc = (await pgc.query('SELECT cost_center, round(minutes, 2)::float AS m FROM payroll_cost_center_minutes($1, $2, $2)', [emma.id, D])).rows;
+    assert.deepEqual(cc, [{ cost_center: '4510', m: north }, { cost_center: '4520', m: south }]);
+
+    // Nachkalkulation: Süd bekommt die gebuchte Zeit (ohne Einsatz dort), Nord den Rest
+    const labour = async (p) => (await admin.get(`/projects/${p.id}/costing`)).data.labour.find((l) => l.employeeId === emma.id);
+    const s = await labour(pb);
+    assert.deepEqual([s.clockedHours, s.bookedHours, s.plannedHours], [Math.round((south / 60) * 100) / 100, Math.round((south / 60) * 100) / 100, 0]);
+    assert.equal(s.cost, Math.round((south / 60) * 45 * 100) / 100);
+    const n = await labour(pa);
+    assert.deepEqual([n.clockedHours, n.bookedHours, n.unclockedHours, n.plannedHours], [Math.round((north / 60) * 100) / 100, 0, 0, 8]);
+  });
+
+  test('Tag ohne Einsatz: gebuchte Zeit zählt, der Bautagesbericht nicht noch einmal; ungebuchte Zeit ohne Einsatz hat keine Kostenstelle', async () => {
+    await manual(emma.id, D2, '07:00', '12:00', pa.id);
+    const rep = await admin.post('/models/work_report', { taskId: task, date: D2, workStart: '07:00', workEnd: '12:00', breakMinutes: 0, crewIds: [emma.id] });
+    assert.equal(rep.status, 201, JSON.stringify(rep.data));
+    assert.deepEqual(await split(emma.id, D2), [{ day: D2, project_id: pa.id, booked: true, m: 300 }]);
+    const south = (await admin.get(`/projects/${pb.id}/costing`)).data.labour.find((l) => l.employeeId === emma.id);
+    assert.equal(south.reportHours, 0, 'Bautagesbericht zählt nicht, wenn die Zeit schon gebucht ist');
+
+    // ohne Projekt und ohne Einsatz: wie bisher ohne Kostenstelle
+    const free = await manual(emma.id, '2026-11-05', '07:00', '11:00');
+    assert.deepEqual(await split(emma.id, '2026-11-05'), [{ day: '2026-11-05', project_id: null, booked: false, m: 240 }]);
+    // Projekt nachträglich ändern braucht keine Begründung (Zeiten bleiben gleich) – stornierte Projekte nicht
+    let r = await admin.patch(`/models/attendance/${free.id}`, { projectId: pb.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(await split(emma.id, '2026-11-05'), [{ day: '2026-11-05', project_id: pb.id, booked: true, m: 240 }]);
+    r = await admin.patch(`/models/attendance/${free.id}`, { projectId: pc.id });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.projectId || /keine Zeit buchen/.test(r.data.message), JSON.stringify(r.data));
+  });
+});
+
+describe('SEPA-Überweisung: Zahlungslauf mit Skonto, pain.001, Bankabgleich, Storno', () => {
+  // eigenes Unternehmen: offene Eingangsrechnungen anderer Testteile bleiben außen vor
+  const OWN = 'DE44500105175407324931';
+  let c, token, mueller, kies, ohneKonto, run;
+  let n = 0;
+  const today = (d = 0) => new Date(Date.now() + d * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const inC = async (method, url, body) => {
+    const res = await fetch(BASE + url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}), 'x-kraken-company': String(c), 'x-kraken-companies': String(c) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: res.status === 204 ? null : await res.json() };
+  };
+  const act = (model, id, key, body = {}) => inC('POST', `/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id) => (await inC('GET', `/models/${model}/${id}`)).data;
+  const bill = async (partnerId, net, invoiceDate) => {
+    const b = await inC('POST', '/models/vendor_bill', { partnerId, vendorRef: `ZL-${++n}`, invoiceDate });
+    assert.equal(b.status, 201, JSON.stringify(b.data));
+    assert.equal(b.data.companyId, c);
+    assert.equal((await inC('POST', '/models/vendor_bill_line', { billId: b.data.id, description: 'Material', quantity: '1', unitPrice: String(net), taxRate: '19' })).status, 201);
+    const a = await act('vendor_bill', b.data.id, 'approve');
+    assert.equal(a.status, 200, JSON.stringify(a.data));
+    return get('vendor_bill', b.data.id);
+  };
+  const linesOf = async (runId) => (await inC('GET', `/models/payment_run_line?f.runId=${runId}&limit=100`)).data.items;
+  const fileOf = async (id) => (await fetch(`${BASE}/attachments/${id}`, { headers: { authorization: `Bearer ${token}` } })).text();
+  const camt = (id, entries) => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>${id}</MsgId><CreDtTm>${today()}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>ZL-${id}</Id><ElctrncSeqNb>1</ElctrncSeqNb><Acct><Id><IBAN>${OWN}</IBAN></Id></Acct>
+${entries.map((e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${e.date}</Dt></BookgDt><ValDt><Dt>${e.date}</Dt></ValDt><AcctSvcrRef>ZL-${id}-${i}</AcctSvcrRef>
+<NtryDtls><TxDtls><Refs><EndToEndId>${e.e2e ?? 'NOTPROVIDED'}</EndToEndId></Refs><RltdPties><Cdtr><Pty><Nm>${e.name}</Nm></Pty></Cdtr>${e.iban ? `<CdtrAcct><Id><IBAN>${e.iban}</IBAN></Id></CdtrAcct>` : ''}</RltdPties>
+<RmtInf><Ustrd>${e.text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>`).join('\n')}
+</Stmt></BkToCstmrStmt></Document>`;
+  const upload = (xml) => inC('POST', '/bank/statements', { name: 'auszug.xml', data: Buffer.from(xml).toString('base64') });
+  const bankLines = async (statementId) => (await inC('GET', `/bank/lines?state=all&statementId=${statementId}`)).data.items;
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const r = await admin.post('/models/company', { name: 'Zahlungslauf Tiefbau GmbH', iban: OWN, bic: 'INGDDEFFXXX', purchaseApprovalThreshold: '100000' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    c = r.data.id;
+    mueller = (await inC('POST', '/models/partner', { name: 'Baustoffe Müller & Co. KG', isSupplier: true, paymentTermDays: 30, skontoDays: 10, skontoPercent: '2' })).data;
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: mueller.id, iban: 'DE02 3704 0044 0532 0131 11', bic: 'COBADEFFXXX', accountHolder: 'Baustoffe Müller & Co. KG' })).status, 201);
+    kies = (await inC('POST', '/models/partner', { name: 'Kies Ruhr GmbH', isSupplier: true, paymentTermDays: 14 })).data;
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: kies.id, iban: 'DE75120300001020304050' })).status, 201);
+    ohneKonto = (await inC('POST', '/models/partner', { name: 'Ohne Konto GmbH', isSupplier: true })).data;
+  });
+
+  test('Zahlungslauf: Fälliges und Skonto einsammeln, Datei erzeugen, Zahlungen mit Skonto verbucht, danach unveränderlich', async () => {
+    const sk = await bill(mueller.id, 1000, today(-3)); // fällig in 27 Tagen, Skonto 2 % noch 7 Tage
+    const ueber = await bill(kies.id, 100, today(-20)); // seit 6 Tagen fällig, kein Skonto vereinbart
+    const spaeter = await bill(kies.id, 50, today()); // fällig in 14 Tagen – nächster Lauf
+    const teil = await bill(mueller.id, 200, today(-40)); // fällig, schon teilweise bezahlt – kein Skonto mehr
+    assert.equal((await act('vendor_bill', teil.id, 'pay', { paidAt: today(-5), amount: '100' })).status, 200);
+    const kein = await bill(ohneKonto.id, 10, today(-40));
+    const gut = await bill(kies.id, -20, today(-5)); // Gutschrift des Lieferanten
+    assert.equal(Number(gut.amountTotal), -23.8);
+
+    const rr = await inC('POST', '/models/payment_run', {});
+    assert.equal(rr.status, 201, JSON.stringify(rr.data));
+    run = rr.data;
+    assert.match(run.number, /^UL-\d{5}$/);
+    const { targetDayAfter, addDays } = createRequire(import.meta.url)('../dist/billing/target.js');
+    assert.equal(run.executionDate, targetDayAfter(today(), 1), 'nächster Bankarbeitstag');
+    assert.equal(run.dueUntil, addDays(run.executionDate, 7), 'bis zum nächsten Lauf in einer Woche');
+
+    let r = await act('payment_run', run.id, 'collect');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^3 Rechnungen übernommen/);
+    assert.match(r.data.message, /Skonto 23,80\s€/);
+    assert.match(r.data.message, new RegExp(`${kein.number} \\(ZL-\\d+\\) \\(Ohne Konto GmbH: kein Bankkonto beim Lieferanten\\)`));
+    const lines = await linesOf(run.id);
+    const line = (b) => lines.find((l) => l.billId === b.id);
+    assert.deepEqual(lines.map((l) => l.billId).sort(), [sk.id, ueber.id, teil.id].sort(), 'nicht fällig, ohne Konto und Gutschrift fehlen');
+    assert.ok(!line(spaeter) && !line(gut));
+    assert.deepEqual([line(sk).amount, line(sk).discount], ['1166.20', '23.80']);
+    assert.equal(line(sk).iban, 'DE02370400440532013111');
+    assert.equal(line(sk).accountHolder, 'Baustoffe Müller & Co. KG');
+    assert.match(line(sk).remittance, /^Rechnung ZL-\d+ vom \d\d\.\d\d\.\d{4}, abzgl\. 23,80 EUR Skonto$/);
+    assert.deepEqual([line(teil).amount, line(teil).discount], ['138.00', '0.00']);
+    assert.equal(line(ueber).amount, '119.00');
+    let cur = await get('payment_run', run.id);
+    assert.deepEqual([cur.amountTotal, cur.discountTotal, cur.lineCount], ['1423.20', '23.80', 3]);
+
+    // nichts doppelt: ein zweiter Lauf findet nichts, ein Entwurf lässt sich löschen
+    const run2 = (await inC('POST', '/models/payment_run', {})).data;
+    assert.match((await act('payment_run', run2.id, 'collect')).data.message, /^0 Rechnungen/);
+    assert.equal((await inC('DELETE', `/models/payment_run/${run2.id}`)).status, 204);
+
+    // Teilzahlung zwischendurch: die Überweisung schrumpft beim Verbuchen
+    assert.equal((await act('vendor_bill', ueber.id, 'pay', { paidAt: today(), amount: '19' })).status, 200);
+    r = await act('payment_run', run.id, 'execute');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^3 Überweisung\(en\) über 1\.404,20\s€ verbucht \(Skonto 23,80\s€\)/);
+    cur = await get('payment_run', run.id);
+    assert.equal(cur.state, 'done');
+    assert.deepEqual([cur.amountTotal, cur.discountTotal], ['1404.20', '23.80']);
+    assert.equal(r.data.download, cur.fileId, 'Datei wird gleich heruntergeladen');
+    assert.equal((await act('payment_run', run.id, 'download')).data.download, cur.fileId);
+
+    const xml = await fileOf(cur.fileId);
+    assert.match(xml, /urn:iso:std:iso:20022:tech:xsd:pain\.001\.001\.09/);
+    assert.equal(xml.match(/<CtrlSum>1404\.20<\/CtrlSum>/g)?.length, 2);
+    assert.equal(xml.match(/<CdtTrfTxInf>/g)?.length, 3);
+    assert.match(xml, new RegExp(`<ReqdExctnDt><Dt>${run.executionDate}</Dt></ReqdExctnDt>`));
+    assert.match(xml, new RegExp(`<DbtrAcct><Id><IBAN>${OWN}</IBAN>`));
+    assert.match(xml, /<Nm>Baustoffe Mueller \+ Co\. KG<\/Nm>/, 'SEPA-Zeichensatz');
+    assert.match(xml, /<CdtrAgt><FinInstnId><BICFI>COBADEFFXXX<\/BICFI>/);
+    assert.match(xml, new RegExp(`<EndToEndId>${run.number}-${line(sk).id}</EndToEndId>`));
+    assert.match(xml, /<InstdAmt Ccy="EUR">100\.00<\/InstdAmt>/, 'Teilzahlung abgezogen');
+
+    // Rechnungen bezahlt, Skonto gebucht; die Zahlung kennt ihre Laufzeile
+    const paid = await get('vendor_bill', sk.id);
+    assert.deepEqual([paid.state, paid.amountPaid, paid.discount, paid.amountResidual, paid.paidAt], ['paid', '1166.20', '23.80', '0.00', run.executionDate]);
+    const pays = (await inC('GET', `/models/vendor_bill_payment?f.billId=${sk.id}`)).data.items;
+    assert.equal(pays.length, 1);
+    assert.equal(pays[0].note, `Überweisung ${run.number}`);
+    assert.equal(pays[0].date, run.executionDate);
+    assert.equal((await get('vendor_bill', ueber.id)).state, 'paid');
+    assert.equal((await get('vendor_bill', spaeter.id)).state, 'approved');
+
+    // unveränderlich
+    assert.equal((await inC('PATCH', `/models/payment_run/${run.id}`, { executionDate: addDays(run.executionDate, 7) })).status, 409);
+    assert.equal((await inC('DELETE', `/models/payment_run_line/${lines[0].id}`)).status, 409);
+    assert.equal((await inC('DELETE', `/models/payment_run/${run.id}`)).status, 409);
+  });
+
+  test('Bankabgleich: Sammelbuchung und End-to-End-ID belegen die gebuchten Zahlungen – keine zweite Zahlung, Lösen lässt sie stehen', async () => {
+    const day = run.executionDate;
+    let r = await upload(camt('A', [{ amount: '1404.20', date: day, name: 'Sammler', text: `SEPA-Sammelueberweisung ${run.number}` }]));
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 1, 'Sammelbuchung automatisch erkannt');
+    const [bl] = await bankLines(r.data.statements[0].id);
+    assert.equal(bl.state, 'matched');
+    assert.equal(bl.assigned.length, 3);
+    const runPays = async () =>
+      (await Promise.all((await linesOf(run.id)).map(async (l) => (await inC('GET', `/models/vendor_bill_payment?f.billId=${l.billId}`)).data.items))).flat().filter((p) => p.note === `Überweisung ${run.number}`);
+    assert.ok((await runPays()).every((p) => p.bankLineId === bl.id));
+    assert.equal((await runPays()).length, 3, 'keine weitere Zahlung');
+
+    // Lösen: die Zahlungen bleiben, nur die Verknüpfung geht
+    assert.equal((await inC('POST', `/bank/lines/${bl.id}/unassign`, {})).status, 200);
+    assert.ok((await runPays()).every((p) => p.bankLineId === null));
+    assert.equal((await get('vendor_bill', (await linesOf(run.id))[0].billId)).state, 'paid');
+    assert.equal((await bankLines(r.data.statements[0].id))[0].state, 'open');
+    // von Hand wieder zuordnen
+    const assigned = await inC('POST', `/bank/lines/${bl.id}/assign`, { items: [{ model: 'transfer_run', id: run.id }] });
+    assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
+    assert.ok((await runPays()).every((p) => p.bankLineId === bl.id));
+    assert.equal((await bankLines(r.data.statements[0].id))[0].state, 'matched');
+    const twice = await inC('POST', `/bank/lines/${bl.id}/assign`, { items: [{ model: 'transfer_run', id: run.id }] });
+    assert.equal(twice.status, 409, 'nichts mehr offen');
+
+    // einzelne Überweisung über die End-to-End-ID
+    const b = await bill(kies.id, 10, today(-30));
+    const run2 = (await inC('POST', '/models/payment_run', {})).data;
+    assert.match((await act('payment_run', run2.id, 'collect')).data.message, /^1 Rechnung übernommen/);
+    assert.equal((await act('payment_run', run2.id, 'execute')).status, 200);
+    const [l2] = await linesOf(run2.id);
+    r = await upload(camt('B', [{ amount: '11.90', date: run2.executionDate, name: 'Kies Ruhr GmbH', iban: 'DE75120300001020304050', e2e: `${run2.number}-${l2.id}`, text: 'Rechnung' }]));
+    assert.equal(r.data.statements[0].matched, 1);
+    const [pay] = (await inC('GET', `/models/vendor_bill_payment?f.billId=${b.id}`)).data.items;
+    assert.ok(pay.bankLineId, 'mit dem Umsatz verknüpft');
+    assert.equal((await inC('GET', `/models/vendor_bill_payment?f.billId=${b.id}`)).data.items.length, 1);
+  });
+
+  test('Storno: nur solange kein Kontoumsatz die Überweisung belegt; Zahlungen zurück, Rechnungen wieder offen und im nächsten Lauf', async () => {
+    let r = await act('payment_run', run.id, 'cancel', { reason: 'Test' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /schon überwiesen/);
+
+    const b = await bill(mueller.id, 300, today(-35));
+    const run3 = (await inC('POST', '/models/payment_run', {})).data;
+    await act('payment_run', run3.id, 'collect');
+    assert.equal((await act('payment_run', run3.id, 'execute')).status, 200);
+    assert.equal((await get('vendor_bill', b.id)).state, 'paid');
+    r = await act('payment_run', run3.id, 'cancel', { reason: 'Datei von der Bank abgelehnt' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /1 Zahlung\(en\) zurückgenommen/);
+    const back = await get('vendor_bill', b.id);
+    assert.deepEqual([back.state, back.amountResidual], ['approved', '357.00']);
+    const cancelled = await get('payment_run', run3.id);
+    assert.deepEqual([cancelled.state, cancelled.cancelReason], ['cancelled', 'Datei von der Bank abgelehnt']);
+    assert.equal((await act('payment_run', run3.id, 'cancel', { reason: 'noch mal' })).status, 409);
+    const run4 = (await inC('POST', '/models/payment_run', {})).data;
+    assert.match((await act('payment_run', run4.id, 'collect')).data.message, /^1 Rechnung übernommen/);
+  });
+
+  test('Regeln: Ausführungstag ein Bankarbeitstag und nicht vorbei, „fällig bis“ nicht davor; ohne IBAN des Unternehmens keine Datei', async () => {
+    const { targetDayAfter, addDays } = createRequire(import.meta.url)('../dist/billing/target.js');
+    let sat = today(1);
+    while (new Date(`${sat}T12:00:00Z`).getUTCDay() !== 6) sat = addDays(sat, 1);
+    let r = await inC('POST', '/models/payment_run', { executionDate: sat });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.executionDate, JSON.stringify(r.data));
+    r = await inC('POST', '/models/payment_run', { executionDate: today(-1) });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.executionDate, JSON.stringify(r.data));
+    const exec = targetDayAfter(today(), 2);
+    r = await inC('POST', '/models/payment_run', { executionDate: exec, dueUntil: today() });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.dueUntil, JSON.stringify(r.data));
+
+    const open = (await inC('GET', '/models/payment_run?f.state=draft')).data.items[0];
+    assert.ok(open && open.lineCount > 0, 'Entwurf aus dem Storno-Test');
+    await admin.patch(`/models/company/${c}`, { iban: null });
+    r = await act('payment_run', open.id, 'execute');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /IBAN/);
+    await admin.patch(`/models/company/${c}`, { iban: OWN });
+    // Zeilen entstehen nur durch „Fällige einsammeln“; eine Rechnung steht höchstens in einem offenen Lauf (prüft die Datenbank)
+    const [l] = await linesOf(open.id);
+    const other = (await inC('POST', '/models/payment_run', {})).data;
+    r = await inC('POST', '/models/payment_run_line', { runId: other.id, billId: l.billId, amount: '1', iban: l.iban, accountHolder: 'x', remittance: 'x' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    const pgc = new pg.Client(DB);
+    await pgc.connect();
+    await assert.rejects(
+      pgc.query(`INSERT INTO payment_run_lines (run_id, bill_id, partner_id, amount, iban, account_holder, remittance) VALUES ($1, $2, $3, 1, $4, 'x', 'x')`, [other.id, l.billId, l.partnerId, l.iban]),
+      /schon im offenen Zahlungslauf/,
+    );
+    await pgc.end();
+    // Faktura darf, Monteur sieht keine Zahlungsläufe
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const faktura = roles.find((x) => x.name === 'Faktura').permissions;
+    assert.ok(faktura.includes('payment_run.create'));
+    // Zeilen nur lesen und aus dem Entwurf entfernen – angelegt werden sie allein vom Einsammeln
+    assert.ok(faktura.includes('payment_run_line.delete') && !faktura.includes('payment_run_line.create'));
+    assert.ok(!roles.find((x) => x.name === 'Monteur').permissions.some((p) => p.startsWith('payment_run')));
+  });
+});
+
+describe('Zwei-Faktor-Anmeldung: Einrichten, Code, Wiederherstellung, Pflicht je Rolle, eigenes Passwort', () => {
+  // eigene TOTP-Berechnung (RFC 6238) – prüft den Server gegen eine unabhängige Umsetzung
+  const { createHmac } = createRequire(import.meta.url)('node:crypto');
+  const b32 = (s) => {
+    let bits = 0, v = 0;
+    const out = [];
+    for (const ch of s) {
+      v = (v << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch);
+      bits += 5;
+      if (bits >= 8) out.push((v >>> (bits -= 8)) & 255);
+    }
+    return Buffer.from(out);
+  };
+  const stepNow = () => Math.floor(Date.now() / 30000);
+  const codeAt = (secret, step) => {
+    const c = Buffer.alloc(8);
+    c.writeBigUInt64BE(BigInt(step));
+    const h = createHmac('sha1', b32(secret)).update(c).digest();
+    const o = h[19] & 15;
+    return String((((h[o] & 127) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3]) % 1e6).padStart(6, '0');
+  };
+  // Codes eines Tests im selben 30-Sekunden-Fenster: kurz vor dem Wechsel lieber auf den nächsten Schritt warten
+  const stableWindow = async () => {
+    while (Date.now() % 30000 > 22000) await new Promise((r) => setTimeout(r, 250));
+    return stepNow();
+  };
+  const PW_A = 'Anna-Passwort-1';
+  const PW_B = 'Bernd-Passwort-1';
+  const raw = (body) => call(null, 'POST', '/auth/login', body);
+  let a, b, roleId, pgc, secretA, recoveryA, aSelf;
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    roleId = (await admin.post('/models/role', { name: 'Zwei-Faktor-Pflicht (Test)', permissions: ['partner.read'], requireTwoFactor: true })).data.id;
+    a = (await admin.post('/models/user', { name: 'Anna Zweifaktor', login: 'anna.2fa@example.com', password: PW_A, companyId: 1 })).data;
+    b = (await admin.post('/models/user', { name: 'Bernd Pflicht', login: 'bernd.2fa@example.com', password: PW_B, companyId: 1, roleIds: [roleId] })).data;
+    assert.ok(a.id && b.id && roleId);
+  });
+  after(() => pgc.end());
+
+  test('freiwillig einrichten: Passwort bestätigen, erster Code schaltet scharf, 10 Wiederherstellungscodes', async () => {
+    aSelf = await login('anna.2fa@example.com', PW_A);
+    let s = (await aSelf.get('/auth/security')).data;
+    assert.deepEqual(s, { method: 'password', provider: null, twoFactor: { available: true, enabled: false, enabledAt: null, recoveryLeft: 0, required: false } });
+    // falsches Passwort: 400 (nicht 401 – die Oberfläche meldete sonst ab)
+    let r = await aSelf.post('/auth/2fa/setup', { password: 'falsch' });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.password, 'Falsch');
+    r = await aSelf.post('/auth/2fa/setup', { password: PW_A });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    secretA = r.data.secret;
+    assert.match(secretA, /^[A-Z2-7]{32}$/);
+    assert.equal(r.data.uri, `otpauth://totp/Kraken%20(Testfirma%20GmbH):anna.2fa%40example.com?secret=${secretA}&issuer=Kraken%20(Testfirma%20GmbH)&algorithm=SHA1&digits=6&period=30`);
+    // noch nicht scharf: Anmeldung ohne Code geht weiter
+    assert.ok((await raw({ login: 'anna.2fa@example.com', password: PW_A })).data.token);
+    const step = await stableWindow();
+    r = await aSelf.post('/auth/2fa/enable', { code: codeAt(secretA, step + 5) });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.code, 'Falsch');
+    // Code des vorigen Schritts (Uhr am Handy etwas nach): zählt; danach gilt er nicht noch einmal
+    r = await aSelf.post('/auth/2fa/enable', { code: codeAt(secretA, step - 1) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    recoveryA = r.data.recoveryCodes;
+    assert.equal(recoveryA.length, 10);
+    assert.equal(new Set(recoveryA).size, 10);
+    for (const c of recoveryA) assert.match(c, /^[0-9a-hjkmnp-tv-z]{4}-[0-9a-hjkmnp-tv-z]{4}-[0-9a-hjkmnp-tv-z]{4}$/);
+    s = (await aSelf.get('/auth/security')).data.twoFactor;
+    assert.equal(s.enabled, true);
+    assert.equal(s.recoveryLeft, 10);
+    // Geheimnisse verschlüsselt, Codes nur als Hash, nichts davon über das Modell
+    const row = (await pgc.query('SELECT totp_secret_enc, totp_pending_enc, totp_recovery FROM users WHERE id = $1', [a.id])).rows[0];
+    assert.match(row.totp_secret_enc, /^v1:/);
+    assert.ok(!row.totp_secret_enc.includes(secretA));
+    assert.equal(row.totp_pending_enc, null);
+    assert.ok(row.totp_recovery.every((h) => /^[0-9a-f]{64}$/.test(h)) && !row.totp_recovery.includes(recoveryA[0]));
+    const viaModel = (await admin.get(`/models/user/${a.id}`)).data;
+    assert.ok(viaModel.totpEnabledAt);
+    assert.ok(!JSON.stringify(viaModel).includes('v1:'));
+    // Vermerk am Benutzer (Verlauf in der Verwaltung)
+    const notes = (await pgc.query(`SELECT body FROM messages WHERE model = 'user' AND record_id = $1`, [a.id])).rows.map((m) => m.body);
+    assert.ok(notes.includes('Zwei-Faktor eingerichtet.'), JSON.stringify(notes));
+  });
+
+  test('Anmeldung: ohne Code kein Token, jeder Code nur einmal, falscher Code meldet sich bei der Person', async () => {
+    const step = await stableWindow();
+    let r = await raw({ login: 'anna.2fa@example.com', password: PW_A });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data, { twoFactor: 'code' });
+    // falsches Passwort bleibt „Passwort falsch“ – ohne Hinweis auf den zweiten Faktor
+    r = await raw({ login: 'anna.2fa@example.com', password: 'falsch', code: codeAt(secretA, step) });
+    assert.equal(r.status, 401);
+    assert.equal(r.data.message, 'Anmeldename oder Passwort falsch');
+    // schon beim Einrichten benutzter Code: abgelehnt, die Person bekommt einen Hinweis
+    const before = Number((await pgc.query('SELECT v FROM auth_version')).rows[0].v);
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: codeAt(secretA, step - 1) });
+    assert.equal(r.status, 401);
+    assert.equal(r.data.fields.code, 'Falsch');
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: '000000' === codeAt(secretA, step) ? '111111' : '000000' });
+    assert.equal(r.status, 401);
+    const notes = (await pgc.query(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'security.code_failed'`, [a.id])).rows;
+    assert.equal(notes.length, 1, 'höchstens ein Hinweis je Viertelstunde');
+    assert.deepEqual(notes[0], { title: 'Falscher Code bei der Anmeldung', url: '/sicherheit' });
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: codeAt(secretA, step).replace(/^(\d{3})/, '$1 ') });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.token);
+    assert.equal(r.data.user.login, 'anna.2fa@example.com');
+    // der letzte Schritt ändert nichts an Rechten: Zwischenspeicher der Anmeldung bleibt gültig
+    assert.equal(Number((await pgc.query('SELECT v FROM auth_version')).rows[0].v), before);
+    // Prozess-Editor (Node-RED): Code hinter dem Passwort, mit oder ohne Leerzeichen
+    r = await raw({ login: 'anna.2fa@example.com', password: `${PW_A} ${codeAt(secretA, step + 1)}`, codeInPassword: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.token);
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, codeInPassword: true });
+    assert.deepEqual(r.data, { twoFactor: 'code' });
+    // Wiederherstellungscode: Schreibweise egal, nur einmal gültig, Hinweis mit Restzahl
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[0].toUpperCase().replaceAll('-', ' ') });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.recoveryLeft, 9);
+    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[0] });
+    assert.equal(r.status, 401);
+    const used = (await pgc.query(`SELECT body FROM notifications WHERE user_id = $1 AND topic = 'security.recovery_used'`, [a.id])).rows;
+    assert.equal(used.length, 1);
+    assert.match(used[0].body, /noch 9 übrig/);
+    // Datenbank: eingeschaltet nur mit Geheimnis
+    await assert.rejects(pgc.query('UPDATE users SET totp_secret_enc = NULL WHERE id = $1', [a.id]), /users_totp_ck/);
+  });
+
+  test('neue Wiederherstellungscodes, ausschalten, zu viele Fehlversuche', async () => {
+    const tok = (await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[1] })).data.token;
+    const me = as(tok);
+    let r = await me.post('/auth/2fa/recovery', { code: 'falsch' });
+    assert.equal(r.status, 400);
+    r = await me.post('/auth/2fa/recovery', { code: recoveryA[2] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const fresh = r.data.recoveryCodes;
+    assert.equal(fresh.length, 10);
+    assert.equal((await me.get('/auth/security')).data.twoFactor.recoveryLeft, 10);
+    // die alten gelten nicht mehr
+    assert.equal((await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[3] })).status, 401);
+    r = await me.post('/auth/2fa/disable', { code: fresh[0] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await me.get('/auth/security')).data.twoFactor.enabled, false);
+    const row = (await pgc.query('SELECT totp_secret_enc, totp_recovery, totp_last_step FROM users WHERE id = $1', [a.id])).rows[0];
+    assert.deepEqual(row, { totp_secret_enc: null, totp_recovery: null, totp_last_step: null });
+    assert.ok((await raw({ login: 'anna.2fa@example.com', password: PW_A })).data.token);
+    // wieder einrichten und Codes raten: nach 5 Fehlversuchen je Benutzer ist 15 Minuten Pause
+    const secret = (await me.post('/auth/2fa/setup', { password: PW_A })).data.secret;
+    assert.equal((await me.post('/auth/2fa/enable', { code: codeAt(secret, await stableWindow()) })).status, 200);
+    const statuses = [];
+    for (let i = 0; i < 6; i++) statuses.push((await raw({ login: 'anna.2fa@example.com', password: PW_A, code: `99999${i}` })).status);
+    assert.deepEqual(statuses, [401, 401, 401, 401, 401, 429]);
+  });
+
+  test('Pflicht laut Rolle: Einrichtung bei der Anmeldung, nicht abschaltbar, Verwaltung setzt zurück', async () => {
+    let r = await raw({ login: 'bernd.2fa@example.com', password: PW_B });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.twoFactor, 'setup');
+    assert.equal(r.data.token, undefined);
+    const secret = r.data.setup.secret;
+    assert.equal(r.data.setup.account, 'bernd.2fa@example.com');
+    // Seite neu geladen: derselbe QR-Code gilt weiter
+    assert.equal((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.setup.secret, secret);
+    // Node-RED kann nicht einrichten (ohne eingerichteten Faktor ist alles im Feld das Passwort)
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, codeInPassword: true });
+    assert.equal(r.status, 403);
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, (await stableWindow()) + 3) });
+    assert.equal(r.status, 401);
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, stepNow()) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.token);
+    assert.equal(r.data.recoveryCodes.length, 10);
+    const me = as(r.data.token);
+    const s = (await me.get('/auth/security')).data.twoFactor;
+    assert.equal(s.required, true);
+    assert.equal(s.enabled, true);
+    r = await me.post('/auth/2fa/disable', { code: r.data.recoveryCodes[0] });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Rolle verlangt/);
+    // Verwaltung: Handy verloren → zurücksetzen; bei der nächsten Anmeldung neu einrichten
+    assert.equal((await as((await raw({ login: 'anna.2fa@example.com', password: PW_A })).data.token ?? 'x').post(`/models/user/${b.id}/actions/resetTwoFactor`, {})).status, 401);
+    r = await admin.post(`/models/user/${b.id}/actions/resetTwoFactor`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.message, 'Zwei-Faktor zurückgesetzt');
+    assert.equal((await admin.get(`/models/user/${b.id}`)).data.totpEnabledAt, null);
+    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B });
+    assert.equal(r.data.twoFactor, 'setup');
+    assert.notEqual(r.data.setup.secret, secret);
+    // Rolle ohne Pflicht: Anmeldung wieder nur mit Passwort
+    assert.equal((await admin.patch(`/models/role/${roleId}`, { requireTwoFactor: false })).status, 200);
+    assert.ok((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.token);
+  });
+
+  test('eigenes Passwort ändern: altes prüfen, andere Sitzungen enden, diese geht weiter', async () => {
+    const first = (await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.token;
+    const second = as((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.token);
+    let r = await call(first, 'POST', '/auth/password', { current: 'falsch', password: 'Neues-Passwort-2' });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.current, 'Falsch');
+    r = await call(first, 'POST', '/auth/password', { current: PW_B, password: 'kurz' });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.fields.password, 'Mindestens 8 Zeichen');
+    r = await call(first, 'POST', '/auth/password', { current: PW_B, password: 'Neues-Passwort-2' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await call(r.data.token, 'GET', '/auth/me')).status, 200);
+    assert.equal((await second.get('/auth/me')).status, 401);
+    assert.equal((await call(first, 'GET', '/auth/me')).status, 401);
+    assert.equal((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).status, 401);
+    assert.ok((await raw({ login: 'bernd.2fa@example.com', password: 'Neues-Passwort-2' })).data.token);
+    // Dienstzugang (API-Schlüssel) hat keinen eigenen Zugang zum Ändern
+    const key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${b.id}/actions/apiKey`, { name: 'Zwei-Faktor-Test' })).data.message)[1];
+    assert.equal((await call(key, 'GET', '/auth/security')).status, 403);
+    assert.equal((await call(key, 'POST', '/auth/2fa/setup', { password: 'Neues-Passwort-2' })).status, 403);
+  });
+});
+
+describe('Gegliederte Angebote und GAEB: Überschriften, Hinweistexte, OZ, LV einlesen (X83), Angebotsabgabe (X84)', () => {
+  let token, partner;
+  const { XMLParser } = createRequire(import.meta.url)('fast-xml-parser');
+  const xml = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@', parseTagValue: false, isArray: (n) => ['BoQCtgy', 'Item', 'BoQBkdn'].includes(n) });
+  const fixture = readFileSync(path.join(import.meta.dirname, 'fixtures', 'gaeb', 'beispiel.x83'));
+  const raw = async (url) => Buffer.from(await (await fetch(BASE + url, { headers: { authorization: `Bearer ${token}` } })).arrayBuffer());
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const order = async (extra = {}) => {
+    const r = await admin.post('/models/sale_order', { partnerId: partner.id, billingMethod: 'ordered', ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const line = async (orderId, body) => {
+    const r = await admin.post('/models/sale_order_line', { orderId, taxRate: '19', ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const sql = async (text, params = []) => {
+    const db = new pg.Client(DB);
+    await db.connect();
+    try {
+      return (await db.query(text, params)).rows;
+    } finally {
+      await db.end();
+    }
+  };
+  const attach = (id, name, data) => admin.post(`/models/sale_order/${id}/attachments`, { name, mimeType: 'application/octet-stream', data: Buffer.from(data).toString('base64') });
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    partner = (await admin.post('/models/partner', { name: 'Gemeinde Musterbach', isCompany: true, isCustomer: true, street: 'Rathausplatz 1', zip: '12345', city: 'Musterbach' })).data;
+  });
+
+  test('Überschriften und Hinweise: ohne Menge und Preis, Summen je Titel, fortlaufende OZ, PDF mit Zusammenstellung', async () => {
+    const o = await order({ name: 'Gliederung' });
+    const erd = await line(o.id, { displayType: 'section', description: 'Erdarbeiten', sequence: 10 });
+    assert.equal(erd.quantity, '0.00');
+    await line(o.id, { description: 'Baugrube ausheben', longText: 'Boden lösen und seitlich lagern.', quantity: '120', unitPrice: '18.50', sequence: 20 });
+    // Menge und Preis eines Hinweises werden verworfen, nicht abgelehnt
+    const hin = await line(o.id, { displayType: 'note', description: 'Leitungsauskunft liegt vor.', quantity: '5', unitPrice: '9', sequence: 30 });
+    assert.equal(hin.quantity, '0.00');
+    assert.equal(hin.unitPrice, '0.00');
+    await line(o.id, { description: 'Wasserhaltung', quantity: '10', unitPrice: '45', optional: true, sequence: 40 });
+    await line(o.id, { displayType: 'section', description: 'Rohrleitungsbau', sequence: 50 });
+    await line(o.id, { displayType: 'section', level: 2, description: 'Trinkwasser', sequence: 60 });
+    await line(o.id, { description: 'PE-Rohr verlegen', quantity: '80', unitPrice: '31.20', sequence: 70 });
+    const noQty = await admin.post('/models/sale_order_line', { orderId: o.id, description: 'ohne Menge' });
+    assert.equal(noQty.status, 400, 'Position braucht eine Menge');
+    assert.equal(noQty.data.fields.quantity, 'Pflichtfeld');
+
+    const fresh = (await admin.get(`/models/sale_order/${o.id}`)).data;
+    assert.equal(fresh.amountUntaxed, '4716.00', '2220 + 2496, ohne Wahlposition');
+    await assert.rejects(sql('UPDATE sale_order_lines SET quantity = 1 WHERE id = $1', [erd.id]), /structure_ck/, 'Überschrift ohne Menge (Datenbank)');
+
+    const lv = (await admin.get(`/sale-orders/${o.id}/lv`)).data;
+    assert.deepEqual(
+      lv.rows.map((r) => `${r.kind}:${r.oz}`),
+      ['section:1', 'item:1.1', 'note:', 'item:1.2', 'sum:1', 'section:2', 'section:2.1', 'item:2.1.1', 'sum:2.1', 'sum:2'],
+    );
+    assert.equal(lv.rows.find((r) => r.kind === 'sum' && r.oz === '1').sum, 2220);
+    assert.deepEqual(lv.top, [
+      { oz: '1', description: 'Erdarbeiten', sum: 2220 },
+      { oz: '2', description: 'Rohrleitungsbau', sum: 2496 },
+    ]);
+    assert.equal(lv.canEdit, true);
+    assert.deepEqual(lv.stats, { items: 3, unpriced: 0 });
+
+    let text = await pdfText(await raw(`/models/sale_order/${o.id}/pdf`));
+    assert.match(text, /1\.1 Baugrube ausheben Boden lösen und seitlich lagern\./, text.slice(0, 600));
+    assert.match(text, /Leitungsauskunft liegt vor\./);
+    assert.match(text, /Summe 1 Erdarbeiten 2\.220,00/);
+    assert.match(text, /Summe 2\.1 Trinkwasser 2\.496,00/);
+    assert.match(text, /Zusammenstellung 1 Erdarbeiten 2\.220,00 € 2 Rohrleitungsbau 2\.496,00 €/);
+    assert.match(text, /Wahlposition – nicht in der Summe enthalten/);
+    assert.match(text, /\(450,00 €\)/, 'Wahlposition mit Betrag in Klammern');
+    assert.match(text, /Angebotssumme 5\.612,04/);
+    assert.ok(!text.includes('Wahlpositionen Nicht in der Angebotssumme'), 'gegliedert: kein eigener Block');
+
+    // Kurztext-Angebot: Langtexte bleiben weg
+    assert.equal((await admin.patch(`/models/sale_order/${o.id}`, { printLongText: false })).status, 200);
+    text = await pdfText(await raw(`/models/sale_order/${o.id}/pdf`));
+    assert.ok(!text.includes('seitlich lagern'), 'ohne Langtext');
+    assert.ok(text.includes('1.1 Baugrube ausheben'));
+  });
+
+  test('Überschriften werden weder aufgemessen noch berechnet; eine berechnete Position bleibt Position', async () => {
+    const o = await order({ name: 'Abrechnung gegliedert' });
+    const sec = await line(o.id, { displayType: 'section', description: 'Titel 1', sequence: 10 });
+    const item = await line(o.id, { description: 'Hausanschluss', quantity: '2', unitPrice: '500', positionNo: '01.0010', sequence: 20 });
+    await line(o.id, { displayType: 'note', description: 'Hinweis', sequence: 30 });
+    // nur Überschriften und Hinweise: weder versenden noch beauftragen
+    const empty = await order({ name: 'nur Titel' });
+    await line(empty.id, { displayType: 'section', description: 'Titel', sequence: 10 });
+    assert.equal((await act('sale_order', empty.id, 'send')).status, 400);
+    assert.equal((await act('sale_order', empty.id, 'confirm')).status, 400);
+
+    assert.equal((await act('sale_order', o.id, 'confirm')).status, 200);
+    const inv = await act('sale_order', o.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(inv.status, 200, JSON.stringify(inv.data));
+    const lines = (await admin.get(`/models/invoice_line?f.invoiceId=${inv.data.open.id}&limit=50`)).data.items;
+    assert.deepEqual(
+      lines.map((l) => [l.description, l.quantity, l.orderLineId]),
+      [['01.0010 Hausanschluss', '2.00', item.id]],
+      'nur die Position, mit OZ',
+    );
+    // Abschlag nach Steuersätzen: Überschriften (Steuer 7 %) ergeben keinen eigenen Abschlagsteil
+    await admin.patch(`/models/sale_order_line/${sec.id}`, { taxRate: '7' });
+    const dp = await act('sale_order', o.id, 'invoice', { invoiceType: 'down_payment', dpMode: 'percent', dpValue: '10' });
+    assert.equal(dp.status, 200, JSON.stringify(dp.data));
+    const dpLines = (await admin.get(`/models/invoice_line?f.invoiceId=${dp.data.open.id}&limit=50`)).data.items;
+    assert.equal(dpLines.length, 1, JSON.stringify(dpLines.map((l) => l.description)));
+
+    const m = await admin.post('/models/measurement', { orderId: o.id });
+    assert.equal(m.status, 201, JSON.stringify(m.data));
+    const ml = await admin.post('/models/measurement_line', { measurementId: m.data.id, orderLineId: sec.id, quantity: '1' });
+    assert.equal(ml.status, 400, JSON.stringify(ml.data));
+    assert.equal(ml.data.fields.orderLineId, 'Keine Position');
+    await assert.rejects(
+      sql('INSERT INTO invoice_lines (invoice_id, description, quantity, unit_price, order_line_id) VALUES ($1, $2, 1, 1, $3)', [inv.data.open.id, 'x', sec.id]),
+      /weder aufgemessen noch berechnet/,
+    );
+    const turn = await admin.patch(`/models/sale_order_line/${item.id}`, { displayType: 'section' });
+    assert.equal(turn.status, 409, JSON.stringify(turn.data));
+    // Auswahl im Aufmaß: nur Positionen
+    const meta = (await admin.get('/meta')).data.find((x) => x.name === 'measurement_line');
+    assert.deepEqual(meta.fields.find((f) => f.key === 'orderLineId').domain.find((d) => d.target === 'displayType'), { target: 'displayType', field: '', value: 'item' });
+  });
+
+  test('GAEB X83 einlesen: Titel, Positionen mit OZ, Langtext, Einheit, Bedarfsposition, Hinweistext; ersetzen nur auf Wunsch', async () => {
+    const o = await order({ billingMethod: 'ordered' });
+    const none = await act('sale_order', o.id, 'gaebImport');
+    assert.equal(none.status, 400, 'ohne Datei');
+    assert.equal((await attach(o.id, 'LV_Muehlbach.X83', fixture)).status, 201);
+    const r = await act('sale_order', o.id, 'gaebImport');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^LV eingelesen \(X83\): 4 Titel, 5 Positionen, 1 Hinweistext/);
+    assert.match(r.data.message, /Einheiten ohne Entsprechung in Kraken \(stehen wie im LV im Angebot\): Fass/);
+    assert.match(r.data.message, /1 Menge auf zwei Nachkommastellen gerundet/);
+    assert.equal(r.data.url, `/auftraege/lv/${o.id}`);
+
+    const so = (await admin.get(`/models/sale_order/${o.id}`)).data;
+    assert.equal(so.name, 'Erschließung Am Mühlbach', 'Bezeichnung aus dem Projekt des LV');
+    assert.equal(so.billingMethod, 'measured', 'LV = Einheitspreise nach Aufmaß');
+    const [head] = await sql('SELECT gaeb FROM sale_orders WHERE id = $1', [o.id]);
+    assert.equal(head.gaeb.phase, '83');
+    assert.equal(head.gaeb.boqId, 'BOQ-1');
+    assert.equal(head.gaeb.awardNo, 'VG-2026-117');
+    assert.deepEqual(head.gaeb.bkdn.map((b) => `${b.type}:${b.length}`), ['BoQLevel:2', 'BoQLevel:2', 'Item:4']);
+
+    const lines = (await admin.get(`/models/sale_order_line?f.orderId=${o.id}&limit=50`)).data.items;
+    assert.deepEqual(
+      lines.map((l) => [l.displayType, l.positionNo, l.description]),
+      [
+        ['section', '01', 'Erdarbeiten'],
+        ['section', '01.01', 'Aushub'],
+        ['note', null, 'Vorbemerkung: Leitungsauskünfte liegen vor.'],
+        ['item', '01.01.0010', 'Baugrube ausheben'],
+        ['item', '01.01.0020', 'Wasserhaltung (Bedarfsposition)'],
+        ['section', '02', 'Rohrleitungsbau'],
+        ['section', '02.01', 'Trinkwasser'],
+        ['item', '02.01.0010', 'PE-Rohr da 63 verlegen'],
+        ['item', '02.01.0020', 'Druckprüfung und Spülung'],
+        ['item', '02.01.0030', 'Korrosionsschutzbinde'],
+      ],
+    );
+    const byOz = Object.fromEntries(lines.filter((l) => l.positionNo).map((l) => [l.positionNo, l]));
+    assert.equal(byOz['01.01'].level, 2);
+    assert.equal(byOz['01.01.0010'].longText, 'Boden der Homogenbereiche B1 und B2 lösen, laden und\nseitlich lagern.\nTiefe bis 1,75 m & Breite nach DIN 4124.');
+    assert.equal(byOz['01.01.0010'].quantity, '120.00');
+    assert.equal(byOz['01.01.0010']._display.uomId, 'm³');
+    assert.equal(byOz['01.01.0020']._display.uomId, 'h', 'Std → Stunde');
+    assert.equal(byOz['01.01.0020'].optional, true, 'Bedarfsposition ohne Gesamtbetrag');
+    assert.equal(byOz['02.01.0010']._display.uomId, 'm', 'lfm → Meter');
+    assert.equal(byOz['02.01.0010'].quantity, '12.35');
+    assert.equal(byOz['02.01.0020']._display.uomId, 'psch');
+    assert.equal(byOz['02.01.0030'].uomId, null, 'Fass gibt es nicht');
+    assert.equal(lines.find((l) => l.displayType === 'note').longText, 'Handschachtung im Bereich von Fremdleitungen.');
+
+    const again = await act('sale_order', o.id, 'gaebImport');
+    assert.equal(again.status, 409, 'schon Positionen');
+    assert.equal(again.data.fields.replace, 'Ankreuzen zum Ersetzen');
+    assert.equal((await act('sale_order', o.id, 'gaebImport', { replace: true })).status, 200);
+    assert.equal((await admin.get(`/models/sale_order_line?f.orderId=${o.id}&limit=50`)).data.total, 10, 'ersetzt, nicht verdoppelt');
+  });
+
+  test('Angebotsabgabe X84: IDs und Gliederung des LV, Preise, genaue Mengen, Summen ohne Bedarfsposition; PDF mit OZ', async () => {
+    const o = await order();
+    await attach(o.id, 'LV.x83', fixture);
+    assert.equal((await act('sale_order', o.id, 'gaebImport')).status, 200);
+    const lv = (await admin.get(`/sale-orders/${o.id}/lv`)).data;
+    assert.equal(lv.order.gaeb.phase, '83');
+    assert.deepEqual(lv.stats, { items: 5, unpriced: 5 });
+    const prices = { '01.01.0010': '18.50', '01.01.0020': '45', '02.01.0010': '31.20', '02.01.0020': '850', '02.01.0030': '12.40' };
+    for (const row of lv.rows.filter((x) => x.kind === 'item')) assert.equal((await admin.patch(`/models/sale_order_line/${row.id}`, { unitPrice: prices[row.oz] })).status, 200);
+    assert.equal((await admin.get(`/models/sale_order/${o.id}`)).data.amountUntaxed, '3492.52');
+
+    const x = await act('sale_order', o.id, 'gaebExport');
+    assert.equal(x.status, 200, JSON.stringify(x.data));
+    assert.match(x.data.message, /5 Positionen über 3\.492,36\s€ netto/);
+    assert.match(x.data.message, /weicht von der Angebotssumme 3\.492,52\s€ ab/);
+    const file = (await raw(`/attachments/${x.data.download}`)).toString('utf8');
+    const g = xml.parse(file).GAEB;
+    assert.equal(g['@xmlns'], 'http://www.gaeb.de/GAEB_DA_XML/DA84/3.2', 'Version des LV');
+    assert.equal(g.GAEBInfo.Version, '3.2');
+    assert.equal(g.Award.DP, '84');
+    assert.equal(g.Award.AwardInfo.BoQID, 'BOQ-1');
+    assert.equal(g.Award.CTR.AwardNo, 'VG-2026-117');
+    assert.ok(g.Award.CTR.Address.Name1, 'Bieter mit Anschrift');
+    assert.equal(g.PrjInfo.NamePrj, 'Erschließung Am Mühlbach');
+    const boq = g.Award.BoQ;
+    assert.equal(boq['@ID'], 'BOQ-1');
+    assert.deepEqual(boq.BoQInfo.BoQBkdn.map((b) => [b.Type, b.Length, b.Num]), [['BoQLevel', '2', 'Yes'], ['BoQLevel', '2', 'Yes'], ['Item', '4', 'Yes']]);
+    assert.equal(boq.BoQInfo.Totals.Total, '3492.36');
+    const [t1, t2] = boq.BoQBody.BoQCtgy;
+    assert.deepEqual([t1['@ID'], t1['@RNoPart'], t1.Totals.Total], ['C-01', '01', '2220.00'], 'Bedarfsposition nicht in der Summe');
+    assert.equal(t1.LblTx, undefined, 'X84 ohne Titeltexte');
+    const items = [...t1.BoQBody.BoQCtgy[0].BoQBody.Itemlist.Item, ...t2.BoQBody.BoQCtgy[0].BoQBody.Itemlist.Item];
+    assert.deepEqual(
+      items.map((i) => [i['@ID'], i['@RNoPart'], i.UP, i.IT]),
+      [
+        ['I-1', '0010', '18.50', '2220.00'],
+        ['I-2', '0020', '45.00', '450.00'],
+        ['I-3', '0010', '31.20', '385.16'],
+        ['I-4', '0020', '850.00', '850.00'],
+        ['I-5', '0030', '12.40', '37.20'],
+      ],
+      '12,345 m × 31,20 € = 385,16 € mit der genauen Menge',
+    );
+    assert.equal(t2.Totals.Total, '1272.36');
+    assert.ok(!file.includes('Remark') && !file.includes('Description'), 'Hinweise und Texte gehören nicht ins Angebot');
+    const att = (await admin.get(`/models/sale_order/${o.id}/attachments`)).data;
+    const number = (await admin.get(`/models/sale_order/${o.id}`)).data.number;
+    assert.ok(att.some((a) => a.name === `GAEB-Angebot ${number}.X84` && a.purpose === 'gaeb'), JSON.stringify(att.map((a) => [a.name, a.purpose])));
+    // die erzeugte Datei wird beim nächsten Einlesen nicht für das LV gehalten
+    const reread = await act('sale_order', o.id, 'gaebImport', { replace: true });
+    assert.equal(reread.status, 200);
+    assert.match(reread.data.message, /X83/);
+
+    const text = await pdfText(await raw(`/models/sale_order/${o.id}/pdf`));
+    assert.match(text, /01\.01\.0010 Baugrube ausheben/);
+    assert.match(text, /3 Fass/, 'Einheit wie im LV');
+    assert.match(text, /Summe 01 Erdarbeiten/);
+  });
+
+  test('X84 ohne eingelesenes LV: Gliederung aus den Überschriften; ungleich tiefe Positionen werden abgelehnt', async () => {
+    const o = await order({ name: 'Eigenes Angebot' });
+    await line(o.id, { displayType: 'section', description: 'Tiefbau', sequence: 10 });
+    const a = await line(o.id, { description: 'Graben', quantity: '10', unitPrice: '20', sequence: 20 });
+    await line(o.id, { displayType: 'section', description: 'Leitungen', sequence: 30 });
+    await line(o.id, { description: 'Rohr', quantity: '10', unitPrice: '5', discount: '10', sequence: 40 });
+    const x = await act('sale_order', o.id, 'gaebExport');
+    assert.equal(x.status, 200, JSON.stringify(x.data));
+    const g = xml.parse((await raw(`/attachments/${x.data.download}`)).toString('utf8')).GAEB;
+    assert.equal(g['@xmlns'], 'http://www.gaeb.de/GAEB_DA_XML/DA84/3.3');
+    const boq = g.Award.BoQ;
+    assert.deepEqual(boq.BoQInfo.BoQBkdn.map((b) => [b.Type, b.Length]), [['BoQLevel', '1'], ['Item', '1']]);
+    assert.deepEqual(boq.BoQBody.BoQCtgy.map((c) => c['@RNoPart']), ['1', '2']);
+    const first = boq.BoQBody.BoQCtgy[0].BoQBody.Itemlist.Item[0];
+    assert.deepEqual([first['@ID'], first['@RNoPart'], first.UP, first.IT], [`KR-I${a.id}`, '1', '20.00', '200.00']);
+    const rohr = boq.BoQBody.BoQCtgy[1].BoQBody.Itemlist.Item[0];
+    assert.deepEqual([rohr.UP, rohr.IT], ['4.50', '45.00'], 'Preis nach Rabatt');
+    assert.equal(boq.BoQInfo.Totals.Total, '245.00');
+
+    await line(o.id, { description: 'lose Position ohne Titel', quantity: '1', unitPrice: '1', sequence: 5 });
+    const bad = await act('sale_order', o.id, 'gaebExport');
+    assert.equal(bad.status, 400);
+    assert.match(bad.data.message, /lose Position ohne Titel“ steht auf einer anderen Gliederungsebene/);
+  });
+
+  test('GAEB-Dateien, die nicht gehen: GAEB 2000, DA XML 2.x, DTD, fremde Phase, ohne Positionen – mit klarer Meldung', async () => {
+    const cases = [
+      ['alt.P83', '#begin[GAEB]\n#begin[GAEBInfo]\n', /GAEB 90 und GAEB 2000/],
+      ['alt.x83', '<?xml version="1.0"?><GAEB><GAEBInfo><Version>2.1</Version></GAEBInfo></GAEB>', /DA XML 2\.1 wird nicht unterstützt/],
+      ['dtd.x83', '<?xml version="1.0"?><!DOCTYPE GAEB [<!ENTITY x "y">]><GAEB/>', /DTD/],
+      ['rechnung.x83', fixture.toString('utf8').replace('<DP>83</DP>', '<DP>89</DP>'), /Austauschphase X89/],
+      ['leer.x83', fixture.toString('utf8').replace(/<Itemlist>[\s\S]*?<\/Itemlist>/g, ''), /keine Positionen/],
+      ['kein.x83', 'kein xml', /Keine GAEB-Datei|kein lesbares XML/],
+    ];
+    for (const [name, body, msg] of cases) {
+      const o = await order();
+      await attach(o.id, name, body);
+      const r = await act('sale_order', o.id, 'gaebImport');
+      assert.equal(r.status, 400, `${name}: ${JSON.stringify(r.data)}`);
+      assert.match(r.data.message, msg, name);
+      assert.equal((await admin.get(`/models/sale_order_line?f.orderId=${o.id}`)).data.total, 0);
+    }
+    // nur im Entwurf
+    const o = await order();
+    await line(o.id, { description: 'x', quantity: '1', unitPrice: '1' });
+    await act('sale_order', o.id, 'send');
+    assert.equal((await act('sale_order', o.id, 'gaebImport')).status, 409, 'nur im Entwurf');
+  });
+});
+
+describe('Lieferantenpreise und Datanorm: Katalog, Rabattgruppen, Einkaufspreis des Hauptlieferanten, Produkte übernehmen, Bestellung', () => {
+  const { zipSync } = createRequire(import.meta.url)('fflate');
+  const file = (name) => readFileSync(path.join(import.meta.dirname, 'fixtures', 'datanorm', name));
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const attach = (id, name, data) => admin.post(`/models/datanorm_import/${id}/attachments`, { name, mimeType: 'application/octet-stream', data: Buffer.from(data).toString('base64') });
+  const items = async (q) => (await admin.get(`/models/supplier_item?limit=100&${q}`)).data.items;
+  const item = async (partnerId, code) => (await items(`f.partnerId=${partnerId}&f.code=${code}`))[0];
+  const product = async (id) => (await admin.get(`/models/product/${id}`)).data;
+  let grosshandel, zweiter, m, stk, kabel;
+
+  before(async () => {
+    grosshandel = (await admin.post('/models/partner', { name: 'Elektro-Großhandel Muster KG', isCompany: true, isSupplier: true })).data.id;
+    zweiter = (await admin.post('/models/partner', { name: 'Kabel-Discount Nord GmbH', isCompany: true, isSupplier: true })).data.id;
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    m = uoms.find((u) => u.symbol === 'm').id;
+    stk = uoms.find((u) => u.symbol === 'Stk').id;
+    // vorhandenes Produkt mit der EAN des Großhändlers, noch ohne Lieferant
+    kabel = (await admin.post('/models/product', { name: 'Mantelleitung NYM-J 3x1,5', barcode: '4012345000017', type: 'storable', uomId: m, costPrice: '0.40' })).data.id;
+  });
+
+  test('Datanorm 4 einlesen (ZIP und Einzeldatei): DOS-Umlaute, Preiseinheit, Rabattgruppen, Preissätze, Langtexte, Warengruppen, EAN-Verknüpfung', async () => {
+    const imp = (await admin.post('/models/datanorm_import', { partnerId: grosshandel })).data;
+    assert.match(imp.number, /^DN-\d{5}$/);
+    assert.equal(imp.state, 'draft');
+    // ohne Dateien: klare Meldung
+    let r = await act('datanorm_import', imp.id, 'run');
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Datanorm-Dateien des Lieferanten/);
+    const zip = zipSync({ 'DATANORM.001': file('DATANORM.001'), 'DATANORM.WRG': file('DATANORM.WRG'), 'DATANORM.RAB': file('DATANORM.RAB'), 'liesmich.pdf': Buffer.from('%PDF-1.4') });
+    assert.equal((await attach(imp.id, 'Muster_KG_Datanorm.zip', zip)).status, 201);
+    assert.equal((await attach(imp.id, 'DATPREIS.001', file('DATPREIS.001'))).status, 201);
+    r = await act('datanorm_import', imp.id, 'run');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /6 Artikel, 5 neu, 5 Preise, 2 Rabattgruppen, 1 Artikel per EAN mit Produkten verknüpft/);
+    assert.match(r.data.message, /1 Artikel steht ohne Rabatt zum Listenpreis – Rabatt für die Rabattgruppe XYZ beim Lieferanten eintragen/);
+    assert.match(r.data.message, /2 Preise für Artikel, die es noch nicht gibt, übergangen/);
+    const done = r.data.record;
+    assert.equal(done.state, 'done');
+    assert.equal(done.fileDate, '2026-12-15');
+    assert.equal(done.info, 'Elektro-Großhandel Muster KG · Kundenstamm 4711 · Ansprechpartner Tel. 0123 4567');
+    assert.equal(done.files, 'Muster_KG_Datanorm.zip/DATANORM.001, Muster_KG_Datanorm.zip/DATANORM.WRG, Muster_KG_Datanorm.zip/DATANORM.RAB, DATPREIS.001');
+    assert.deepEqual([done.articleCount, done.newCount, done.changedCount, done.deletedCount, done.discountCount, done.linkedCount, done.listOnlyCount], [6, 5, 0, 0, 2, 1, 1]);
+
+    // Kabel je 100 m: 89,50 € Liste, Rabattgruppe KAB1 45 % → 0,4923 €/m
+    const nym = await item(grosshandel, '100200');
+    assert.equal(nym.name, 'NYM-J 3x1,5 mm² Mantelleitung grau Ring 100 m');
+    assert.deepEqual([nym.priceUnit, nym.listPrice, nym.discountGroup, nym.discount, nym.price, nym.priceBasis, nym.uom], [100, '89.50', 'KAB1', '45.00000', '0.4923', 'group', 'm']);
+    assert.equal(nym.groupName, 'Kabel und Leitungen › Mantelleitungen');
+    assert.equal(nym.longText, 'Mantelleitung für feste Verlegung\nüber, auf, im und unter Putz\nin trockenen, feuchten und nassen Räumen');
+    assert.equal(nym.validFrom, '2026-12-15');
+    assert.equal(nym.productId, kabel, 'per EAN verknüpft');
+    // der erste Lieferant wird Hauptlieferant, sein Preis der Einkaufspreis
+    let p = await product(kabel);
+    assert.equal(p.supplierId, grosshandel);
+    assert.equal(p.costPrice, '0.4923');
+    // Preissatz ersetzt den Preis der Artikeldatei; Multiplikator 0,700 = 30 % Rabatt
+    const dose = await item(grosshandel, '100300');
+    assert.deepEqual([dose.listPrice, dose.discount, dose.price, dose.longText], ['4.80', '30.00000', '3.3600', 'Maße 85 x 85 x 50 mm']);
+    // Nettopreis; Textkennzeichen 01 = nur Kurztext 1
+    const binder = await item(grosshandel, '100400');
+    assert.deepEqual([binder.name, binder.netPrice, binder.price, binder.priceBasis], ['Kabelbinder 200x4,8 schwarz', '3.9000', '3.9000', 'net']);
+    // Rabatt des Artikels aus dem Preissatz statt Rabattgruppe
+    const rohr = await item(grosshandel, '100500');
+    assert.deepEqual([rohr.name, rohr.listPrice, rohr.itemDiscount, rohr.price, rohr.priceBasis], ['Schutzrohr DN 50 Übergröße Länge 6 m', '13.00', '20.00000', '10.4000', 'item']);
+    const band = await item(grosshandel, '100600');
+    assert.deepEqual([band.price, band.priceBasis], ['7.8000', 'list']);
+    // Rabattgruppen am Lieferanten
+    const groups = (await admin.get(`/models/supplier_discount?f.partnerId=${grosshandel}`)).data.items;
+    assert.deepEqual(groups.map((g) => [g.code, g.discount]).sort(), [['INS', '30.00000'], ['KAB1', '45.00000']]);
+    assert.equal(await item(grosshandel, '999999'), undefined, 'Löschsatz für unbekannten Artikel legt nichts an');
+
+    // eingelesen: nicht noch einmal, nicht löschen, Optionen gesperrt
+    assert.equal((await act('datanorm_import', imp.id, 'run')).status, 409);
+    assert.equal((await admin.del(`/models/datanorm_import/${imp.id}`)).status, 409);
+    assert.equal((await admin.patch(`/models/datanorm_import/${imp.id}`, { createProducts: true })).status, 409);
+    const link = await act('datanorm_import', imp.id, 'items');
+    assert.equal(link.data.url, `/m/supplier_item?f.importId=${imp.id}`);
+  });
+
+  test('Rabatt der Rabattgruppe ändern, Preisdatei nachliefern, Löschsatz: Preise und Einkaufspreis des Produkts ziehen mit', async () => {
+    const kab = (await admin.get(`/models/supplier_discount?f.partnerId=${grosshandel}&f.code=KAB1`)).data.items[0];
+    assert.equal((await admin.patch(`/models/supplier_discount/${kab.id}`, { discount: '50' })).status, 200);
+    assert.equal((await item(grosshandel, '100200')).price, '0.4475');
+    assert.equal((await product(kabel)).costPrice, '0.4475');
+    // fehlende Rabattgruppe nachtragen: Listenpreis-Artikel bekommen ihren Rabatt
+    assert.equal((await admin.post('/models/supplier_discount', { partnerId: grosshandel, code: 'XYZ', discount: '10' })).status, 201);
+    const band = await item(grosshandel, '100600');
+    assert.deepEqual([band.price, band.priceBasis, band.discount], ['7.0200', 'group', '10.00000']);
+
+    // nur eine Preisdatei: ändert vorhandene Artikel (95,00 € je 100 m, Rabatt 50 %)
+    const imp = (await admin.post('/models/datanorm_import', { partnerId: grosshandel })).data;
+    await attach(imp.id, 'DATPREIS.002', file('DATPREIS.002'));
+    const r = await act('datanorm_import', imp.id, 'run');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Eingelesen: 1 Preis$/);
+    const nym = await item(grosshandel, '100200');
+    assert.deepEqual([nym.listPrice, nym.price, nym.importId, nym.validFrom], ['95.00', '0.4750', imp.id, '2027-01-02']);
+    assert.equal((await product(kabel)).costPrice, '0.4750');
+
+    // Änderungsdatei mit Löschsatz: Artikel entfällt (archiviert), Verknüpfung bleibt
+    const del = (await admin.post('/models/datanorm_import', { partnerId: grosshandel })).data;
+    await attach(del.id, 'DATANORM.002', Buffer.from('V 020127Elektro-Großhandel Muster KG\r\nA;L;100600;00;Erdungsband;;1;0;kg;780;XYZ;03;;\r\n', 'latin1'));
+    const d = await act('datanorm_import', del.id, 'run');
+    assert.equal(d.status, 200, JSON.stringify(d.data));
+    assert.match(d.data.message, /1 entfallen/);
+    assert.equal(await item(grosshandel, '100600'), undefined);
+    assert.equal((await items(`f.partnerId=${grosshandel}&f.code=100600&active=false`))[0].active, false);
+  });
+
+  test('Zweiter Lieferant und Hauptlieferant: Einkaufspreis folgt dem Hauptlieferanten; 4 Nachkommastellen', async () => {
+    // Lieferantenpreis von Hand (ohne Artikelnummer, Bezeichnung vom Produkt)
+    const own = await admin.post('/models/supplier_item', { partnerId: zweiter, productId: kabel, netPrice: '39', priceUnit: 100, uom: 'm' });
+    assert.equal(own.status, 201, JSON.stringify(own.data));
+    assert.deepEqual([own.data.name, own.data.price, own.data.source], ['Mantelleitung NYM-J 3x1,5', '0.3900', 'manual']);
+    assert.equal((await product(kabel)).costPrice, '0.4750', 'Hauptlieferant bleibt');
+    assert.equal((await admin.patch(`/models/product/${kabel}`, { supplierId: zweiter })).status, 200);
+    assert.equal((await product(kabel)).costPrice, '0.3900', 'Preis des neuen Hauptlieferanten');
+    assert.equal((await admin.post('/models/supplier_item', { partnerId: zweiter, netPrice: '1' })).status, 400, 'ohne Produkt Artikelnummer und Bezeichnung nötig');
+    assert.equal((await admin.post('/models/supplier_item', { partnerId: zweiter, productId: kabel, netPrice: '1', priceUnit: 12 })).status, 400);
+    // Einkaufspreis mit 4 Nachkommastellen, mehr nicht
+    assert.equal((await admin.patch(`/models/product/${kabel}`, { costPrice: '0,4531' })).data.costPrice, '0.4531');
+    assert.equal((await admin.patch(`/models/product/${kabel}`, { costPrice: '0.45311' })).status, 400);
+    // Produktformular zeigt die Lieferantenpreise
+    const meta = (await admin.get('/meta')).data.find((x) => x.name === 'product');
+    assert.ok(meta.fields.find((f) => f.key === 'supplierItemIds'));
+    assert.equal(meta.fields.find((f) => f.key === 'costPrice').digits, 4);
+    const dn = (await admin.get('/meta')).data.find((x) => x.name === 'datanorm_import');
+    assert.equal(dn.attachAccept, '', 'jede Datei (DATANORM.001 hat keine bekannte Endung)');
+  });
+
+  test('Als Produkt übernehmen (mehrere auf einmal): Einheit des Lieferanten, EAN, Aufschlag; Bestellung mit Lieferantenpreis und Artikelnummer', async () => {
+    const binder = await item(grosshandel, '100400');
+    const dose = await item(grosshandel, '100300');
+    const meta = (await admin.get('/meta')).data.find((x) => x.name === 'supplier_item');
+    assert.equal(meta.actions.find((a) => a.key === 'toProduct').bulk, true);
+    const r = await admin.post('/models/supplier_item/bulk-action', { ids: [binder.id, dose.id], key: 'toProduct', input: { productType: 'storable', markup: '30' } });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data, { done: 2, errors: [] });
+    const pb = await product((await item(grosshandel, '100400')).productId);
+    assert.deepEqual([pb.name, pb.defaultCode, pb.barcode, pb.type, pb.costPrice, pb.salePrice, pb.supplierId], ['Kabelbinder 200x4,8 schwarz', '100400', null, 'storable', '3.9000', '5.07', grosshandel]);
+    assert.equal(pb._display.uomId, 'Btl', 'Einheit „Beutel“ angelegt');
+    assert.equal((await admin.get(`/models/uom/${pb.uomId}`)).data.name, 'Beutel');
+    const pd = await product((await item(grosshandel, '100300')).productId);
+    assert.deepEqual([pd.barcode, pd.costPrice, pd.salePrice, pd._display.uomId, pd.description], ['4012345000024', '3.3600', '4.37', 'Stk', 'Maße 85 x 85 x 50 mm']);
+    // schon verknüpft: wird je Artikel gemeldet, die übrigen laufen
+    const klemme = (await admin.post('/models/supplier_item', { partnerId: zweiter, code: 'KD-1', name: 'Verbindungsklemme 3-fach', netPrice: '0.2875', uom: 'Stk' })).data;
+    assert.equal(klemme.price, '0.2875');
+    const again = await admin.post('/models/supplier_item/bulk-action', { ids: [binder.id, klemme.id], key: 'toProduct', input: { productType: 'consu' } });
+    assert.deepEqual(again.data, { done: 1, errors: [{ id: binder.id, message: '„Als Produkt übernehmen“ ist in diesem Zustand nicht möglich' }] });
+    assert.equal((await admin.post('/models/supplier_item/bulk-action', { ids: [binder.id], key: 'nope' })).status, 404);
+    // Listenpreis als Verkaufspreis ohne Aufschlag
+    const rohr = await item(grosshandel, '100500');
+    const one = await act('supplier_item', rohr.id, 'toProduct', { productType: 'consu' });
+    assert.equal(one.status, 200, JSON.stringify(one.data));
+    const pr = await product(one.data.open.id);
+    assert.deepEqual([pr.salePrice, pr.costPrice, pr._display.uomId], ['13.00', '10.4000', 'Stk']);
+
+    // Bestellung beim Großhändler: Preis des Lieferanten, Artikelnummer des Lieferanten im PDF
+    const po = (await admin.post('/models/purchase_order', { partnerId: grosshandel, date: '2026-12-16' })).data;
+    const line = await admin.post('/models/purchase_order_line', { orderId: po.id, productId: pd.id, quantity: '20' });
+    assert.equal(line.status, 201, JSON.stringify(line.data));
+    assert.deepEqual([line.data.unitPrice, line.data.subtotal], ['3.3600', '67.20']);
+    // beim anderen Lieferanten (ohne Lieferantenpreis): Einkaufspreis des Produkts
+    const po2 = (await admin.post('/models/purchase_order', { partnerId: zweiter, date: '2026-12-16' })).data;
+    await admin.patch(`/models/product/${pd.id}`, { costPrice: '3.5' });
+    assert.equal((await admin.post('/models/purchase_order_line', { orderId: po2.id, productId: pd.id, quantity: '1' })).data.unitPrice, '3.5000');
+    const pdf = await fetch(`${BASE}/models/purchase_order/${po.id}/pdf`, { headers: { authorization: `Bearer ${(await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token}` } });
+    assert.equal(pdf.status, 200);
+    const text = await pdfText(Buffer.from(await pdf.arrayBuffer()));
+    assert.match(text, /\[100300\] Abzweigdose AP IP54 grau/);
+  });
+
+  test('Beschaffen ohne Hauptlieferant: beim günstigsten Lieferanten mit seinem Preis bestellen', async () => {
+    const erde = (await admin.post('/models/product', { name: 'Erder Kreuzprofil 1,5 m', type: 'consu', uomId: stk, costPrice: '30' })).data.id;
+    await admin.post('/models/supplier_item', { partnerId: grosshandel, productId: erde, code: 'ER150', netPrice: '24.90' });
+    await admin.post('/models/supplier_item', { partnerId: zweiter, productId: erde, code: 'KD-77', netPrice: '22.40' });
+    // der erste Lieferant wurde Hauptlieferant – für den Test wieder ohne
+    await admin.patch(`/models/product/${erde}`, { supplierId: null });
+    const site = (await admin.get('/models/stock_location?limit=100')).data.items.find((l) => l.kind === 'site').id;
+    const req = (await admin.post('/models/material_request', { name: 'Erdung Trafostation', locationId: site })).data;
+    await admin.post('/models/material_request_line', { requestId: req.id, productId: erde, quantity: '4' });
+    assert.equal((await act('material_request', req.id, 'submit')).data.record.state, 'approved');
+    const r = await act('material_request', req.id, 'procure');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const pl = (await admin.get(`/models/purchase_order_line?f.productId=${erde}`)).data.items[0];
+    assert.equal(pl.unitPrice, '22.4000');
+    assert.equal((await admin.get(`/models/purchase_order/${pl.orderId}`)).data.partnerId, zweiter);
+  });
+
+  test('Dateien, die nicht gehen: Datanorm 5, Datanorm 3, fremde Währung, keine Datanorm-Datei – mit Meldung, Entwurf bleibt', async () => {
+    const pad = (s) => s.padEnd(123, ' ');
+    const cases = [
+      ['DATANORM.001', 'V;050;20261215;EUR;Muster\r\n', /Datanorm 5/],
+      ['DATANORM.001', `${pad('V 151226Muster')}03EUR\r\n`, /Datanorm 3/],
+      ['DATANORM.001', `${pad('V 151226Muster')}04DEM\r\nA;N;1;00;x;;1;0;Stk;100;;;;\r\n`, /in DEM/],
+      ['preise.csv.001', 'Artikel;Preis\r\n1;2\r\n', /keine Datanorm-Datei/],
+    ];
+    for (const [name, body, msg] of cases) {
+      const imp = (await admin.post('/models/datanorm_import', { partnerId: zweiter })).data;
+      await attach(imp.id, name, Buffer.from(body, 'latin1'));
+      const r = await act('datanorm_import', imp.id, 'run');
+      assert.equal(r.status, 400, `${msg}: ${JSON.stringify(r.data)}`);
+      assert.match(r.data.message, msg);
+      assert.equal((await admin.get(`/models/datanorm_import/${imp.id}`)).data.state, 'draft');
+      assert.equal((await admin.del(`/models/datanorm_import/${imp.id}`)).status, 204, 'Entwurf löschbar');
+    }
+  });
+
+  test('neue Installation: die Rollen-Vorlagen enthalten die Rechte für Lieferantenpreise (die Testdatenbank ist frisch angelegt)', async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      const has = async (role, perm) => (await c.query('SELECT 1 FROM roles WHERE name = $1 AND $2 = ANY(permissions)', [role, perm])).rowCount === 1;
+      for (const role of ['Einkauf', 'Stammdatenpflege']) for (const perm of ['supplier_item.create', 'supplier_discount.write', 'datanorm_import.create']) assert.ok(await has(role, perm), `${role}: ${perm}`);
+      for (const role of ['Lager', 'Disposition', 'Faktura', 'Prozesse (Node-RED)']) assert.ok(await has(role, 'supplier_item.read'), `${role}: supplier_item.read`);
+      assert.ok(!(await has('Lager', 'supplier_item.write')), 'Lager nur lesen');
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe('Sicherheitseinbehalt und Bauabzugsteuer: Einbehalt an Rechnungen, 15 % Steuerabzug, Freistellung, Anmeldung, Bürgschaft', () => {
+  // eigenes Unternehmen: Zahlungen, Anmeldungen und Läufe anderer Testteile bleiben außen vor
+  const OWN = 'DE12500105170648489890';
+  let c, token, sub, frei, klein, kunde, kunde2, normal, b0, inv;
+  let n = 0;
+  const today = (d = 0) => new Date(Date.now() + d * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const plusYears = (iso, y) => `${Number(iso.slice(0, 4)) + y}${iso.slice(4)}`;
+  const tenthAfter = (period) => {
+    const [y, m] = period.split('-').map(Number);
+    return m === 12 ? `${y + 1}-01-10` : `${y}-${String(m + 1).padStart(2, '0')}-10`;
+  };
+  const inC = async (method, url, body) => {
+    const res = await fetch(BASE + url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}), 'x-kraken-company': String(c), 'x-kraken-companies': String(c) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: res.status === 204 ? null : await res.json() };
+  };
+  const pdfOf = async (url) => {
+    const res = await fetch(BASE + url, { headers: { authorization: `Bearer ${token}`, 'x-kraken-company': String(c), 'x-kraken-companies': String(c) } });
+    assert.equal(res.status, 200, url);
+    return pdfText(Buffer.from(await res.arrayBuffer()));
+  };
+  const act = (model, id, key, body = {}) => inC('POST', `/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id) => (await inC('GET', `/models/${model}/${id}`)).data;
+  const bill = async (partnerId, net, invoiceDate, extra = {}) => {
+    const b = await inC('POST', '/models/vendor_bill', { partnerId, vendorRef: `SB-2026-${++n}`, invoiceDate, ...extra });
+    assert.equal(b.status, 201, JSON.stringify(b.data));
+    assert.equal((await inC('POST', '/models/vendor_bill_line', { billId: b.data.id, description: 'Kanalbau', quantity: '1', unitPrice: String(net), taxRate: '19' })).status, 201);
+    const a = await act('vendor_bill', b.data.id, 'approve');
+    assert.equal(a.status, 200, JSON.stringify(a.data));
+    return get('vendor_bill', b.data.id);
+  };
+  const invoice = async (partnerId, net, extra = {}) => {
+    const r = await inC('POST', '/models/invoice', { partnerId, invoiceDate: today(-30), paymentTermDays: 14, ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await inC('POST', '/models/invoice_line', { invoiceId: r.data.id, description: 'Leitungsbau', quantity: '1', unitPrice: String(net), taxRate: '19' })).status, 201);
+    const p = await act('invoice', r.data.id, 'post');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    return get('invoice', r.data.id);
+  };
+  const defaults = async (model, id, key) => (await inC('GET', `/models/${model}/${id}/actions/${key}/defaults`)).data;
+  const returnOf = async (partnerId) => {
+    const items = (await inC('GET', `/models/construction_tax_return?f.partnerId=${partnerId}&limit=50`)).data.items;
+    return items;
+  };
+  const sqlq = async (text, params = []) => {
+    const db = new pg.Client(DB);
+    await db.connect();
+    try {
+      return (await db.query(text, params)).rows;
+    } finally {
+      await db.end();
+    }
+  };
+  const camt = (id, entries) => `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><GrpHdr><MsgId>SB-${id}</MsgId><CreDtTm>${today()}T18:00:00</CreDtTm></GrpHdr>
+<Stmt><Id>SB-${id}</Id><ElctrncSeqNb>1</ElctrncSeqNb><Acct><Id><IBAN>${OWN}</IBAN></Id></Acct>
+${entries
+  .map(
+    (e, i) => `<Ntry><Amt Ccy="EUR">${e.amount}</Amt><CdtDbtInd>${e.dir}</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>${today()}</Dt></BookgDt><ValDt><Dt>${today()}</Dt></ValDt><AcctSvcrRef>SB-${id}-${i}</AcctSvcrRef>
+<NtryDtls><TxDtls><Refs><EndToEndId>NOTPROVIDED</EndToEndId></Refs><RltdPties>${
+      e.dir === 'DBIT'
+        ? `<Cdtr><Pty><Nm>${e.name}</Nm></Pty></Cdtr><CdtrAcct><Id><IBAN>${e.iban}</IBAN></Id></CdtrAcct>`
+        : `<Dbtr><Pty><Nm>${e.name}</Nm></Pty></Dbtr><DbtrAcct><Id><IBAN>${e.iban}</IBAN></Id></DbtrAcct>`
+    }</RltdPties>
+<RmtInf><Ustrd>${e.text}</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>`,
+  )
+  .join('\n')}
+</Stmt></BkToCstmrStmt></Document>`;
+  const upload = (id, entries) => inC('POST', '/bank/statements', { name: `sb-${id}.xml`, data: Buffer.from(camt(id, entries)).toString('base64') });
+  const bankLines = async (statementId) => (await inC('GET', `/bank/lines?state=all&statementId=${statementId}`)).data.items;
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const r = await admin.post('/models/company', {
+      name: 'Sicherheiten Leitungsbau GmbH', iban: OWN, bic: 'INGDDEFFXXX', street: 'Am Kanal 4', zip: '45127', city: 'Essen', vatId: 'DE811569869',
+      email: 'buero@sicherheiten.example', phone: '0201 123', purchaseApprovalThreshold: '100000', datevConsultantNumber: '1234567', datevClientNumber: '12345',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    c = r.data.id;
+    assert.equal(r.data.constructionTaxLimit, '5000.00', 'Freigrenze § 48 Abs. 2 EStG');
+    const partner = async (data) => {
+      const p = await inC('POST', '/models/partner', { isCompany: true, street: 'Hauptstr. 1', zip: '45127', city: 'Essen', ...data });
+      assert.equal(p.status, 201, JSON.stringify(p.data));
+      return p.data;
+    };
+    sub = await partner({ name: 'Kanalbau Schmidt GmbH', isSupplier: true, paymentTermDays: 30, constructionServices: true, taxOffice: 'Finanzamt Essen-Süd', taxNumber: '112/5000/1234', retentionPercent: '5', retentionYears: 4 });
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: sub.id, iban: 'DE12370400440532013222', accountHolder: 'Kanalbau Schmidt GmbH' })).status, 201);
+    frei = await partner({ name: 'Elektro Frei GmbH', isSupplier: true, constructionServices: true, taxOffice: 'Finanzamt Dortmund-Ost' });
+    klein = await partner({ name: 'Malerbetrieb Klein', isSupplier: true, constructionServices: true, taxOffice: 'Finanzamt Bochum-Mitte' });
+    normal = await partner({ name: 'Baustoffhandel Normal KG', isSupplier: true });
+    kunde = await partner({ name: 'Stadtwerke Musterstadt AöR', isCustomer: true, retentionPercent: '5', retentionYears: 4 });
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: kunde.id, iban: 'DE13120300001020304099' })).status, 201);
+    kunde2 = await partner({ name: 'Generalunternehmer Bau AG', isCustomer: true });
+    assert.equal((await inC('POST', '/models/partner_bank', { partnerId: kunde2.id, iban: 'DE02440100460123456789' })).status, 201);
+  });
+
+  test('Eingangsrechnung: Einbehalt aus dem Lieferanten, 15 % Bauabzugsteuer je Zahlung, Einbehalt erst nach Freigabe, Anmeldung je Monat', async () => {
+    b0 = await bill(sub.id, 10000, today(-10));
+    assert.equal(b0.constructionTax, true, 'Vorgabe vom Lieferanten');
+    assert.equal(b0.retentionPercent, '5.00');
+    assert.deepEqual([b0.amountTotal, b0.retentionAmount, b0.retentionHeld, b0.amountDue], ['11900.00', '595.00', '595.00', '11305.00']);
+    assert.equal(b0.retentionUntil, plusYears(b0.invoiceDate, 4), 'Gewährleistung des Lieferanten: 4 Jahre');
+
+    // Dialog: fällig ohne Einbehalt, 85 % überweisen, 15 % Steuer (über der Freigrenze, keine Freistellung)
+    const d = await defaults('vendor_bill', b0.id, 'pay');
+    assert.deepEqual([d.amount, d.taxWithheld, d.constructionTax], ['9609.25', '1695.75', true]);
+
+    const day = today();
+    // Teilzahlung: Steuer passend zur Zahlung
+    let r = await act('vendor_bill', b0.id, 'pay', { paidAt: day, amount: '8500' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Teilzahlung über 8\.500,00\s€ erfasst – offen noch 1\.900,00\s€ – Bauabzugsteuer 1\.500,00\s€ einbehalten$/);
+    // Steuer aus dem Dialog passt nicht mehr zum Betrag: neu berechnet
+    r = await act('vendor_bill', b0.id, 'pay', { paidAt: day, amount: '1109.25', taxWithheld: '1695.75' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /offen nur noch der Sicherheitseinbehalt 595,00\s€ – Bauabzugsteuer 195,75\s€ einbehalten/);
+    let cur = await get('vendor_bill', b0.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld, cur.amountResidual, cur.retentionHeld, cur.amountDue], ['approved', '9609.25', '1695.75', '595.00', '595.00', '0.00']);
+    const notes = await sqlq(`SELECT body FROM messages WHERE model = 'vendor_bill' AND record_id = $1 ORDER BY id`, [b0.id]);
+    assert.ok(notes.some((m) => /Steuerabzug bei Bauleistungen: 15 % Bauabzugsteuer einbehalten \(1\.500,00\s€\): keine gültige Freistellungsbescheinigung/.test(m.body)), JSON.stringify(notes));
+    assert.ok(notes.some((m) => /Sicherheitseinbehalt 595,00\s€ bis/.test(m.body)), 'Freigabe nennt den Einbehalt');
+    // ohne Betrag: nur noch der Einbehalt offen – nicht fällig
+    r = await act('vendor_bill', b0.id, 'pay', { paidAt: day });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Offen ist nur noch der Sicherheitseinbehalt \(595,00\s€ bis \d\d\.\d\d\.\d{4}\)/);
+
+    // Anmeldung je Leistendem und Monat, fällig am 10. des Folgemonats, Finanzamt aus dem Kontakt
+    let [ret, ...more] = await returnOf(sub.id);
+    assert.equal(more.length, 0);
+    const period = `${day.slice(0, 7)}-01`;
+    assert.deepEqual(
+      [ret.period, ret.dueDate, ret.amount, ret.gross, ret.paymentCount, ret.state, ret.taxOffice, ret.partnerTaxNumber, ret.companyId],
+      [period, tenthAfter(period), '1695.75', '11305.00', 2, 'open', 'Finanzamt Essen-Süd', '112/5000/1234', c],
+    );
+    assert.match(ret.name, /^Kanalbau Schmidt GmbH · \d\d\/\d{4}$/);
+    assert.equal((await inC('DELETE', `/models/construction_tax_return/${ret.id}`)).status, 409, 'ergibt sich aus den Zahlungen');
+    await assert.rejects(sqlq('UPDATE construction_tax_returns SET amount = 1 WHERE id = $1', [ret.id]), /ergeben sich aus den Zahlungen/);
+
+    // Einbehalt freigeben: jetzt fällig, mit Steuerabzug überweisen
+    assert.equal((await defaults('vendor_bill', b0.id, 'releaseRetention')).releasedOn, today());
+    r = await act('vendor_bill', b0.id, 'releaseRetention', { releasedOn: day, note: 'Abnahme ohne Mängel' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Einbehalt 595,00\s€ freigegeben – kann jetzt überwiesen werden$/);
+    cur = await get('vendor_bill', b0.id);
+    assert.deepEqual([cur.retentionReleasedOn, cur.retentionHeld, cur.amountDue], [day, '0.00', '595.00']);
+    assert.equal((await act('vendor_bill', b0.id, 'releaseRetention', { releasedOn: day })).status, 409, 'nur einmal');
+    const d2 = await defaults('vendor_bill', b0.id, 'pay');
+    assert.deepEqual([d2.amount, d2.taxWithheld], ['505.75', '89.25']);
+    r = await act('vendor_bill', b0.id, 'pay', { paidAt: day });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    cur = await get('vendor_bill', b0.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld, cur.amountResidual], ['paid', '10115.00', '1785.00', '0.00']);
+    [ret] = await returnOf(sub.id);
+    assert.deepEqual([ret.amount, ret.gross, ret.paymentCount], ['1785.00', '11900.00', 3]);
+
+    // Abrechnungsbeleg für den Lieferanten (§ 48a Abs. 2 EStG)
+    const text = await pdfOf(`/models/construction_tax_return/${ret.id}/pdf`);
+    assert.match(text, /ENTWURF – noch nicht angemeldet/);
+    assert.match(text, /Abrechnung über den Steuerabzug bei Bauleistungen \(§ 48a Abs\. 2 EStG\)/);
+    assert.match(text, /Finanzamt Essen-Süd \(Ihre Steuernummer 112\/5000\/1234\)/);
+    assert.match(text, new RegExp(`${cur.vendorRef}.*11\\.900,00\\s€.*1\\.500,00\\s€`));
+    assert.match(text, /Summe 10\.115,00\s€ 1\.785,00\s€/);
+
+    // offen: nicht löschen, nicht archivieren – die Steuer muss noch an das Finanzamt
+    assert.equal((await inC('DELETE', `/models/construction_tax_return/${ret.id}`)).status, 409);
+    let bulk = await inC('POST', '/models/construction_tax_return/bulk', { ids: [ret.id], action: 'archive' });
+    assert.deepEqual([bulk.data.done, bulk.data.errors[0]?.message], [0, 'Archivieren erst, wenn die Anmeldung bezahlt ist']);
+
+    // anmelden und zahlen
+    r = await act('construction_tax_return', ret.id, 'file', { filedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /1\.785,00\s€ bis \d\d\.\d\d\.\d{4} an das Finanzamt Essen-Süd zahlen/);
+    assert.equal((await act('construction_tax_return', ret.id, 'pay', { paidOn: today() })).status, 200);
+    ret = await get('construction_tax_return', ret.id);
+    assert.deepEqual([ret.state, ret.filedOn, ret.paidOn, ret.corrected], ['paid', today(), today(), false]);
+    assert.doesNotMatch(await pdfOf(`/models/construction_tax_return/${ret.id}/pdf`), /ENTWURF/);
+    // bezahlt: archivieren geht (eine spätere Änderung holt sie zurück, siehe Zahlungslauf-Test)
+    bulk = await inC('POST', '/models/construction_tax_return/bulk', { ids: [ret.id], action: 'archive' });
+    assert.equal(bulk.data.done, 1, JSON.stringify(bulk.data));
+  });
+
+  test('Freistellungsbescheinigung und Freigrenze: kein Abzug; Hinweis auf frühere Zahlungen, sobald die Grenze überschritten wird', async () => {
+    const ex = await inC('POST', '/models/tax_exemption', { partnerId: frei.id, number: 'FB-2026-0815', taxOffice: 'Finanzamt Dortmund-Ost', validFrom: today(-100), validUntil: today(300), checkedOn: today(-100) });
+    assert.equal(ex.status, 201, JSON.stringify(ex.data));
+    const bf = await bill(frei.id, 8000, today(-5));
+    assert.equal(bf.retentionPercent, null, 'kein Einbehalt vereinbart');
+    assert.equal(bf.amountDue, '9520.00');
+    let d = await defaults('vendor_bill', bf.id, 'pay');
+    assert.deepEqual([d.amount, d.taxWithheld], ['9520.00', '0.00']);
+    let r = await act('vendor_bill', bf.id, 'pay', { paidAt: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.message, 'Als bezahlt markiert');
+    assert.equal((await get('vendor_bill', bf.id)).taxWithheld, '0.00');
+    const notes = await sqlq(`SELECT body FROM messages WHERE model = 'vendor_bill' AND record_id = $1`, [bf.id]);
+    assert.ok(notes.some((m) => /ohne Steuerabzug gezahlt: Freistellungsbescheinigung Nr\. FB-2026-0815 gültig bis/.test(m.body)), JSON.stringify(notes));
+    assert.equal((await returnOf(frei.id)).length, 0, 'ohne Abzug keine Anmeldung');
+
+    // unter der Freigrenze (5.000 € im Jahr): kein Abzug …
+    const k1 = await bill(klein.id, 1000, today(-3));
+    d = await defaults('vendor_bill', k1.id, 'pay');
+    assert.deepEqual([d.amount, d.taxWithheld], ['1190.00', '0.00']);
+    assert.equal((await act('vendor_bill', k1.id, 'pay', { paidAt: today() })).status, 200);
+    // … bis die nächste Rechnung sie übersteigt: Abzug und Hinweis auf die Zahlung ohne Abzug
+    const k2 = await bill(klein.id, 5000, today(-1));
+    r = await act('vendor_bill', k2.id, 'pay', { paidAt: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Bauabzugsteuer 892,50\s€ einbehalten – Freigrenze überschritten – Zahlungen \d{4} an diesen Lieferanten ohne Steuerabzug über 1\.190,00\s€/);
+    const cur = await get('vendor_bill', k2.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld], ['paid', '5057.50', '892.50']);
+
+    // Finanzamt am Kontakt geändert: offene Anmeldung zieht nach
+    assert.equal((await inC('PATCH', `/models/partner/${klein.id}`, { taxOffice: 'Finanzamt Bochum-Süd', taxNumber: '350/1234/5678' })).status, 200);
+    const [ret] = await returnOf(klein.id);
+    assert.deepEqual([ret.taxOffice, ret.partnerTaxNumber, ret.amount], ['Finanzamt Bochum-Süd', '350/1234/5678', '892.50']);
+
+    // die Datenbank prüft: 15 % der Gegenleistung, nur bei Bauleistungen
+    const kx = await bill(klein.id, 100, today());
+    await assert.rejects(sqlq('INSERT INTO vendor_bill_payments (bill_id, date, amount, tax_withheld, company_id) VALUES ($1, current_date, 100, 5, $2)', [kx.id, c]), /15 % der Gegenleistung/);
+    const nb = await bill(normal.id, 100, today());
+    assert.equal(nb.constructionTax, false);
+    await assert.rejects(sqlq('INSERT INTO vendor_bill_payments (bill_id, date, amount, tax_withheld, company_id) VALUES ($1, current_date, 85, 15, $2)', [nb.id, c]), /nur bei Bauleistungen/);
+    assert.equal((await defaults('vendor_bill', nb.id, 'pay')).taxWithheld, '0.00');
+  });
+
+  test('Zahlungslauf und Bankabgleich: 85 % überweisen, Einbehalt bleibt stehen; Abbuchung mit Steuerabzug zugeordnet; spätere Zahlung → Anmeldung berichtigen', async () => {
+    const pb = await bill(sub.id, 6000, today(-40)); // fällig seit 10 Tagen; allein über der Freigrenze
+    assert.deepEqual([pb.retentionAmount, pb.amountDue], ['357.00', '6783.00']);
+    const run = (await inC('POST', '/models/payment_run', {})).data;
+    let r = await act('payment_run', run.id, 'collect');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Bauabzugsteuer 1\.017,45\s€ einbehalten/);
+    const lines = (await inC('GET', `/models/payment_run_line?f.runId=${run.id}&limit=100`)).data.items;
+    const line = lines.find((l) => l.billId === pb.id);
+    assert.ok(line, JSON.stringify(lines));
+    assert.deepEqual([line.amount, line.taxWithheld], ['5765.55', '1017.45']);
+    assert.match(line.remittance, /, abzgl\. Sicherheitseinbehalt 357,00 EUR, abzgl\. Bauabzugsteuer 1017,45 EUR$/);
+    assert.ok(!lines.some((l) => l.billId === b0.id), 'bezahlt');
+    r = await act('payment_run', run.id, 'execute');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Bauabzugsteuer 1\.017,45\s€ einbehalten/);
+    const done = await get('payment_run', run.id);
+    assert.equal(done.taxTotal, '1017.45');
+    let cur = await get('vendor_bill', pb.id);
+    assert.deepEqual([cur.state, cur.amountPaid, cur.taxWithheld, cur.amountResidual, cur.amountDue], ['approved', '5765.55', '1017.45', '357.00', '0.00']);
+
+    // Abbuchung über 85 % mit Rechnungsnummer: Steuerabzug wird mitgebucht
+    const bb = await bill(sub.id, 4000, today(-5));
+    assert.equal(bb.amountDue, '4522.00');
+    r = await upload('A', [{ dir: 'DBIT', amount: '3843.70', name: 'Kanalbau Schmidt GmbH', iban: 'DE12370400440532013222', text: `Rechnung ${bb.vendorRef}` }]);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 1, 'automatisch zugeordnet');
+    cur = await get('vendor_bill', bb.id);
+    assert.deepEqual([cur.amountPaid, cur.taxWithheld, cur.amountResidual, cur.retentionHeld], ['3843.70', '678.30', '238.00', '238.00']);
+
+    // nach Anmeldung und Zahlung kamen Abzüge im selben Monat dazu: Anmeldung berichtigen
+    const month = `${today().slice(0, 7)}-01`;
+    // die Anmeldung war bezahlt und archiviert – die Änderung holt sie zurück in die Liste
+    const same = (await returnOf(sub.id)).find((x) => x.period === month);
+    const expected = (1785 + (run.executionDate.slice(0, 7) === today().slice(0, 7) ? 1017.45 : 0) + 678.3).toFixed(2);
+    assert.deepEqual([same.state, same.corrected, same.amount], ['paid', true, expected], 'geändert nach der Anmeldung');
+    const msgs = await sqlq(`SELECT body FROM messages WHERE model = 'construction_tax_return' AND record_id = $1`, [same.id]);
+    assert.ok(msgs.some((m) => /bitte eine berichtigte Anmeldung abgeben/.test(m.body)), JSON.stringify(msgs));
+    assert.equal((await act('construction_tax_return', same.id, 'pay', { paidOn: today() })).status, 409, 'erst berichtigen');
+    r = await act('construction_tax_return', same.id, 'corrected', { filedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /nach Ausgleich der Differenz wieder „Bezahlt“/);
+    const after = await get('construction_tax_return', same.id);
+    assert.deepEqual([after.state, after.corrected, after.paidOn, after.amount], ['filed', false, null, expected]);
+    assert.equal((await act('construction_tax_return', same.id, 'pay', { paidOn: today() })).status, 200);
+  });
+
+  test('Ausgangsrechnung: Einbehalt auf der Rechnung, gemahnt und erwartet wird nur das Fällige, Bürgschaft löst den Einbehalt ab', async () => {
+    inv = await invoice(kunde.id, 10000, { serviceStart: today(-60), serviceEnd: today(-45) });
+    assert.equal(inv.retentionPercent, '5.00', 'Vorgabe vom Kunden');
+    assert.deepEqual([inv.amountTotal, inv.retentionAmount, inv.retentionHeld, inv.amountDue], ['11900.00', '595.00', '595.00', '11305.00']);
+    assert.equal(inv.retentionUntil, plusYears(inv.serviceEnd, 4), 'ab Leistungsende');
+    // Rechnung: Hinweis auf den Einbehalt, Rechnungsbetrag unverändert
+    const text = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.match(text, /Vereinbarter Sicherheitseinbehalt 5 % \(595,00\s€\) bis \d\d\.\d\d\.\d{4}: zahlbar sind jetzt 11\.305,00\s€/);
+    assert.equal((await defaults('invoice', inv.id, 'pay')).amount, '11305.00');
+
+    // Mahnung: nur das Fällige, der Einbehalt als eigene Zeile
+    let r = await act('invoice', inv.id, 'dun');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const dun = await fetch(`${BASE}/attachments/${r.data.download}`, { headers: { authorization: `Bearer ${token}` } });
+    const dunText = await pdfText(Buffer.from(await dun.arrayBuffer()));
+    assert.match(dunText, /Sicherheitseinbehalt bis \d\d\.\d\d\.\d{4} \(noch nicht fällig\) − 595,00\s€/);
+    assert.match(dunText, /Offener Betrag 11\.305,00\s€/);
+
+    // Zahlungseingang ohne Einbehalt: automatisch zugeordnet, der Einbehalt bleibt offen
+    r = await upload('B', [{ dir: 'CRDT', amount: '11305.00', name: 'Stadtwerke Musterstadt', iban: 'DE13120300001020304099', text: `Rechnung ${inv.number}` }]);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 1);
+    let cur = await get('invoice', inv.id);
+    assert.deepEqual([cur.state, cur.amountResidual, cur.amountDue, cur.retentionHeld], ['posted', '595.00', '0.00', '595.00']);
+    r = await act('invoice', inv.id, 'dun');
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Offen ist nur noch der Sicherheitseinbehalt/);
+
+    // Bürgschaft (von uns gestellt) löst den Einbehalt ab: jetzt fällig
+    r = await act('invoice', inv.id, 'guaranteeRetention', { guarantor: 'Sparkasse Essen', guarantorRef: 'AV-2026-17', amount: '500', issuedOn: today(), releasedOn: today() });
+    assert.equal(r.status, 400, 'deckt den Einbehalt nicht');
+    assert.match(r.data.message, /Die Bürgschaft über 500,00\s€ deckt den Einbehalt von 595,00\s€ nicht/);
+    r = await act('invoice', inv.id, 'guaranteeRetention', { guarantor: 'Sparkasse Essen', guarantorRef: 'AV-2026-17', amount: '595', issuedOn: today(), releasedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^Einbehalt durch Bürgschaft BS-\d{5} abgelöst – 595,00\s€ jetzt fällig$/);
+    cur = await get('invoice', inv.id);
+    assert.deepEqual([cur.retentionReleasedOn, cur.retentionHeld, cur.amountDue], [today(), '0.00', '595.00']);
+    const g = await get('guarantee', cur.retentionGuaranteeId);
+    assert.deepEqual([g.direction, g.kind, g.partnerId, g.amount, g.returnDue, g.state, g.companyId, g.guarantor], ['given', 'warranty', kunde.id, '595.00', inv.retentionUntil, 'active', c, 'Sparkasse Essen']);
+    assert.equal((await inC('DELETE', `/models/guarantee/${g.id}`)).status, 409, 'löst einen Einbehalt ab');
+    assert.equal((await act('invoice', inv.id, 'releaseRetention', { releasedOn: today() })).status, 409, 'schon abgelöst');
+    // Rückgabe der Urkunde
+    r = await act('guarantee', g.id, 'returned', { returnedOn: today() });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Avalprovision endet/);
+    assert.deepEqual([(await get('guarantee', g.id)).state, (await get('guarantee', g.id)).returnedOn], ['returned', today()]);
+  });
+
+  test('Kunde behält 15 % Bauabzugsteuer ein: Bankabgleich schlägt den Abzug vor, „Zahlung erfassen“ gleicht ihn aus, DATEV nennt ihn', async () => {
+    const i2 = await invoice(kunde2.id, 1000);
+    assert.equal(i2.retentionPercent, null);
+    let r = await upload('C', [{ dir: 'CRDT', amount: '1011.50', name: 'Generalunternehmer Bau', iban: 'DE02440100460123456789', text: `RE ${i2.number}` }]);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.statements[0].matched, 0, 'nicht automatisch – bitte prüfen');
+    const [bl] = await bankLines(r.data.statements[0].id);
+    const s = bl.suggestions.find((x) => x.id === i2.id);
+    assert.deepEqual([s.amount, s.writeoff, s.writeoffReason], [1011.5, 178.5, 'construction_tax']);
+    r = await inC('POST', `/bank/lines/${bl.id}/assign`, { items: [{ model: 'invoice', id: i2.id, amount: s.amount, writeoff: s.writeoff, writeoffReason: s.writeoffReason }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await get('invoice', i2.id)).state, 'paid');
+    const [p] = (await inC('GET', `/models/invoice_payment?f.invoiceId=${i2.id}`)).data.items;
+    assert.deepEqual([p.amount, p.writeoff, p.writeoffReason], ['1011.50', '178.50', 'construction_tax']);
+
+    // über „Zahlung erfassen“: Rest „Bauabzugsteuer“ = 15 % passend zur Zahlung
+    const i3 = await invoice(kunde2.id, 2000);
+    r = await act('invoice', i3.id, 'pay', { date: today(), amount: '2023.00', rest: 'construction_tax' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const cur = await get('invoice', i3.id);
+    assert.deepEqual([cur.state, cur.amountResidual], ['paid', '0.00']);
+    // die Datenbank prüft die 15 %
+    await assert.rejects(
+      sqlq(`INSERT INTO invoice_payments (invoice_id, date, amount, writeoff, writeoff_reason, company_id) VALUES ($1, current_date, 100, 50, 'construction_tax', $2)`, [inv.id, c]),
+      /der Kunde behält 15 % der Gegenleistung ein/,
+    );
+
+    // DATEV-Zahlungen: Bauabzugsteuer beim Lieferanten nur mit Konto; vom Kunden einbehaltene als Hinweis
+    // innerhalb eines Wirtschaftsjahres bleiben
+    const year = today().slice(0, 4);
+    const from = today(-1) < `${year}-01-01` ? `${year}-01-01` : today(-1);
+    const to = today(5) > `${year}-12-31` ? `${year}-12-31` : today(5);
+    const out = () => inC('POST', '/models/datev_payment_export/list-actions/payments', { from, to });
+    const lastWarnings = async () => (await inC('GET', '/models/datev_payment_export?limit=1&order=-id')).data.items[0].warnings;
+    r = await out();
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let warn = await lastWarnings();
+    assert.match(warn, /Bauabzugsteuer nicht übergeben, weil kein Konto eingetragen ist/);
+    assert.match(warn, /vom Kunden einbehaltene Bauabzugsteuer über 178,50 EUR/);
+    assert.equal((await admin.patch(`/models/company/${c}`, { datevConstructionTaxAccount: '1741' })).status, 200);
+    const nb = await bill(sub.id, 100, today());
+    assert.equal((await act('vendor_bill', nb.id, 'pay', { paidAt: today(), amount: '85' })).status, 200);
+    r = await out();
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const rows = new TextDecoder('windows-1252').decode(Buffer.from(r.data.file.base64, 'base64')).split('\r\n').slice(2).filter(Boolean);
+    const cred = (await get('partner', sub.id)).creditorNumber;
+    const ddmm = `${today().slice(8, 10)}${today().slice(5, 7)}`;
+    assert.ok(rows.some((x) => x.startsWith(`85,00;"S";"EUR";;;;${cred};1200;;${ddmm};"${nb.vendorRef}";`)), rows.join('\n'));
+    assert.ok(rows.some((x) => x.startsWith(`15,00;"S";"EUR";;;;${cred};1741;;${ddmm};"${nb.vendorRef}";`)), rows.join('\n'));
+    warn = await lastWarnings();
+    assert.match(warn, /Bauabzugsteuer 15,00 EUR auf Konto 1741/);
+    assert.doesNotMatch(warn, /kein Konto eingetragen/);
+  });
+
+  test('Erinnerungen: Einbehalt bald fällig, Bürgschaft zur Rückgabe, Anmeldung bis zum 10.; jede nur einmal', async () => {
+    // Einbehalt beim Nachunternehmer läuft in 10 Tagen ab
+    const rb = await bill(sub.id, 1000, today(-3), { retentionUntil: today(10) });
+    assert.equal(rb.retentionUntil, today(10));
+    const g = await inC('POST', '/models/guarantee', { direction: 'received', kind: 'performance', partnerId: sub.id, guarantor: 'R+V Versicherung', amount: '5000', returnDue: today(20) });
+    assert.equal(g.status, 201, JSON.stringify(g.data));
+    assert.match(g.data.number, /^BS-\d{5}$/);
+    assert.equal(g.data.state, 'active');
+    const [{ n }] = await sqlq('SELECT retention_remind() AS n');
+    assert.ok(n >= 2, String(n));
+    const sent = await sqlq(`SELECT kind, target_id FROM billing_reminders WHERE (kind = 'retention_out' AND target_id = $1) OR (kind = 'guarantee' AND target_id = $2)`, [rb.id, g.data.id]);
+    assert.equal(sent.length, 2);
+    const [{ n: again }] = await sqlq('SELECT retention_remind() AS n');
+    const resent = await sqlq(`SELECT count(*)::int AS k FROM billing_reminders WHERE sent_on = current_date`);
+    assert.ok(again < n, 'nicht noch einmal');
+    assert.ok(resent[0].k >= 2);
+    // „Einbehalt verlängern“ nach Mängelrüge
+    const r = await act('vendor_bill', rb.id, 'retentionUntil', { retentionUntil: today(400) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await get('vendor_bill', rb.id)).retentionUntil, today(400));
+  });
+});
+
+describe('Meldebestände und Nachbestellen: erwarteter Bestand, Vorschläge je Lieferant, Bestellung und Nachfüllung', () => {
+  let main, site, inventory, s1, s2, A, B, C, D, E, wagen, wagen2, lagerist, einkauf, rA, rB, rC, rD, rE, stk, m;
+  const sqlq = async (text, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(text, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  const rule = async (id) => (await admin.get(`/models/stock_reorder_rule/${id}`)).data;
+  const move = async (productId, quantity, fromLocationId, toLocationId, book = true) => {
+    const mv = await admin.post('/models/stock_move', { productId, quantity: String(quantity), fromLocationId, toLocationId, reference: 'Meldebestand-Test' });
+    assert.equal(mv.status, 201, JSON.stringify(mv.data));
+    if (book) assert.equal((await admin.post(`/models/stock_move/${mv.data.id}/actions/book`, {})).status, 200);
+    return mv.data;
+  };
+  const product = async (name, extra = {}) => {
+    const r = await admin.post('/models/product', { name, type: 'storable', uomId: stk, costPrice: '1', canBePurchased: true, ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data.id;
+  };
+  const newRule = async (data, who = admin) => {
+    const r = await who.post('/models/stock_reorder_rule', data);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+
+  before(async () => {
+    const uoms = (await admin.get('/models/uom?limit=50')).data.items;
+    stk = uoms.find((u) => u.symbol === 'Stk').id;
+    m = uoms.find((u) => u.symbol === 'm').id;
+    const locs = (await admin.get('/models/stock_location?limit=200')).data.items;
+    main = locs.find((l) => l.code === 'LAGER').id;
+    site = locs.find((l) => l.kind === 'site').id;
+    inventory = locs.find((l) => l.kind === 'inventory').id;
+    s1 = (await admin.post('/models/partner', { name: 'Elektro-Großhandel Nord KG', isCompany: true, isSupplier: true })).data.id;
+    s2 = (await admin.post('/models/partner', { name: 'Installationsbedarf Süd GmbH', isCompany: true, isSupplier: true })).data.id;
+    A = await product('MB Abzweigdose AP', { supplierId: s1 });
+    B = await product('MB Wago-Klemme 5-polig');
+    C = await product('MB Kabelbinder 200 mm', { supplierId: s2 });
+    D = await product('MB Sondermuffe', { canBePurchased: true });
+    E = await product('MB NYM-J 3x1,5', { uomId: m, costPrice: '0.85', supplierId: s1 });
+    for (const [partnerId, productId, netPrice, extra] of [
+      [s1, A, '2.10', { code: 'N-4711', minQty: '100' }],
+      [s1, B, '0.50', { code: 'N-0815' }],
+      [s2, B, '0.45', { code: 'S-0815', packQty: '50' }],
+      [s1, C, '0.07', { code: 'N-KB200' }],
+      [s2, C, '0.06', { code: 'S-KB200' }],
+    ]) {
+      const r = await admin.post('/models/supplier_item', { partnerId, productId, netPrice, priceUnit: 1, uom: 'Stk', ...extra });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+    }
+    const v = (await admin.post('/models/vehicle', { name: 'MB-Bus', type: 'van', licensePlate: 'MB 1' })).data.id;
+    wagen = (await admin.get(`/models/stock_location?f.vehicleId=${v}`)).data.items[0].id;
+    const v2 = (await admin.post('/models/vehicle', { name: 'MB-Bus 2', type: 'van', licensePlate: 'MB 2' })).data.id;
+    wagen2 = (await admin.get(`/models/stock_location?f.vehicleId=${v2}`)).data.items[0].id;
+    const roles = (await admin.get('/models/role?limit=50')).data.items;
+    const role = (n) => roles.find((r) => r.name === n).id;
+    assert.equal((await admin.post('/models/user', { name: 'Lars Lager', login: 'mb-lager@example.com', password: 'lager-mb-1', companyId: 1, roleIds: [role('Lager')] })).status, 201);
+    assert.equal((await admin.post('/models/user', { name: 'Eva Einkauf', login: 'mb-einkauf@example.com', password: 'einkauf-mb-1', companyId: 1, roleIds: [role('Einkauf')], approvalLimit: '10000' })).status, 201);
+    lagerist = await login('mb-lager@example.com', 'lager-mb-1');
+    einkauf = await login('mb-einkauf@example.com', 'einkauf-mb-1');
+  });
+
+  test('Regeln prüfen: nur Lagerprodukte, Lager oder Fahrzeug, Höchstbestand über Meldebestand, einmal je Ort', async () => {
+    const service = (await admin.post('/models/product', { name: 'MB Montage', type: 'service', uomId: stk })).data.id;
+    let r = await admin.post('/models/stock_reorder_rule', { productId: service, locationId: main, minQty: '1', maxQty: '5' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /nur für Lagerprodukte/);
+    r = await admin.post('/models/stock_reorder_rule', { productId: A, locationId: site, minQty: '1', maxQty: '5' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Lager oder ein Fahrzeug/);
+    r = await admin.post('/models/stock_reorder_rule', { productId: A, locationId: main, minQty: '5', maxQty: '5' });
+    assert.equal(r.status, 400);
+    assert.deepEqual([r.data.message, Object.keys(r.data.fields ?? {})], ['Der Höchstbestand muss über dem Meldebestand liegen', ['maxQty']]);
+    r = await admin.post('/models/stock_reorder_rule', { productId: E, locationId: wagen, minQty: '10', maxQty: '50', sourceLocationId: wagen2 });
+    assert.equal(r.status, 400, 'nachgefüllt wird aus einem Lager, nicht aus einem anderen Fahrzeug');
+
+    rA = await newRule({ productId: A, locationId: main, minQty: '20', maxQty: '100' }, lagerist);
+    r = await admin.post('/models/stock_reorder_rule', { productId: A, locationId: main, minQty: '1', maxQty: '5' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Für MB Abzweigdose AP in .* gibt es schon einen Meldebestand/);
+    assert.equal(rA.companyId, (await admin.get(`/models/stock_location/${main}`)).data.companyId, 'Unternehmen vom Lagerort');
+    const mainName = (await admin.get(`/models/stock_location/${main}`)).data.completeName;
+    assert.equal(rA.displayName, `MB Abzweigdose AP – ${mainName}`);
+    // umbenannt: die Bezeichnung zieht nach
+    assert.equal((await admin.patch(`/models/product/${A}`, { name: 'MB Abzweigdose AP grau' })).status, 200);
+    assert.equal((await rule(rA.id)).displayName, `MB Abzweigdose AP grau – ${mainName}`);
+    assert.equal((await admin.patch(`/models/product/${A}`, { name: 'MB Abzweigdose AP' })).status, 200);
+  });
+
+  test('Erwarteter Bestand: Bestand − kommissioniert + Bestellungen; Meldebestand erreicht → bis Höchstbestand', async () => {
+    await move(A, 30, inventory, main);
+    let r = await rule(rA.id);
+    assert.deepEqual([r.qtyOnHand, r.qtyForecast, r.triggered, r.qtyToOrder], ['30.000', '30.000', false, '0.000']);
+    await move(A, 15, main, site);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyOnHand, r.qtyForecast, r.triggered, r.qtyToOrder], ['15.000', '15.000', true, '85.000']);
+    // geplant (kommissioniert), noch nicht gebucht: nicht mehr verfügbar
+    const draft = await move(A, 5, main, site, false);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyReserved, r.qtyForecast, r.qtyToOrder], ['5.000', '10.000', '90.000']);
+    // eine von Hand angelegte Bestellung (auch im Entwurf) ist unterwegs
+    const po = (await admin.post('/models/purchase_order', { partnerId: s1, locationId: main })).data;
+    const pl = (await admin.post('/models/purchase_order_line', { orderId: po.id, productId: A, quantity: '40' })).data;
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyIncoming, r.qtyForecast, r.triggered, r.qtyToOrder], ['40.000', '50.000', false, '0.000']);
+    assert.equal((await admin.patch(`/models/purchase_order_line/${pl.id}`, { quantity: '5' })).status, 200);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyForecast, r.triggered, r.qtyToOrder], ['15.000', true, '85.000']);
+    assert.equal((await admin.post(`/models/purchase_order/${po.id}/actions/cancel`, {})).status, 200);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyIncoming, r.qtyForecast, r.qtyToOrder], ['0.000', '10.000', '90.000'], 'storniert zählt nicht');
+    assert.equal((await admin.post(`/models/stock_move/${draft.id}/actions/discard`, {})).status, 200);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyReserved, r.qtyForecast, r.qtyToOrder], ['0.000', '15.000', '85.000']);
+    // in Vielfachen: 85 → 100 bei 25er-Packungen
+    assert.equal((await admin.patch(`/models/stock_reorder_rule/${rA.id}`, { multiple: '25' })).status, 200);
+    assert.equal((await rule(rA.id)).qtyToOrder, '100.000');
+    assert.equal((await admin.patch(`/models/stock_reorder_rule/${rA.id}`, { multiple: null })).status, 200);
+    // Bestand im Fach eines Lagers zählt mit
+    const fach = (await admin.post('/models/stock_location', { name: 'MB-Fach', parentId: main })).data.id;
+    await move(A, 4, inventory, fach);
+    r = await rule(rA.id);
+    assert.deepEqual([r.qtyOnHand, r.qtyToOrder], ['19.000', '81.000']);
+    await move(A, 4, fach, site);
+  });
+
+  test('Vorschläge je Lieferant mit Preis, Mindestmenge und Verpackungseinheit; Nachfüllen aus dem Lager; ohne Lieferant gesperrt', async () => {
+    // der erste Lieferantenpreis macht den Lieferanten zum Hauptlieferanten (Lieferantenpreise) – hier bewusst keiner
+    assert.equal((await admin.get(`/models/product/${B}`)).data.supplierId, s1);
+    assert.equal((await admin.patch(`/models/product/${B}`, { supplierId: null })).status, 200);
+    rB = await newRule({ productId: B, locationId: main, minQty: '50', maxQty: '200' });
+    rC = await newRule({ productId: C, locationId: main, minQty: '100', maxQty: '1000', supplierId: s1 });
+    rD = await newRule({ productId: D, locationId: main, minQty: '1', maxQty: '4' });
+    await move(E, 300, inventory, main);
+    rE = await newRule({ productId: E, locationId: wagen, minQty: '20', maxQty: '100', multiple: '25', sourceLocationId: main });
+    assert.equal((await rule(rE.id)).qtyToOrder, '100.000');
+
+    const r = await lagerist.get('/stock/replenish');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const mine = r.data.groups.filter((g) => g.lines.some((l) => [rA.id, rB.id, rC.id, rD.id, rE.id].includes(l.ruleId)));
+    const byTitle = Object.fromEntries(mine.map((g) => [g.title.replace(/ – Lieferung an .*/, ''), g]));
+    assert.deepEqual(mine.map((g) => g.kind), ['buy', 'buy', 'refill', 'buy'], 'Einkauf, dann Nachfüllen, Gesperrtes zuletzt');
+
+    const n = byTitle['Elektro-Großhandel Nord KG'];
+    assert.deepEqual(n.lines.map((l) => [l.product, l.code, l.qty, l.price, l.amount]), [
+      ['MB Abzweigdose AP', 'N-4711', '100', '2.1000', 210],
+      ['MB Kabelbinder 200 mm', 'N-KB200', '1000', '0.0700', 70],
+    ]);
+    assert.deepEqual(n.lines[0].hints, ['Mindestmenge des Lieferanten 100'], '85 bis zum Höchstbestand, der Lieferant liefert ab 100');
+    assert.equal(n.total, 280);
+    assert.equal(n.supplierId, s1);
+    // ohne Lieferant am Produkt: der günstigste
+    const s = byTitle['Installationsbedarf Süd GmbH'];
+    assert.deepEqual(s.lines.map((l) => [l.product, l.code, l.qty, l.price, l.amount, l.hints]), [['MB Wago-Klemme 5-polig', 'S-0815', '200', '0.4500', 90, []]]);
+    const refill = mine.find((g) => g.kind === 'refill');
+    assert.match(refill.title, /^Fahrzeug MB 1 aus /);
+    assert.deepEqual(refill.lines.map((l) => [l.product, l.qty, l.forecast]), [['MB NYM-J 3x1,5', '100', '0.000']]);
+    const blocked = mine.find((g) => g.blocked);
+    assert.equal(blocked.title, 'Ohne Lieferant');
+    assert.deepEqual(blocked.lines.map((l) => l.product), ['MB Sondermuffe']);
+    assert.deepEqual(r.data.can, { buy: false, refill: true }, 'Lager: nachfüllen ja, bestellen nein');
+  });
+
+  test('Anlegen: Bestellentwurf je Lieferant (eigener Entwurf wird ergänzt), Nachfüllung als Materialanforderung; Rechte', async () => {
+    // das Lager darf nachfüllen, aber nicht bestellen
+    let r = await lagerist.post('/stock/replenish', { lines: [{ ruleId: rA.id }] });
+    assert.equal(r.status, 403);
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rD.id }] });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /MB Sondermuffe: kein Lieferant/);
+
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rA.id }, { ruleId: rB.id, qty: '250' }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.docs.map((d) => [d.model, d.lines]), [['purchase_order', 1], ['purchase_order', 1]]);
+    assert.match(r.data.message, /^Angelegt bzw\. ergänzt: Bestellung BE-\d+ \(1 Position\), Bestellung BE-\d+ \(1 Position\)/);
+    const poN = r.data.docs.find((d) => d.title.startsWith('Elektro-Großhandel Nord'));
+    let lines = (await einkauf.get(`/models/purchase_order_line?f.orderId=${poN.id}`)).data.items;
+    assert.deepEqual(lines.map((l) => [l.productId, l.quantity, l.unitPrice]), [[A, '100.000', '2.1000']]);
+    const po = (await einkauf.get(`/models/purchase_order/${poN.id}`)).data;
+    assert.deepEqual([po.state, po.partnerId, po.locationId, po.notes], ['draft', s1, main, 'Nachbestellung aus Meldebeständen']);
+    assert.equal(lines[0].reorderRuleId, rA.id, 'die Position zeigt, aus welchem Meldebestand sie stammt');
+    // Bestellentwürfe sind unterwegs: nicht mehr vorgeschlagen
+    assert.deepEqual([(await rule(rA.id)).triggered, (await rule(rA.id)).qtyIncoming], [false, '100.000']);
+    assert.equal((await rule(rB.id)).triggered, false);
+    // derselbe Lieferant: der eigene Entwurf wird ergänzt
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rC.id }] });
+    assert.deepEqual(r.data.docs.map((d) => d.id), [poN.id]);
+    lines = (await einkauf.get(`/models/purchase_order_line?f.orderId=${poN.id}`)).data.items;
+    assert.equal(lines.length, 2);
+    // nicht erreicht und keine Menge: nichts zu bestellen
+    r = await einkauf.post('/stock/replenish', { lines: [{ ruleId: rC.id }] });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Meldebestand ist nicht erreicht/);
+    assert.equal((await einkauf.post('/stock/replenish', { lines: [{ ruleId: rA.id, qty: '-3' }] })).status, 400);
+
+    // Nachfüllen: Materialanforderung vom Lager an das Fahrzeug
+    r = await lagerist.post('/stock/replenish', { lines: [{ ruleId: rE.id }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const [req] = r.data.docs;
+    assert.equal(req.model, 'material_request');
+    const mr = (await lagerist.get(`/models/material_request/${req.id}`)).data;
+    assert.deepEqual([mr.state, mr.name, mr.locationId, mr.sourceLocationId], ['draft', 'Nachfüllen Fahrzeug MB 1', wagen, main]);
+    assert.deepEqual([(await rule(rE.id)).qtyIncoming, (await rule(rE.id)).triggered], ['100.000', false]);
+  });
+
+  test('Nachfüllung durchlaufen: anfordern, kommissionieren (Lager reserviert), ausgeben (Fahrzeug aufgefüllt)', async () => {
+    const [req] = await sqlq(`SELECT r.id FROM material_requests r JOIN material_request_lines l ON l.request_id = r.id WHERE l.reorder_rule_id = $1`, [rE.id]);
+    let r = await lagerist.post(`/models/material_request/${req.id}/actions/submit`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'approved', '100 m × 0,85 € unter der Freigabegrenze');
+    const mainE = await newRule({ productId: E, locationId: main, minQty: '150', maxQty: '500' });
+    assert.deepEqual([(await rule(mainE.id)).qtyForecast, (await rule(mainE.id)).triggered], ['300.000', false]);
+    r = await lagerist.post(`/models/material_request/${req.id}/actions/procure`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /aus dem Lager kommissioniert/);
+    let x = await rule(mainE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyReserved, x.qtyForecast, x.triggered], ['300.000', '100.000', '200.000', false]);
+    x = await rule(rE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyIncoming, x.qtyForecast], ['0.000', '100.000', '100.000'], 'kommissioniert zählt einmal (als Nachfüllung)');
+    r = await lagerist.post(`/models/material_request/${req.id}/actions/issue`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    x = await rule(rE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyIncoming, x.qtyForecast, x.triggered], ['100.000', '0.000', '100.000', false]);
+    x = await rule(mainE.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyReserved, x.qtyForecast], ['200.000', '0.000', '200.000']);
+    // Monteur verbraucht 90 m auf der Baustelle → Fahrzeug unter 20 → 25er-Vielfache bis 100
+    await move(E, 90, wagen, site);
+    x = await rule(rE.id);
+    assert.deepEqual([x.qtyForecast, x.triggered, x.qtyToOrder], ['10.000', true, '100.000']);
+  });
+
+  test('Wareneingang: Bestand steigt, unterwegs sinkt – keine doppelte Zählung', async () => {
+    const [po] = await sqlq(`SELECT o.id FROM purchase_orders o JOIN purchase_order_lines l ON l.order_id = o.id WHERE l.reorder_rule_id = $1`, [rA.id]);
+    for (const key of ['submit', 'send']) {
+      const r = await einkauf.post(`/models/purchase_order/${po.id}/actions/${key}`, {});
+      assert.equal(r.status, 200, `${key}: ${JSON.stringify(r.data)}`);
+    }
+    assert.equal((await rule(rA.id)).qtyIncoming, '100.000', 'bestellt');
+    const r = await einkauf.post(`/models/purchase_order/${po.id}/actions/receive`, { mode: 'all' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const x = await rule(rA.id);
+    assert.deepEqual([x.qtyOnHand, x.qtyIncoming, x.qtyForecast, x.triggered], ['115.000', '0.000', '115.000', false]);
+  });
+
+  test('Erinnerung: neu erreichte Meldebestände einmal melden; wieder aufgefüllt und erneut erreicht → wieder', async () => {
+    const [u] = await sqlq(`SELECT id FROM users WHERE login = 'mb-lager@example.com'`);
+    const count = async () => (await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND title LIKE 'Meldebestand erreicht%'`, [u.id]))[0].n;
+    const before = await count();
+    const [first] = await sqlq(`SELECT reorder_notify() AS n`);
+    assert.ok(first.n >= 2, 'D (ohne Lieferant) und E (Fahrzeug)');
+    assert.equal(await count(), before + 1, 'eine Nachricht je Unternehmen');
+    const [note] = await sqlq(`SELECT body, url FROM notifications WHERE user_id = $1 AND title LIKE 'Meldebestand erreicht%' ORDER BY id DESC LIMIT 1`, [u.id]);
+    assert.match(note.body, /MB NYM-J 3x1,5 \(Fahrzeug MB 1\)/);
+    assert.equal(note.url, '/lager/nachbestellen');
+    assert.equal((await sqlq(`SELECT reorder_notify() AS n`))[0].n, 0, 'schon gemeldet');
+    // auffüllen → Merker weg; wieder verbrauchen → neu melden
+    await move(E, 90, inventory, wagen);
+    assert.equal((await rule(rE.id)).triggered, false);
+    assert.equal((await sqlq(`SELECT notified_on FROM stock_reorder_rules WHERE id = $1`, [rE.id]))[0].notified_on, null);
+    await move(E, 90, wagen, site);
+    assert.equal((await sqlq(`SELECT reorder_notify() AS n`))[0].n, 1);
+  });
+
+  test('Einzeln nachbestellen, Meldebestände eines Fahrzeugs übernehmen, archivieren statt löschen', async () => {
+    let r = await admin.post(`/models/stock_reorder_rule/${rE.id}/actions/replenish`, { qty: '75' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.open.model, 'material_request');
+    const lines = (await admin.get(`/models/material_request_line?f.requestId=${r.data.open.id}`)).data.items;
+    assert.deepEqual(lines.map((l) => [l.productId, l.quantity]), [[E, '75.000']]);
+
+    r = await admin.post(`/models/stock_location/${wagen2}/actions/copyReorderRules`, { fromLocationId: wagen });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^1 Meldebestände übernommen/);
+    const copied = (await admin.get(`/models/stock_reorder_rule?f.locationId=${wagen2}`)).data.items;
+    assert.deepEqual(copied.map((x) => [x.productId, x.minQty, x.maxQty, x.multiple, x.sourceLocationId, x.triggered]), [[E, '20.000', '100.000', '25.000', main, true]]);
+    r = await admin.post(`/models/stock_location/${wagen2}/actions/copyReorderRules`, { fromLocationId: wagen });
+    assert.match(r.data.message, /^0 Meldebestände übernommen – 1 gab es hier schon/);
+
+    // aus der Regel wurde bestellt: löschen geht nicht, archivieren schon – und sie fällt aus den Vorschlägen
+    r = await admin.del(`/models/stock_reorder_rule/${rA.id}`);
+    assert.equal(r.status, 409);
+    assert.equal((await admin.del(`/models/stock_reorder_rule/${copied[0].id}`)).status, 204, 'noch nicht verwendet');
+    assert.equal((await admin.patch(`/models/stock_reorder_rule/${rD.id}`, { active: false })).status, 200);
+    const groups = (await admin.get('/stock/replenish')).data.groups;
+    assert.ok(!groups.some((g) => g.lines.some((l) => l.ruleId === rD.id)));
+    assert.equal((await admin.post('/stock/replenish', { lines: [{ ruleId: rD.id }] })).status, 404);
+  });
+});
+
+describe('Datenschutz: Auskunft, Anonymisieren mit Aufbewahrungsfristen, Löschvorschläge, Protokoll', () => {
+  let pgc, dana, danaTok, danaId, lagerist, uom, erika, bank, lead, ticket, order, inv, emp, empUser;
+  const berlin = (d) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  // Phase bestimmt den Status (Datenbank); Abschlussdatum für alte Fälle zurückdatieren
+  const loseLead = async (id, at) => {
+    const [{ stage }] = await sqlq(`SELECT lead_stage_of('lost') AS stage`);
+    const reason = (await admin.get('/models/lead_lost_reason?limit=1')).data.items[0].id;
+    const r = await admin.patch(`/models/lead/${id}`, { stageId: stage, lostReasonId: reason });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    if (at) await sqlq(`UPDATE leads SET closed_at = $2 WHERE id = $1`, [id, at]);
+  };
+  const solveTicket = async (id, at) => {
+    const [{ stage }] = await sqlq(`SELECT ticket_stage_of('solved') AS stage`);
+    const r = await admin.patch(`/models/ticket/${id}`, { stageId: stage });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    if (at) await sqlq(`UPDATE tickets SET solved_at = $2 WHERE id = $1`, [id, at]);
+  };
+  const exportZip = async (body, tok = danaTok) => {
+    const res = await fetch(`${BASE}/privacy/export`, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, headers: res.headers, buf: Buffer.from(await res.arrayBuffer()) };
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    uom = (await admin.get('/models/uom?limit=1')).data.items[0];
+    // Briefbogen vollständig, damit Rechnungen buchbar sind (auch wenn dieser Teil allein läuft)
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund' });
+    const role = (await admin.post('/models/role', { name: 'Datenschutz', permissions: ['privacy.manage'] })).data;
+    const u = await admin.post('/models/user', { name: 'Dana Datenschutz', login: 'ds-dana@example.com', password: 'dana-ds-1', companyId: 1, roleIds: [role.id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    danaId = u.data.id;
+    const r = await call(null, 'POST', '/auth/login', { login: 'ds-dana@example.com', password: 'dana-ds-1' });
+    danaTok = r.data.token;
+    dana = as(danaTok);
+    const lagerRole = (await admin.get('/models/role?limit=50')).data.items.find((x) => x.name === 'Lager');
+    assert.equal((await admin.post('/models/user', { name: 'Leo Lager', login: 'ds-lager@example.com', password: 'lager-ds-1', companyId: 1, roleIds: [lagerRole.id] })).status, 201);
+    lagerist = await login('ds-lager@example.com', 'lager-ds-1');
+
+    erika = (await admin.post('/models/partner', { name: 'Erika Mustermann', isCompany: false, isCustomer: true, street: 'Heideweg 7', zip: '44139', city: 'Dortmund', email: 'Erika.M@privat.example', phone: '0231 4711' })).data;
+    bank = (await admin.post('/models/partner_bank', { partnerId: erika.id, iban: 'DE89 3704 0044 0532 0130 00', accountHolder: 'Erika Mustermann' })).data;
+    assert.equal((await admin.post(`/models/partner/${erika.id}/notes`, { text: 'Ruft lieber abends an' })).status, 201);
+    await sqlq(`INSERT INTO attachments (model, record_id, name, mime_type, size, data) VALUES ('partner', $1, 'Ausweis.txt', 'text/plain', 5, 'Kopie'::bytea)`, [erika.id]);
+    // Anfrage und Ticket ohne Kontakt, nur mit derselben Adresse (andere Schreibweise)
+    lead = (await admin.post('/models/lead', { customerType: 'private', name: 'Wallbox Garage', contactName: 'Erika M.', email: 'erika.m@PRIVAT.example', phone: '0170 1' })).data;
+    ticket = (await admin.post('/models/ticket', { name: 'Rückruf Zählerschrank', contactName: 'Erika M.', contactEmail: 'erika.m@privat.example', priority: '1', channel: 'phone' })).data;
+    assert.ok(lead.id && ticket.id, JSON.stringify([lead, ticket]));
+    // Angebot (verschickt, dann storniert) und eine gebuchte Rechnung
+    order = (await admin.post('/models/sale_order', { partnerId: erika.id, name: 'Wallbox' })).data;
+    await admin.post('/models/sale_order_line', { orderId: order.id, description: 'Wallbox 11 kW montiert', quantity: '1', uomId: uom.id, unitPrice: '1450', taxRate: '19' });
+    inv = (await admin.post('/models/invoice', { partnerId: erika.id, invoiceDate: berlin(new Date()), paymentTermDays: 0 })).data;
+    await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Anfahrt und Prüfung', quantity: '1', uomId: uom.id, unitPrice: '100', taxRate: '19' });
+    const posted = await act('invoice', inv.id, 'post');
+    assert.equal(posted.status, 200, JSON.stringify(posted.data));
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Nur mit dem Recht „privacy.manage“; Suche nach Name und E-Mail-Adresse', async () => {
+    assert.equal((await lagerist.get('/privacy/search?q=Erika')).status, 403);
+    assert.equal((await lagerist.get(`/privacy/subject/partner/${erika.id}`)).status, 403);
+    assert.equal((await exportZip({ model: 'partner', id: erika.id }, (await call(null, 'POST', '/auth/login', { login: 'ds-lager@example.com', password: 'lager-ds-1' })).data.token)).status, 403);
+
+    let r = await dana.get('/privacy/search?q=Mustermann');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.items.filter((x) => x.model === 'partner').map((x) => x.id), [erika.id]);
+    r = await dana.get('/privacy/search?q=ERIKA.M@privat.example');
+    const found = r.data.items.map((x) => `${x.model}:${x.id}`);
+    for (const k of [`partner:${erika.id}`, `lead:${lead.id}`, `ticket:${ticket.id}`]) assert.ok(found.includes(k), `${k} in ${found}`);
+    assert.equal((await dana.get('/privacy/subject/order/1')).status, 400, 'nur Personen');
+    // Feldrechte gelten nicht: Datenschutz sieht alles, auch ohne Leserecht an Kontakten
+    assert.equal((await dana.get(`/models/partner/${erika.id}`)).status, 403);
+  });
+
+  test('Übersicht: Aufbewahrungsfrist, offene Vorgänge, wo Daten stehen', async () => {
+    const r = await dana.get(`/privacy/subject/partner/${erika.id}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const s = r.data;
+    assert.equal(s.label, 'Erika Mustermann');
+    assert.match(s.ref, /^Kontakt K/);
+    assert.match(s.open, /Rechnung RE-.* ist nicht bezahlt/);
+    const year = Number(berlin(new Date()).slice(0, 4));
+    assert.equal(s.retention.until, `${year + 8}-12-31`, '8 Jahre ab Jahresende (Buchungsbelege)');
+    assert.equal(s.retention.running, true);
+    const counts = Object.fromEntries(s.counts.map((c) => [c.title, c.count]));
+    assert.equal(counts['Bankkonten'] ?? counts['Bankverbindungen'], 1, JSON.stringify(counts));
+    assert.equal(counts['Rechnungen'], 1);
+    assert.equal(counts['Aufträge'], 1);
+    assert.equal(counts['Leads mit derselben E-Mail-Adresse'], 1);
+    assert.equal(counts['Tickets mit derselben E-Mail-Adresse'], 1);
+    assert.equal(s.files, 1);
+    assert.equal(s.archive, 0, 'Angebot noch Entwurf, Rechnung hat ihr PDF');
+  });
+
+  test('Auskunft: ZIP mit HTML, JSON und Dateien; Protokoll ohne Namen', async () => {
+    await act('sale_order', order.id, 'send');
+    const res = await exportZip({ model: 'partner', id: erika.id, reason: 'Auskunftsersuchen per Brief' });
+    assert.equal(res.status, 200, res.buf.toString().slice(0, 300));
+    assert.equal(res.headers.get('content-type'), 'application/zip');
+    assert.match(res.headers.get('content-disposition'), /Datenauskunft_Kontakt_K\d+_\d{4}-\d{2}-\d{2}\.zip/);
+    const { unzipSync, strFromU8 } = createRequire(import.meta.url)('fflate');
+    const files = unzipSync(new Uint8Array(res.buf));
+    const names = Object.keys(files);
+    assert.ok(names.includes('Datenauskunft.html') && names.includes('Datenauskunft.json'), names.join());
+    assert.ok(names.some((n) => /^Dateien\/Stammdaten\/Erika Mustermann - Ausweis\.txt$/.test(n)), names.join());
+    assert.ok(names.some((n) => /^Dateien\/Rechnungen\/RE-.* - Rechnung_RE-.*\.pdf$/.test(n)), names.join());
+    const html = strFromU8(files['Datenauskunft.html']);
+    for (const t of ['Auskunft über gespeicherte personenbezogene Daten', 'Erika Mustermann', 'Heideweg 7', 'DE89370400440532013000', 'Wallbox Garage', 'Rückruf Zählerschrank', 'Ruft lieber abends an'])
+      assert.ok(html.includes(t) || html.includes(t.replace(/(.{4})/g, '$1 ').trim()), `HTML enthält ${t}`);
+    assert.match(html, /bis 31\.12\.\d{4} aufbewahren/);
+    const json = JSON.parse(strFromU8(files['Datenauskunft.json']));
+    assert.equal(json.person.name, 'Erika Mustermann');
+    assert.equal(json.person.email, 'erika.m@privat.example');
+    const titles = json.abschnitte.map((a) => a.titel);
+    for (const t of ['Rechnungen', 'Aufträge', 'Leads mit derselben E-Mail-Adresse', 'Tickets mit derselben E-Mail-Adresse']) assert.ok(titles.includes(t), titles.join());
+    assert.ok(json.verlauf.some((v) => v.aktion === 'Notiz' && v.aenderungen === 'Ruft lieber abends an'));
+    // nichts von Lieferantenkonditionen, keine Geheimnisse
+    assert.ok(!html.includes('password') && !JSON.stringify(json).includes('passwordHash'));
+
+    const [log] = (await dana.get('/privacy/log')).data.items;
+    assert.equal(log.action, 'export');
+    assert.match(log.label, /^Kontakt K\d+$/);
+    assert.ok(!log.label.includes('Erika'), 'Protokoll ohne Namen');
+    assert.equal(log.reason, 'Auskunftsersuchen per Brief');
+    assert.match(log.details, /^\d+ Abschnitte, \d+ Datensätze, \d+ Dateien \(\d+ KB\)$/);
+    assert.equal(log.userName, 'Dana Datenschutz');
+  });
+
+  test('Anonymisieren: erst ohne offene Vorgänge, in der Aufbewahrungsfrist nur ausdrücklich; Belege bleiben', async () => {
+    const anon = (extra = {}) => dana.post('/privacy/anonymize', { items: [{ model: 'partner', id: erika.id }], reason: 'Löschantrag vom 01.12.', ...extra });
+    assert.equal((await dana.post('/privacy/anonymize', { items: [{ model: 'partner', id: erika.id }], reason: '' })).status, 400, 'Grund nötig');
+    let r = await anon();
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /offene Vorgänge – .*(Rechnung|Auftrag|Angebot)/);
+    // Angebot storniert, Rechnung bezahlt, Lead verloren, Ticket gelöst
+    assert.equal((await act('sale_order', order.id, 'cancel')).status, 200);
+    const due = (await admin.get(`/models/invoice/${inv.id}`)).data.amountResidual;
+    assert.equal((await act('invoice', inv.id, 'pay', { date: berlin(new Date()), amount: due, rest: 'open' })).data.record.state, 'paid');
+    await loseLead(lead.id);
+    await solveTicket(ticket.id);
+    r = await anon();
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Aufbewahrungsfrist bis 31\.12\.\d{4} \(Rechnung RE-.*\) – nur mit „trotz Aufbewahrungsfrist“/);
+
+    r = await anon({ despiteRetention: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.results[0].message, /^Kontakt K\d+ anonymisiert – 1 Beleg als PDF archiviert$/);
+
+    const p = (await admin.get(`/models/partner/${erika.id}`)).data;
+    assert.match(p.name, /^Anonymisiert K\d+$/);
+    assert.deepEqual([p.street, p.zip, p.city, p.email, p.phone, p.active], [null, null, null, null, null, false]);
+    assert.ok(p.anonymizedAt);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM partner_banks WHERE partner_id = $1`, [erika.id]))[0].n, 0);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM messages WHERE model = 'partner' AND record_id = $1`, [erika.id]))[0].n, 0, 'Notizen weg');
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM attachments WHERE model = 'partner' AND record_id = $1`, [erika.id]))[0].n, 0, 'Dateien weg');
+    const trail = await sqlq(`SELECT action, changes FROM audit_log WHERE model = 'partner' AND record_id = $1 AND changes IS NOT NULL`, [erika.id]);
+    assert.deepEqual(trail, [{ action: 'action', changes: { action: 'Anonymisieren (Datenschutz)' } }], 'Verlauf ohne alte Werte, nur der Vermerk');
+    const l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.deepEqual([l.email, l.phone, l.contactName, !!l.anonymizedAt], [null, null, 'Anonymisiert', true]);
+    const t = (await admin.get(`/models/ticket/${ticket.id}`)).data;
+    assert.deepEqual([t.contactEmail, t.contactName, t.name, !!t.anonymizedAt], [null, 'Anonymisiert', `Anonymisiert ${ticket.number}`, true]);
+
+    // Belege bleiben: Rechnung mit ihrem PDF (mit Anschrift), das Angebot als Archivkopie
+    const invNow = (await admin.get(`/models/invoice/${inv.id}`)).data;
+    assert.equal(invNow.state, 'paid');
+    const [pdf] = await sqlq(`SELECT id, data FROM attachments WHERE model = 'invoice' AND record_id = $1 AND purpose = 'invoice_pdf'`, [inv.id]);
+    assert.match(await pdfText(pdf.data), /Erika Mustermann/);
+    const [arch] = await sqlq(`SELECT id, name, data FROM attachments WHERE model = 'sale_order' AND record_id = $1 AND purpose = 'archive'`, [order.id]);
+    assert.match(arch.name, /^Archiv_.*\.pdf$/);
+    const text = await pdfText(arch.data);
+    assert.match(text, /Erika Mustermann/);
+    assert.match(text, /Heideweg 7/);
+    assert.equal((await admin.del(`/attachments/${arch.id}`)).status, 409, 'Archivkopie unveränderbar');
+
+    // nicht wieder hervorholen, nicht neu verwenden; Rechnungen (z. B. Storno) bleiben möglich
+    r = await admin.patch(`/models/partner/${erika.id}`, { active: true });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    r = await admin.patch(`/models/partner/${erika.id}`, { name: 'Erika Mustermann' });
+    assert.equal(r.status, 409);
+    r = await admin.post('/models/sale_order', { partnerId: erika.id });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /anonymisiert/);
+    assert.equal((await anon({ despiteRetention: true })).status, 409, 'schon anonymisiert');
+
+    const [log] = (await dana.get('/privacy/log')).data.items;
+    assert.equal(log.action, 'anonymize');
+    assert.equal(log.reason, 'Löschantrag vom 01.12.');
+    assert.match(log.details, /^1 Beleg als PDF archiviert; trotz Aufbewahrungsfrist bis 31\.12\.\d{4}/);
+    // die Auskunft danach zeigt nur noch die Belege
+    const after = (await dana.get(`/privacy/subject/partner/${erika.id}`)).data;
+    assert.ok(after.anonymizedAt);
+    assert.equal(after.open, null);
+  });
+
+  test('Mitarbeiter: erst nach dem Austritt; Vorsorge gelöscht, Benutzerkonto gesperrt; das eigene nie', async () => {
+    const u = await admin.post('/models/user', { name: 'Paul Personal', login: 'ds-paul@example.com', password: 'paul-ds-12', companyId: 1, roleIds: [] });
+    empUser = u.data.id;
+    emp = (await admin.post('/models/employee', { firstName: 'Paul', lastName: 'Personal', userId: empUser, entryDate: '2018-03-01', privateStreet: 'Ringstr.', privateHouseNumber: '3', birthday: '1980-05-05' })).data;
+    assert.equal((await admin.post('/models/health_check', { employeeId: emp.id, kind: 'mandatory', checkType: 'noise', doneOn: '2025-01-15', nextDue: '2028-01-15' })).status, 201);
+    const paul = await login('ds-paul@example.com', 'paul-ds-12');
+
+    const items = [{ model: 'employee', id: emp.id }];
+    let r = await dana.post('/privacy/anonymize', { items, reason: 'Austritt' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /noch beschäftigt/);
+    assert.equal((await admin.patch(`/models/employee/${emp.id}`, { exitDate: '2026-01-31' })).status, 200);
+    const s = (await dana.get(`/privacy/subject/employee/${emp.id}`)).data;
+    assert.equal(s.retention.until, `${2026 + 6}-12-31`, 'Personalunterlagen 6 Jahre');
+    assert.equal(s.userId, empUser);
+
+    // Auskunft mit Privatdaten, Vorsorge und Benutzerkonto
+    const res = await exportZip({ model: 'employee', id: emp.id });
+    const { unzipSync, strFromU8 } = createRequire(import.meta.url)('fflate');
+    const json = JSON.parse(strFromU8(unzipSync(new Uint8Array(res.buf))['Datenauskunft.json']));
+    assert.equal(json.person.birthday, '1980-05-05');
+    const titles = json.abschnitte.map((a) => a.titel);
+    assert.ok(titles.includes('Benutzerkonto') && titles.includes('Vorsorge'), titles.join());
+    assert.ok(!JSON.stringify(json.abschnitte.find((a) => a.titel === 'Benutzerkonto')).includes('passwordHash'));
+
+    r = await dana.post('/privacy/anonymize', { items, reason: 'Austritt', despiteRetention: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const e = (await admin.get(`/models/employee/${emp.id}`)).data;
+    assert.match(e.lastName, /^Anonymisiert /);
+    assert.deepEqual([e.firstName, e.privateStreet, e.birthday, e.active], [null, null, null, false]);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM health_checks WHERE employee_id = $1`, [emp.id]))[0].n, 0);
+    // technische Werte (Urlaubskonto, Lohnabgleich) rechnet die Datenbank weiter; Namen nicht mehr
+    await sqlq(`UPDATE employees SET vacation_days_left = 0, lodas_synced_at = now() WHERE id = $1`, [emp.id]);
+    r = await admin.patch(`/models/employee/${emp.id}`, { firstName: 'Paul' });
+    assert.equal(r.status, 409);
+    assert.ok(r.data.fields?.firstName, JSON.stringify(r.data));
+    const acc = (await sqlq(`SELECT login, password_hash, active FROM users WHERE id = $1`, [empUser]))[0];
+    assert.deepEqual(acc, { login: `anonym-${empUser}`, password_hash: null, active: false });
+    assert.equal((await paul.get('/auth/me')).status, 401, 'Sitzung beendet');
+    // alte Anmeldung geht nicht mehr (401; 503, wenn ein früherer Test einen nicht erreichbaren LDAP-Dienst aktiv ließ)
+    const relog = await call(null, 'POST', '/auth/login', { login: 'ds-paul@example.com', password: 'paul-ds-12' });
+    assert.ok([401, 503].includes(relog.status) && !relog.data?.token, `Anmeldung ${relog.status}`);
+
+    // das eigene Konto nicht
+    const own = (await admin.post('/models/employee', { firstName: 'Dana', lastName: 'Datenschutz', userId: danaId, exitDate: '2026-01-31' })).data;
+    r = await dana.post('/privacy/anonymize', { items: [{ model: 'employee', id: own.id }], reason: 'Test', despiteRetention: true });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /eigene/);
+  });
+
+  test('Löschvorschläge nach Ablauf der Fristen, mehrere auf einmal, monatliche Erinnerung', async () => {
+    const old = (await admin.post('/models/lead', { customerType: 'private', name: 'Alte Anfrage', contactName: 'Otto Alt', email: 'otto@alt.example' })).data;
+    const open = (await admin.post('/models/lead', { customerType: 'private', name: 'Offene Anfrage', contactName: 'Olga Offen' })).data;
+    const oldTicket = (await admin.post('/models/ticket', { name: 'Alte Frage', contactName: 'Otto Alt', contactEmail: 'otto@alt.example', priority: '1', channel: 'email' })).data;
+    assert.ok(oldTicket.id, JSON.stringify(oldTicket));
+    await loseLead(old.id, '2021-03-01');
+    await solveTicket(oldTicket.id, '2021-03-01');
+    const ex = (await admin.post('/models/employee', { firstName: 'Ewald', lastName: 'Ehemalig', entryDate: '2010-01-01', exitDate: '2018-06-30' })).data;
+
+    const r = await dana.get('/privacy/due');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const keys = r.data.items.map((x) => `${x.model}:${x.id}`);
+    for (const k of [`lead:${old.id}`, `ticket:${oldTicket.id}`, `employee:${ex.id}`]) assert.ok(keys.includes(k), `${k} in ${keys}`);
+    assert.ok(!keys.includes(`lead:${open.id}`), 'offen');
+    assert.ok(!keys.includes(`employee:${emp.id}`), 'schon anonymisiert');
+    const exRow = r.data.items.find((x) => x.model === 'employee' && x.id === ex.id);
+    assert.equal(exRow.until, '2024-12-31');
+
+    const before = (await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND topic = 'privacy'`, [danaId]))[0].n;
+    assert.ok((await sqlq(`SELECT privacy_remind() AS n`))[0].n >= 3);
+    const [note] = await sqlq(`SELECT title, body, url FROM notifications WHERE user_id = $1 AND topic = 'privacy' ORDER BY id DESC LIMIT 1`, [danaId]);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND topic = 'privacy'`, [danaId]))[0].n, before + 1);
+    assert.match(note.title, /^Datenschutz: \d+ Personen zum Anonymisieren$/);
+    assert.match(note.body, /ehemalige Mitarbeiter/);
+    assert.equal(note.url, '/einstellungen/datenschutz');
+
+    const bulk = await dana.post('/privacy/anonymize', {
+      items: [{ model: 'lead', id: old.id }, { model: 'ticket', id: oldTicket.id }, { model: 'employee', id: ex.id }, { model: 'lead', id: open.id }],
+      reason: 'Löschfristen abgelaufen',
+    });
+    assert.equal(bulk.status, 200, JSON.stringify(bulk.data));
+    assert.equal(bulk.data.done, 3);
+    assert.deepEqual(bulk.data.results.map((x) => x.ok), [true, true, true, false]);
+    assert.match(bulk.data.results[3].message, /offen/);
+    const keys2 = (await dana.get('/privacy/due')).data.items.map((x) => `${x.model}:${x.id}`);
+    assert.ok(!keys2.includes(`lead:${old.id}`) && !keys2.includes(`employee:${ex.id}`));
+    assert.equal((await admin.get(`/models/lead/${old.id}`)).data.name, `Anonymisiert ${old.number}`);
+  });
+
+  test('Einstellungen am Unternehmen: Fristen 1–30 Jahre, Hinweise in der Auskunft; Knopf „Datenschutz“ an der Person', async () => {
+    let r = await admin.patch('/models/company/1', { retentionVouchersYears: 0 });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.retentionVouchersYears, JSON.stringify(r.data));
+    r = await admin.patch('/models/company/1', { privacyContact: 'Datenschutzbeauftragte: Frau Beispiel, datenschutz@test.example', privacyNotice: 'Zwecke: Vertragserfüllung (Art. 6 Abs. 1 lit. b DSGVO).' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const res = await exportZip({ model: 'lead', id: lead.id });
+    const { unzipSync, strFromU8 } = createRequire(import.meta.url)('fflate');
+    const html = strFromU8(unzipSync(new Uint8Array(res.buf))['Datenauskunft.html']);
+    assert.match(html, /Frau Beispiel/);
+    assert.match(html, /Vertragserfüllung/);
+    await admin.patch('/models/company/1', { privacyContact: null, privacyNotice: null });
+
+    // der Knopf führt zur Seite – nur mit dem Recht
+    const meta = (await admin.get('/meta')).data;
+    const partnerMeta = (meta.models ?? meta).find?.((m) => m.name === 'partner');
+    if (partnerMeta) assert.ok(partnerMeta.actions.some((a) => a.key === 'privacy'));
+    r = await act('partner', erika.id, 'privacy');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.url, `/einstellungen/datenschutz?model=partner&id=${erika.id}`);
+  });
+});
+
+describe('Kalender-Abos (ICS): Mein Kalender, Kalender-Ansichten, Rechte beim Abruf', () => {
+  let pgc, kimId, kimTok, kim, emp, role, project, task, closedTask, assignment, vehicle, maint, types, typeName, lead;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const ORIGIN = BASE.replace(/\/api$/, '');
+  const day = (offset, wd) => {
+    // Tag in `offset` Tagen, auf den nächsten gewünschten Wochentag (1 = Montag) geschoben
+    const d = new Date(Date.now() + offset * 86400_000);
+    if (wd !== undefined) while (d.getUTCDay() !== wd) d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  };
+  const plusDays = (s, n) => new Date(Date.parse(`${s}T12:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+  const compact = (s) => s.replace(/-/g, '');
+  const stamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const getIcs = async (path, headers = {}) => {
+    const res = await fetch(ORIGIN + path, { headers });
+    return { status: res.status, headers: res.headers, text: await res.text() };
+  };
+  const unfold = (t) => t.replace(/\r\n[ \t]/g, '');
+  const events = (t) =>
+    unfold(t)
+      .split('BEGIN:VEVENT')
+      .slice(1)
+      .map((b) =>
+        Object.fromEntries(
+          b
+            .split('\r\n')
+            .filter((l) => l && !l.startsWith('END:'))
+            .map((l) => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1)]),
+        ),
+      );
+  const byUid = (t, prefix) => events(t).find((e) => e.UID.startsWith(prefix));
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    // eigene Rolle mit den Rechten eines Monteurs (wird im Test geändert)
+    const monteur = (await admin.get('/models/role?limit=100')).data.items.find((r) => r.name === 'Monteur');
+    role = (await admin.post('/models/role', { name: 'Kalender Monteur', permissions: monteur.permissions })).data;
+    const u = await admin.post('/models/user', { name: 'Kim Kalender', login: 'kim.ics@example.com', password: 'kim-ics-1234', companyId: 1, roleIds: [role.id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    kimId = u.data.id;
+    kimTok = (await call(null, 'POST', '/auth/login', { login: 'kim.ics@example.com', password: 'kim-ics-1234' })).data.token;
+    kim = as(kimTok);
+    emp = (await admin.post('/models/employee', { firstName: 'Kim', lastName: 'Kalender', weeklyHours: '40', userId: kimId, entryDate: '2020-01-01' })).data;
+    assert.ok(emp.id, JSON.stringify(emp));
+
+    project = (await admin.post('/models/project', { name: 'Kanal Ringstraße', code: 'KR-ICS' })).data;
+    const stages = (await admin.get('/models/task_stage?limit=50')).data.items;
+    task = (await admin.post('/models/task', {
+      name: 'Hausanschluss 12', projectId: project.id, deadline: day(10), priority: '1', assigneeIds: [emp.id],
+      siteStreet: 'Ringstraße 12', siteZip: '44135', siteCity: 'Dortmund',
+    })).data;
+    closedTask = (await admin.post('/models/task', { name: 'Schon erledigt', projectId: project.id, deadline: day(11), assigneeIds: [emp.id], stageId: stages.find((s) => s.closed).id })).data;
+    assert.ok(task.id && closedTask.id, JSON.stringify([task, closedTask]));
+
+    const start = new Date(Date.now() + 2 * 86400_000);
+    start.setUTCHours(6, 0, 0, 0);
+    const note = 'Schlüssel bei Fa. Meier; Tor 3,\nBagger ab 7 Uhr – Leitungsauskunft für Gas, Wasser, Strom und Telekom liegt im Bauwagen, bitte vor Beginn prüfen';
+    assignment = (await admin.post('/models/assignment', {
+      employeeId: emp.id, start: start.toISOString(), end: new Date(start.getTime() + 8.5 * 3600_000).toISOString(),
+      projectId: project.id, taskId: task.id, label: 'Kolonne 2', note,
+    })).data;
+    assert.ok(assignment.id, JSON.stringify(assignment));
+
+    types = Object.fromEntries((await admin.get('/models/leave_type?limit=50')).data.items.map((t) => [t.kind, t]));
+    typeName = types.vacation.name;
+    const week = day(35, 1);
+    const requested = await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation.id, dateFrom: week, dateTo: plusDays(week, 4) });
+    assert.equal(requested.status, 201, JSON.stringify(requested.data));
+    const half = (await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation.id, dateFrom: day(49, 2), dateTo: day(49, 2), dayPart: 'am' })).data;
+    assert.equal((await admin.post(`/models/leave/${half.id}/actions/approve`, {})).status, 200);
+    const rejected = (await admin.post('/models/leave', { employeeId: emp.id, typeId: types.vacation.id, dateFrom: day(63, 3), dateTo: day(63, 3) })).data;
+    assert.equal((await admin.post(`/models/leave/${rejected.id}/actions/reject`, { reason: 'Urlaubssperre' })).status, 200);
+
+    vehicle = (await admin.post('/models/vehicle', { name: 'Caddy Kalender', type: 'van', licensePlate: 'do-ic 5', driverId: emp.id })).data;
+    maint = (await admin.post('/models/vehicle_maintenance', { name: 'HU/AU Caddy', vehicleId: vehicle.id, maintenanceType: 'hu', plannedDate: day(20) })).data;
+    assert.ok(maint.id, JSON.stringify(maint));
+
+    const visit = new Date(Date.now() + 3 * 86400_000);
+    visit.setUTCHours(8, 0, 0, 0);
+    lead = (await admin.post('/models/lead', {
+      customerType: 'private', name: 'Wärmepumpe Becker', userId: 1, siteVisitAt: visit.toISOString(),
+      street: 'Am Hang 2', zip: '44141', city: 'Dortmund', contactName: 'Herr Becker', phone: '0231 555',
+    })).data;
+    assert.ok(lead.id, JSON.stringify(lead));
+  });
+
+  after(async () => {
+    await admin.patch('/models/company/1', { calendarFeeds: true });
+    await pgc.end();
+  });
+
+  test('Mein Kalender: Quellen je Recht, Einsätze, Abwesenheiten, Fristen und Fahrzeugtermine im ICS-Format', async () => {
+    assert.equal((await call(null, 'GET', '/calendar/feeds')).status, 401);
+    let r = await kim.get('/calendar/feeds');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.allowed, true);
+    const why = Object.fromEntries(r.data.sources.map((s) => [s.key, s.unavailable]));
+    assert.deepEqual(why, {
+      assignments: null, leave: null, tasks: null, visits: 'keine Berechtigung', trainings: null,
+      findings: 'keine Berechtigung', service: 'keine Berechtigung', equipment: null, fleet: null, holidays: null,
+    });
+    // ohne Angabe: alle verfügbaren, die standardmäßig angehakt sind (Feiertage nicht)
+    r = await kim.post('/calendar/feeds', { kind: 'personal' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const feed = r.data;
+    assert.deepEqual(feed.sources, ['assignments', 'leave', 'tasks', 'trainings', 'equipment', 'fleet']);
+    assert.match(feed.path, /^\/api\/calendar\/feed\/[A-Za-z0-9_-]{32}\.ics$/);
+    assert.equal(feed.name, 'Mein Kalender');
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'personal', sources: ['unbekannt'] })).status, 400);
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'personal', sources: [] })).status, 400);
+
+    const res = await getIcs(feed.path, { 'user-agent': 'Microsoft Outlook 16.0' });
+    assert.equal(res.status, 200, res.text);
+    assert.match(res.headers.get('content-type'), /^text\/calendar; charset=utf-8/);
+    assert.match(res.headers.get('cache-control'), /private/);
+    const t = res.text;
+    // RFC 5545: CRLF, höchstens 75 Byte je Zeile, gefaltete Fortsetzungen
+    assert.ok(t.startsWith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n') && t.endsWith('END:VCALENDAR\r\n'));
+    assert.ok(!/[^\r]\n/.test(t), 'nur CRLF');
+    assert.ok(t.split('\r\n').every((l) => Buffer.byteLength(l) <= 75), 'Zeilen gefaltet');
+    assert.match(unfold(t), /X-WR-CALNAME:Kraken: Mein Kalender \(Kim Kalender\)/);
+
+    const a = byUid(t, `assignment-${assignment.id}-f${feed.id}@kraken.test`);
+    assert.ok(a, unfold(t));
+    assert.equal(a.SUMMARY, 'Kolonne 2 – KR-ICS Kanal Ringstraße – Hausanschluss 12');
+    assert.equal(a.DTSTART, stamp(new Date(assignment.start)));
+    assert.equal(a.DTEND, stamp(new Date(assignment.end)));
+    assert.equal(a.LOCATION, 'Ringstraße 12\\, 44135 Dortmund');
+    assert.match(a.DESCRIPTION, /^Projekt: KR-ICS Kanal Ringstraße\\nAufgabe: \S+ Hausanschluss 12\\nEinsatz: \S+\\n\\nSchlüssel bei Fa\. Meier\\; Tor 3\\,\\nBagger ab 7 Uhr/);
+    assert.equal(a.URL, `https://kraken.test/heute?d=${new Date(assignment.start).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' })}`);
+    assert.equal(a.TRANSP, 'OPAQUE');
+
+    const leaves = events(t).filter((e) => e.UID.startsWith('leave-'));
+    assert.equal(leaves.length, 2, 'abgelehnte fehlt');
+    const week = day(35, 1);
+    const req = leaves.find((e) => e['DTSTART;VALUE=DATE'] === compact(week));
+    assert.deepEqual([req.SUMMARY, req.STATUS, req['DTEND;VALUE=DATE']], [`${typeName} – beantragt`, 'TENTATIVE', compact(plusDays(week, 5))]);
+    const half = leaves.find((e) => e !== req);
+    assert.deepEqual([half.SUMMARY, half.STATUS], [`${typeName} (vormittags)`, 'CONFIRMED']);
+
+    const tk = byUid(t, `task-${task.id}-`);
+    assert.deepEqual([tk.SUMMARY, tk['DTSTART;VALUE=DATE'], tk.TRANSP], [`Frist: ${task.number} Hausanschluss 12 (dringend)`, compact(day(10)), 'TRANSPARENT']);
+    assert.ok(!byUid(t, `task-${closedTask.id}-`), 'erledigte Aufgabe fehlt');
+    const m = byUid(t, `vehicle_maintenance-${maint.id}-`);
+    assert.equal(m.SUMMARY, 'DO-IC 5: HU/AU Caddy');
+    assert.ok(!t.includes('Wärmepumpe'), 'Vor-Ort-Termine nur mit Recht am Vertrieb');
+
+    // zuletzt abgerufen (mit Programm), Abruf ohne Endung, unveränderter Inhalt → 304
+    r = await kim.get('/calendar/feeds');
+    assert.deepEqual([r.data.feeds[0].lastClient, !!r.data.feeds[0].lastUsedAt], ['Microsoft Outlook 16.0', true]);
+    assert.equal((await getIcs(feed.path.replace(/\.ics$/, ''))).status, 200);
+    // gleicher Inhalt bei jedem Abruf (DTSTAMP = letzte Änderung) → gleiches ETag, der Server antwortet mit 304
+    // (fetch selbst schickt bei If-None-Match „Cache-Control: no-cache“ mit, deshalb hier nur der Vergleich)
+    assert.equal((await getIcs(feed.path)).headers.get('etag'), res.headers.get('etag'));
+    assert.equal((await getIcs('/api/calendar/feed/' + 'x'.repeat(32) + '.ics')).status, 404);
+    assert.equal((await getIcs('/api/calendar/feed/kurz.ics')).status, 404);
+
+    // Vorschau: nur die eigenen Abos
+    r = await kim.get(`/calendar/feeds/${feed.id}/preview`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.events.some((e) => e.summary.startsWith('Kolonne 2')));
+    assert.equal((await admin.get(`/calendar/feeds/${feed.id}/preview`)).status, 404);
+    assert.equal((await admin.del(`/calendar/feeds/${feed.id}`)).status, 404);
+  });
+
+  test('Ohne Einzelheiten; Rechte, Sperre und Unternehmens-Schalter gelten bei jedem Abruf; neue Adresse, löschen', async () => {
+    const feed = (await kim.get('/calendar/feeds')).data.feeds.find((f) => f.kind === 'personal');
+    let r = await kim.patch(`/calendar/feeds/${feed.id}`, { details: false, name: 'Arbeit' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let t = (await getIcs(feed.path)).text;
+    const a = byUid(t, `assignment-${assignment.id}-`);
+    assert.deepEqual([a.SUMMARY, a.LOCATION, a.DESCRIPTION], ['Einsatz', undefined, undefined]);
+    assert.ok(events(t).filter((e) => e.UID.startsWith('leave-')).every((e) => /^Abwesend/.test(e.SUMMARY)));
+    assert.ok(!t.includes('Hausanschluss') && !t.includes('DO-IC'), 'keine Namen, Orte, Kennzeichen');
+    assert.match(unfold(t), /X-WR-CALNAME:Kraken: Arbeit \(Kim Kalender\)/);
+    await kim.patch(`/calendar/feeds/${feed.id}`, { details: true });
+
+    // Recht weg → Quelle fehlt beim nächsten Abruf; Recht zurück → wieder da
+    const perms = role.permissions;
+    assert.equal((await admin.patch(`/models/role/${role.id}`, { permissions: perms.filter((p) => p !== 'leave.self') })).status, 200);
+    t = (await getIcs(feed.path)).text;
+    assert.ok(!events(t).some((e) => e.UID.startsWith('leave-')), 'ohne Recht keine Abwesenheiten');
+    assert.ok(byUid(t, `assignment-${assignment.id}-`));
+    await admin.patch(`/models/role/${role.id}`, { permissions: perms });
+    assert.ok(events((await getIcs(feed.path)).text).some((e) => e.UID.startsWith('leave-')));
+
+    // Unternehmen schaltet Abos aus
+    assert.equal((await admin.patch('/models/company/1', { calendarFeeds: false })).status, 200);
+    assert.equal((await getIcs(feed.path)).status, 403);
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'personal' })).status, 403);
+    assert.equal((await kim.get('/calendar/feeds')).data.allowed, false);
+    await admin.patch('/models/company/1', { calendarFeeds: true });
+    assert.equal((await getIcs(feed.path)).status, 200);
+
+    // Benutzer gesperrt → nichts (Sperren beendet auch die Sitzungen: danach neu anmelden)
+    await admin.patch(`/models/user/${kimId}`, { active: false });
+    assert.equal((await getIcs(feed.path)).status, 404);
+    await admin.patch(`/models/user/${kimId}`, { active: true });
+    assert.equal((await getIcs(feed.path)).status, 200);
+    kimTok = (await call(null, 'POST', '/auth/login', { login: 'kim.ics@example.com', password: 'kim-ics-1234' })).data.token;
+    kim = as(kimTok);
+
+    // neue Adresse: die alte gilt sofort nicht mehr
+    r = await kim.post(`/calendar/feeds/${feed.id}/renew`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.notEqual(r.data.path, feed.path);
+    assert.equal((await getIcs(feed.path)).status, 404);
+    assert.equal((await getIcs(r.data.path)).status, 200);
+
+    // gespeichert ist nur der Hash und die verschlüsselte Adresse
+    const [row] = await sqlq(`SELECT token_hash, token_enc FROM calendar_feeds WHERE id = $1`, [feed.id]);
+    const token = r.data.path.match(/feed\/(.+)\.ics$/)[1];
+    assert.ok(!row.token_hash.includes(token) && !row.token_enc.includes(token) && row.token_enc.startsWith('v1:'));
+
+    r = await kim.del(`/calendar/feeds/${feed.id}`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /gelöscht/);
+    assert.equal((await getIcs(r.data.path ?? `/api/calendar/feed/${token}.ics`)).status, 404);
+  });
+
+  test('Kalender einer Ansicht: Filter der Ansicht, Rechte des Benutzers, abgelehnte ausgeblendet', async () => {
+    // Abwesenheiten eines Mitarbeiters (Recht am Modell nötig – Kim hat nur „eigene Abwesenheiten“)
+    assert.equal((await kim.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { employeeId: String(emp.id) } })).status, 403);
+    assert.equal((await admin.post('/calendar/feeds', { kind: 'view', model: 'partner', filters: {} })).status, 400, 'ohne Kalender');
+    assert.equal((await admin.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { gibtsNicht: '1' } })).status, 400);
+    assert.equal((await admin.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { employeeId: 'abc' } })).status, 400);
+    let r = await admin.post('/calendar/feeds', { kind: 'view', model: 'leave', filters: { employeeId: String(emp.id), dateFrom__gte: '2000-01-01' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.name, 'Abwesenheiten – Kim Kalender');
+    assert.equal(r.data.filters, 'Mitarbeiter: Kim Kalender', 'Zeitraum bestimmt das Abo');
+    let t = (await getIcs(r.data.path)).text;
+    const leaves = events(t);
+    assert.equal(leaves.length, 2, 'abgelehnte ausgeblendet');
+    const req = leaves.find((e) => e['DTSTART;VALUE=DATE'] === compact(day(35, 1)));
+    assert.equal(req.SUMMARY, `${typeName} – noch nicht genehmigt`);
+    assert.match(req.DESCRIPTION, /Status: Beantragt/);
+    assert.ok(!req.DESCRIPTION.includes('Kim'), 'gefilterter Mitarbeiter steht im Namen, nicht im Termin');
+
+    // Einsätze: Kim darf lesen; ohne das Recht lehnt der Abruf ab
+    r = await kim.post('/calendar/feeds', { kind: 'view', model: 'assignment', filters: { employeeId: String(emp.id), q: 'Kolonne' } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.name, 'Einsätze – Kim Kalender · Suche: Kolonne');
+    t = (await getIcs(r.data.path)).text;
+    const a = byUid(t, `assignment-${assignment.id}-`);
+    assert.equal(a.SUMMARY, 'Kanal Ringstraße');
+    assert.equal(a.URL, `https://kraken.test/m/assignment/${assignment.id}`);
+    const perms = role.permissions;
+    await admin.patch(`/models/role/${role.id}`, { permissions: perms.filter((p) => p !== 'assignment.read') });
+    const denied = await getIcs(r.data.path);
+    assert.equal(denied.status, 403, denied.text);
+    await admin.patch(`/models/role/${role.id}`, { permissions: perms });
+    assert.equal((await getIcs(r.data.path)).status, 200);
+  });
+
+  test('Mein Kalender mit Vor-Ort-Terminen und Feiertagen; Verwaltung am Benutzer; Anonymisieren löscht die Abos', async () => {
+    let r = await admin.post('/calendar/feeds', { kind: 'personal', sources: ['visits', 'holidays'] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const t = (await getIcs(r.data.path)).text;
+    const v = byUid(t, `lead-${lead.id}-`);
+    assert.equal(v.SUMMARY, 'Vor-Ort-Termin: Wärmepumpe Becker');
+    assert.equal(v.LOCATION, 'Am Hang 2\\, 44141 Dortmund');
+    assert.equal(v.DESCRIPTION, 'Ansprechpartner: Herr Becker\\nTelefon: 0231 555');
+    assert.equal(Date.parse(v.DTEND.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')) - Date.parse(lead.siteVisitAt), 3600_000, '1 Stunde');
+    assert.ok(events(t).some((e) => e.SUMMARY === 'Neujahr' && e.TRANSP === 'TRANSPARENT'));
+
+    // Administrator: Abos am Benutzer sehen (ohne Schlüssel) und sperren
+    const mine = await kim.post('/calendar/feeds', { kind: 'personal' });
+    const list = (await admin.get(`/models/calendar_feed?f.userId=${kimId}`)).data.items;
+    assert.ok(list.length >= 2, JSON.stringify(list));
+    for (const f of list) assert.ok(!('tokenHash' in f) && !('tokenEnc' in f), JSON.stringify(f));
+    assert.equal((await kim.post(`/models/user/${kimId}/actions/revokeCalendarFeeds`, {})).status, 403);
+    r = await admin.post(`/models/user/${kimId}/actions/revokeCalendarFeeds`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Kalender-Abos gesperrt/);
+    assert.equal((await getIcs(mine.data.path)).status, 404);
+    assert.deepEqual((await kim.get('/calendar/feeds')).data.feeds, []);
+
+    // Anonymisieren (Datenschutz) löscht die Abos des Benutzers
+    await kim.post('/calendar/feeds', { kind: 'personal' });
+    await sqlq(`SELECT privacy_anonymize_user($1, 1)`, [kimId]);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM calendar_feeds WHERE user_id = $1`, [kimId]))[0].n, 0);
+  });
+});
+
+describe('Prüfungen der Arbeitsmittel (DGUV V3): Fristen, Grenzwerte, Sperre, Defektmeldung, Erinnerungen, Protokolle', () => {
+  let pgc, kind, kindVisual, drill, ladder, store, monteurTok, monteur, monteurEmp, pruefer, prueferId, today, adminName;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const months = async (d, n) => (await sqlq(`SELECT ($1::date + make_interval(months => $2))::date::text AS d`, [d, n]))[0].d;
+  const days = async (n) => (await sqlq(`SELECT (kraken_local_day(now()) + $1::int)::text AS d`, [n]))[0].d;
+  const get = async (id, who = admin) => (await who.get(`/models/equipment/${id}`)).data;
+  const pdf = async (path, tok) => {
+    const res = await fetch(BASE + path, { headers: { authorization: `Bearer ${tok}` } });
+    return { status: res.status, type: res.headers.get('content-type'), head: Buffer.from(await res.arrayBuffer()).subarray(0, 5).toString() };
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    today = (await sqlq(`SELECT kraken_local_day(now())::text AS d`))[0].d;
+    adminName = (await sqlq(`SELECT name FROM users WHERE id = 1`))[0].name;
+    kind = (await admin.post('/models/equipment_kind', { name: 'Prüfling elektrisch', method: 'electrical', intervalMonths: 12, siteIntervalMonths: 6 })).data;
+    kindVisual = (await admin.post('/models/equipment_kind', { name: 'Prüfling Leiter', method: 'visual', intervalMonths: 12 })).data;
+    assert.ok(kind.id && kindVisual.id, JSON.stringify([kind, kindVisual]));
+
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const roleId = (n) => roles.find((r) => r.name === n).id;
+    let u = await admin.post('/models/user', { name: 'Paul Prüfer', login: 'paul.pruefer@example.com', password: 'paul-pruef-1234', companyId: 1, roleIds: [roleId('Prüfer Arbeitsmittel')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    prueferId = u.data.id;
+    pruefer = as((await call(null, 'POST', '/auth/login', { login: 'paul.pruefer@example.com', password: 'paul-pruef-1234' })).data.token);
+    u = await admin.post('/models/user', { name: 'Mona Montage', login: 'mona.montage@example.com', password: 'mona-mont-1234', companyId: 1, roleIds: [roleId('Monteur')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    monteurEmp = (await admin.post('/models/employee', { firstName: 'Mona', lastName: 'Montage', weeklyHours: '40', userId: u.data.id, entryDate: '2020-01-01' })).data;
+    monteurTok = (await call(null, 'POST', '/auth/login', { login: 'mona.montage@example.com', password: 'mona-mont-1234' })).data.token;
+    monteur = as(monteurTok);
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Vorgaben, Inventarnummer, Frist je Einsatzbereich, Fälligkeit ohne Prüfung und Zustand', async () => {
+    const kinds = (await admin.get('/models/equipment_kind?limit=50')).data.items;
+    const portable = kinds.find((k) => k.name === 'Ortsveränderliches elektrisches Gerät');
+    assert.equal(portable.method, 'electrical');
+    assert.deepEqual([portable.intervalMonths, portable.siteIntervalMonths], [6, 3]);
+    assert.ok(kinds.some((k) => k.name === 'Feuerlöscher' && k.intervalMonths === 24), 'Feuerlöscher alle 2 Jahre');
+    assert.ok(kinds.some((k) => k.method === 'rcd' && k.intervalMonths === 1), 'RCD monatlich');
+
+    // ohne Prüfung und ohne Datum: Zustand unbekannt; Nummer aus dem Nummernkreis
+    let r = await admin.post('/models/equipment', { name: 'Bohrhammer', kindId: kind.id, protectionClass: 'I', cableLengthM: '10' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    drill = r.data;
+    assert.match(drill.number, /^BM-\d{5}$/);
+    assert.equal(drill.displayName, `${drill.number} Bohrhammer`);
+    assert.deepEqual([drill.useArea, drill.intervalEffective, drill.state, drill.nextDue, drill.blocked], ['site', 6, 'unknown', null, false]);
+
+    // In Betrieb seit: erste Fälligkeit = Datum + Frist; Werkstatt = Frist der Geräteart, eigene Frist geht vor
+    const since = await days(-30);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { inServiceOn: since });
+    assert.equal(r.data.nextDue, await months(since, 6));
+    assert.equal(r.data.state, 'ok');
+    r = await admin.patch(`/models/equipment/${drill.id}`, { useArea: 'workshop' });
+    assert.deepEqual([r.data.intervalEffective, r.data.nextDue], [12, await months(since, 12)]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { intervalMonths: 9, useArea: 'site' });
+    assert.deepEqual([r.data.intervalEffective, r.data.nextDue], [9, await months(since, 9)]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { intervalMonths: null });
+    assert.equal(r.data.intervalEffective, 6);
+
+    // übernommene Fälligkeit aus der bisherigen Liste: bald fällig (30 Tage) bzw. überfällig = gesperrt
+    r = await admin.patch(`/models/equipment/${drill.id}`, { firstDue: await days(20) });
+    assert.deepEqual([r.data.state, r.data.blocked], ['due', false]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { firstDue: await days(-1) });
+    assert.deepEqual([r.data.state, r.data.blocked], ['overdue', true]);
+
+    // eigene Inventarnummer übernehmen, doppelt nicht
+    r = await admin.post('/models/equipment', { number: ' ALT-7 ', name: 'Leiter 3 m', kindId: kindVisual.id, useArea: 'workshop', inServiceOn: today });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ladder = r.data;
+    assert.equal(ladder.number, 'ALT-7');
+    r = await admin.post('/models/equipment', { number: 'ALT-7', name: 'Noch eine Leiter', kindId: kindVisual.id });
+    assert.equal(r.status, 409);
+    assert.ok(r.data.fields?.number, JSON.stringify(r.data));
+  });
+
+  test('Prüfung erfassen: Pflichtangaben, Grenzwerte nach DIN EN 50699, nächste Fälligkeit, Sperre bei „nicht bestanden“', async () => {
+    const base = { equipmentId: drill.id, testedOn: today, visualOk: true, functionOk: true };
+    // gesperrt (überfällig): nicht ausgeben
+    let r = await admin.patch(`/models/equipment/${drill.id}`, { employeeId: monteurEmp.id });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /gesperrt \(Prüfung überfällig seit/);
+    assert.ok(r.data.fields?.employeeId);
+
+    assert.equal((await admin.post('/models/equipment_test', { ...base, testedOn: await days(1), result: 'passed' })).data.fields?.testedOn ? 1 : 0, 1, 'nicht in der Zukunft');
+    r = await admin.post('/models/equipment_test', { ...base, visualOk: false, result: 'passed' });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.result, JSON.stringify(r.data));
+    r = await admin.post('/models/equipment_test', { ...base, result: 'failed' });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.defects, JSON.stringify(r.data));
+
+    // Schutzklasse I, 10 m Leitung: Schutzleiterwiderstand höchstens 0,4 Ω
+    r = await admin.post('/models/equipment_test', { ...base, peResistance: '0.45', insulation: '250', peCurrent: '0.2', result: 'passed' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Schutzleiterwiderstand 0,45 Ω > 0,4 Ω/);
+    assert.ok(r.data.fields?.notes);
+
+    r = await admin.post('/models/equipment_test', { ...base, peResistance: '0.35', insulation: '250', peCurrent: '0.2', instrument: 'Prüfgerät XY 701', result: 'passed' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const t1 = r.data;
+    assert.match(t1.number, /^PP-\d{5}$/);
+    assert.deepEqual([t1.testerName, t1.testerUserId, t1.testType, t1.method, t1.limitsOk, t1.limitNotes], [adminName, 1, 'repeat', 'electrical', true, null]);
+    assert.equal(t1.nextDue, await months(today, 6), 'Baustelle: 6 Monate');
+    let e = await get(drill.id);
+    assert.deepEqual([e.lastTestOn, e.lastResult, e.nextDue, e.state, e.blocked], [today, 'passed', t1.nextDue, 'ok', false]);
+
+    // andere Frist an der Geräteart: Fälligkeit ab letzter Prüfung neu
+    assert.equal((await admin.patch(`/models/equipment_kind/${kind.id}`, { siteIntervalMonths: 4 })).status, 200);
+    e = await get(drill.id);
+    assert.deepEqual([e.intervalEffective, e.nextDue], [4, await months(today, 4)]);
+
+    // nicht bestanden: gesperrt, keine Fälligkeit, nicht ausgeben
+    r = await admin.post('/models/equipment_test', { ...base, insulation: '0.4', result: 'failed', defects: 'Gehäuse gerissen, Isolationswiderstand zu niedrig' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.deepEqual([r.data.limitsOk, r.data.limitNotes, r.data.nextDue], [false, 'Isolationswiderstand 0,4 MΩ < 1 MΩ', null]);
+    e = await get(drill.id);
+    assert.deepEqual([e.state, e.blocked, e.nextDue], ['failed', true, null]);
+    assert.equal((await admin.patch(`/models/equipment/${drill.id}`, { vehicleId: null, location: 'Werkstatt, Regal 3' })).status, 200, 'Lagerort geht immer');
+    assert.equal((await admin.patch(`/models/equipment/${drill.id}`, { employeeId: monteurEmp.id })).status, 409);
+
+    // Prüfung nach Instandsetzung: wieder frei; Prüfung gehört fest zum Arbeitsmittel
+    r = await admin.post('/models/equipment_test', { ...base, testType: 'repair', insulation: '50', result: 'passed', notes: 'Gehäuse getauscht' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await admin.patch(`/models/equipment_test/${r.data.id}`, { equipmentId: ladder.id })).status, 400);
+    e = await get(drill.id);
+    assert.deepEqual([e.state, e.blocked], ['ok', false]);
+    r = await admin.patch(`/models/equipment/${drill.id}`, { employeeId: monteurEmp.id });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    // Sicht- und Funktionsprüfung (Leiter): keine Grenzwerte
+    r = await admin.post('/models/equipment_test', { equipmentId: ladder.id, testedOn: today, visualOk: true, functionOk: true, peResistance: '5', result: 'passed', testerName: 'Fa. Leiterprüf' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.deepEqual([r.data.testerName, r.data.testerUserId, r.data.limitsOk, r.data.nextDue], ['Fa. Leiterprüf', null, null, await months(today, 12)]);
+
+    // Schutzklasse II: Isolationswiderstand mindestens 2 MΩ, Berührungsstrom höchstens 0,5 mA
+    const grinder = (await admin.post('/models/equipment', { name: 'Winkelschleifer', kindId: kind.id, protectionClass: 'II', inServiceOn: today })).data;
+    r = await admin.post('/models/equipment_test', { equipmentId: grinder.id, testedOn: today, insulation: '1.5', touchCurrent: '0.7', result: 'passed', notes: 'Nachmessung folgt' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.limitNotes, 'Isolationswiderstand 1,5 MΩ < 2 MΩ; Berührungsstrom 0,7 mA > 0,5 mA');
+  });
+
+  test('Monteure sehen nur ihre Arbeitsmittel und melden Defekte; Prüfer erfassen, Erinnerungen, Etiketten und Protokolle', async () => {
+    store = (await admin.post('/models/equipment', { name: 'Kabeltrommel 25 m', kindId: kind.id, protectionClass: 'I', cableLengthM: '25', inServiceOn: today })).data;
+    // Monteur: nur das, was er hat
+    let r = await monteur.get('/models/equipment?limit=100');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.items.map((i) => i.id), [drill.id]);
+    assert.equal((await monteur.get(`/models/equipment/${store.id}`)).status, 404);
+    assert.equal((await monteur.get(`/models/equipment_test?f.equipmentId=${drill.id}`)).data.items.length, 3);
+    assert.equal((await monteur.post('/models/equipment_test', { equipmentId: drill.id, testedOn: today, result: 'passed' })).status, 403);
+    assert.equal((await monteur.patch(`/models/equipment/${drill.id}`, { location: 'x' })).status, 403);
+
+    // Defekt melden: gesperrt, Prüfer benachrichtigt
+    await sqlq(`DELETE FROM notifications WHERE topic = 'safety'`);
+    r = await monteur.post(`/models/equipment/${drill.id}/actions/reportDefect`, { note: 'Stecker wackelt' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let e = await get(drill.id);
+    assert.deepEqual([e.state, e.blocked, e.defectNote], ['defect', true, 'Stecker wackelt']);
+    const note = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'safety'`, [prueferId]);
+    assert.deepEqual(note, [{ title: `Defekt gemeldet: Bohrhammer (${drill.number})`, body: 'Stecker wackelt\n– Mona Montage' }]);
+    assert.equal((await monteur.post(`/models/equipment/${drill.id}/actions/reportDefect`, { note: 'nochmal' })).status, 409, 'schon gemeldet');
+
+    // Prüfer: Übersicht, Suchen per Scanner, Erfassungsdaten mit Grenzwerten
+    r = await pruefer.get('/equipment/overview');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.counts.defect >= 1 && r.data.can.test, JSON.stringify(r.data));
+    r = await pruefer.get(`/equipment/find?code=${encodeURIComponent(drill.number.toLowerCase())}`);
+    assert.equal(r.data.id, drill.id);
+    assert.equal((await pruefer.get('/equipment/find?code=GIBTS-NICHT')).status, 404);
+    r = await pruefer.get(`/equipment/${store.id}/entry`);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.limits, { peResistanceMax: 0.6, insulationMin: 1, peCurrentMax: 3.5, touchCurrentMax: 0.5 }, '25 m Leitung: 0,3 + 3 × 0,1 Ω');
+    assert.equal(r.data.kind.method, 'electrical');
+    assert.equal(r.data.defaults.testerName, 'Paul Prüfer');
+    assert.equal((await monteur.get(`/equipment/${store.id}/entry`)).status, 404);
+
+    // bestandene Prüfung nach der Meldung hebt den Defekt auf
+    r = await pruefer.post('/models/equipment_test', { equipmentId: drill.id, testedOn: today, testType: 'repair', visualOk: true, functionOk: true, peResistance: '0.1', instrument: 'Prüfgerät XY 701', result: 'passed' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.testerUserId, prueferId);
+    e = await get(drill.id);
+    assert.deepEqual([e.state, e.defectReportedAt, e.defectNote], ['ok', null, null]);
+    assert.equal((await pruefer.get(`/equipment/${drill.id}/entry`)).data.defaults.instrument, 'Prüfgerät XY 701');
+
+    // Erinnerungen: an den, der es hat (einmal je Stufe), und an die Prüfer (Übersicht)
+    const soon = (await admin.post('/models/equipment', { name: 'Akkuschrauber Ladegerät', kindId: kind.id, employeeId: monteurEmp.id, firstDue: await days(10) })).data;
+    assert.equal(soon.state, 'due');
+    await sqlq(`DELETE FROM notifications WHERE topic = 'safety'`);
+    await sqlq(`DELETE FROM equipment_reminders`);
+    await sqlq(`SELECT equipment_remind()`);
+    const monaId = (await sqlq(`SELECT user_id FROM employees WHERE id = $1`, [monteurEmp.id]))[0].user_id;
+    let mine = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'safety'`, [monaId]);
+    assert.deepEqual(mine.map((n) => n.title), [`Prüfung fällig: Akkuschrauber Ladegerät (${soon.number})`]);
+    const summary = await sqlq(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'safety'`, [prueferId]);
+    assert.equal(summary.length, 1, JSON.stringify(summary));
+    assert.match(summary[0].title, /^Prüfungen der Arbeitsmittel: \d+ überfällig, \d+ bald fällig$/);
+    assert.equal(summary[0].url, '/pruefungen');
+    const sent = async () => (await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE topic = 'safety'`))[0].n;
+    const before = await sent();
+    await sqlq(`SELECT equipment_remind()`);
+    assert.equal(await sent(), before, 'nichts doppelt');
+    // überfällig: neue Stufe, neue Nachricht
+    await sqlq(`UPDATE equipment SET first_due = kraken_local_day(now()) - 1 WHERE id = $1`, [soon.id]);
+    await sqlq(`SELECT equipment_remind()`);
+    mine = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'safety' ORDER BY id`, [monaId]);
+    assert.equal(mine[1].title, `Gesperrt: Akkuschrauber Ladegerät (${soon.number})`);
+    assert.match(mine[1].body, /nicht mehr benutzen/);
+
+    // Fehlerquote der Wiederholungsprüfungen (12 Monate)
+    const k = (await admin.get(`/models/equipment_kind/${kind.id}`)).data;
+    assert.deepEqual([k.tests12m, k.failed12m, k.errorRate], [3, 1, '33.3']);
+
+    // Kalender-Abo: Prüftermine der eigenen Arbeitsmittel
+    r = await monteur.post('/calendar/feeds', { kind: 'personal', sources: ['equipment'] });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const ics = await (await fetch(BASE.replace(/\/api$/, '') + r.data.path)).text();
+    assert.match(ics.replace(/\r\n[ \t]/g, ''), new RegExp(`SUMMARY:Prüfung fällig: Bohrhammer \\(${drill.number}\\)`));
+
+    // Etiketten und PDFs
+    let f = await pdf(`/equipment/labels?ids=${drill.id},${store.id}`, monteurTok);
+    assert.deepEqual([f.status, f.type, f.head], [200, 'application/pdf', '%PDF-']);
+    const tests = (await admin.get(`/models/equipment_test?f.equipmentId=${drill.id}&limit=10`)).data.items;
+    f = await pdf(`/models/equipment_test/${tests[0].id}/pdf`, monteurTok);
+    assert.deepEqual([f.status, f.head], [200, '%PDF-']);
+    f = await pdf(`/models/equipment/${drill.id}/pdf`, monteurTok);
+    assert.deepEqual([f.status, f.head], [200, '%PDF-']);
+    r = await admin.post(`/models/equipment/${store.id}/actions/labels`, { count: 3, skip: 1 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.ok(r.data.download);
+    // leere Etiketten am Bogenanfang: höchstens ein Bogen (0–23) – ein riesiger Wert legt kein riesiges Array an
+    const adminTok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const pages = async (body) => {
+      const res = await admin.post(`/models/equipment/${store.id}/actions/labels`, body);
+      assert.equal(res.status, 200, JSON.stringify(res.data));
+      const buf = Buffer.from(await (await fetch(`${BASE}/attachments/${res.data.download}`, { headers: { authorization: `Bearer ${adminTok}` } })).arrayBuffer());
+      return (buf.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g) ?? []).length;
+    };
+    assert.equal(await pages({ count: 1, skip: 1e9 }), 1, 'auf den letzten Platz des ersten Bogens begrenzt');
+    assert.equal(await pages({ count: 2, skip: 23 }), 2, 'zweites Etikett auf dem nächsten Bogen');
+    assert.equal(await pages({ count: 1, skip: -5 }), 1);
+
+    // Aussondern: archiviert, nicht mehr bei jemandem, Protokolle bleiben
+    r = await admin.post(`/models/equipment/${drill.id}/actions/retire`, { reason: 'Motor defekt, wirtschaftlich nicht reparabel' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    e = await get(drill.id);
+    assert.deepEqual([e.active, e.state, e.employeeId, e.retiredOn, e.retiredReason], [false, 'retired', null, today, 'Motor defekt, wirtschaftlich nicht reparabel']);
+    assert.equal((await admin.get(`/models/equipment_test?f.equipmentId=${drill.id}&limit=10`)).data.items.length, 4);
+    assert.equal((await admin.del(`/models/equipment/${drill.id}`)).status, 409, 'mit Prüfprotokollen nicht löschbar');
+  });
+});
+
+describe('Preislisten und Textbausteine: Kundenpreise, Staffeln, Kategorien, Nachrechnen, Standardtexte, Platzhalter', () => {
+  let pgc, tok, list, cable, sleeve, hour, top, sub, customer, order, ruleBase, ruleBulk, ruleCat;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const line = async (id) => (await admin.get(`/models/sale_order_line/${id}`)).data;
+  const pdfOf = async (path) => pdfText(Buffer.from(await (await fetch(BASE + path, { headers: { authorization: `Bearer ${tok}` } })).arrayBuffer()));
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const uoms = (await admin.get('/models/uom?limit=100')).data.items;
+    const uom = (s) => (uoms.find((u) => u.symbol === s) ?? uoms[0]).id;
+    top = (await admin.post('/models/product_category', { name: 'PL Elektromaterial' })).data;
+    sub = (await admin.post('/models/product_category', { name: 'PL Kabel', parentId: top.id })).data;
+    cable = (await admin.post('/models/product', { name: 'PL Kabel NYY-J 3x2,5', defaultCode: 'NYY325', categoryId: sub.id, uomId: uom('m'), salePrice: '3', costPrice: '1.5' })).data;
+    sleeve = (await admin.post('/models/product', { name: 'PL Verbindungsmuffe', categoryId: top.id, uomId: uom('Stk'), salePrice: '20', costPrice: '10' })).data;
+    hour = (await admin.post('/models/product', { name: 'PL Monteurstunde', type: 'service', uomId: uom('Std'), salePrice: '60' })).data;
+    customer = (await admin.post('/models/partner', { name: 'PL Stadtwerke Musterstadt', isCustomer: true, isCompany: true, street: 'Am Werk 1', zip: '44137', city: 'Dortmund' })).data;
+    // Pflichtangaben zum Buchen einer Rechnung
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund' });
+    assert.ok(top.id && sub.id && cable.id && sleeve.id && hour.id && customer.id, JSON.stringify([top, sub, cable, sleeve, hour, customer]));
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Regeln prüfen, Preis je Produkt, Staffel und Kategorie, von Hand bleibt, Nachrechnen, Liste wechseln', async () => {
+    let r = await admin.post('/models/price_list', { name: 'Rahmenvertrag Stadtwerke' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    list = r.data;
+    assert.equal(list.showDiscount, true);
+    const item = (body) => admin.post('/models/price_list_item', { priceListId: list.id, ...body });
+    r = await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.5' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ruleBase = r.data;
+    assert.equal(ruleBase.displayName, 'Rahmenvertrag Stadtwerke: NYY325 PL Kabel NYY-J 3x2,5 – 2,50 €');
+    ruleBulk = (await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.1', minQuantity: '500' })).data;
+    assert.match(ruleBulk.displayName, /ab 500 m – 2,10 €$/);
+    ruleCat = (await item({ appliesTo: 'category', categoryId: top.id, method: 'discount', percent: '10' })).data;
+    assert.ok(ruleCat.id, JSON.stringify(ruleCat));
+    // Aufschlag auf den Einkaufspreis gilt nur mit Einkaufspreis (die Monteurstunde hat keinen)
+    assert.equal((await item({ appliesTo: 'all', method: 'markup', percent: '25' })).status, 201);
+
+    // Prüfungen der Datenbank, mit Feld
+    r = await item({ appliesTo: 'category', categoryId: top.id, method: 'fixed', fixedPrice: '5' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['method']]);
+    r = await item({ appliesTo: 'product', productId: sleeve.id, method: 'discount', percent: '120' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['percent']]);
+    r = await item({ appliesTo: 'product', method: 'fixed', fixedPrice: '1' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['productId']]);
+    r = await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.4' });
+    assert.equal(r.status, 409, 'zweite Regel für dasselbe Produkt ab derselben Menge');
+    assert.deepEqual(Object.keys(r.data.fields ?? {}), ['minQuantity']);
+    assert.match(r.data.message, /schon eine Regel/);
+    // neuer Preis ab 2099: erst, wenn der bisherige endet (eine Regel ohne Datum gilt immer)
+    assert.equal((await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.4', validFrom: '2099-01-01' })).status, 409);
+    assert.equal((await admin.patch(`/models/price_list_item/${ruleBase.id}`, { validTo: '2098-12-31' })).status, 200);
+    assert.equal((await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.4', validFrom: '2099-01-01' })).status, 201);
+
+    // Kunde mit Preisliste → Auftrag übernimmt sie
+    assert.equal((await admin.patch(`/models/partner/${customer.id}`, { priceListId: list.id })).status, 200);
+    r = await admin.post('/models/sale_order', { partnerId: customer.id, name: 'Netzanschlüsse Nord' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    order = r.data;
+    assert.equal(order.priceListId, list.id);
+
+    // Produkt mit Festpreis, Staffel nach Menge
+    r = await admin.post('/models/sale_order_line', { orderId: order.id, productId: cable.id, quantity: '100' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const l1 = r.data;
+    assert.deepEqual([l1.unitPrice, l1.discount, l1.priceRuleId, l1.priceManual], ['2.50', '0.00', ruleBase.id, false]);
+    assert.equal((await admin.patch(`/models/sale_order_line/${l1.id}`, { quantity: '600' })).status, 200);
+    let l = await line(l1.id);
+    assert.deepEqual([l.unitPrice, l.priceRuleId], ['2.10', ruleBulk.id], 'Staffel ab 500 m');
+    await admin.patch(`/models/sale_order_line/${l1.id}`, { quantity: '200' });
+    assert.equal((await line(l1.id)).unitPrice, '2.50');
+
+    // Kategorie (über die übergeordnete): Rabatt ausgewiesen; ohne passende Regel: Verkaufspreis
+    const l2 = (await admin.post('/models/sale_order_line', { orderId: order.id, productId: sleeve.id, quantity: '2' })).data;
+    assert.deepEqual([l2.unitPrice, l2.discount, l2.priceRuleId, l2.subtotal], ['20.00', '10.00', ruleCat.id, '36.00']);
+    const l3 = (await admin.post('/models/sale_order_line', { orderId: order.id, productId: hour.id, quantity: '8' })).data;
+    assert.deepEqual([l3.unitPrice, l3.discount, l3.priceRuleId], ['60.00', '0.00', null]);
+    // Produkt-Regel schlägt Kategorie-Regel, auch wenn das Kabel in einer Unterkategorie liegt
+    const [fn] = await sqlq(`SELECT rule_id, unit_price::text, discount::text FROM price_list_price($1, $2, 100, current_date)`, [list.id, cable.id]);
+    assert.deepEqual(fn, { rule_id: ruleBase.id, unit_price: '2.50', discount: '0' });
+
+    // von Hand: Preis bleibt, auch bei neuer Menge
+    await admin.patch(`/models/sale_order_line/${l1.id}`, { unitPrice: '2.3' });
+    l = await line(l1.id);
+    assert.deepEqual([l.unitPrice, l.priceManual, l.priceRuleId], ['2.30', true, null]);
+    await admin.patch(`/models/sale_order_line/${l1.id}`, { quantity: '1000' });
+    assert.equal((await line(l1.id)).unitPrice, '2.30');
+
+    // Nachrechnen: ohne „alle“ bleibt der Preis von Hand, mit „alle“ gilt wieder die Staffel
+    r = await act('sale_order', order.id, 'reprice', {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.message, 'Alle Preise stimmen schon');
+    r = await act('sale_order', order.id, 'reprice', { all: true });
+    assert.equal(r.data.message, '1 Position neu berechnet');
+    l = await line(l1.id);
+    assert.deepEqual([l.unitPrice, l.priceManual, l.priceRuleId], ['2.10', false, ruleBulk.id]);
+
+    // Rabatt nicht ausweisen: gleich im Einzelpreis
+    await admin.patch(`/models/price_list/${list.id}`, { showDiscount: false });
+    await act('sale_order', order.id, 'reprice', {});
+    assert.deepEqual([(await line(l2.id)).unitPrice, (await line(l2.id)).discount], ['18.00', '0.00']);
+
+    // andere Preisliste (hier: keine) im Angebot → Positionen folgen
+    assert.equal((await admin.patch(`/models/sale_order/${order.id}`, { priceListId: null })).status, 200);
+    assert.deepEqual([(await line(l1.id)).unitPrice, (await line(l2.id)).unitPrice, (await line(l1.id)).priceRuleId], ['3.00', '20.00', null]);
+    assert.equal((await admin.patch(`/models/sale_order/${order.id}`, { priceListId: list.id })).status, 200);
+    assert.equal((await line(l1.id)).unitPrice, '2.10');
+
+    // Gültigkeit der Liste: vor Beginn gelten die normalen Preise
+    await admin.patch(`/models/price_list/${list.id}`, { validFrom: '2099-01-01' });
+    const [none] = await sqlq(`SELECT count(*)::int AS n FROM price_list_price($1, $2, 100, current_date)`, [list.id, cable.id]);
+    assert.equal(none.n, 0);
+    await admin.patch(`/models/price_list/${list.id}`, { validFrom: null, showDiscount: true });
+
+    // archivierte Liste lässt sich nicht neu zuordnen; Rollen
+    const other = (await admin.post('/models/price_list', { name: 'Alt 2020' })).data;
+    await admin.patch(`/models/price_list/${other.id}`, { active: false });
+    r = await admin.patch(`/models/sale_order/${order.id}`, { priceListId: other.id });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['priceListId']]);
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const perms = (n) => roles.find((x) => x.name === n).permissions;
+    for (const n of ['Vertrieb', 'Faktura']) assert.ok(['price_list.create', 'price_list_item.write', 'text_snippet.create'].every((p) => perms(n).includes(p)), n);
+    assert.ok(perms('Stammdatenpflege').includes('price_list.read'));
+    // „Nur Lesen“ sieht keine Faktura – auch keine Kundenpreise
+    assert.ok(!perms('Nur Lesen').some((p) => p.startsWith('price_list')));
+    // … und am Kunden auch nicht den Namen der Preisliste (verrät oft den Rabatt)
+    const lesenRole = roles.find((x) => x.name === 'Nur Lesen').id;
+    assert.equal((await admin.post('/models/user', { name: 'PL Leser', login: 'pl-leser@example.com', password: 'pl-leser-1234', companyId: 1, roleIds: [lesenRole] })).status, 201);
+    const leser = await login('pl-leser@example.com', 'pl-leser-1234');
+    assert.ok((await admin.get(`/models/partner/${customer.id}`)).data.priceListId, 'Kunde hat eine Preisliste');
+    const seen = (await leser.get(`/models/partner/${customer.id}`)).data;
+    assert.deepEqual([seen.priceListId ?? null, seen._display?.priceListId], [null, undefined]);
+    assert.equal((await leser.get(`/models/price_list/${list.id}`)).status, 403);
+
+    // Kundenpreise am Produkt, Preisliste als PDF
+    const prod = (await admin.get(`/models/product/${cable.id}`)).data;
+    assert.ok(prod, 'Produkt lesbar');
+    const items = (await admin.get(`/models/price_list_item?f.productId=${cable.id}&limit=20`)).data.items;
+    assert.equal(items.length, 3);
+    const text = await pdfOf(`/models/price_list/${list.id}/pdf`);
+    assert.match(text, /Preisliste: Rahmenvertrag Stadtwerke/);
+    assert.match(text, /PL Kabel NYY-J 3x2,5/);
+    assert.match(text, /2,10 € \/ m/);
+    assert.match(text, /10 % Rabatt auf den Listenpreis/);
+    assert.match(text, /alle übrigen Produkte zum Tagespreis/);
+  });
+
+  test('Rechnungen: Liste vom Kunden bzw. Auftrag, Positionen aus dem Auftrag behalten ihren Preis', async () => {
+    let r = await admin.post('/models/invoice', { partnerId: customer.id });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const inv = r.data;
+    assert.equal(inv.priceListId, list.id);
+    assert.equal(inv.introText, 'für die erbrachten Leistungen berechnen wir Ihnen:', 'Standardtext aus den Textbausteinen');
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: cable.id, quantity: '50' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.deepEqual([r.data.unitPrice, r.data.priceRuleId], ['2.50', ruleBase.id]);
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: sleeve.id, quantity: '1', unitPrice: '25' });
+    assert.deepEqual([r.data.unitPrice, r.data.priceManual, r.data.priceRuleId], ['25.00', true, null]);
+    r = await act('invoice', inv.id, 'reprice', {});
+    assert.equal(r.data.message, 'Alle Preise stimmen schon');
+    // Rabatt aus der Liste (Kategorie 10 %) und krummer Rabatt von Hand: steht im PDF und geht als Nachlass in die
+    // E-Rechnung (die Prüfung am Ende der Datei prüft diese Rechnung mit)
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: sleeve.id, quantity: '3' });
+    assert.deepEqual([r.data.unitPrice, r.data.discount, r.data.priceRuleId], ['20.00', '10.00', ruleCat.id]);
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'PL Pauschale Baustelleneinrichtung', quantity: '1', unitPrice: '1249.99', discount: '12.25' });
+    assert.deepEqual([r.status, r.data.priceManual], [201, true], JSON.stringify(r.data));
+    r = await act('invoice', inv.id, 'post');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const posted = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.ok(posted.includes('abzüglich 10 % Rabatt'), posted);
+
+    // Auftrag beauftragen und berechnen: die Rechnung übernimmt Liste und Preise des Auftrags
+    assert.equal((await act('sale_order', order.id, 'confirm')).status, 200);
+    r = await act('sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const fromOrder = (await admin.get(`/models/invoice/${r.data.open.id}`)).data;
+    assert.equal(fromOrder.priceListId, list.id);
+    const lines = (await admin.get(`/models/invoice_line?f.invoiceId=${fromOrder.id}&limit=20`)).data.items;
+    const cableLine = lines.find((x) => x.productId === cable.id);
+    assert.equal(cableLine.unitPrice, '2.10');
+    // Menge ändern rechnet nicht nach: der Preis steht im Auftrag
+    assert.equal((await admin.patch(`/models/invoice_line/${cableLine.id}`, { quantity: '100' })).status, 200);
+    assert.equal((await admin.get(`/models/invoice_line/${cableLine.id}`)).data.unitPrice, '2.10');
+    await admin.patch(`/models/invoice/${fromOrder.id}`, { priceListId: null });
+    assert.equal((await admin.get(`/models/invoice_line/${cableLine.id}`)).data.unitPrice, '2.10', 'auch nicht bei anderer Liste');
+
+    // Wartungsvertrag: Preis aus der Liste des Kunden (Rabatt steckt im Preis)
+    const c = await admin.post('/models/service_contract', {
+      partnerId: customer.id, name: 'PL Wartung Trafostation', startDate: '2026-01-01', billingMonths: '12', billingMode: 'advance', serviceMonths: '0',
+    });
+    assert.equal(c.status, 201, JSON.stringify(c.data));
+    const cl = (await admin.post('/models/service_contract_line', { contractId: c.data.id, productId: sleeve.id, quantity: '1' })).data;
+    assert.equal(cl.unitPrice, '18.00');
+    const hourLine = (await admin.post('/models/service_contract_line', { contractId: c.data.id, productId: hour.id, quantity: '2' })).data;
+    assert.equal(hourLine.unitPrice, '60.00', 'ohne Regel: Verkaufspreis');
+  });
+
+  test('Textbausteine: Platzhalter prüfen, Standardtext je Belegart, gefüllt im PDF', async () => {
+    let r = await admin.post('/models/text_snippet', { name: 'Falsch', usage: 'intro', document: 'quote', body: 'Hallo {kundenname}' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['body']]);
+    assert.match(r.data.message, /Unbekannter Platzhalter \{kundenname\}\. Möglich: \{kunde\}/);
+    r = await admin.post('/models/text_snippet', { name: 'Zeile', usage: 'line', document: 'all', body: 'Für {kunde}' });
+    assert.equal(r.status, 400, 'Positionstexte ohne Platzhalter');
+    r = await admin.post('/models/text_snippet', { name: 'Zeile', usage: 'line', document: 'all', body: 'Inklusive Absperrung', isDefault: true });
+    assert.deepEqual([r.status, r.data.isDefault], [201, false], 'Positionstexte sind nie Standard');
+
+    // neuer Standardtext löst den alten ab
+    const old = (await admin.get('/models/text_snippet?f.usage=intro&f.document=quote&f.isDefault=true&limit=10')).data.items;
+    assert.deepEqual(old.map((s) => s.name), ['Angebot']);
+    r = await admin.post('/models/text_snippet', {
+      name: 'Angebot Netz',
+      usage: 'intro',
+      document: 'quote',
+      isDefault: true,
+      body: 'für {bezeichnung} der {kunde} bieten wir Ihnen an (Angebot {nummer}, gültig bis {gueltig_bis}{projekt}):',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const mine = r.data;
+    assert.equal((await admin.get(`/models/text_snippet/${old[0].id}`)).data.isDefault, false);
+    await admin.post('/models/text_snippet', { name: 'Angebot Schluss', usage: 'footer', document: 'quote', isDefault: true, body: 'Wir freuen uns auf Ihren Auftrag, {kunde}.' });
+
+    const q = (await admin.post('/models/sale_order', { partnerId: customer.id, name: 'Kabelverlegung Süd', validUntil: '2027-03-31' })).data;
+    await admin.post('/models/sale_order_line', { orderId: q.id, productId: cable.id, quantity: '10' });
+    let text = await pdfOf(`/models/sale_order/${q.id}/pdf`);
+    assert.ok(text.includes(`für Kabelverlegung Süd der PL Stadtwerke Musterstadt bieten wir Ihnen an (Angebot ${q.number}, gültig bis 31.03.2027):`), text);
+    assert.ok(text.includes('Wir freuen uns auf Ihren Auftrag, PL Stadtwerke Musterstadt.'), text);
+    // eigener Text im Beleg geht vor; Platzhalter auch dort
+    await admin.patch(`/models/sale_order/${q.id}`, { introText: 'gerne bieten wir {kunde} an:' });
+    text = await pdfOf(`/models/sale_order/${q.id}/pdf`);
+    assert.ok(text.includes('gerne bieten wir PL Stadtwerke Musterstadt an:'), text);
+
+    // Rechnung: {nummer} erst beim Buchen bekannt
+    const inv = (await admin.post('/models/invoice', { partnerId: customer.id, footerText: 'Bitte bei Zahlung {nummer} angeben.' })).data;
+    await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: hour.id, quantity: '1' });
+    text = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.ok(text.includes('Bitte bei Zahlung Entwurf angeben.'), text);
+    r = await act('invoice', inv.id, 'post');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    text = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.ok(text.includes(`Bitte bei Zahlung ${r.data.record.number} angeben.`), text);
+
+    // {bezeichnung} ohne Auftrag: Name des Projekts (statt „für berechnen wir Ihnen“)
+    const proj = (await admin.post('/models/project', { name: 'PL Netzanschluss Hafen', partnerId: customer.id, state: 'active' })).data;
+    assert.ok(proj.id, JSON.stringify(proj));
+    const free = (await admin.post('/models/invoice', { partnerId: customer.id, projectId: proj.id, introText: 'für {bezeichnung} berechnen wir Ihnen:' })).data;
+    assert.ok(free.id, JSON.stringify(free));
+    text = await pdfOf(`/models/invoice/${free.id}/pdf`);
+    assert.ok(text.includes('für PL Netzanschluss Hafen berechnen wir Ihnen:'), text);
+    await admin.del(`/models/invoice/${free.id}`);
+
+    // aufräumen: Standard wieder wie geliefert
+    await admin.patch(`/models/text_snippet/${old[0].id}`, { isDefault: true });
+    assert.equal((await admin.get(`/models/text_snippet/${mine.id}`)).data.isDefault, false);
+  });
+});
+
+// Offizielle Prüfregeln (XSD, EN 16931, XRechnung) über tools/einvoice-check – braucht Python mit saxonche/lxml/pypdf
+// und die Regeln im Cache (erster Lauf klont sie). Ohne diese Voraussetzungen wird der Test übersprungen; EINVOICE_CHECK=1 erzwingt ihn.
+// Steht als letzter Block in der Datei: so prüft er die Rechnungen aller Abschnitte davor. Neue Abschnitte gehören darüber.
+describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
+  test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
+    const { spawnSync } = await import('node:child_process');
+    const { mkdtempSync, writeFileSync, existsSync } = await import('node:fs');
+    const os = await import('node:os');
+    const deps = spawnSync('python3', ['-I', '-c', 'import saxonche, lxml, pypdf'], { encoding: 'utf8' });
+    const cache = path.join(process.env.KRAKEN_EINVOICE_CACHE ?? path.join(os.homedir(), '.cache', 'kraken-einvoice'));
+    if (!process.env.EINVOICE_CHECK && (deps.status !== 0 || !existsSync(cache))) {
+      t.skip('Prüfwerkzeug nicht eingerichtet (siehe tools/einvoice-check)');
+      return;
+    }
+    const c = new pg.Client(DB);
+    await c.connect();
+    const { rows } = await c.query(
+      `SELECT a.data, i.number FROM attachments a JOIN invoices i ON i.id = a.record_id WHERE a.model = 'invoice' AND a.purpose = 'invoice_pdf' ORDER BY i.id`,
+    );
+    await c.end();
+    assert.ok(rows.length >= 5, `nur ${rows.length} Rechnungen`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kraken-einv-'));
+    const files = rows.map((r) => {
+      const f = path.join(dir, `${r.number}.pdf`);
+      writeFileSync(f, r.data);
+      return f;
+    });
+    const script = path.join(import.meta.dirname, '..', '..', '..', 'tools', 'einvoice-check', 'check.py');
+    const res = spawnSync('python3', ['-I', script, ...files], { encoding: 'utf8', env: { ...process.env, KRAKEN_EINVOICE_JSON: '1' }, timeout: 600_000 });
+    assert.ok(res.stdout, res.stderr);
+    const report = JSON.parse(res.stdout);
+    const bad = report.filter((r) => !r.valid).map((r) => `${path.basename(r.file)}: ${r.errors.map((e) => `${e.rule} ${e.text}`).join(' | ')}`);
+    assert.deepEqual(bad, []);
+    // Hinweise (warning) sollen auch nicht auftreten
+    const warn = report.flatMap((r) => r.errors.map((e) => `${path.basename(r.file)}: ${e.rule} ${e.text}`));
+    assert.deepEqual(warn, []);
   });
 });

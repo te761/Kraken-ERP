@@ -13,16 +13,20 @@ interface Suggestion {
    * return = Rücklastschrift: id ist die Zahlung, die zurückgenommen wird.
    * debit = Einzug eines Lastschrift-Laufs (id = Zahlung), debit_run = Sammelgutschrift eines Laufs (id = Lauf):
    * die Zahlung ist schon gebucht, die Zuordnung verknüpft sie nur mit dem Umsatz.
+   * transfer / transfer_run = ebenso eine Überweisung bzw. die Sammelbuchung eines Zahlungslaufs (Lieferanten).
    * set = Verrechnung (Rechnung minus Gutschrift): alle `items` zusammen zuordnen.
    */
-  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'set';
+  model: 'invoice' | 'vendor_bill' | 'return' | 'debit' | 'debit_run' | 'transfer' | 'transfer_run' | 'set';
   id: number;
   label: string;
   amount: number;
   writeoff?: number;
+  /** Grund des Ausgleichs ohne Zahlung (Standard Skonto); construction_tax = 15 % Bauabzugsteuer vom Kunden einbehalten */
+  writeoffReason?: 'skonto' | 'construction_tax';
   reason: string;
   items?: { model: 'invoice' | 'vendor_bill'; id: number; amount: number }[];
 }
+const WRITEOFF_LABEL: Record<string, string> = { skonto: 'Skonto', construction_tax: 'Bauabzugsteuer' };
 interface Assigned {
   model: 'invoice' | 'vendor_bill';
   id: number;
@@ -228,7 +232,7 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
             <li key={`${a.model}${a.id}`}>
               <Link to={linkOf(a)}>{a.number}</Link>
               <span className="num">{eur(a.amount)}</span>
-              {a.writeoff > 0 && <span className="muted">+ {eur(a.writeoff)} {a.reason === 'skonto' ? 'Skonto' : 'ausgebucht'}</span>}
+              {a.writeoff > 0 && <span className="muted">+ {eur(a.writeoff)} {WRITEOFF_LABEL[a.reason ?? ''] ?? 'ausgebucht'}</span>}
             </li>
           ))}
           {line.note && line.state !== 'ignored' && <li className="muted">{line.note}</li>}
@@ -242,13 +246,13 @@ function BankLine({ line, onDone, onMessage }: { line: Line; onDone: () => void;
                 if (s.model === 'return') {
                   if (window.confirm('Die Zahlung an der Rechnung zurücknehmen? Die Rechnung ist danach wieder offen.')) run.mutate({ url: `/bank/lines/${line.id}/return`, body: { paymentId: s.id } });
                 } else if (s.model === 'set') assign(s.items ?? []);
-                else if (s.model === 'debit' || s.model === 'debit_run') assign([{ model: s.model, id: s.id }]);
-                else assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? 'skonto' : null }]);
+                else if (s.model === 'debit' || s.model === 'debit_run' || s.model === 'transfer' || s.model === 'transfer_run') assign([{ model: s.model, id: s.id }]);
+                else assign([{ model: s.model, id: s.id, amount: s.amount, writeoff: s.writeoff ?? 0, writeoffReason: s.writeoff ? (s.writeoffReason ?? 'skonto') : null }]);
               }}>
               <span className="bank-sugg-label">{s.label}</span>
               <span className="bank-sugg-why">
                 {s.reason}
-                {s.writeoff ? ` · ${eur(s.amount)} + ${eur(s.writeoff)} Skonto` : ''}
+                {s.writeoff ? ` · ${eur(s.amount)} + ${eur(s.writeoff)} ${WRITEOFF_LABEL[s.writeoffReason ?? 'skonto']}` : ''}
               </span>
             </button>
           ))}
@@ -328,7 +332,7 @@ function OpenItemSearch(props: { kind: 'in' | 'out'; free: number; date: string;
   );
   const withNets = (it: PickItem) => props.onPick([...nets.map((n) => ({ model: n.model, id: n.id, amount: n.amount })), it]);
   const [amount, setAmount] = useState('');
-  const [rest, setRest] = useState<'open' | 'skonto' | 'difference'>('open');
+  const [rest, setRest] = useState<'open' | 'skonto' | 'difference' | 'construction_tax'>('open');
   const { data } = useQuery({
     queryKey: ['bank', 'open-items', props.kind, q],
     queryFn: () => api<{ items: OpenItem[] }>(`/bank/open-items?kind=${props.kind}&q=${encodeURIComponent(q)}`),
@@ -340,6 +344,8 @@ function OpenItemSearch(props: { kind: 'in' | 'out'; free: number; date: string;
     const pay = Number(amount.replace(',', '.')) || 0;
     const diff = Math.round((choice.amount - pay) * 100) / 100;
     const skontoOk = !!choice.skontoUntil && props.date <= choice.skontoUntil && diff > 0 && diff <= (choice.skontoAmount ?? 0) + 0.01;
+    // Kunde hat 15 % Bauabzugsteuer einbehalten: Rest = 15 % von Zahlung plus Rest (die Datenbank prüft genauso)
+    const taxOk = diff > 0 && Math.abs(diff - Math.round(((pay + diff) * 15)) / 100) <= 0.01;
     return (
       <form
         className="bank-pick"
@@ -366,6 +372,7 @@ function OpenItemSearch(props: { kind: 'in' | 'out'; free: number; date: string;
                   <option value="open">bleibt offen</option>
                   {skontoOk && <option value="skonto">ist Skonto</option>}
                   <option value="difference">als Differenz ausbuchen</option>
+                  {taxOk && <option value="construction_tax">ist Bauabzugsteuer (15 %)</option>}
                 </select>
               </label>
             )}
