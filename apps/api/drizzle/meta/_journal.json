@@ -1212,6 +1212,13 @@
       "when": 1798125428795,
       "tag": "0172_driver_licenses",
       "breakpoints": true
+    },
+    {
+      "idx": 173,
+      "version": "7",
+      "when": 1798125488795,
+      "tag": "0173_acceptance_defects",
+      "breakpoints": true
     }
   ]
 }

@@ -201,6 +201,8 @@ export const saleOrderModel = defineModel({
     measurementIds: { label: 'Aufmaße', type: 'one2many', relation: 'measurement', inverse: 'orderId', group: 'docs' },
     invoiceIds: { label: 'Rechnungen', type: 'one2many', relation: 'invoice', inverse: 'orderId', group: 'docs' },
     guaranteeIds: { label: 'Bürgschaften', type: 'one2many', relation: 'guarantee', inverse: 'saleOrderId', group: 'docs' },
+    acceptanceIds: { label: 'Abnahmen', type: 'one2many', relation: 'acceptance', inverse: 'saleOrderId', group: 'docs' },
+    defectIds: { label: 'Mängel', type: 'one2many', relation: 'defect', inverse: 'saleOrderId', group: 'docs' },
     printLongText: { label: 'Langtexte drucken', type: 'bool', group: 'lines', help: 'Aus = Kurztext-Angebot: im PDF nur die Beschreibung (Kurztext) der Positionen' },
     introText: {
       label: 'Einleitungstext',

@@ -14483,6 +14483,283 @@ describe('Führerscheinkontrolle: Klassen, Kontrollfrist, Sperre, Fahrzeug mit K
   });
 });
 
+describe('Abnahme und Mängel: fiktive Abnahme, Gewährleistung, Sicherheiten, Mängel mit Fristen, Datenschutz', () => {
+  const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  let pgc, today, adminTok, dispoId, monteurId, monteur, customer, sub, project, order, acc, invA, defectEarly;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const days = async (n) => (await sqlq(`SELECT (kraken_local_day(now()) + $1::int)::text AS d`, [n]))[0].d;
+  const plusYears = async (d, n) => (await sqlq(`SELECT ($1::date + make_interval(years => $2))::date::text AS d`, [d, n]))[0].d;
+  const de = (iso) => iso.split('-').reverse().join('.');
+  const act = (model, id, key, body = {}, who = admin) => who.post(`/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id, who = admin) => (await who.get(`/models/${model}/${id}`)).data;
+  const pdf = async (model, id) =>
+    pdfText(Buffer.from(await (await fetch(`${BASE}/models/${model}/${id}/pdf`, { headers: { authorization: `Bearer ${adminTok}` } })).arrayBuffer()));
+  const confirmedOrder = async (extra = {}) => {
+    const o = await admin.post('/models/sale_order', { partnerId: customer.id, billingMethod: 'ordered', projectId: project.id, ...extra });
+    assert.equal(o.status, 201, JSON.stringify(o.data));
+    assert.equal((await admin.post('/models/sale_order_line', { orderId: o.data.id, description: 'Leitungen verlegen', quantity: '1', unitPrice: '20000' })).status, 201);
+    assert.equal((await act('sale_order', o.data.id, 'confirm')).status, 200);
+    return get('sale_order', o.data.id);
+  };
+  const postedInvoice = async (orderId, serviceEnd) => {
+    const r = await admin.post('/models/invoice', { partnerId: customer.id, orderId, invoiceDate: today, paymentTermDays: 14, serviceStart: serviceEnd, serviceEnd });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal((await admin.post('/models/invoice_line', { invoiceId: r.data.id, description: 'Abschnitt', quantity: '1', unitPrice: '10000', taxRate: '19' })).status, 201);
+    const p = await act('invoice', r.data.id, 'post');
+    assert.equal(p.status, 200, JSON.stringify(p.data));
+    return get('invoice', r.data.id);
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    today = (await sqlq(`SELECT kraken_local_day(now())::text AS d`))[0].d;
+    adminTok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    // buchbar (wie in den Rechnungstests; auch wenn diese Tests allein laufen)
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund' });
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const roleId = (n) => roles.find((r) => r.name === n).id;
+    let u = await admin.post('/models/user', { name: 'Paula Projekt', login: 'paula.projekt@example.com', password: 'paula-projekt-1234', companyId: 1, roleIds: [roleId('Disposition')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    dispoId = u.data.id;
+    const manager = (await admin.post('/models/employee', { firstName: 'Paula', lastName: 'Projekt', weeklyHours: '40', userId: dispoId, entryDate: '2020-01-01' })).data;
+    u = await admin.post('/models/user', { name: 'Mia Monteurin', login: 'mia.monteurin@example.com', password: 'mia-monteurin-1234', companyId: 1, roleIds: [roleId('Monteur')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    monteurId = u.data.id;
+    monteur = as((await call(null, 'POST', '/auth/login', { login: 'mia.monteurin@example.com', password: 'mia-monteurin-1234' })).data.token);
+    customer = (await admin.post('/models/partner', { name: 'Wohnbau Muster GmbH', isCompany: true, isCustomer: true, street: 'Bauweg 1', zip: '12345', city: 'Musterstadt' })).data;
+    sub = (await admin.post('/models/partner', { name: 'Fliesen Nachunternehmer GmbH', isCompany: true, isSupplier: true, street: 'Werkstr. 2', zip: '12345', city: 'Musterstadt' })).data;
+    project = (await admin.post('/models/project', { name: 'Wohnanlage Musterweg', partnerId: customer.id, state: 'active', managerId: manager.id })).data;
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Abnahme: nur beauftragte Aufträge, Kunde vom Auftrag, Gewährleistung nach Vertragsgrundlage, Abnahme verlangen mit Schreiben', async () => {
+    const offer = (await admin.post('/models/sale_order', { partnerId: customer.id, billingMethod: 'ordered' })).data;
+    let r = await admin.post('/models/acceptance', { saleOrderId: offer.id });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.ok(r.data.fields?.saleOrderId, JSON.stringify(r.data));
+    assert.equal((await admin.post('/models/acceptance', { name: 'ohne Kunde' })).status, 400);
+
+    order = await confirmedOrder({ retentionPercent: '5', retentionYears: 5 });
+    invA = await postedInvoice(order.id, await days(-100));
+    assert.equal(invA.retentionUntil, await plusYears(await days(-100), 5), 'vor der Abnahme: ab Leistungsende');
+    const g = async (kind, returnDue = null) =>
+      (await admin.post('/models/guarantee', { direction: 'given', kind, partnerId: customer.id, amount: '1000', saleOrderId: order.id, issuedOn: await days(-120), returnDue })).data;
+    order.perf = await g('performance');
+    order.warr = await g('warranty');
+    order.fixed = await g('warranty', await days(900));
+
+    r = await admin.post('/models/acceptance', { saleOrderId: order.id, name: 'Schlussabnahme', ourRepresentative: 'Paula Projekt' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    acc = r.data;
+    assert.match(acc.number, /^ABN-\d{5}$/);
+    assert.deepEqual([acc.partnerId, acc.projectId, acc.companyId, acc.state, acc.kind, acc.basis, acc.warrantyYears], [customer.id, project.id, 1, 'draft', 'formal', 'vob', 4]);
+    r = await admin.patch(`/models/acceptance/${acc.id}`, { basis: 'bgb' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await get('acceptance', acc.id)).warrantyYears, 5, 'BGB: 5 Jahre bei Bauwerken');
+
+    // Abnahme verlangen: Frist 12 Werktage, nicht vor dem Schreiben
+    const d = (await admin.get(`/models/acceptance/${acc.id}/actions/request/defaults`)).data;
+    assert.equal(d.requestedOn, today);
+    assert.ok(d.deadline > today && new Date(`${d.deadline}T12:00:00Z`).getUTCDay() !== 0, JSON.stringify(d));
+    r = await act('acceptance', acc.id, 'request', { requestedOn: today, deadline: await days(-1) });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.ok(r.data.fields?.deadline, JSON.stringify(r.data));
+    r = await act('acceptance', acc.id, 'request', { requestedOn: today, deadline: await days(14) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /Abnahme verlangt – Frist bis/);
+    const text = await pdf('acceptance', acc.id);
+    assert.match(text, /Aufforderung zur Abnahme/);
+    assert.match(text, new RegExp(`bis zum ${de(await days(14))} abzunehmen`));
+    assert.match(text, /gilt das Werk als abgenommen \(§ 640 Abs\. 2 BGB\)/);
+
+    // fiktiv erst nach Ablauf der Frist
+    r = await act('acceptance', acc.id, 'accept', { kind: 'fictitious' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Die Frist zur Abnahme läuft noch bis/);
+  });
+
+  test('Fiktive Abnahme nach Fristablauf: offene Mängel ins Protokoll, Einbehalt und Bürgschaften ab der Abnahme, danach gesperrt', async () => {
+    // bekannter Mangel vor der Abnahme: Projektleitung ist verantwortlich
+    let r = await admin.post('/models/defect', { saleOrderId: order.id, title: 'Silikonfuge im Bad offen', location: 'Haus 2, Bad OG', reportedOn: await days(-10) });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    defectEarly = r.data;
+    assert.match(defectEarly.number, /^MG-\d{5}$/);
+    assert.deepEqual([defectEarly.phase, defectEarly.acceptanceId, defectEarly.partnerId, defectEarly.projectId, defectEarly.responsibleUserId, defectEarly.reportedOn],
+      ['execution', null, customer.id, project.id, dispoId, await days(-10)]);
+
+    // Frist abgelaufen: Erinnerung an die Projektleitung (einmal)
+    await sqlq(`UPDATE acceptances SET requested_on = kraken_local_day(now()) - 20, deadline = kraken_local_day(now()) - 6 WHERE id = $1`, [acc.id]);
+    await sqlq(`DELETE FROM notifications WHERE topic = 'projects'`);
+    await sqlq(`SELECT defect_remind()`);
+    await sqlq(`SELECT defect_remind()`);
+    const notes = await sqlq(`SELECT title, body, url FROM notifications WHERE user_id = $1 AND model = 'acceptance'`, [dispoId]);
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.equal(notes[0].title, `Frist zur Abnahme abgelaufen: ${acc.number} – Wohnbau Muster GmbH`);
+    assert.match(notes[0].body, /„Abnahme erfassen“ mit Art „Fiktive Abnahme“/);
+
+    const deadline = await days(-6);
+    const d = (await admin.get(`/models/acceptance/${acc.id}/actions/accept/defaults`)).data;
+    assert.deepEqual([d.kind, d.acceptedOn], ['fictitious', deadline]);
+    r = await act('acceptance', acc.id, 'accept', { kind: 'fictitious', acceptedOn: today });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const until = await plusYears(deadline, 5);
+    assert.match(r.data.message, new RegExp(`^Abgenommen am ${de(deadline)} – Gewährleistung bis ${de(until)}\\. 1 Mangel ist vorbehalten\\. Sicherheitseinbehalt \\(1 Rechnung\\) bis ${de(until)}$`));
+    acc = await get('acceptance', acc.id);
+    assert.deepEqual([acc.state, acc.acceptedOn, acc.warrantyEnd, acc.openDefects], ['accepted', deadline, until, 1], 'gilt mit Ablauf der Frist');
+
+    // Einbehalt ab der Abnahme (vereinbarte 5 Jahre), Bürgschaften: Vertragserfüllung zur Abnahme, Mängelansprüche zum Ende
+    assert.equal((await get('invoice', invA.id)).retentionUntil, until);
+    assert.equal((await get('guarantee', order.perf.id)).returnDue, deadline);
+    assert.equal((await get('guarantee', order.warr.id)).returnDue, until);
+    assert.equal((await get('guarantee', order.fixed.id)).returnDue, await days(900), 'eingetragenes Datum bleibt');
+    // der offene Mangel steht jetzt in der Abnahme
+    const m = await get('defect', defectEarly.id);
+    assert.deepEqual([m.acceptanceId, m.phase, m.warrantyUntil], [acc.id, 'acceptance', until]);
+
+    // später gebuchte Rechnung: Einbehalt ebenfalls ab der Abnahme
+    const invB = await postedInvoice(order.id, await days(-300));
+    assert.equal(invB.retentionUntil, until);
+
+    // abgenommen ist abgenommen: Formular gesperrt, die Datenbank lässt nur Notizen und Archiv zu; Mängel lassen sich weiter erfassen
+    r = await admin.patch(`/models/acceptance/${acc.id}`, { name: 'Andere Bezeichnung' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    await assert.rejects(sqlq(`UPDATE acceptances SET accepted_on = accepted_on - 1 WHERE id = $1`, [acc.id]), /ist erfasst und lässt sich nicht mehr ändern/);
+    await sqlq(`UPDATE acceptances SET notes = 'Schlüssel übergeben' WHERE id = $1`, [acc.id]);
+    assert.equal((await act('acceptance', acc.id, 'accept', { kind: 'formal' })).status, 409, 'nicht zweimal');
+    r = await act('acceptance', acc.id, 'addDefect', { title: 'Steckdose ohne Abdeckung', dueDate: await days(14) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const late = await get('defect', r.data.open.id);
+    assert.deepEqual([late.acceptanceId, late.phase, late.reportedOn], [acc.id, 'warranty', today], 'nach der Abnahme gemeldet');
+    assert.equal((await get('acceptance', acc.id)).openDefects, 2);
+
+    const text = await pdf('acceptance', acc.id);
+    assert.match(text, /Abnahmeprotokoll/);
+    assert.match(text, /Silikonfuge im Bad offen/);
+    assert.match(text, new RegExp(`Die Leistung ist am ${de(deadline)} abgenommen – unter Vorbehalt`));
+    assert.match(text, new RegExp(`endet am ${de(until)}`));
+    assert.match(text, /nicht unter Angabe von Mängeln verweigert \(§ 640 Abs\. 2 BGB\)/);
+  });
+
+  test('Mängel in der Gewährleistung: VOB/B-Verjährung je Mangel, Frist mit Erinnerung, Nachunternehmer, Monteur sieht nur seine', async () => {
+    const order2 = await confirmedOrder();
+    let acc2 = (await admin.post('/models/acceptance', { saleOrderId: order2.id, kind: 'formal', customerRepresentative: 'Herr Muster, Bauleitung' })).data;
+    let r = await act('acceptance', acc2.id, 'accept', { kind: 'fictitious' });
+    assert.equal(r.status, 400, 'fiktiv nur nach „Abnahme verlangen“');
+    assert.ok(r.data.fields?.kind, JSON.stringify(r.data));
+    assert.equal((await act('acceptance', acc2.id, 'accept', { kind: 'formal', acceptedOn: await days(1) })).status, 400, 'nicht in der Zukunft');
+    assert.equal((await act('acceptance', acc2.id, 'accept', { kind: 'formal', signature: SIG })).status, 400, 'Unterschrift braucht einen Namen');
+    const accepted = await days(-1270);
+    r = await act('acceptance', acc2.id, 'accept', { kind: 'formal', acceptedOn: accepted, signedBy: 'Herr Muster', signature: SIG });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    acc2 = await get('acceptance', acc2.id);
+    const wend = await plusYears(accepted, 4);
+    assert.deepEqual([acc2.warrantyEnd, acc2.signedBy, acc2.openDefects], [wend, 'Herr Muster', 0]);
+
+    // Mangel nach der Abnahme: Abnahme wird zugeordnet; schriftliche Rüge (VOB/B) verjährt 2 Jahre später, nicht vor Ende der Gewährleistung
+    const reported = await days(-10);
+    r = await admin.post('/models/defect', {
+      saleOrderId: order2.id, title: 'Fliese gerissen', location: 'Haus 1, Küche', reportedOn: reported, reportedBy: 'Herr Muster',
+      dueDate: await days(-3), subcontractorId: sub.id, responsibleUserId: monteurId,
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const tile = r.data;
+    assert.deepEqual([tile.acceptanceId, tile.phase, tile.warrantyUntil], [acc2.id, 'warranty', await plusYears(reported, 2)]);
+    assert.equal((await get('acceptance', acc2.id)).openDefects, 1);
+    r = await admin.post('/models/defect', { saleOrderId: order2.id, title: 'Zu früh', reportedOn: today, dueDate: await days(-1) });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.dueDate, JSON.stringify(r.data));
+
+    // Aufforderung an den Nachunternehmer
+    const text = await pdf('defect', tile.id);
+    assert.match(text, /Aufforderung zur Mängelbeseitigung/);
+    assert.match(text, /Fliesen Nachunternehmer GmbH/);
+    assert.match(text, /auf Ihre Kosten beseitigen zu lassen \(§ 13 Abs\. 5 Nr\. 2 VOB\/B, § 637 BGB\)/);
+
+    // Frist abgelaufen: Erinnerung an die Verantwortliche, einmal je Frist
+    await sqlq(`SELECT defect_remind()`);
+    await sqlq(`SELECT defect_remind()`);
+    const mine = await sqlq(`SELECT title, body, url FROM notifications WHERE user_id = $1 AND model = 'defect'`, [monteurId]);
+    assert.equal(mine.length, 1, JSON.stringify(mine));
+    assert.equal(mine[0].title, `Mangel überfällig: ${tile.number} – Fliese gerissen`);
+    assert.match(mine[0].body, /Nachunternehmer: Fliesen Nachunternehmer GmbH/);
+    assert.equal(mine[0].url, `/m/defect/${tile.id}`);
+
+    // Monteurin: sieht nur ihre Mängel, meldet „behoben“, schließt aber nicht selbst
+    const list = (await monteur.get('/models/defect')).data.items;
+    assert.deepEqual(list.map((x) => x.id), [tile.id]);
+    assert.equal((await monteur.get(`/models/defect/${defectEarly.id}`)).status, 404);
+    r = await act('defect', tile.id, 'fixed', { fixedOn: today, fixNote: 'Fliese getauscht' }, monteur);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await act('defect', tile.id, 'close', { closedOn: today }, monteur)).status, 403);
+    assert.equal((await get('acceptance', acc2.id)).openDefects, 1, 'behoben, aber noch nicht abgenommen');
+
+    // Beseitigung abgenommen: neue Verjährung 2 Jahre ab Abnahme der Beseitigung (VOB/B § 13 Abs. 5 Nr. 1 Satz 3)
+    r = await act('defect', tile.id, 'close', { closedOn: today });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const until = await plusYears(today, 2);
+    assert.equal(r.data.message, `Erledigt – Ansprüche aus diesem Mangel verjähren am ${de(until)}`);
+    const closed = await get('defect', tile.id);
+    assert.deepEqual([closed.state, closed.fixedOn, closed.closedOn, closed.warrantyUntil], ['closed', today, today, until]);
+    assert.equal((await get('acceptance', acc2.id)).openDefects, 0);
+
+    // zurückweisen nur mit Begründung; wieder öffnen
+    const other = (await admin.post('/models/defect', { saleOrderId: order2.id, title: 'Kratzer an der Tür' })).data;
+    assert.equal((await act('defect', other.id, 'reject', { rejectionReason: ' ' })).status, 400);
+    r = await act('defect', other.id, 'reject', { rejectionReason: 'Beschädigung durch Umzugsfirma' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([(await get('defect', other.id)).state, (await get('defect', other.id)).closedOn], ['rejected', today]);
+    assert.equal((await act('defect', other.id, 'reopen')).status, 200);
+    assert.deepEqual([(await get('defect', other.id)).state, (await get('defect', other.id)).closedOn], ['open', null]);
+
+    // Protokoll mit Unterschrift
+    const prot = await pdf('acceptance', acc2.id);
+    assert.match(prot, /Auftraggeber: Herr Muster/);
+  });
+
+  test('Verweigerung braucht Mängel; laufende Gewährleistung verhindert das Anonymisieren, danach verschwinden Namen und Unterschrift', async () => {
+    const person = (await admin.post('/models/partner', { name: 'Erika Musterfrau', isCompany: false, isCustomer: true, street: 'Gartenweg 5', zip: '12345', city: 'Musterstadt' })).data;
+    const home = (await admin.post('/models/project', { name: 'Bad Musterfrau', partnerId: person.id, state: 'active' })).data;
+    let a = (await admin.post('/models/acceptance', { projectId: home.id, basis: 'bgb', customerRepresentative: 'Erika Musterfrau' })).data;
+    assert.deepEqual([a.partnerId, a.warrantyYears], [person.id, 5]);
+    let r = await act('acceptance', a.id, 'refuse', { refusedOn: today, refusalReason: '  ' });
+    assert.equal(r.status, 400);
+    r = await act('acceptance', a.id, 'refuse', { refusedOn: today, refusalReason: 'Armatur tropft' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await get('acceptance', a.id)).state, 'refused');
+    const drip = (await admin.post('/models/defect', { acceptanceId: a.id, title: 'Armatur tropft', reportedBy: 'Erika Musterfrau', essential: true })).data;
+    assert.deepEqual([drip.phase, drip.projectId, drip.partnerId], ['acceptance', home.id, person.id]);
+    assert.equal((await act('defect', drip.id, 'close', { closedOn: today })).status, 200);
+    r = await act('acceptance', a.id, 'accept', { kind: 'formal', acceptedOn: today, signedBy: 'Erika Musterfrau', signature: SIG });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await admin.patch(`/models/project/${home.id}`, { state: 'done' })).status, 200);
+
+    let open = (await sqlq(`SELECT privacy_open_business('partner', $1) AS v`, [person.id]))[0].v;
+    assert.equal(open, `Gewährleistung aus Abnahme ${a.number} läuft bis ${de(await plusYears(today, 5))}`);
+    await assert.rejects(sqlq(`SELECT privacy_anonymize_partner($1, 1)`, [person.id]), /Anonymisieren erst ohne offene Vorgänge – Gewährleistung aus Abnahme/);
+
+    // Jahre später (Gewährleistung vorbei): anonymisieren entfernt Namen, Unterschrift und Spuren
+    const b = (await admin.post('/models/acceptance', { projectId: home.id, basis: 'bgb', customerRepresentative: 'Erika Musterfrau' })).data;
+    assert.equal((await act('acceptance', b.id, 'accept', { kind: 'formal', acceptedOn: await days(-2200), signedBy: 'Erika Musterfrau', signature: SIG })).status, 200);
+    await sqlq(`UPDATE acceptances SET active = false WHERE id = $1`, [a.id]);
+    open = (await sqlq(`SELECT privacy_open_business('partner', $1) AS v`, [person.id]))[0].v;
+    assert.equal(open, null);
+    const keep = await sqlq(`SELECT reason FROM privacy_retention('partner', $1)`, [person.id]);
+    assert.match(keep[0].reason, /^Abnahme ABN-\d{5}$/, 'Protokolle sind Geschäftsbriefe');
+    await sqlq(`SELECT privacy_anonymize_partner($1, 1)`, [person.id]);
+    const rows = await sqlq(`SELECT customer_representative, signed_by FROM acceptances WHERE partner_id = $1`, [person.id]);
+    assert.deepEqual(rows.map((x) => [x.customer_representative, x.signed_by]), [[null, null], [null, null]]);
+    assert.equal((await sqlq(`SELECT reported_by FROM defects WHERE id = $1`, [drip.id]))[0].reported_by, null);
+    const sigs = await sqlq(`SELECT count(*)::int AS n FROM attachments WHERE model = 'acceptance' AND record_id = ANY ($1)`, [[a.id, b.id]]);
+    assert.equal(sigs[0].n, 0, 'Unterschriften gelöscht');
+    const traces = await sqlq(`SELECT count(*)::int AS n FROM events WHERE model IN ('acceptance', 'defect') AND data::text LIKE '%Erika Musterfrau%'`);
+    assert.equal(traces[0].n, 0);
+  });
+});
+
 describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
   test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
     const { spawnSync } = await import('node:child_process');

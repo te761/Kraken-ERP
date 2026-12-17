@@ -13,6 +13,9 @@ const DISPO_READ = ['maintenance_tag.read', 'maintenance_tag.create', 'finding_s
 const FLEET = ['vehicle_card', 'vehicle_fueling', 'vehicle_odometer', 'vehicle_service_plan', 'vehicle_contract', 'vehicle_contract_type', 'driver_license', 'driver_license_check'];
 /** Führerscheinkontrolle (auch in Migration 0172): Personal liest, Monteure sehen den eigenen */
 const DRIVER_LICENSE_READ = ['driver_license.read', 'driver_license_check.read'];
+/** Abnahme und Mängel (auch in Migration 0173): Disposition voll, Faktura Abnahmen, Monteure die zugewiesenen Mängel */
+const ACCEPTANCE_FULL = ['acceptance', 'defect'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]);
+const ACCEPTANCE_READ = ['acceptance.read', 'defect.read'];
 const MONTEUR_SAFETY = ['vehicle_accident'];
 const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part', 'equipment', 'equipment_test', 'equipment_kind'];
 const SAFETY_READ = ['employee', 'department', 'project', 'vehicle', 'user', 'company', 'partner'];
@@ -67,7 +70,7 @@ export async function seed() {
           .concat(['assignment.delete', 'form_template.read', 'task_stage.read', 'partner.read', 'employee.read', 'department.read', 'company.read', ...DISPO_READ])
           .concat(['attendance.read', 'attendance_day.read', 'attendance.self', 'leave.read', 'leave_type.read', 'leave.self', 'expense.self', 'fleet.self', 'performance.self', ...EQUIPMENT_ALL])
           .concat(['business_area.read', 'project_template.read', 'project_template_step.read', 'device.read', 'device.create', 'device.write', 'device.delete'])
-          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read', ...ACCEPTANCE_FULL]),
       },
       {
         name: 'Schulungsverwaltung',
@@ -97,7 +100,7 @@ export async function seed() {
         permissions: ['ticket', 'ticket_category', 'ticket_stage', 'ticket_team']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['ticket_category.delete', 'ticket_stage.delete', 'partner.read', 'partner.create', 'partner.write', 'device.read', 'service_contract.read', 'project.read', 'task.read', 'task.create'])
-          .concat(['form_template.read', 'task_stage.read', 'user.read', 'employee.read', 'department.read', 'company.read', 'business_area.read', 'invoice.read', 'sale_order.read', 'product.read']),
+          .concat(['form_template.read', 'task_stage.read', 'user.read', 'employee.read', 'department.read', 'company.read', 'business_area.read', 'invoice.read', 'sale_order.read', 'product.read', 'defect.read', 'defect.create', 'acceptance.read']),
       },
       {
         name: 'Monteur',
@@ -106,7 +109,7 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['attendance.self', 'leave.self', 'expense.self', 'fleet.self', 'performance.self', 'cable_piece.read', 'cable_piece.write', 'cable_cut.read', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'stock_move.create', 'stock_move.write'])
           .concat(['form_template.read', 'task.read', 'project.read', 'assignment.read', 'employee.read', 'vehicle.read', 'product.read', 'uom.read', 'partner.read'])
-          .concat(['business_area.read', 'device.read', 'device.create', 'device.write', ...EQUIPMENT_OWN, ...DRIVER_LICENSE_READ]),
+          .concat(['business_area.read', 'device.read', 'device.create', 'device.write', ...EQUIPMENT_OWN, ...DRIVER_LICENSE_READ, 'defect.read', 'defect.write']),
       },
       {
         name: 'Faktura',
@@ -121,7 +124,7 @@ export async function seed() {
           .concat(['payment_run_line.read', 'payment_run_line.delete'])
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read'])
-          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES, ...PRICING]),
+          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES, ...PRICING, 'acceptance.read', 'acceptance.create', 'acceptance.write', 'defect.read']),
       },
       {
         name: 'Vertrieb',
@@ -130,7 +133,7 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'service_contract_line.delete', 'partner_bank.read', 'form_template.read'])
           .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read'])
-          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read', ...PRICING]),
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read', ...PRICING, ...ACCEPTANCE_READ]),
       },
       {
         name: 'Arbeitssicherheit',
@@ -143,7 +146,7 @@ export async function seed() {
         permissions: [...PURCHASE, 'product', 'partner', 'partner_bank']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['vendor_bill_payment.read', 'vendor_bill_payment.create', 'vendor_bill_payment.delete', 'inbox_message.read', 'inbox_message.write', 'purchase_order.delete', 'purchase_order_line.delete', 'stock_quant.read', 'stock_location.read', 'stock_move.read', 'project.read', 'task.read', 'uom.read', 'product_category.read', 'company.read', 'user.read', 'business_area.read', 'project_template.read', 'device.read'])
-          .concat(SUPPLIER_PRICES, SECURITIES_PURCHASE, REORDER),
+          .concat(SUPPLIER_PRICES, SECURITIES_PURCHASE, REORDER, ACCEPTANCE_READ),
       },
       {
         name: 'Lager',
@@ -178,7 +181,7 @@ export async function seed() {
           'finding', 'finding_stage', 'company', 'user', 'purchase_order', 'purchase_order_line', 'material_request', 'material_request_line',
           'stock_move', 'stock_quant', 'stock_location', 'cable_piece', 'stock_inventory', 'vendor_bill', 'vendor_bill_payment',
           'lead', 'lead_stage', 'lead_source', 'lead_lost_reason', 'service_contract', 'leave', 'leave_type', 'ticket', 'ticket_category', 'ticket_stage', 'ticket_team', 'debit_run', 'payment_run', 'qm_document', 'qm_doc_version', 'qm_doc_type', 'qm_process', 'qm_assessment', 'qm_hazard', 'qm_measure', 'lms_course', 'lms_completion', 'lms_assignment', 'lms_session', 'employee_function',
-        ].map((m) => `${m}.read`).concat([...SUPPLIER_PRICES_READ, ...SECURITIES_READ, 'stock_reorder_rule.read', 'attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read']),
+        ].map((m) => `${m}.read`).concat([...SUPPLIER_PRICES_READ, ...SECURITIES_READ, 'stock_reorder_rule.read', 'attendance_day.read', 'notes.write', 'notification.send', 'mail.send', 'lead.create', 'ticket.create', 'ticket.write', 'work_order.read', ...ACCEPTANCE_READ]),
       },
       {
         name: 'Dashboards gestalten',
@@ -195,7 +198,7 @@ export async function seed() {
         description: 'Stammdaten ansehen',
         permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom', 'company', 'project', 'task', 'task_stage', 'assignment', 'vehicle', 'form_entry', 'form_template', ...READONLY_SAFETY].map(
           (m) => `${m}.read`,
-        ).concat(EQUIPMENT_ALL),
+        ).concat(EQUIPMENT_ALL, ACCEPTANCE_READ),
       },
       {
         name: 'Prüfer Arbeitsmittel',
@@ -239,6 +242,8 @@ export async function seed() {
       { code: 'equipment', name: 'Arbeitsmittel (Inventarnummer)', prefix: 'BM-', padding: 5, nextNumber: 1 },
       { code: 'equipment_test', name: 'Prüfprotokoll', prefix: 'PP-', padding: 5, nextNumber: 1 },
       { code: 'driver_license_check', name: 'Führerscheinkontrolle', prefix: 'FK-', padding: 5, nextNumber: 1 },
+      { code: 'acceptance', name: 'Abnahme', prefix: 'ABN-', padding: 5, nextNumber: 1 },
+      { code: 'defect', name: 'Mangel', prefix: 'MG-', padding: 5, nextNumber: 1 },
     ];
     for (const s of seqDefs) await tx.insert(sequences).values(s).onConflictDoNothing({ target: sequences.code });
 

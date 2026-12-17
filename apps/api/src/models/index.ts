@@ -20,6 +20,7 @@ import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payr
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { equipmentKindModel, equipmentModel, equipmentTestModel } from './equipment';
 import { driverLicenseCheckModel, driverLicenseModel } from './drivers';
+import { acceptanceModel, defectModel } from './acceptance';
 import { priceListItemModel, priceListModel, textSnippetModel } from './pricing';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -143,6 +144,8 @@ export function registerAllModels() {
     vehicleContractTypeModel,
     driverLicenseModel,
     driverLicenseCheckModel,
+    acceptanceModel,
+    defectModel,
     expenseModel,
     expenseTripModel,
     expenseCountryModel,

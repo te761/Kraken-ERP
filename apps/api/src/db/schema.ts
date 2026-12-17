@@ -3337,6 +3337,109 @@ export const guarantees = pgTable(
   ],
 );
 
+/* ───────────── Abnahme und Mängel (Gewährleistung) ───────────── */
+
+/** Abnahme einer Leistung (Auftrag oder Projekt): Art, Vertragsgrundlage, Vorbehalte, Gewährleistung bis */
+export const acceptances = pgTable(
+  'acceptances',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    /** Gegenstand, z. B. „Teilabnahme Bauabschnitt 2“ */
+    name: varchar('name', { length: 200 }),
+    saleOrderId: integer('sale_order_id').references(() => saleOrders.id),
+    projectId: integer('project_id').references(() => projects.id),
+    /** Kunde (vom Auftrag bzw. Projekt) */
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** formal = förmlich, partial = Teilabnahme, fictitious = fiktiv (§ 640 Abs. 2 BGB), implied = durch schlüssiges Verhalten */
+    kind: varchar('kind', { length: 12 }).notNull().default('formal'),
+    /** vob = VOB/B (4 Jahre), bgb = Werkvertrag (5 Jahre bei Bauwerken) */
+    basis: varchar('basis', { length: 4 }).notNull().default('vob'),
+    warrantyYears: smallint('warranty_years').notNull(),
+    scope: text('scope'),
+    /** draft / requested (Abnahme verlangt) / accepted / refused */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    requestedOn: date('requested_on'),
+    deadline: date('deadline'),
+    appointmentAt: timestamp('appointment_at', { withTimezone: true }),
+    location: varchar('location', { length: 200 }),
+    acceptedOn: date('accepted_on'),
+    refusedOn: date('refused_on'),
+    refusalReason: text('refusal_reason'),
+    /** Vorbehalte: bekannte Mängel, Vertragsstrafe (§ 640 Abs. 3, § 341 Abs. 3 BGB) */
+    reservations: text('reservations'),
+    penaltyReserved: boolean('penalty_reserved').notNull().default(false),
+    customerRepresentative: varchar('customer_representative', { length: 150 }),
+    ourRepresentative: varchar('our_representative', { length: 150 }),
+    participants: text('participants'),
+    signedBy: varchar('signed_by', { length: 150 }),
+    signedAt: timestamp('signed_at', { withTimezone: true }),
+    /** Ende der Gewährleistung = Abnahme + Jahre */
+    warrantyEnd: date('warranty_end'),
+    openDefects: integer('open_defects').notNull().default(0),
+    notifiedDeadline: date('notified_deadline'),
+    notifiedWarranty: date('notified_warranty'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('acceptances_order_idx').on(t.saleOrderId),
+    index('acceptances_project_idx').on(t.projectId),
+    index('acceptances_partner_idx').on(t.partnerId),
+    index('acceptances_open_idx').on(t.deadline).where(sql`state = 'requested' AND active`),
+  ],
+);
+
+/** Mangel: bei der Abnahme, in der Gewährleistung oder während der Ausführung */
+export const defects = pgTable(
+  'defects',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    title: varchar('title', { length: 200 }).notNull(),
+    description: text('description'),
+    location: varchar('location', { length: 200 }),
+    acceptanceId: integer('acceptance_id').references(() => acceptances.id),
+    saleOrderId: integer('sale_order_id').references(() => saleOrders.id),
+    projectId: integer('project_id').references(() => projects.id),
+    partnerId: integer('partner_id').references(() => partners.id),
+    /** execution / acceptance / warranty / late (nach Ablauf der Gewährleistung) – rechnet die Datenbank */
+    phase: varchar('phase', { length: 12 }).notNull().default('execution'),
+    essential: boolean('essential').notNull().default(false),
+    reportedOn: date('reported_on').notNull(),
+    reportedBy: varchar('reported_by', { length: 150 }),
+    dueDate: date('due_date'),
+    responsibleUserId: integer('responsible_user_id').references(() => users.id),
+    subcontractorId: integer('subcontractor_id').references(() => partners.id),
+    /** open / in_progress / fixed (behoben) / closed (Beseitigung abgenommen) / rejected (kein Mangel) */
+    state: varchar('state', { length: 12 }).notNull().default('open'),
+    fixedOn: date('fixed_on'),
+    fixNote: text('fix_note'),
+    closedOn: date('closed_on'),
+    rejectionReason: text('rejection_reason'),
+    cost: numeric('cost', { precision: 14, scale: 2 }),
+    /** Verjährung dieses Mangels (VOB/B § 13 Abs. 5 Nr. 1), sonst Ende der Gewährleistung */
+    warrantyUntil: date('warranty_until'),
+    notifiedDue: date('notified_due'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('defects_acceptance_idx').on(t.acceptanceId),
+    index('defects_order_idx').on(t.saleOrderId),
+    index('defects_project_idx').on(t.projectId),
+    index('defects_partner_idx').on(t.partnerId),
+    index('defects_subcontractor_idx').on(t.subcontractorId),
+    index('defects_open_idx').on(t.dueDate).where(sql`state IN ('open', 'in_progress') AND active`),
+  ],
+);
+
 /** Freistellungsbescheinigung (§ 48b EStG) eines Nachunternehmers – allgemein oder nur für eine Bestellung */
 export const taxExemptions = pgTable(
   'tax_exemptions',

@@ -32,7 +32,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 - [Branchenneutral: eigene Felder, Vorlagenpakete, Module](docs/module/branchenneutral.md)
 
 **Funktionen je Bereich**
-- [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
+- [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Abnahme und Mängel (Gewährleistung)](docs/module/abnahme-maengel.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
 - [Vertrieb](docs/module/vertrieb.md) · [Gegliederte Angebote und GAEB](docs/module/gaeb.md) · [Lieferantenpreise und Datanorm](docs/module/lieferantenpreise-datanorm.md) · [Meldebestände und Nachbestellen](docs/module/meldebestaende.md) · [Preislisten und Textbausteine](docs/module/preislisten-textbausteine.md) · [Serviceverträge](docs/module/servicevertraege.md) · [SEPA-Lastschrift](docs/module/sepa-lastschrift.md) · [SEPA-Überweisung (Zahlungsläufe)](docs/module/sepa-ueberweisung.md) · [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](docs/module/sicherheiten-bauabzugsteuer.md)
 - [Qualitätsmanagement](docs/module/qualitaetsmanagement.md) · [Schulungen (LMS)](docs/module/schulungen.md) · [Tickets](docs/module/tickets.md) · [Prüfungen der Arbeitsmittel (DGUV V3)](docs/module/pruefungen-arbeitsmittel.md) · [Führerscheinkontrolle](docs/module/fuehrerscheinkontrolle.md)
 - [Suche und Dubletten](docs/module/suche-und-dubletten.md) · [Dashboards](docs/module/dashboards.md) · [Für alle Bereiche](docs/module/fuer-alle-bereiche.md) · [Datenschutz: Auskunft, Anonymisieren, Löschfristen](docs/module/datenschutz.md) · [Kalender-Abos (Outlook, Google, Handy)](docs/module/kalender-abo.md)
@@ -56,6 +56,9 @@ interface and the documentation are **in German**, and several features are buil
   SEPA direct debit, SEPA payment runs for supplier invoices (pain.001, with cash discount), service contracts,
   bank statement import (camt.053), retention money and guarantee bonds on customer and supplier invoices,
   German construction withholding tax (Bauabzugsteuer, 15 %) with exemption certificates and monthly returns
+- Acceptance and defects: acceptance request letter with deadline, acceptance protocol with reservations and signature,
+  deemed acceptance after the deadline (§ 640 BGB), warranty end per VOB/B or BGB that extends retention money and sets
+  guarantee return dates; defects with deadlines, subcontractor recourse letter, limitation per defect and reminders
 - Purchasing and stock (locations, cable pieces, inventory), supplier prices with Datanorm 4 import (wholesaler catalogs,
   discount groups), reorder points per warehouse and vehicle with purchase suggestions grouped by supplier and van
   refills from the warehouse, fleet with driving licence checks (licence classes incl. implied classes, check interval,

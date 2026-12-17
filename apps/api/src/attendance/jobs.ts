@@ -81,6 +81,8 @@ async function runAll() {
     if (isModuleOn('fleet')) await runJob('fleet_remind', 'always', (tx) => tx.execute(sql`SELECT fleet_remind()`));
     // Führerscheinkontrolle: Stand nach Datum, Erinnerungen an Fahrer und Fuhrparkverantwortliche
     if (isModuleOn('fleet')) await runJob('driver_license_remind', 'daily', (tx) => tx.execute(sql`SELECT driver_license_remind()`));
+    // Abnahme und Mängel: überfällige Mängel, abgelaufene Abnahmefristen, Gewährleistung endet mit offenen Mängeln
+    if (isModuleOn('acceptance')) await runJob('defect_remind', 'daily', (tx) => tx.execute(sql`SELECT defect_remind()`));
     // Arbeitsmittel: Zustand nach Datum, Fehlerquote, Erinnerungen (Defektmeldungen gehen sofort raus)
     if (isModuleOn('safety')) await runJob('equipment_remind', 'daily', (tx) => tx.execute(sql`SELECT equipment_remind()`));
     // fällige Sicherheitseinbehalte, Bürgschaften, Anmeldungen der Bauabzugsteuer, auslaufende Freistellungen
