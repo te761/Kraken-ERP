@@ -186,6 +186,12 @@ export const companyModel = defineModel({
       group: 'legal',
       help: 'Vorgabe für Fremdkosten aus Eingangsrechnungen, die an Kunden weiterberechnet werden; je Position änderbar',
     },
+    licenseCheckMonths: {
+      label: 'Führerscheinkontrolle alle … Monate',
+      type: 'int',
+      group: 'legal',
+      help: 'Fuhrpark: Halter müssen die Fahrerlaubnis ihrer Fahrer regelmäßig prüfen (§ 21 StVG); üblich sind 6 Monate. Am Führerschein änderbar.',
+    },
     defaultHourlyCost: {
       restricted: { perm: 'project.costing' },
       label: 'Kostensatz je Stunde (Vorgabe)',

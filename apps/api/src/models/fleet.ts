@@ -3,6 +3,7 @@ import { maintenanceTags, vehicleAccidents, vehicleCards, vehicleContracts, vehi
 import { defineModel } from '../core/model';
 import { UserError } from '../core/errors';
 import { formatDate } from '../core/pdf';
+import { LICENSE_CLASSES } from './drivers';
 
 export const FUEL_TYPES: [string, string][] = [
   ['diesel', 'Diesel'],
@@ -49,7 +50,14 @@ export const vehicleModel = defineModel({
         ['trailer', 'Anhänger'],
       ],
     },
-    driverId: { label: 'Fahrer/in', type: 'many2one', relation: 'employee', group: 'main', help: 'Wird bei Tankungen vorgeschlagen und bekommt Erinnerungen' },
+    driverId: { label: 'Fahrer/in', type: 'many2one', relation: 'employee', group: 'main', help: 'Wird bei Tankungen vorgeschlagen und bekommt Erinnerungen. Mit erfasstem Führerschein: nur, wenn er kontrolliert und nicht gesperrt ist.' },
+    requiredLicenseClass: {
+      label: 'Nötige Führerscheinklasse',
+      type: 'selection',
+      options: LICENSE_CLASSES,
+      group: 'main',
+      help: 'z. B. C1 für einen 7,5-Tonner oder BE mit schwerem Anhänger – ein neuer Fahrer braucht dann einen kontrollierten Führerschein mit dieser Klasse (eingeschlossene Klassen zählen mit)',
+    },
     fuelType: { label: 'Kraftstoff', type: 'selection', options: FUEL_TYPES, group: 'main' },
     odometer: { label: 'Kilometerstand', type: 'int', readonly: true, list: true, group: 'fuel', help: 'Letzter gemeldeter Stand' },
     odometerDay: { label: 'Stand vom', type: 'date', readonly: true, group: 'fuel' },

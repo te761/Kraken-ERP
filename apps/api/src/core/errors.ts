@@ -31,6 +31,7 @@ const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
   leaves_no_overlap: ['In diesem Zeitraum ist schon eine Abwesenheit beantragt oder genehmigt', 'dateFrom'],
   attendances_no_overlap: ['Die Zeiten überschneiden sich mit einer anderen Anwesenheit', 'checkIn'],
   employees_deputy_not_self_ck: ['Niemand kann sich selbst vertreten', 'deputyId'],
+  driver_licenses_employee_uq: ['Für diesen Mitarbeiter ist schon ein Führerschein erfasst – bitte den vorhandenen ändern (oder archivieren)', 'employeeId'],
 };
 
 /**

@@ -131,6 +131,8 @@ export const companies = pgTable('companies', {
     retentionRequestsYears: smallint('retention_requests_years').notNull().default(3),
     /** Kalender-Abos (ICS) für Benutzer mit diesem Hauptunternehmen erlaubt */
     calendarFeeds: boolean('calendar_feeds').notNull().default(true),
+    /** Führerscheinkontrolle: Frist in Monaten (Halterhaftung § 21 StVG; üblich halbjährlich) */
+    licenseCheckMonths: smallint('license_check_months').notNull().default(6),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -632,6 +634,8 @@ export const vehicles = pgTable(
     /** letzter bekannter Kilometerstand (hält die Datenbank aus den Meldungen aktuell) */
     odometer: integer('odometer'),
     odometerDay: date('odometer_day'),
+    /** nötige Fahrerlaubnisklasse (z. B. C1 für 7,5 t): der Fahrer braucht einen geprüften Führerschein mit dieser Klasse */
+    requiredLicenseClass: varchar('required_license_class', { length: 4 }),
     ...custom,
     ...tracking,
   },
@@ -1720,6 +1724,83 @@ export const equipmentTests = pgTable(
 
 /** Letzte Sammel-Erinnerung je Unternehmen an die Prüfverantwortlichen */
 export const equipmentReminders = pgTable('equipment_reminders', {
+  companyId: integer('company_id')
+    .primaryKey()
+    .references(() => companies.id, { onDelete: 'cascade' }),
+  sentOn: date('sent_on').notNull(),
+  overdue: integer('overdue').notNull().default(0),
+});
+
+/* ───────────── Führerscheinkontrolle (Fuhrpark) ───────────── */
+
+/** Führerschein je Mitarbeiter: Klassen, Befristungen, Kontrollfrist; Stand, Fälligkeit und Sperre pflegt die Datenbank */
+export const driverLicenses = pgTable(
+  'driver_licenses',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    displayName: varchar('display_name', { length: 200 }),
+    licenseNumber: varchar('license_number', { length: 40 }),
+    classes: text('classes').array().notNull().default(sql`'{}'::text[]`),
+    issuedOn: date('issued_on'),
+    issuingAuthority: varchar('issuing_authority', { length: 150 }),
+    /** Gültigkeit des Dokuments (Feld 4b, Kartenführerschein seit 2013: 15 Jahre) */
+    cardValidUntil: date('card_valid_until'),
+    /** Klassen C1, C1E, C, CE, D1, D1E, D, DE sind befristet (5 Jahre, Feld 11) */
+    heavyValidUntil: date('heavy_valid_until'),
+    /** Berufskraftfahrerqualifikation (Schlüsselzahl 95) */
+    code95Until: date('code95_until'),
+    restrictions: varchar('restrictions', { length: 200 }),
+    intervalMonths: smallint('interval_months'),
+    intervalEffective: smallint('interval_effective'),
+    lastCheckOn: date('last_check_on'),
+    lastResult: varchar('last_result', { length: 10 }),
+    nextCheckDue: date('next_check_due'),
+    state: varchar('state', { length: 10 }).notNull().default('unknown'),
+    blocked: boolean('blocked').notNull().default(false),
+    notifiedState: varchar('notified_state', { length: 10 }),
+    notifiedExpiry: date('notified_expiry'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('driver_licenses_employee_uq').on(t.employeeId).where(sql`${t.active}`),
+    index('driver_licenses_due_idx').on(t.nextCheckDue).where(sql`${t.active}`),
+  ],
+);
+
+/** Führerscheinkontrolle: Vorlage des Originals oder elektronische Prüfung, Ergebnis, Prüfer */
+export const driverLicenseChecks = pgTable(
+  'driver_license_checks',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    licenseId: integer('license_id')
+      .notNull()
+      .references(() => driverLicenses.id),
+    employeeId: integer('employee_id').references(() => employees.id),
+    checkedOn: date('checked_on').notNull(),
+    method: varchar('method', { length: 12 }).notNull().default('original'),
+    result: varchar('result', { length: 10 }).notNull(),
+    checkerName: varchar('checker_name', { length: 150 }).notNull(),
+    checkerUserId: integer('checker_user_id').references(() => users.id),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('driver_license_checks_license_idx').on(t.licenseId, t.checkedOn),
+    index('driver_license_checks_employee_idx').on(t.employeeId),
+  ],
+);
+
+/** Letzte Sammel-Erinnerung je Unternehmen an die Fuhrparkverantwortlichen */
+export const driverLicenseReminders = pgTable('driver_license_reminders', {
   companyId: integer('company_id')
     .primaryKey()
     .references(() => companies.id, { onDelete: 'cascade' }),

@@ -34,7 +34,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 **Funktionen je Bereich**
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
 - [Vertrieb](docs/module/vertrieb.md) · [Gegliederte Angebote und GAEB](docs/module/gaeb.md) · [Lieferantenpreise und Datanorm](docs/module/lieferantenpreise-datanorm.md) · [Meldebestände und Nachbestellen](docs/module/meldebestaende.md) · [Preislisten und Textbausteine](docs/module/preislisten-textbausteine.md) · [Serviceverträge](docs/module/servicevertraege.md) · [SEPA-Lastschrift](docs/module/sepa-lastschrift.md) · [SEPA-Überweisung (Zahlungsläufe)](docs/module/sepa-ueberweisung.md) · [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](docs/module/sicherheiten-bauabzugsteuer.md)
-- [Qualitätsmanagement](docs/module/qualitaetsmanagement.md) · [Schulungen (LMS)](docs/module/schulungen.md) · [Tickets](docs/module/tickets.md) · [Prüfungen der Arbeitsmittel (DGUV V3)](docs/module/pruefungen-arbeitsmittel.md)
+- [Qualitätsmanagement](docs/module/qualitaetsmanagement.md) · [Schulungen (LMS)](docs/module/schulungen.md) · [Tickets](docs/module/tickets.md) · [Prüfungen der Arbeitsmittel (DGUV V3)](docs/module/pruefungen-arbeitsmittel.md) · [Führerscheinkontrolle](docs/module/fuehrerscheinkontrolle.md)
 - [Suche und Dubletten](docs/module/suche-und-dubletten.md) · [Dashboards](docs/module/dashboards.md) · [Für alle Bereiche](docs/module/fuer-alle-bereiche.md) · [Datenschutz: Auskunft, Anonymisieren, Löschfristen](docs/module/datenschutz.md) · [Kalender-Abos (Outlook, Google, Handy)](docs/module/kalender-abo.md)
 
 **Hinweise**
@@ -58,7 +58,8 @@ interface and the documentation are **in German**, and several features are buil
   German construction withholding tax (Bauabzugsteuer, 15 %) with exemption certificates and monthly returns
 - Purchasing and stock (locations, cable pieces, inventory), supplier prices with Datanorm 4 import (wholesaler catalogs,
   discount groups), reorder points per warehouse and vehicle with purchase suggestions grouped by supplier and van
-  refills from the warehouse, fleet, time tracking (app and kiosk), leave, expenses,
+  refills from the warehouse, fleet with driving licence checks (licence classes incl. implied classes, check interval,
+  drivers without a valid check cannot be assigned to vehicles, reminders), time tracking (app and kiosk), leave, expenses,
   payroll export (DATEV LODAS)
 - Quality management, training (LMS, SCORM), helpdesk tickets, dashboards, custom fields and industry template packages
 - Equipment inspections (DGUV V3, BetrSichV): register of power tools, cable reels, RCDs, ladders, lifting gear and fall

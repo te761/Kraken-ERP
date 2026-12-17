@@ -14284,6 +14284,205 @@ describe('Preislisten und Textbausteine: Kundenpreise, Staffeln, Kategorien, Nac
 // Offizielle Prüfregeln (XSD, EN 16931, XRechnung) über tools/einvoice-check – braucht Python mit saxonche/lxml/pypdf
 // und die Regeln im Cache (erster Lauf klont sie). Ohne diese Voraussetzungen wird der Test übersprungen; EINVOICE_CHECK=1 erzwingt ihn.
 // Steht als letzter Block in der Datei: so prüft er die Rechnungen aller Abschnitte davor. Neue Abschnitte gehören darüber.
+describe('Führerscheinkontrolle: Klassen, Kontrollfrist, Sperre, Fahrzeug mit Klasse, Erinnerungen, Datenschutz', () => {
+  let pgc, today, dispoId, mona, monaTok, monaEmp, monaUserId, otto, lic, vehicle;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const months = async (d, n) => (await sqlq(`SELECT ($1::date + make_interval(months => $2))::date::text AS d`, [d, n]))[0].d;
+  const days = async (n) => (await sqlq(`SELECT (kraken_local_day(now()) + $1::int)::text AS d`, [n]))[0].d;
+  const getLic = async (id, who = admin) => (await who.get(`/models/driver_license/${id}`)).data;
+  const check = (id, body) => admin.post(`/models/driver_license/${id}/actions/recordCheck`, { checkedOn: today, method: 'original', result: 'valid', ...body });
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    today = (await sqlq(`SELECT kraken_local_day(now())::text AS d`))[0].d;
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const roleId = (n) => roles.find((r) => r.name === n).id;
+    let u = await admin.post('/models/user', { name: 'Dora Dispo', login: 'dora.dispo@example.com', password: 'dora-dispo-1234', companyId: 1, roleIds: [roleId('Disposition')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    dispoId = u.data.id;
+    u = await admin.post('/models/user', { name: 'Fritz Fahrer', login: 'fritz.fahrer@example.com', password: 'fritz-fahr-1234', companyId: 1, roleIds: [roleId('Monteur')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    monaUserId = u.data.id;
+    monaEmp = (await admin.post('/models/employee', { firstName: 'Fritz', lastName: 'Fahrer', weeklyHours: '40', userId: u.data.id, entryDate: '2020-01-01' })).data;
+    monaTok = (await call(null, 'POST', '/auth/login', { login: 'fritz.fahrer@example.com', password: 'fritz-fahr-1234' })).data.token;
+    mona = as(monaTok);
+    otto = (await admin.post('/models/employee', { firstName: 'Otto', lastName: 'Ohneschein', weeklyHours: '40', entryDate: '2020-01-01' })).data;
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Führerschein: Klassen geordnet, C/D braucht Befristung, ohne Kontrolle gesperrt, einer je Mitarbeiter', async () => {
+    let r = await admin.post('/models/driver_license', { employeeId: monaEmp.id, classes: ['CE', 'B', 'C'], licenseNumber: ' b072rrE2i55 ' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.ok(r.data.fields?.heavyValidUntil, JSON.stringify(r.data));
+    assert.equal((await admin.post('/models/driver_license', { employeeId: monaEmp.id, classes: ['X'] })).status, 400, 'unbekannte Klasse');
+
+    r = await admin.post('/models/driver_license', { employeeId: monaEmp.id, classes: ['CE', 'B', 'C', 'BE'], heavyValidUntil: await days(400), cardValidUntil: await days(3000), licenseNumber: ' b072rrE2i55 ' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    lic = r.data;
+    assert.deepEqual(lic.classes, ['B', 'BE', 'C', 'CE']);
+    assert.deepEqual([lic.displayName, lic.licenseNumber, lic.companyId], ['Führerschein Fritz Fahrer', 'B072RRE2I55', 1]);
+    assert.deepEqual([lic.state, lic.blocked, lic.intervalEffective, lic.nextCheckDue], ['unknown', true, 6, null]);
+
+    r = await admin.post('/models/driver_license', { employeeId: monaEmp.id, classes: ['B'] });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /schon ein Führerschein erfasst/);
+    assert.ok(r.data.fields?.employeeId);
+    assert.equal((await admin.patch(`/models/driver_license/${lic.id}`, { employeeId: otto.id })).status, 400, 'gehört fest zum Mitarbeiter');
+
+    // eingeschlossene Klassen nach FeV § 6 Abs. 3, auch mit Bedingung
+    const expand = async (c) => (await sqlq(`SELECT license_classes_expand($1::text[]) AS x`, [c]))[0].x;
+    assert.deepEqual(await expand(['A']), ['AM', 'A1', 'A2', 'A']);
+    assert.deepEqual(await expand(['B', 'C', 'CE']), ['AM', 'B', 'BE', 'C1', 'C1E', 'C', 'CE', 'L', 'T']);
+    assert.ok((await expand(['C', 'CE', 'D1'])).includes('D1E'), 'CE mit D1 berechtigt zu D1E');
+    assert.ok(!(await expand(['C', 'CE'])).includes('D1E'));
+    assert.ok((await expand(['C1', 'D', 'DE'])).includes('C1E'), 'DE mit C1 berechtigt zu C1E');
+  });
+
+  test('Kontrolle: nächste Fälligkeit nach Frist des Unternehmens oder eigener, nicht in Ordnung sperrt', async () => {
+    assert.equal((await check(lic.id, { checkedOn: await days(1) })).status, 400, 'nicht in der Zukunft');
+    let r = await check(lic.id, { result: 'invalid' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.ok(r.data.fields?.notes || /nicht in Ordnung war/.test(r.data.message), JSON.stringify(r.data));
+
+    r = await check(lic.id, { checkedOn: await days(-10) });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /nächste am/);
+    let l = await getLic(lic.id);
+    assert.deepEqual([l.state, l.blocked, l.lastCheckOn, l.lastResult, l.nextCheckDue], ['ok', false, await days(-10), 'valid', await months(await days(-10), 6)]);
+    const checks = (await admin.get(`/models/driver_license_check?f.licenseId=${lic.id}`)).data.items;
+    assert.equal(checks.length, 1);
+    assert.match(checks[0].number, /^FK-\d{5}$/);
+    assert.deepEqual([checks[0].employeeId, checks[0].checkerUserId, checks[0].method], [monaEmp.id, 1, 'original']);
+
+    // Frist des Unternehmens ändert die Fälligkeit; eigene Frist geht vor
+    assert.equal((await admin.patch('/models/company/1', { licenseCheckMonths: 3 })).status, 200);
+    l = await getLic(lic.id);
+    assert.deepEqual([l.intervalEffective, l.nextCheckDue], [3, await months(await days(-10), 3)]);
+    l = (await admin.patch(`/models/driver_license/${lic.id}`, { intervalMonths: 12 })).data;
+    assert.deepEqual([l.intervalEffective, l.nextCheckDue], [12, await months(await days(-10), 12)]);
+    await admin.patch(`/models/driver_license/${lic.id}`, { intervalMonths: null });
+    assert.equal((await admin.patch('/models/company/1', { licenseCheckMonths: 6 })).status, 200);
+
+    // nicht in Ordnung (mit Bemerkung): gesperrt; spätere Kontrolle in Ordnung hebt es auf
+    r = await admin.post('/models/driver_license_check', { licenseId: lic.id, checkedOn: await days(-2), result: 'invalid', notes: 'Fahrverbot einen Monat' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.checkerName, (await sqlq(`SELECT name FROM users WHERE id = 1`))[0].name);
+    const bad = r.data;
+    l = await getLic(lic.id);
+    assert.deepEqual([l.state, l.blocked, l.nextCheckDue], ['invalid', true, null]);
+    r = await check(lic.id);
+    l = await getLic(lic.id);
+    assert.deepEqual([l.state, l.blocked, l.nextCheckDue], ['ok', false, await months(today, 6)]);
+    // gelöschte Kontrolle: Stand aus der vorigen
+    assert.equal((await admin.patch(`/models/driver_license_check/${bad.id}`, { checkedOn: await days(-1) })).status, 200);
+    assert.equal((await getLic(lic.id)).state, 'ok', 'die neueste zählt');
+
+    // Dokument abgelaufen: gesperrt
+    l = (await admin.patch(`/models/driver_license/${lic.id}`, { cardValidUntil: await days(-1) })).data;
+    assert.deepEqual([l.state, l.blocked], ['expired', true]);
+    l = (await admin.patch(`/models/driver_license/${lic.id}`, { cardValidUntil: await days(3000) })).data;
+    assert.equal(l.state, 'ok');
+  });
+
+  test('Fahrzeug: Fahrer nur mit kontrolliertem Führerschein, nötige Klasse mit eingeschlossenen Klassen', async () => {
+    // ohne erfassten Führerschein und ohne Klasse am Fahrzeug: wie bisher (nichts erfasst = nichts geprüft)
+    let r = await admin.post('/models/vehicle', { name: 'Caddy Kundendienst', licensePlate: 'FK-TE 1', type: 'van', driverId: otto.id });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    // mit nötiger Klasse braucht es einen Führerschein
+    r = await admin.post('/models/vehicle', { name: 'Kipper 7,5 t', licensePlate: 'FK-TE 2', type: 'truck', requiredLicenseClass: 'C1', driverId: otto.id });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /Otto Ohneschein hat keinen erfassten Führerschein – für dieses Fahrzeug ist Klasse C1 nötig/);
+    assert.ok(r.data.fields?.driverId);
+
+    // C schließt C1 ein
+    r = await admin.post('/models/vehicle', { name: 'Kipper 7,5 t', licensePlate: 'FK-TE 2', type: 'truck', requiredLicenseClass: 'C1', driverId: monaEmp.id });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    vehicle = r.data;
+    // Klasse D fehlt: am vorhandenen Fahrzeug zeigt der Fehler auf die Klasse
+    r = await admin.patch(`/models/vehicle/${vehicle.id}`, { requiredLicenseClass: 'D' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /keine Fahrerlaubnis der Klasse D$/);
+    assert.ok(r.data.fields?.requiredLicenseClass);
+
+    // C/D abgelaufen
+    await admin.patch(`/models/vehicle/${vehicle.id}`, { driverId: null });
+    await admin.patch(`/models/driver_license/${lic.id}`, { heavyValidUntil: await days(-1) });
+    r = await admin.patch(`/models/vehicle/${vehicle.id}`, { driverId: monaEmp.id });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Klasse C1 ist am .* abgelaufen/);
+    await admin.patch(`/models/driver_license/${lic.id}`, { heavyValidUntil: await days(400) });
+
+    // ein schon zugeordneter Fahrer bleibt, wenn die Kontrolle später überfällig wird (die Erinnerung meldet ihn)
+    const caddy = (await admin.get('/models/vehicle?q=Caddy%20Kundendienst')).data.items[0];
+    assert.equal((await admin.patch(`/models/vehicle/${caddy.id}`, { driverId: monaEmp.id })).status, 200);
+
+    // gesperrt (Kontrolle überfällig): keinem Fahrzeug neu zuordnen
+    await sqlq(`UPDATE driver_license_checks SET checked_on = kraken_local_day(now()) - 200 WHERE license_id = $1`, [lic.id]);
+    await sqlq(`SELECT driver_license_refresh($1)`, [lic.id]);
+    const l = await getLic(lic.id);
+    assert.deepEqual([l.state, l.blocked], ['overdue', true]);
+    r = await admin.patch(`/models/vehicle/${vehicle.id}`, { driverId: monaEmp.id });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Fritz Fahrer darf nicht fahren: Führerscheinkontrolle überfällig seit/);
+    // andere Änderungen am Fahrzeug mit dem schon zugeordneten Fahrer gehen weiter
+    assert.equal((await admin.patch(`/models/vehicle/${caddy.id}`, { name: 'Caddy Kundendienst 2' })).status, 200);
+  });
+
+  test('Monteur sieht nur den eigenen; Erinnerungen an Fahrer und Disposition; Nachweis als PDF', async () => {
+    const other = (await admin.post('/models/driver_license', { employeeId: otto.id, classes: ['B'] })).data;
+    let list = (await mona.get('/models/driver_license')).data.items;
+    assert.deepEqual(list.map((x) => x.id), [lic.id]);
+    assert.equal((await mona.get(`/models/driver_license/${other.id}`)).status, 404);
+    assert.equal((await mona.post(`/models/driver_license/${lic.id}/actions/recordCheck`, { checkedOn: today, method: 'original', result: 'valid' })).status, 403);
+    assert.equal((await mona.get(`/models/driver_license_check?f.licenseId=${other.id}`)).data.items.length, 0);
+
+    await sqlq(`DELETE FROM notifications WHERE topic = 'fleet'`);
+    await sqlq(`DELETE FROM driver_license_reminders`);
+    await sqlq(`UPDATE driver_licenses SET card_valid_until = kraken_local_day(now()) + 30, notified_expiry = NULL WHERE id = $1`, [lic.id]);
+    await sqlq(`SELECT driver_license_remind()`);
+    let mine = await sqlq(`SELECT title, body, url FROM notifications WHERE user_id = $1 AND topic = 'fleet' ORDER BY id`, [monaUserId]);
+    assert.deepEqual(mine.map((n) => n.title), ['Führerscheinkontrolle überfällig', 'Führerschein: Verlängerung rechtzeitig beantragen']);
+    assert.match(mine[0].body, /keine Firmenfahrzeuge fahren/);
+    assert.equal(mine[0].url, `/m/driver_license/${lic.id}`);
+    const summary = await sqlq(`SELECT title, body, url FROM notifications WHERE user_id = $1 AND topic = 'fleet'`, [dispoId]);
+    assert.equal(summary.length, 1, JSON.stringify(summary));
+    assert.match(summary[0].title, /^Führerscheinkontrollen: 1 überfällig, 0 bald fällig$/);
+    assert.match(summary[0].body, /1 Fahrzeug\(e\) mit gesperrtem Fahrer/);
+    assert.match(summary[0].body, /1 noch nie kontrolliert/);
+    const sent = async () => (await sqlq(`SELECT count(*)::int AS n FROM notifications WHERE topic = 'fleet'`))[0].n;
+    const before = await sent();
+    await sqlq(`SELECT driver_license_remind()`);
+    assert.equal(await sent(), before, 'nichts doppelt');
+
+    // Kontrolle in Ordnung hebt die Sperre auf; bald fällig: neue Stufe
+    assert.equal((await check(lic.id, { checkedOn: await days(-175) })).status, 200);
+    assert.equal((await getLic(lic.id)).state, 'due');
+    await sqlq(`SELECT driver_license_remind()`);
+    mine = await sqlq(`SELECT title, body FROM notifications WHERE user_id = $1 AND topic = 'fleet' ORDER BY id`, [monaUserId]);
+    assert.equal(mine.at(-1).title, 'Führerscheinkontrolle fällig');
+    assert.match(mine.at(-1).body, /bis \d\d\.\d\d\.\d{4} im Original vor/);
+
+    const res = await fetch(`${BASE}/models/driver_license/${lic.id}/pdf`, { headers: { authorization: `Bearer ${monaTok}` } });
+    assert.equal(res.status, 200);
+    assert.equal(Buffer.from(await res.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
+  });
+
+  test('Datenschutz: Anonymisieren löscht Führerschein und Kontrollen samt Spuren', async () => {
+    const leaver = (await admin.post('/models/employee', { firstName: 'Lea', lastName: 'Ausgeschieden', weeklyHours: '40', entryDate: '2019-01-01', exitDate: '2024-06-30' })).data;
+    const l = (await admin.post('/models/driver_license', { employeeId: leaver.id, classes: ['B'], licenseNumber: 'L0SCHEN123' })).data;
+    assert.equal((await check(l.id)).status, 200);
+    await sqlq(`SELECT privacy_anonymize_employee($1, 1)`, [leaver.id]);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM driver_licenses WHERE employee_id = $1`, [leaver.id]))[0].n, 0);
+    assert.equal((await sqlq(`SELECT count(*)::int AS n FROM driver_license_checks WHERE employee_id = $1`, [leaver.id]))[0].n, 0);
+    const traces = await sqlq(`SELECT count(*)::int AS n FROM events WHERE model IN ('driver_license', 'driver_license_check') AND data::text LIKE '%L0SCHEN123%'`);
+    assert.equal(traces[0].n, 0, 'keine Führerscheinnummer in den Ereignissen');
+  });
+});
+
 describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
   test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
     const { spawnSync } = await import('node:child_process');
