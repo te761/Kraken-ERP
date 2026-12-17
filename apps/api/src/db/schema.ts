@@ -131,6 +131,8 @@ export const companies = pgTable('companies', {
     retentionRequestsYears: smallint('retention_requests_years').notNull().default(3),
     /** Kalender-Abos (ICS) für Benutzer mit diesem Hauptunternehmen erlaubt */
     calendarFeeds: boolean('calendar_feeds').notNull().default(true),
+    /** Führerscheinkontrolle: Frist in Monaten (Halterhaftung § 21 StVG; üblich halbjährlich) */
+    licenseCheckMonths: smallint('license_check_months').notNull().default(6),
   /** Kürzel in Rechnungsnummern weiterer Unternehmen, z. B. „NB“ → RE-NB-2026-00001 */
   numberPrefix: varchar('number_prefix', { length: 10 }),
   active: boolean('active').notNull().default(true),
@@ -632,6 +634,8 @@ export const vehicles = pgTable(
     /** letzter bekannter Kilometerstand (hält die Datenbank aus den Meldungen aktuell) */
     odometer: integer('odometer'),
     odometerDay: date('odometer_day'),
+    /** nötige Fahrerlaubnisklasse (z. B. C1 für 7,5 t): der Fahrer braucht einen geprüften Führerschein mit dieser Klasse */
+    requiredLicenseClass: varchar('required_license_class', { length: 4 }),
     ...custom,
     ...tracking,
   },
@@ -1047,6 +1051,8 @@ export const saleOrderLines = pgTable(
     /** Preis aus dieser Regel einer Preisliste; „von Hand“ = Preis oder Rabatt selbst eingetragen */
     priceRuleId: integer('price_rule_id').references((): AnyPgColumn => priceListItems.id),
     priceManual: boolean('price_manual').notNull().default(false),
+    /** aus diesem Nachtrag (beim Beauftragen des Nachtrags angelegt) */
+    changeOrderId: integer('change_order_id').references((): AnyPgColumn => changeOrders.id),
     active: boolean('active').notNull().default(true),
     ...custom,
     ...tracking,
@@ -1054,6 +1060,7 @@ export const saleOrderLines = pgTable(
   (t) => [
     index('sale_order_lines_order_idx').on(t.orderId),
     index('sale_order_lines_product_idx').on(t.productId),
+    index('sale_order_lines_change_order_idx').on(t.changeOrderId).where(sql`change_order_id IS NOT NULL`),
   ],
 );
 
@@ -1720,6 +1727,83 @@ export const equipmentTests = pgTable(
 
 /** Letzte Sammel-Erinnerung je Unternehmen an die Prüfverantwortlichen */
 export const equipmentReminders = pgTable('equipment_reminders', {
+  companyId: integer('company_id')
+    .primaryKey()
+    .references(() => companies.id, { onDelete: 'cascade' }),
+  sentOn: date('sent_on').notNull(),
+  overdue: integer('overdue').notNull().default(0),
+});
+
+/* ───────────── Führerscheinkontrolle (Fuhrpark) ───────────── */
+
+/** Führerschein je Mitarbeiter: Klassen, Befristungen, Kontrollfrist; Stand, Fälligkeit und Sperre pflegt die Datenbank */
+export const driverLicenses = pgTable(
+  'driver_licenses',
+  {
+    id: serial('id').primaryKey(),
+    employeeId: integer('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    displayName: varchar('display_name', { length: 200 }),
+    licenseNumber: varchar('license_number', { length: 40 }),
+    classes: text('classes').array().notNull().default(sql`'{}'::text[]`),
+    issuedOn: date('issued_on'),
+    issuingAuthority: varchar('issuing_authority', { length: 150 }),
+    /** Gültigkeit des Dokuments (Feld 4b, Kartenführerschein seit 2013: 15 Jahre) */
+    cardValidUntil: date('card_valid_until'),
+    /** Klassen C1, C1E, C, CE, D1, D1E, D, DE sind befristet (5 Jahre, Feld 11) */
+    heavyValidUntil: date('heavy_valid_until'),
+    /** Berufskraftfahrerqualifikation (Schlüsselzahl 95) */
+    code95Until: date('code95_until'),
+    restrictions: varchar('restrictions', { length: 200 }),
+    intervalMonths: smallint('interval_months'),
+    intervalEffective: smallint('interval_effective'),
+    lastCheckOn: date('last_check_on'),
+    lastResult: varchar('last_result', { length: 10 }),
+    nextCheckDue: date('next_check_due'),
+    state: varchar('state', { length: 10 }).notNull().default('unknown'),
+    blocked: boolean('blocked').notNull().default(false),
+    notifiedState: varchar('notified_state', { length: 10 }),
+    notifiedExpiry: date('notified_expiry'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    uniqueIndex('driver_licenses_employee_uq').on(t.employeeId).where(sql`${t.active}`),
+    index('driver_licenses_due_idx').on(t.nextCheckDue).where(sql`${t.active}`),
+  ],
+);
+
+/** Führerscheinkontrolle: Vorlage des Originals oder elektronische Prüfung, Ergebnis, Prüfer */
+export const driverLicenseChecks = pgTable(
+  'driver_license_checks',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    licenseId: integer('license_id')
+      .notNull()
+      .references(() => driverLicenses.id),
+    employeeId: integer('employee_id').references(() => employees.id),
+    checkedOn: date('checked_on').notNull(),
+    method: varchar('method', { length: 12 }).notNull().default('original'),
+    result: varchar('result', { length: 10 }).notNull(),
+    checkerName: varchar('checker_name', { length: 150 }).notNull(),
+    checkerUserId: integer('checker_user_id').references(() => users.id),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('driver_license_checks_license_idx').on(t.licenseId, t.checkedOn),
+    index('driver_license_checks_employee_idx').on(t.employeeId),
+  ],
+);
+
+/** Letzte Sammel-Erinnerung je Unternehmen an die Fuhrparkverantwortlichen */
+export const driverLicenseReminders = pgTable('driver_license_reminders', {
   companyId: integer('company_id')
     .primaryKey()
     .references(() => companies.id, { onDelete: 'cascade' }),
@@ -3253,6 +3337,183 @@ export const guarantees = pgTable(
     index('guarantees_sale_order_idx').on(t.saleOrderId),
     index('guarantees_purchase_order_idx').on(t.purchaseOrderId),
     index('guarantees_open_idx').on(t.returnDue).where(sql`state = 'active' AND active`),
+  ],
+);
+
+/* ───────────── Abnahme und Mängel (Gewährleistung) ───────────── */
+
+/** Abnahme einer Leistung (Auftrag oder Projekt): Art, Vertragsgrundlage, Vorbehalte, Gewährleistung bis */
+export const acceptances = pgTable(
+  'acceptances',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    /** Gegenstand, z. B. „Teilabnahme Bauabschnitt 2“ */
+    name: varchar('name', { length: 200 }),
+    saleOrderId: integer('sale_order_id').references(() => saleOrders.id),
+    projectId: integer('project_id').references(() => projects.id),
+    /** Kunde (vom Auftrag bzw. Projekt) */
+    partnerId: integer('partner_id')
+      .notNull()
+      .references(() => partners.id),
+    /** formal = förmlich, partial = Teilabnahme, fictitious = fiktiv (§ 640 Abs. 2 BGB), implied = durch schlüssiges Verhalten */
+    kind: varchar('kind', { length: 12 }).notNull().default('formal'),
+    /** vob = VOB/B (4 Jahre), bgb = Werkvertrag (5 Jahre bei Bauwerken) */
+    basis: varchar('basis', { length: 4 }).notNull().default('vob'),
+    warrantyYears: smallint('warranty_years').notNull(),
+    scope: text('scope'),
+    /** draft / requested (Abnahme verlangt) / accepted / refused */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    requestedOn: date('requested_on'),
+    deadline: date('deadline'),
+    appointmentAt: timestamp('appointment_at', { withTimezone: true }),
+    location: varchar('location', { length: 200 }),
+    acceptedOn: date('accepted_on'),
+    refusedOn: date('refused_on'),
+    refusalReason: text('refusal_reason'),
+    /** Vorbehalte: bekannte Mängel, Vertragsstrafe (§ 640 Abs. 3, § 341 Abs. 3 BGB) */
+    reservations: text('reservations'),
+    penaltyReserved: boolean('penalty_reserved').notNull().default(false),
+    customerRepresentative: varchar('customer_representative', { length: 150 }),
+    ourRepresentative: varchar('our_representative', { length: 150 }),
+    participants: text('participants'),
+    signedBy: varchar('signed_by', { length: 150 }),
+    signedAt: timestamp('signed_at', { withTimezone: true }),
+    /** Ende der Gewährleistung = Abnahme + Jahre */
+    warrantyEnd: date('warranty_end'),
+    openDefects: integer('open_defects').notNull().default(0),
+    notifiedDeadline: date('notified_deadline'),
+    notifiedWarranty: date('notified_warranty'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('acceptances_order_idx').on(t.saleOrderId),
+    index('acceptances_project_idx').on(t.projectId),
+    index('acceptances_partner_idx').on(t.partnerId),
+    index('acceptances_open_idx').on(t.deadline).where(sql`state = 'requested' AND active`),
+  ],
+);
+
+/** Mangel: bei der Abnahme, in der Gewährleistung oder während der Ausführung */
+export const defects = pgTable(
+  'defects',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    title: varchar('title', { length: 200 }).notNull(),
+    description: text('description'),
+    location: varchar('location', { length: 200 }),
+    acceptanceId: integer('acceptance_id').references(() => acceptances.id),
+    saleOrderId: integer('sale_order_id').references(() => saleOrders.id),
+    projectId: integer('project_id').references(() => projects.id),
+    partnerId: integer('partner_id').references(() => partners.id),
+    /** execution / acceptance / warranty / late (nach Ablauf der Gewährleistung) – rechnet die Datenbank */
+    phase: varchar('phase', { length: 12 }).notNull().default('execution'),
+    essential: boolean('essential').notNull().default(false),
+    reportedOn: date('reported_on').notNull(),
+    reportedBy: varchar('reported_by', { length: 150 }),
+    dueDate: date('due_date'),
+    responsibleUserId: integer('responsible_user_id').references(() => users.id),
+    subcontractorId: integer('subcontractor_id').references(() => partners.id),
+    /** open / in_progress / fixed (behoben) / closed (Beseitigung abgenommen) / rejected (kein Mangel) */
+    state: varchar('state', { length: 12 }).notNull().default('open'),
+    fixedOn: date('fixed_on'),
+    fixNote: text('fix_note'),
+    closedOn: date('closed_on'),
+    rejectionReason: text('rejection_reason'),
+    cost: numeric('cost', { precision: 14, scale: 2 }),
+    /** Verjährung dieses Mangels (VOB/B § 13 Abs. 5 Nr. 1), sonst Ende der Gewährleistung */
+    warrantyUntil: date('warranty_until'),
+    notifiedDue: date('notified_due'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('defects_acceptance_idx').on(t.acceptanceId),
+    index('defects_order_idx').on(t.saleOrderId),
+    index('defects_project_idx').on(t.projectId),
+    index('defects_partner_idx').on(t.partnerId),
+    index('defects_subcontractor_idx').on(t.subcontractorId),
+    index('defects_open_idx').on(t.dueDate).where(sql`state IN ('open', 'in_progress') AND active`),
+  ],
+);
+
+/** Nachtrag zum Auftrag: zusätzliche oder geänderte Leistung, Mengenmehrung, Behinderung – angekündigt, angeboten, entschieden */
+export const changeOrders = pgTable(
+  'change_orders',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    name: varchar('name', { length: 200 }).notNull(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => saleOrders.id),
+    partnerId: integer('partner_id').references(() => partners.id),
+    projectId: integer('project_id').references(() => projects.id),
+    /** added (zusätzlich) / changed (geändert) / quantity (Mengenänderung) / delay (Behinderung) / other */
+    kind: varchar('kind', { length: 12 }).notNull().default('added'),
+    reason: text('reason'),
+    orderedBy: varchar('ordered_by', { length: 150 }),
+    orderedOn: date('ordered_on'),
+    startedOn: date('started_on'),
+    announcedOn: date('announced_on'),
+    /** zusätzliche Leistung bzw. Behinderung nicht vor Beginn angekündigt – rechnet die Datenbank */
+    announcementLate: boolean('announcement_late').notNull().default(false),
+    /** draft / announced / offered / approved / rejected / cancelled */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    offeredOn: date('offered_on'),
+    responseDue: date('response_due'),
+    approvedOn: date('approved_on'),
+    customerRef: varchar('customer_ref', { length: 100 }),
+    rejectedOn: date('rejected_on'),
+    rejectionReason: text('rejection_reason'),
+    amount: amount('amount'),
+    notifiedDue: date('notified_due'),
+    notifiedLate: boolean('notified_late').notNull().default(false),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('change_orders_order_idx').on(t.orderId),
+    index('change_orders_partner_idx').on(t.partnerId),
+    index('change_orders_project_idx').on(t.projectId),
+    index('change_orders_open_idx').on(t.responseDue).where(sql`state = 'offered' AND active`),
+  ],
+);
+
+export const changeOrderLines = pgTable(
+  'change_order_lines',
+  {
+    id: serial('id').primaryKey(),
+    changeOrderId: integer('change_order_id')
+      .notNull()
+      .references(() => changeOrders.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    positionNo: varchar('position_no', { length: 30 }),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 500 }).notNull(),
+    longText: text('long_text'),
+    quantity: qty('quantity'),
+    uomId: integer('uom_id').references(() => uoms.id),
+    unitPrice: amount('unit_price'),
+    taxRate: varchar('tax_rate', { length: 5 }).notNull().default('19'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    /** die Auftragsposition, die beim Beauftragen daraus entstanden ist */
+    orderLineId: integer('order_line_id').references(() => saleOrderLines.id, { onDelete: 'set null' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('change_order_lines_change_order_idx').on(t.changeOrderId),
+    index('change_order_lines_product_idx').on(t.productId),
+    index('change_order_lines_order_line_idx').on(t.orderLineId),
   ],
 );
 

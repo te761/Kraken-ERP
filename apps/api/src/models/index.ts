@@ -19,6 +19,9 @@ import { workOrderModel, workOutputModel, workQuotaModel, workTargetModel, workU
 import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payrollSurchargeModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { equipmentKindModel, equipmentModel, equipmentTestModel } from './equipment';
+import { driverLicenseCheckModel, driverLicenseModel } from './drivers';
+import { acceptanceModel, defectModel } from './acceptance';
+import { changeOrderLineModel, changeOrderModel } from './change-orders';
 import { priceListItemModel, priceListModel, textSnippetModel } from './pricing';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -140,6 +143,12 @@ export function registerAllModels() {
     vehicleServicePlanModel,
     vehicleContractModel,
     vehicleContractTypeModel,
+    driverLicenseModel,
+    driverLicenseCheckModel,
+    acceptanceModel,
+    defectModel,
+    changeOrderModel,
+    changeOrderLineModel,
     expenseModel,
     expenseTripModel,
     expenseCountryModel,

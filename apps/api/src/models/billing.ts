@@ -201,6 +201,9 @@ export const saleOrderModel = defineModel({
     measurementIds: { label: 'Aufmaße', type: 'one2many', relation: 'measurement', inverse: 'orderId', group: 'docs' },
     invoiceIds: { label: 'Rechnungen', type: 'one2many', relation: 'invoice', inverse: 'orderId', group: 'docs' },
     guaranteeIds: { label: 'Bürgschaften', type: 'one2many', relation: 'guarantee', inverse: 'saleOrderId', group: 'docs' },
+    acceptanceIds: { label: 'Abnahmen', type: 'one2many', relation: 'acceptance', inverse: 'saleOrderId', group: 'docs' },
+    defectIds: { label: 'Mängel', type: 'one2many', relation: 'defect', inverse: 'saleOrderId', group: 'docs' },
+    changeOrderIds: { label: 'Nachträge', type: 'one2many', relation: 'change_order', inverse: 'orderId', group: 'docs' },
     printLongText: { label: 'Langtexte drucken', type: 'bool', group: 'lines', help: 'Aus = Kurztext-Angebot: im PDF nur die Beschreibung (Kurztext) der Positionen' },
     introText: {
       label: 'Einleitungstext',
@@ -523,6 +526,7 @@ export const saleOrderLineModel = defineModel({
       qtyMeasured: { label: 'Aufgemessen', type: 'decimal', readonly: true, list: true, showIf: { displayType: 'item' } },
       qtyInvoiced: { label: 'Berechnet', type: 'decimal', readonly: true, list: true, showIf: { displayType: 'item' } },
       ...priceSourceFields,
+      changeOrderId: { label: 'Aus Nachtrag', type: 'many2one', relation: 'change_order', readonly: true, showIf: { changeOrderId: { not: null } } },
     },
     { displayType: 'item' },
   ),
