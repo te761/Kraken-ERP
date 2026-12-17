@@ -28,6 +28,8 @@ Jede Auftragsposition hat eine **Zeilenart**:
   - Positionen darin: 1.1.1, 1.1.2 usw.
 - **Langtext**: steht im Angebot unter der Beschreibung (Kurztext). „Langtexte drucken“ am Auftrag (Abschnitt
   Positionen) ausschalten ergibt ein **Kurztext-Angebot**.
+  Immer gleiche Langtexte kommen über **Textbaustein einfügen** in die Position
+  (siehe [Preislisten und Textbausteine](preislisten-textbausteine.md)).
 
 **Im PDF** (Angebot und Auftragsbestätigung):
 

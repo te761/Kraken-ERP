@@ -14044,3 +14044,247 @@ describe('Prüfungen der Arbeitsmittel (DGUV V3): Fristen, Grenzwerte, Sperre, D
     assert.equal((await admin.del(`/models/equipment/${drill.id}`)).status, 409, 'mit Prüfprotokollen nicht löschbar');
   });
 });
+
+describe('Preislisten und Textbausteine: Kundenpreise, Staffeln, Kategorien, Nachrechnen, Standardtexte, Platzhalter', () => {
+  let pgc, tok, list, cable, sleeve, hour, top, sub, customer, order, ruleBase, ruleBulk, ruleCat;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const line = async (id) => (await admin.get(`/models/sale_order_line/${id}`)).data;
+  const pdfOf = async (path) => pdfText(Buffer.from(await (await fetch(BASE + path, { headers: { authorization: `Bearer ${tok}` } })).arrayBuffer()));
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const uoms = (await admin.get('/models/uom?limit=100')).data.items;
+    const uom = (s) => (uoms.find((u) => u.symbol === s) ?? uoms[0]).id;
+    top = (await admin.post('/models/product_category', { name: 'PL Elektromaterial' })).data;
+    sub = (await admin.post('/models/product_category', { name: 'PL Kabel', parentId: top.id })).data;
+    cable = (await admin.post('/models/product', { name: 'PL Kabel NYY-J 3x2,5', defaultCode: 'NYY325', categoryId: sub.id, uomId: uom('m'), salePrice: '3', costPrice: '1.5' })).data;
+    sleeve = (await admin.post('/models/product', { name: 'PL Verbindungsmuffe', categoryId: top.id, uomId: uom('Stk'), salePrice: '20', costPrice: '10' })).data;
+    hour = (await admin.post('/models/product', { name: 'PL Monteurstunde', type: 'service', uomId: uom('Std'), salePrice: '60' })).data;
+    customer = (await admin.post('/models/partner', { name: 'PL Stadtwerke Musterstadt', isCustomer: true, isCompany: true, street: 'Am Werk 1', zip: '44137', city: 'Dortmund' })).data;
+    // Pflichtangaben zum Buchen einer Rechnung
+    await admin.patch('/models/company/1', { email: 'rechnung@test.example', phone: '0231 123', vatId: 'DE123456789', iban: 'DE89370400440532013000', street: 'Industriestr. 5', zip: '44147', city: 'Dortmund' });
+    assert.ok(top.id && sub.id && cable.id && sleeve.id && hour.id && customer.id, JSON.stringify([top, sub, cable, sleeve, hour, customer]));
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Regeln prüfen, Preis je Produkt, Staffel und Kategorie, von Hand bleibt, Nachrechnen, Liste wechseln', async () => {
+    let r = await admin.post('/models/price_list', { name: 'Rahmenvertrag Stadtwerke' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    list = r.data;
+    assert.equal(list.showDiscount, true);
+    const item = (body) => admin.post('/models/price_list_item', { priceListId: list.id, ...body });
+    r = await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.5' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    ruleBase = r.data;
+    assert.equal(ruleBase.displayName, 'Rahmenvertrag Stadtwerke: NYY325 PL Kabel NYY-J 3x2,5 – 2,50 €');
+    ruleBulk = (await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.1', minQuantity: '500' })).data;
+    assert.match(ruleBulk.displayName, /ab 500 m – 2,10 €$/);
+    ruleCat = (await item({ appliesTo: 'category', categoryId: top.id, method: 'discount', percent: '10' })).data;
+    assert.ok(ruleCat.id, JSON.stringify(ruleCat));
+    // Aufschlag auf den Einkaufspreis gilt nur mit Einkaufspreis (die Monteurstunde hat keinen)
+    assert.equal((await item({ appliesTo: 'all', method: 'markup', percent: '25' })).status, 201);
+
+    // Prüfungen der Datenbank, mit Feld
+    r = await item({ appliesTo: 'category', categoryId: top.id, method: 'fixed', fixedPrice: '5' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['method']]);
+    r = await item({ appliesTo: 'product', productId: sleeve.id, method: 'discount', percent: '120' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['percent']]);
+    r = await item({ appliesTo: 'product', method: 'fixed', fixedPrice: '1' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['productId']]);
+    r = await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.4' });
+    assert.equal(r.status, 409, 'zweite Regel für dasselbe Produkt ab derselben Menge');
+    assert.deepEqual(Object.keys(r.data.fields ?? {}), ['minQuantity']);
+    assert.match(r.data.message, /schon eine Regel/);
+    // neuer Preis ab 2099: erst, wenn der bisherige endet (eine Regel ohne Datum gilt immer)
+    assert.equal((await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.4', validFrom: '2099-01-01' })).status, 409);
+    assert.equal((await admin.patch(`/models/price_list_item/${ruleBase.id}`, { validTo: '2098-12-31' })).status, 200);
+    assert.equal((await item({ appliesTo: 'product', productId: cable.id, method: 'fixed', fixedPrice: '2.4', validFrom: '2099-01-01' })).status, 201);
+
+    // Kunde mit Preisliste → Auftrag übernimmt sie
+    assert.equal((await admin.patch(`/models/partner/${customer.id}`, { priceListId: list.id })).status, 200);
+    r = await admin.post('/models/sale_order', { partnerId: customer.id, name: 'Netzanschlüsse Nord' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    order = r.data;
+    assert.equal(order.priceListId, list.id);
+
+    // Produkt mit Festpreis, Staffel nach Menge
+    r = await admin.post('/models/sale_order_line', { orderId: order.id, productId: cable.id, quantity: '100' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const l1 = r.data;
+    assert.deepEqual([l1.unitPrice, l1.discount, l1.priceRuleId, l1.priceManual], ['2.50', '0.00', ruleBase.id, false]);
+    assert.equal((await admin.patch(`/models/sale_order_line/${l1.id}`, { quantity: '600' })).status, 200);
+    let l = await line(l1.id);
+    assert.deepEqual([l.unitPrice, l.priceRuleId], ['2.10', ruleBulk.id], 'Staffel ab 500 m');
+    await admin.patch(`/models/sale_order_line/${l1.id}`, { quantity: '200' });
+    assert.equal((await line(l1.id)).unitPrice, '2.50');
+
+    // Kategorie (über die übergeordnete): Rabatt ausgewiesen; ohne passende Regel: Verkaufspreis
+    const l2 = (await admin.post('/models/sale_order_line', { orderId: order.id, productId: sleeve.id, quantity: '2' })).data;
+    assert.deepEqual([l2.unitPrice, l2.discount, l2.priceRuleId, l2.subtotal], ['20.00', '10.00', ruleCat.id, '36.00']);
+    const l3 = (await admin.post('/models/sale_order_line', { orderId: order.id, productId: hour.id, quantity: '8' })).data;
+    assert.deepEqual([l3.unitPrice, l3.discount, l3.priceRuleId], ['60.00', '0.00', null]);
+    // Produkt-Regel schlägt Kategorie-Regel, auch wenn das Kabel in einer Unterkategorie liegt
+    const [fn] = await sqlq(`SELECT rule_id, unit_price::text, discount::text FROM price_list_price($1, $2, 100, current_date)`, [list.id, cable.id]);
+    assert.deepEqual(fn, { rule_id: ruleBase.id, unit_price: '2.50', discount: '0' });
+
+    // von Hand: Preis bleibt, auch bei neuer Menge
+    await admin.patch(`/models/sale_order_line/${l1.id}`, { unitPrice: '2.3' });
+    l = await line(l1.id);
+    assert.deepEqual([l.unitPrice, l.priceManual, l.priceRuleId], ['2.30', true, null]);
+    await admin.patch(`/models/sale_order_line/${l1.id}`, { quantity: '1000' });
+    assert.equal((await line(l1.id)).unitPrice, '2.30');
+
+    // Nachrechnen: ohne „alle“ bleibt der Preis von Hand, mit „alle“ gilt wieder die Staffel
+    r = await act('sale_order', order.id, 'reprice', {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.message, 'Alle Preise stimmen schon');
+    r = await act('sale_order', order.id, 'reprice', { all: true });
+    assert.equal(r.data.message, '1 Position neu berechnet');
+    l = await line(l1.id);
+    assert.deepEqual([l.unitPrice, l.priceManual, l.priceRuleId], ['2.10', false, ruleBulk.id]);
+
+    // Rabatt nicht ausweisen: gleich im Einzelpreis
+    await admin.patch(`/models/price_list/${list.id}`, { showDiscount: false });
+    await act('sale_order', order.id, 'reprice', {});
+    assert.deepEqual([(await line(l2.id)).unitPrice, (await line(l2.id)).discount], ['18.00', '0.00']);
+
+    // andere Preisliste (hier: keine) im Angebot → Positionen folgen
+    assert.equal((await admin.patch(`/models/sale_order/${order.id}`, { priceListId: null })).status, 200);
+    assert.deepEqual([(await line(l1.id)).unitPrice, (await line(l2.id)).unitPrice, (await line(l1.id)).priceRuleId], ['3.00', '20.00', null]);
+    assert.equal((await admin.patch(`/models/sale_order/${order.id}`, { priceListId: list.id })).status, 200);
+    assert.equal((await line(l1.id)).unitPrice, '2.10');
+
+    // Gültigkeit der Liste: vor Beginn gelten die normalen Preise
+    await admin.patch(`/models/price_list/${list.id}`, { validFrom: '2099-01-01' });
+    const [none] = await sqlq(`SELECT count(*)::int AS n FROM price_list_price($1, $2, 100, current_date)`, [list.id, cable.id]);
+    assert.equal(none.n, 0);
+    await admin.patch(`/models/price_list/${list.id}`, { validFrom: null, showDiscount: true });
+
+    // archivierte Liste lässt sich nicht neu zuordnen; Rollen
+    const other = (await admin.post('/models/price_list', { name: 'Alt 2020' })).data;
+    await admin.patch(`/models/price_list/${other.id}`, { active: false });
+    r = await admin.patch(`/models/sale_order/${order.id}`, { priceListId: other.id });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['priceListId']]);
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const perms = (n) => roles.find((x) => x.name === n).permissions;
+    for (const n of ['Vertrieb', 'Faktura']) assert.ok(['price_list.create', 'price_list_item.write', 'text_snippet.create'].every((p) => perms(n).includes(p)), n);
+    assert.ok(perms('Stammdatenpflege').includes('price_list.read'));
+    // „Nur Lesen“ sieht keine Faktura – auch keine Kundenpreise
+    assert.ok(!perms('Nur Lesen').some((p) => p.startsWith('price_list')));
+    // … und am Kunden auch nicht den Namen der Preisliste (verrät oft den Rabatt)
+    const lesenRole = roles.find((x) => x.name === 'Nur Lesen').id;
+    assert.equal((await admin.post('/models/user', { name: 'PL Leser', login: 'pl-leser@example.com', password: 'pl-leser-1234', companyId: 1, roleIds: [lesenRole] })).status, 201);
+    const leser = await login('pl-leser@example.com', 'pl-leser-1234');
+    assert.ok((await admin.get(`/models/partner/${customer.id}`)).data.priceListId, 'Kunde hat eine Preisliste');
+    const seen = (await leser.get(`/models/partner/${customer.id}`)).data;
+    assert.deepEqual([seen.priceListId ?? null, seen._display?.priceListId], [null, undefined]);
+    assert.equal((await leser.get(`/models/price_list/${list.id}`)).status, 403);
+
+    // Kundenpreise am Produkt, Preisliste als PDF
+    const prod = (await admin.get(`/models/product/${cable.id}`)).data;
+    assert.ok(prod, 'Produkt lesbar');
+    const items = (await admin.get(`/models/price_list_item?f.productId=${cable.id}&limit=20`)).data.items;
+    assert.equal(items.length, 3);
+    const text = await pdfOf(`/models/price_list/${list.id}/pdf`);
+    assert.match(text, /Preisliste: Rahmenvertrag Stadtwerke/);
+    assert.match(text, /PL Kabel NYY-J 3x2,5/);
+    assert.match(text, /2,10 € \/ m/);
+    assert.match(text, /10 % Rabatt auf den Listenpreis/);
+    assert.match(text, /alle übrigen Produkte zum Tagespreis/);
+  });
+
+  test('Rechnungen: Liste vom Kunden bzw. Auftrag, Positionen aus dem Auftrag behalten ihren Preis', async () => {
+    let r = await admin.post('/models/invoice', { partnerId: customer.id });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const inv = r.data;
+    assert.equal(inv.priceListId, list.id);
+    assert.equal(inv.introText, 'für die erbrachten Leistungen berechnen wir Ihnen:', 'Standardtext aus den Textbausteinen');
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: cable.id, quantity: '50' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.deepEqual([r.data.unitPrice, r.data.priceRuleId], ['2.50', ruleBase.id]);
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: sleeve.id, quantity: '1', unitPrice: '25' });
+    assert.deepEqual([r.data.unitPrice, r.data.priceManual, r.data.priceRuleId], ['25.00', true, null]);
+    r = await act('invoice', inv.id, 'reprice', {});
+    assert.equal(r.data.message, 'Alle Preise stimmen schon');
+
+    // Auftrag beauftragen und berechnen: die Rechnung übernimmt Liste und Preise des Auftrags
+    assert.equal((await act('sale_order', order.id, 'confirm')).status, 200);
+    r = await act('sale_order', order.id, 'invoice', { invoiceType: 'standard', basis: 'ordered' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const fromOrder = (await admin.get(`/models/invoice/${r.data.open.id}`)).data;
+    assert.equal(fromOrder.priceListId, list.id);
+    const lines = (await admin.get(`/models/invoice_line?f.invoiceId=${fromOrder.id}&limit=20`)).data.items;
+    const cableLine = lines.find((x) => x.productId === cable.id);
+    assert.equal(cableLine.unitPrice, '2.10');
+    // Menge ändern rechnet nicht nach: der Preis steht im Auftrag
+    assert.equal((await admin.patch(`/models/invoice_line/${cableLine.id}`, { quantity: '100' })).status, 200);
+    assert.equal((await admin.get(`/models/invoice_line/${cableLine.id}`)).data.unitPrice, '2.10');
+    await admin.patch(`/models/invoice/${fromOrder.id}`, { priceListId: null });
+    assert.equal((await admin.get(`/models/invoice_line/${cableLine.id}`)).data.unitPrice, '2.10', 'auch nicht bei anderer Liste');
+
+    // Wartungsvertrag: Preis aus der Liste des Kunden (Rabatt steckt im Preis)
+    const c = await admin.post('/models/service_contract', {
+      partnerId: customer.id, name: 'PL Wartung Trafostation', startDate: '2026-01-01', billingMonths: '12', billingMode: 'advance', serviceMonths: '0',
+    });
+    assert.equal(c.status, 201, JSON.stringify(c.data));
+    const cl = (await admin.post('/models/service_contract_line', { contractId: c.data.id, productId: sleeve.id, quantity: '1' })).data;
+    assert.equal(cl.unitPrice, '18.00');
+    const hourLine = (await admin.post('/models/service_contract_line', { contractId: c.data.id, productId: hour.id, quantity: '2' })).data;
+    assert.equal(hourLine.unitPrice, '60.00', 'ohne Regel: Verkaufspreis');
+  });
+
+  test('Textbausteine: Platzhalter prüfen, Standardtext je Belegart, gefüllt im PDF', async () => {
+    let r = await admin.post('/models/text_snippet', { name: 'Falsch', usage: 'intro', document: 'quote', body: 'Hallo {kundenname}' });
+    assert.deepEqual([r.status, Object.keys(r.data.fields ?? {})], [400, ['body']]);
+    assert.match(r.data.message, /Unbekannter Platzhalter \{kundenname\}\. Möglich: \{kunde\}/);
+    r = await admin.post('/models/text_snippet', { name: 'Zeile', usage: 'line', document: 'all', body: 'Für {kunde}' });
+    assert.equal(r.status, 400, 'Positionstexte ohne Platzhalter');
+    r = await admin.post('/models/text_snippet', { name: 'Zeile', usage: 'line', document: 'all', body: 'Inklusive Absperrung', isDefault: true });
+    assert.deepEqual([r.status, r.data.isDefault], [201, false], 'Positionstexte sind nie Standard');
+
+    // neuer Standardtext löst den alten ab
+    const old = (await admin.get('/models/text_snippet?f.usage=intro&f.document=quote&f.isDefault=true&limit=10')).data.items;
+    assert.deepEqual(old.map((s) => s.name), ['Angebot']);
+    r = await admin.post('/models/text_snippet', {
+      name: 'Angebot Netz',
+      usage: 'intro',
+      document: 'quote',
+      isDefault: true,
+      body: 'für {bezeichnung} der {kunde} bieten wir Ihnen an (Angebot {nummer}, gültig bis {gueltig_bis}{projekt}):',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const mine = r.data;
+    assert.equal((await admin.get(`/models/text_snippet/${old[0].id}`)).data.isDefault, false);
+    await admin.post('/models/text_snippet', { name: 'Angebot Schluss', usage: 'footer', document: 'quote', isDefault: true, body: 'Wir freuen uns auf Ihren Auftrag, {kunde}.' });
+
+    const q = (await admin.post('/models/sale_order', { partnerId: customer.id, name: 'Kabelverlegung Süd', validUntil: '2027-03-31' })).data;
+    await admin.post('/models/sale_order_line', { orderId: q.id, productId: cable.id, quantity: '10' });
+    let text = await pdfOf(`/models/sale_order/${q.id}/pdf`);
+    assert.ok(text.includes(`für Kabelverlegung Süd der PL Stadtwerke Musterstadt bieten wir Ihnen an (Angebot ${q.number}, gültig bis 31.03.2027):`), text);
+    assert.ok(text.includes('Wir freuen uns auf Ihren Auftrag, PL Stadtwerke Musterstadt.'), text);
+    // eigener Text im Beleg geht vor; Platzhalter auch dort
+    await admin.patch(`/models/sale_order/${q.id}`, { introText: 'gerne bieten wir {kunde} an:' });
+    text = await pdfOf(`/models/sale_order/${q.id}/pdf`);
+    assert.ok(text.includes('gerne bieten wir PL Stadtwerke Musterstadt an:'), text);
+
+    // Rechnung: {nummer} erst beim Buchen bekannt
+    const inv = (await admin.post('/models/invoice', { partnerId: customer.id, footerText: 'Bitte bei Zahlung {nummer} angeben.' })).data;
+    await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: hour.id, quantity: '1' });
+    text = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.ok(text.includes('Bitte bei Zahlung Entwurf angeben.'), text);
+    r = await act('invoice', inv.id, 'post');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    text = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.ok(text.includes(`Bitte bei Zahlung ${r.data.record.number} angeben.`), text);
+
+    // aufräumen: Standard wieder wie geliefert
+    await admin.patch(`/models/text_snippet/${old[0].id}`, { isDefault: true });
+    assert.equal((await admin.get(`/models/text_snippet/${mine.id}`)).data.isDefault, false);
+  });
+});

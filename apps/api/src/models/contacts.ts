@@ -91,6 +91,16 @@ export const partnerModel = defineModel({
     creditorNumber: { label: 'Kreditorennummer (DATEV)', type: 'int', group: 'sales', help: 'Wird für Lieferanten automatisch vergeben' },
     supplierDiscountIds: { label: 'Rabattgruppen (Einkauf)', type: 'one2many', relation: 'supplier_discount', inverse: 'partnerId', group: 'sales', showIf: { isSupplier: true } },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'sales' },
+    priceListId: {
+      label: 'Preisliste',
+      type: 'many2one',
+      relation: 'price_list',
+      group: 'sales',
+      showIf: { isCustomer: true },
+      // der Name verrät oft schon den Rabatt („Wohnungsbau −5 %“): nur wer Preislisten sieht
+      restricted: { perm: 'price_list.read' },
+      help: 'Kundenpreise und Rabatte (z. B. Rahmenvertrag oder Kundengruppe) – gilt für neue Angebote, Rechnungen und Vertragspositionen',
+    },
     skontoDays: { label: 'Skonto bei Zahlung binnen (Tage)', type: 'int', group: 'sales', help: 'z. B. 10 Tage ab Rechnungsdatum – gilt für neue Rechnungen; bei Lieferanten zieht der Zahlungslauf das Skonto ab, solange die Frist läuft' },
     skontoPercent: { label: 'Skonto (%)', type: 'decimal', group: 'sales', help: 'z. B. 2' },
     invoiceEmail: {

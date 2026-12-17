@@ -56,6 +56,7 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
   const str = value === null || value === undefined ? '' : String(value);
   switch (field.type) {
     case 'text':
+      if (field.widget?.startsWith('snippet:')) return <SnippetText id={id} widget={field.widget} value={str} record={record} onChange={(v) => onChange(v)} />;
       return <textarea id={id} rows={4} value={str} onChange={(e) => onChange(e.target.value)} />;
     case 'html':
       return (
@@ -160,6 +161,121 @@ function ScanInput(props: { id: string; value: string; maxLength?: number; onCha
           <video ref={camera.videoRef} playsInline muted aria-label="Kamerabild" />
           {camera.state === 'on' && <span className="scan-frame" aria-hidden />}
           {camera.error && <p className="field-error">{camera.error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ───────────── Textfeld mit Textbausteinen (Einleitung, Schlusstext, Langtext) ───────────── */
+
+/** Belegarten passend zum Beleg: Angebot oder Auftragsbestätigung, Rechnungsart – wie billing/snippets.ts */
+function snippetDocuments(model: string | undefined, record?: Record<string, unknown>): string[] {
+  if (model === 'sale_order') return [['confirmed', 'done'].includes(String(record?.state ?? '')) ? 'confirmation' : 'quote', 'all'];
+  if (model === 'invoice') {
+    const t = String(record?.invoiceType ?? 'standard');
+    return [...(t === 'down_payment' || t === 'final' ? [t] : []), 'invoice', 'all'];
+  }
+  return [];
+}
+
+interface Snippet {
+  id: number;
+  name: string;
+  body: string;
+  document: string;
+  isDefault: boolean;
+}
+
+function SnippetText(props: { id: string; widget: string; value: string; record?: Record<string, unknown>; onChange: (v: string) => void }) {
+  const [, usage, model] = props.widget.split(':');
+  const target = useModel('text_snippet');
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const [open, setOpen] = useState(false);
+  const [term, setTerm] = useState('');
+  const docs = snippetDocuments(model, props.record);
+  const { data, isLoading } = useQuery({
+    queryKey: ['snippets', usage, docs.join(',')],
+    queryFn: () => api<ListResult>(`/models/text_snippet?f.usage=${usage}${docs.length ? `&f.document=${docs.join(',')}` : ''}&sort=sequence&limit=200`),
+    enabled: open,
+  });
+  const q = term.trim().toLowerCase();
+  const items = ((data?.items ?? []) as unknown as Snippet[]).filter((s) => !q || s.name.toLowerCase().includes(q) || s.body.toLowerCase().includes(q));
+
+  function insert(body: string) {
+    const el = ref.current;
+    const value = props.value;
+    // an der Schreibmarke einfügen; ohne Marke (Feld nie angeklickt) ans Ende, mit Leerzeile
+    const start = el && document.activeElement === el ? el.selectionStart : el?.dataset.caret ? Number(el.dataset.caret) : value.length;
+    const end = el && document.activeElement === el ? el.selectionEnd : start;
+    const before = value.slice(0, start);
+    const sep = before && !before.endsWith('\n') && start === value.length ? '\n\n' : '';
+    const next = before + sep + body + value.slice(end);
+    props.onChange(next);
+    setOpen(false);
+    setTerm('');
+    requestAnimationFrame(() => {
+      const caret = (before + sep + body).length;
+      ref.current?.focus();
+      ref.current?.setSelectionRange(caret, caret);
+    });
+  }
+
+  return (
+    <div className="snippet-field">
+      <textarea
+        ref={ref}
+        id={props.id}
+        rows={4}
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value)}
+        onBlur={(e) => (e.currentTarget.dataset.caret = String(e.currentTarget.selectionStart))}
+      />
+      {target && (
+        <div className="snippet-bar">
+          <button type="button" className="btn small" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+            Textbaustein einfügen
+          </button>
+        </div>
+      )}
+      {open && (
+        <div className="snippet-pop" role="dialog" aria-label="Textbaustein wählen">
+          <input
+            type="search"
+            placeholder="Textbaustein suchen …"
+            aria-label="Textbaustein suchen"
+            value={term}
+            autoFocus
+            onChange={(e) => setTerm(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setOpen(false);
+              if (e.key === 'Enter' && items[0]) {
+                e.preventDefault();
+                insert(items[0].body);
+              }
+            }}
+          />
+          {isLoading && <p className="muted">Lädt …</p>}
+          {data && !items.length && (
+            <p className="muted">
+              Keine passenden Textbausteine.{' '}
+              {target?.access.create && <Link to="/m/text_snippet/new">Textbaustein anlegen</Link>}
+            </p>
+          )}
+          <ul>
+            {items.map((s) => (
+              <li key={s.id}>
+                <button type="button" onClick={() => insert(s.body)}>
+                  <strong>
+                    {s.name}
+                    {s.isDefault && <span className="pill">Standard</span>}
+                  </strong>
+                  <span>{s.body}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {usage !== 'line' && <p className="snippet-hint muted">Platzhalter wie {'{kunde}'} oder {'{nummer}'} werden beim Drucken gefüllt.</p>}
         </div>
       )}
     </div>

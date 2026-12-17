@@ -19,6 +19,7 @@ import { workOrderModel, workOutputModel, workQuotaModel, workTargetModel, workU
 import { overtimePayoutModel, payrollExportModel, payrollMasterExportModel, payrollSurchargeModel } from './payroll';
 import { bodyPartModel, findingModel, findingStageModel, healthCheckModel, injuryModel, injuryStageModel, inspectionModel } from './safety';
 import { equipmentKindModel, equipmentModel, equipmentTestModel } from './equipment';
+import { priceListItemModel, priceListModel, textSnippetModel } from './pricing';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
@@ -103,6 +104,9 @@ export function registerAllModels() {
     measurementLineModel,
     invoiceModel,
     invoiceLineModel,
+    priceListModel,
+    priceListItemModel,
+    textSnippetModel,
     invoicePaymentModel,
     bankStatementModel,
     bankStatementLineModel,

@@ -1198,6 +1198,13 @@
       "when": 1798125308795,
       "tag": "0170_equipment_inspections",
       "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "7",
+      "when": 1798125368795,
+      "tag": "0171_price_lists_snippets",
+      "breakpoints": true
     }
   ]
 }

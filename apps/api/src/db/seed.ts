@@ -27,6 +27,9 @@ const SECURITIES = ['guarantee', 'tax_exemption'].flatMap((m) => [`${m}.read`, `
 const SECURITIES_PURCHASE = ['tax_exemption.read', 'tax_exemption.create', 'tax_exemption.write', 'guarantee.read', 'construction_tax_return.read'];
 const SECURITIES_READ = ['guarantee.read', 'tax_exemption.read', 'construction_tax_return.read'];
 /** Prüfpflichtige Arbeitsmittel (auch in Migration 0170): alle sehen; Monteure sehen nur die eigenen und melden Defekte */
+/** Preislisten und Textbausteine: wer Angebote oder Rechnungen schreibt, pflegt sie; Stammdaten und Nur Lesen sehen die Listen */
+const PRICING = ['price_list', 'price_list_item', 'text_snippet'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]);
+const PRICING_READ = ['price_list.read', 'price_list_item.read'];
 const EQUIPMENT_ALL = ['equipment.read', 'equipment.all', 'equipment_test.read', 'equipment_kind.read'];
 const EQUIPMENT_OWN = ['equipment.read', 'equipment_test.read'];
 const EQUIPMENT_STORE = ['equipment.read', 'equipment.create', 'equipment.write', 'equipment_test.read', 'equipment_kind.read'];
@@ -50,7 +53,7 @@ export async function seed() {
         permissions: ['partner', 'partner_bank', 'employee', 'department', 'product', 'product_category', 'uom']
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['company.read', 'user.read', 'employee.private'])
-          .concat(SUPPLIER_PRICES),
+          .concat(SUPPLIER_PRICES, PRICING_READ),
       },
       {
         name: 'Disposition',
@@ -116,7 +119,7 @@ export async function seed() {
           .concat(['payment_run_line.read', 'payment_run_line.delete'])
           .concat(['bank_statement_line.read', 'bank_statement_line.write', 'measurement_sheet.read', 'measurement_sheet.create', 'measurement_sheet.write', 'measurement_sheet.delete', 'mail_outbox.read'])
           .concat(['inbox_message.read', 'inbox_message.write', 'purchase_order.read', 'purchase_order_line.read', 'product_category.read', 'partner.read', 'partner.write', 'project.read', 'task.read', 'work_report.read', 'work_report_line.read', 'product.read', 'uom.read', 'company.read', 'user.read'])
-          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES]),
+          .concat(['project.costing', ...SUPPLIER_PRICES_READ, ...SECURITIES, ...PRICING]),
       },
       {
         name: 'Vertrieb',
@@ -125,7 +128,7 @@ export async function seed() {
           .flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`])
           .concat(['lead_stage.read', 'lead_source.read', 'lead_lost_reason.read', 'sale_order_line.delete', 'service_contract_line.delete', 'partner_bank.read', 'form_template.read'])
           .concat(['business_area.read', 'project_template.read', 'project.read', 'project.create', 'task.read', 'product.read', 'product_category.read', 'uom.read', 'employee.read', 'user.read', 'company.read', 'device.read'])
-          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read']),
+          .concat(['ticket.read', 'ticket.create', 'ticket.write', 'ticket_category.read', 'ticket_stage.read', 'ticket_team.read', ...PRICING]),
       },
       {
         name: 'Arbeitssicherheit',

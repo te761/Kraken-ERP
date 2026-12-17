@@ -38,6 +38,7 @@ import type { UserContext } from '../core/model';
 import { BRAND, formatDate, formatIban, GREY, mm, money, renderLetter } from '../core/pdf';
 import { buildXRechnung } from './xrechnung';
 import { lvStructure, type LvLine, type LvRow } from './structure';
+import { defaultSnippet, fillPlaceholders, snippetDocuments, type SnippetValues } from './snippets';
 
 type Row = Record<string, unknown>;
 const num = (v: unknown) => Number(v ?? 0);
@@ -424,6 +425,11 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
     );
   }
 
+  // Standardtexte (Textbausteine) der Rechnungsart, sonst die eingebauten; Platzhalter füllt erst der Druck
+  const docs = snippetDocuments({ model: 'invoice', invoiceType: opts.invoiceType });
+  const area = (order.businessAreaId as number | null) ?? null;
+  const intro = (await defaultSnippet(tx, 'intro', docs, order.companyId as number, area)) ?? INTRO[opts.invoiceType];
+  const footer = await defaultSnippet(tx, 'footer', docs, order.companyId as number, area);
   const [inv] = await tx
     .insert(invoices)
     .values({
@@ -440,7 +446,9 @@ export async function createInvoiceFromOrder(tx: Tx, user: UserContext, order: R
       customerRef: (order.customerRef as string) ?? null,
       frameOrderRef: (order.frameOrderRef as string) ?? null,
       reverseCharge: !!partner?.reverseCharge,
-      introText: INTRO[opts.invoiceType],
+      introText: intro,
+      footerText: footer,
+      priceListId: (order.priceListId as number | null) ?? null,
       companyId: order.companyId as number,
       createdBy: user.id,
       updatedBy: user.id,
@@ -582,7 +590,7 @@ export async function loadInvoice(tx: Tx, id: number) {
     .orderBy(asc(invoiceLines.sequence), asc(invoiceLines.id));
   const [partner] = await tx.select().from(partners).where(eq(partners.id, inv.partnerId));
   const [company] = await tx.select().from(companies).where(eq(companies.id, inv.companyId ?? 0));
-  const [order] = inv.orderId ? await tx.select({ number: saleOrders.number }).from(saleOrders).where(eq(saleOrders.id, inv.orderId)) : [];
+  const [order] = inv.orderId ? await tx.select({ number: saleOrders.number, name: saleOrders.name }).from(saleOrders).where(eq(saleOrders.id, inv.orderId)) : [];
   const [project] = inv.projectId ? await tx.select({ name: projects.name }).from(projects).where(eq(projects.id, inv.projectId)) : [];
   const [reversed] = inv.reversalOfId ? await tx.select({ number: invoices.number, invoiceDate: invoices.invoiceDate }).from(invoices).where(eq(invoices.id, inv.reversalOfId)) : [];
   // Pflichttexte der Steuerhinweise an den Positionen (z. B. Steuerbefreiung)
@@ -594,6 +602,24 @@ export async function loadInvoice(tx: Tx, id: number) {
 }
 
 type Loaded = Awaited<ReturnType<typeof loadInvoice>>;
+
+/** Werte der Platzhalter in Einleitung und Schlusstext einer Rechnung */
+function invoiceSnippetValues(d: Loaded): SnippetValues {
+  const { inv } = d;
+  const period = inv.serviceStart ? (inv.serviceEnd && inv.serviceEnd !== inv.serviceStart ? `${formatDate(inv.serviceStart)} – ${formatDate(inv.serviceEnd)}` : formatDate(inv.serviceStart)) : '';
+  return {
+    kunde: d.partner.name,
+    projekt: d.project?.name,
+    bezeichnung: d.order?.name,
+    nummer: inv.number ?? 'Entwurf',
+    datum: formatDate(inv.invoiceDate ?? today()),
+    zahlungsziel: inv.paymentTermDays,
+    faellig_am: inv.dueDate ? formatDate(inv.dueDate) : '',
+    bestellnummer: inv.customerRef,
+    leistungszeitraum: period,
+    firma: d.company?.name,
+  };
+}
 
 export function invoiceTitle(inv: Loaded['inv']) {
   if (inv.kind === 'credit_note') return 'Gutschrift (Storno)';
@@ -787,7 +813,8 @@ export function invoiceDocument(d: Loaded) {
     body.push({ text: `Hiermit stornieren wir die Rechnung ${d.reversed.number} vom ${formatDate(d.reversed.invoiceDate)} vollständig.`, margin: [0, 0, 0, mm(3)] });
   }
   body.push({ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] });
-  if (inv.introText) body.push({ text: inv.introText, margin: [0, 0, 0, mm(4)] });
+  const values = invoiceSnippetValues(d);
+  if (inv.introText) body.push({ text: fillPlaceholders(inv.introText, values), margin: [0, 0, 0, mm(4)] });
   body.push(positionsTable(lines.map(({ l, uom }) => ({ ...l, uom }))));
   body.push(
     totalsBlock(
@@ -837,7 +864,7 @@ export function invoiceDocument(d: Loaded) {
   } else {
     notes.push('Der Betrag wird mit offenen Forderungen verrechnet bzw. erstattet.');
   }
-  if (inv.footerText) notes.push(inv.footerText);
+  if (inv.footerText) notes.push(fillPlaceholders(inv.footerText, values));
   if (d.company?.invoiceNote) notes.push(d.company.invoiceNote);
   body.push({ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 });
   body.push({ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] });
@@ -939,7 +966,7 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
     frameOrderRef: d.inv.frameOrderRef,
     projectName: d.project?.name ?? null,
     reverseCharge: d.inv.reverseCharge,
-    note: [d.inv.introText, retentionNote(d.inv)].filter(Boolean).join('\n\n') || null,
+    note: [fillPlaceholders(d.inv.introText, invoiceSnippetValues(d)), retentionNote(d.inv)].filter(Boolean).join('\n\n') || null,
     precedingInvoice: d.reversed?.number ? { number: d.reversed.number, date: d.reversed.invoiceDate! } : null,
     skonto: d.inv.skontoDays && d.inv.skontoPercent ? { days: d.inv.skontoDays, percent: Number(d.inv.skontoPercent) } : null,
     amountUntaxed: num(d.inv.amountUntaxed),
@@ -1068,10 +1095,27 @@ export async function orderDocument(tx: Tx, id: number) {
   // Privatkunden mit Namen ansprechen, Firmen allgemein
   const salutation = partner.isCompany || partner.parentId ? 'Sehr geehrte Damen und Herren,' : `Guten Tag ${partner.name},`;
   const body: Content[] = [{ text: salutation, margin: [0, 0, 0, mm(2)] }];
-  body.push({
-    text: o.introText || (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:'),
-    margin: [0, 0, 0, mm(4)],
-  });
+  // Einleitung und Schlusstext: eigener Text, sonst Standardtext (Textbausteine); Platzhalter jetzt füllen
+  const docs = snippetDocuments({ model: 'sale_order', state: o.state });
+  const [project] = o.projectId ? await tx.select({ name: projects.name }).from(projects).where(eq(projects.id, o.projectId)) : [];
+  const [company] = o.companyId ? await tx.select({ name: companies.name }).from(companies).where(eq(companies.id, o.companyId)) : [];
+  const values: SnippetValues = {
+    kunde: partner.name,
+    projekt: project?.name,
+    bezeichnung: o.name,
+    nummer: o.number,
+    datum: formatDate(o.date),
+    gueltig_bis: o.validUntil ? formatDate(o.validUntil) : '',
+    zahlungsziel: o.paymentTermDays,
+    bestellnummer: o.customerRef,
+    firma: company?.name,
+  };
+  const intro =
+    o.introText ||
+    (await defaultSnippet(tx, 'intro', docs, o.companyId, o.businessAreaId)) ||
+    (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:');
+  const footer = o.footerText || (await defaultSnippet(tx, 'footer', docs, o.companyId, o.businessAreaId));
+  body.push({ text: fillPlaceholders(intro, values), margin: [0, 0, 0, mm(4)] });
   // Einheit: aus Kraken, sonst wie im eingelesenen Leistungsverzeichnis
   const all = lines.map(({ l, uom }) => ({ ...l, uom: uom ?? (l.gaeb as GaebLineInfo | null)?.qu ?? null }));
   const items = all.filter((l) => l.displayType === 'item');
@@ -1102,6 +1146,7 @@ export async function orderDocument(tx: Tx, id: number) {
   if (o.paymentTermDays) notes.push(`Zahlungsziel: ${o.paymentTermDays} Tage nach Rechnungsdatum ohne Abzug.`);
   if (quote && o.validUntil) notes.push(`Dieses Angebot gilt bis zum ${formatDate(o.validUntil)}.`);
   body.push({ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 });
+  if (footer) body.push({ text: fillPlaceholders(footer, values), margin: [0, mm(2), 0, 0] });
   body.push({ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] });
   return { subject: `${title} ${o.number}${o.name ? ` – ${o.name}` : ''}`, recipient: addressOf(partner), info, body, fileName: `${title}_${o.number}.pdf` };
 }

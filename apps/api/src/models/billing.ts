@@ -10,6 +10,8 @@ import { defineModel, FieldDef, HookContext, Options } from '../core/model';
 import { addPayment, isRefund, PaymentInput, skontoTakenSql } from '../billing/payments';
 import { splitCash } from '../billing/construction-tax';
 import { retentionActions } from './securities';
+import { partnerPriceList, priceFromList, repriceLines } from './pricing';
+import { defaultSnippet, snippetDocuments } from '../billing/snippets';
 import { dunningTooSoon } from '../billing/dunning';
 import { exportX84, importGaeb, importSummary } from '../billing/gaeb';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
@@ -52,13 +54,19 @@ const lineFields = (parent: Record<string, FieldDef>, extra: Record<string, Fiel
   // Pflicht nur für Positionen – Überschriften (Auftrag) haben keine Menge; die Hooks prüfen es
   quantity: { label: 'Menge', type: 'decimal', required: !itemOnly, list: true, showIf: itemOnly },
   uomId: { label: 'Einheit', type: 'many2one', relation: 'uom', list: true, showIf: itemOnly },
-  unitPrice: { label: 'Einzelpreis (netto)', type: 'money', list: true, showIf: itemOnly, help: 'Leer = Verkaufspreis des Produkts' },
+  unitPrice: { label: 'Einzelpreis (netto)', type: 'money', list: true, showIf: itemOnly, help: 'Leer = Preis aus der Preisliste des Belegs, sonst Verkaufspreis des Produkts. Von Hand geändert = bleibt beim Nachrechnen stehen' },
   discount: { label: 'Rabatt (%)', type: 'decimal', showIf: itemOnly },
   taxRate: { label: 'Umsatzsteuer', type: 'selection', options: TAX, showIf: itemOnly, help: 'Leer = Steuer des Produkts' },
   subtotal: { label: 'Betrag (netto)', type: 'money', readonly: true, list: true, showIf: itemOnly },
   ...extra,
   sequence: { label: 'Reihenfolge', type: 'int' },
 });
+
+/** Herkunft des Preises einer Position (Preisliste oder von Hand) */
+const priceSourceFields: Record<string, FieldDef> = {
+  priceRuleId: { label: 'Preis aus Preisliste', type: 'many2one', relation: 'price_list_item', readonly: true, showIf: { priceRuleId: { not: null } } },
+  priceManual: { label: 'Preis von Hand', type: 'bool', readonly: true, showIf: { priceManual: true }, help: 'Preis oder Rabatt wurde selbst eingetragen – die Preisliste rechnet hier nicht mehr nach' },
+};
 
 export const LINE_TYPES: Options = [
   ['item', 'Position'],
@@ -177,6 +185,13 @@ export const saleOrderModel = defineModel({
     customerRef: { label: 'Bestellnummer des Kunden', type: 'char', maxLength: 100, search: true, group: 'billing' },
     frameOrderRef: { label: 'Rahmenbestellnummer', type: 'char', maxLength: 100, search: true, group: 'billing' },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'billing', help: 'Leer = Zahlungsziel des Kunden' },
+    priceListId: {
+      label: 'Preisliste',
+      type: 'many2one',
+      relation: 'price_list',
+      group: 'billing',
+      help: 'Kundenpreise und Rabatte für neue Positionen; vom Kunden übernommen. Geändert (Angebot): Preise der Positionen werden neu berechnet, außer von Hand gesetzte',
+    },
     handlingFeePercent: { label: 'Handlingsfee (%)', type: 'decimal', group: 'billing', help: 'Zuschlag auf jede Rechnung, z. B. bei Weiterberechnung' },
     retentionPercent: { label: 'Sicherheitseinbehalt (%)', type: 'decimal', group: 'billing', help: 'Vom Kunden vereinbarter Einbehalt, z. B. 5 – gilt für die Rechnungen zum Auftrag. Vorgabe vom Kunden' },
     retentionYears: { label: 'Gewährleistung (Jahre)', type: 'int', group: 'billing', showIf: { retentionPercent: { not: null } }, help: 'So lange läuft der Einbehalt ab Leistungsende; leer = Vorgabe des Kunden, sonst 5' },
@@ -187,7 +202,14 @@ export const saleOrderModel = defineModel({
     invoiceIds: { label: 'Rechnungen', type: 'one2many', relation: 'invoice', inverse: 'orderId', group: 'docs' },
     guaranteeIds: { label: 'Bürgschaften', type: 'one2many', relation: 'guarantee', inverse: 'saleOrderId', group: 'docs' },
     printLongText: { label: 'Langtexte drucken', type: 'bool', group: 'lines', help: 'Aus = Kurztext-Angebot: im PDF nur die Beschreibung (Kurztext) der Positionen' },
-    introText: { label: 'Einleitungstext (Angebot)', type: 'text', group: 'notes', help: 'Leer = Standardtext' },
+    introText: {
+      label: 'Einleitungstext',
+      type: 'text',
+      group: 'notes',
+      widget: 'snippet:intro:sale_order',
+      help: 'Leer = Standardtext für Angebot bzw. Auftragsbestätigung (Textbausteine). Platzhalter wie {kunde} werden beim Drucken gefüllt',
+    },
+    footerText: { label: 'Schlusstext', type: 'text', group: 'notes', widget: 'snippet:footer:sale_order', help: 'Steht nach der Summe; leer = Standardtext (falls festgelegt)' },
     notes: { label: 'Interne Notizen', type: 'text', group: 'notes' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
@@ -412,6 +434,17 @@ export const saleOrderModel = defineModel({
       },
     },
     {
+      key: 'reprice',
+      label: 'Preise aus Preisliste',
+      visibleIf: { state: ['draft', 'sent'] },
+      input: { all: { label: 'Auch von Hand gesetzte Preise und Rabatte ersetzen', type: 'bool' } },
+      async run(record, input, ctx) {
+        const n = await repriceLines(ctx.tx, 'order', record.id as number, { listId: record.priceListId as number | null, day: record.date as string, all: input.all === true, userId: ctx.user.id });
+        if (n) await ctx.note(`Preise von ${n} Position${n === 1 ? '' : 'en'} aus der Preisliste übernommen`);
+        return n ? `${n} Position${n === 1 ? '' : 'en'} neu berechnet` : 'Alle Preise stimmen schon';
+      },
+    },
+    {
       key: 'cancel',
       label: 'Stornieren',
       visibleIf: { state: ['draft', 'sent', 'confirmed'] },
@@ -441,9 +474,11 @@ export const saleOrderModel = defineModel({
         const [p] = await ctx.tx.select({ days: partners.paymentTermDays }).from(partners).where(eq(partners.id, data.partnerId as number));
         data.paymentTermDays = p?.days ?? null;
       }
+      if (data.priceListId === undefined) data.priceListId = await partnerPriceList(ctx.tx, data.partnerId, data.companyId);
     },
-    beforeWrite(_data, old) {
+    async beforeWrite(data, old, ctx) {
       if (['done', 'cancel'].includes(old.state as string)) throw new UserError('Der Auftrag ist abgeschlossen bzw. storniert', 409);
+      await followPriceList(data, old, ctx, 'order');
     },
   },
 });
@@ -476,7 +511,7 @@ export const saleOrderLineModel = defineModel({
     },
     {
       level: { label: 'Gliederungsebene', type: 'int', showIf: { displayType: 'section' }, help: '1 = Titel/Los, 2 = Untertitel …' },
-      longText: { label: 'Langtext', type: 'text', help: 'Steht im Angebot unter der Beschreibung (Kurztext)' },
+      longText: { label: 'Langtext', type: 'text', widget: 'snippet:line', help: 'Steht im Angebot unter der Beschreibung (Kurztext)' },
       taxNoteId: { label: 'Steuerhinweis', type: 'many2one', relation: 'tax_note', readonly: true, showIf: { displayType: 'item' }, help: 'Aus dem Produkt, wenn der Steuersatz passt – der Hinweis steht dann auf der Rechnung' },
       optional: {
         label: 'Wahlposition',
@@ -487,6 +522,7 @@ export const saleOrderLineModel = defineModel({
       },
       qtyMeasured: { label: 'Aufgemessen', type: 'decimal', readonly: true, list: true, showIf: { displayType: 'item' } },
       qtyInvoiced: { label: 'Berechnet', type: 'decimal', readonly: true, list: true, showIf: { displayType: 'item' } },
+      ...priceSourceFields,
     },
     { displayType: 'item' },
   ),
@@ -494,6 +530,7 @@ export const saleOrderLineModel = defineModel({
     async beforeCreate(data, ctx) {
       await orderOpen(ctx, data.orderId as number);
       if (!data.displayType || data.displayType === 'item') {
+        await priceFromList(data, null, ctx, await orderPricing(ctx, data.orderId as number));
         await fromProduct(data, ctx);
         if (data.quantity === undefined || data.quantity === null || data.quantity === '') throw new UserError('Bitte die Menge angeben', 400, { quantity: 'Pflichtfeld' });
       } else structureLine(data);
@@ -502,7 +539,10 @@ export const saleOrderLineModel = defineModel({
     async beforeWrite(data, old, ctx) {
       await orderOpen(ctx, (data.orderId ?? old.orderId) as number);
       if ((data.displayType ?? old.displayType) !== 'item') structureLine(data);
-      else if (data.productId && data.productId !== old.productId) await fromProduct(data, ctx);
+      else {
+        await priceFromList(data, old, ctx, await orderPricing(ctx, (data.orderId ?? old.orderId) as number));
+        if (data.productId && data.productId !== old.productId) await fromProduct(data, ctx);
+      }
       if (data.description === '' || (data.description === null && !(data.productId ?? old.productId))) needDescription(data);
     },
   },
@@ -510,7 +550,31 @@ export const saleOrderLineModel = defineModel({
 
 /** Überschrift oder Hinweistext: ohne Produkt, Menge und Preis (die Datenbank prüft es ebenso) */
 function structureLine(data: Record<string, unknown>) {
-  Object.assign(data, { productId: null, quantity: '0', unitPrice: '0', discount: '0', optional: false });
+  Object.assign(data, { productId: null, quantity: '0', unitPrice: '0', discount: '0', optional: false, priceRuleId: null, priceManual: false });
+}
+
+
+async function orderPricing(ctx: HookContext, orderId: number) {
+  const [o] = await ctx.tx.select({ listId: saleOrders.priceListId, day: saleOrders.date }).from(saleOrders).where(eq(saleOrders.id, orderId));
+  return { listId: o?.listId ?? null, day: o?.day ?? null };
+}
+
+/**
+ * Auftrag oder Rechnung: neuer Kunde = dessen Preisliste (wenn bisher die des alten Kunden galt); andere Preisliste im
+ * Angebot bzw. Rechnungsentwurf = Preise der Positionen neu (außer von Hand gesetzte).
+ */
+async function followPriceList(data: Record<string, unknown>, old: Record<string, unknown>, ctx: HookContext, kind: 'order' | 'invoice') {
+  const company = data.companyId ?? old.companyId;
+  if (data.partnerId !== undefined && data.partnerId !== old.partnerId && data.priceListId === undefined) {
+    const before = await partnerPriceList(ctx.tx, old.partnerId, company);
+    if ((old.priceListId ?? null) === before) data.priceListId = await partnerPriceList(ctx.tx, data.partnerId, company);
+  }
+  if (data.priceListId === undefined || (data.priceListId ?? null) === (old.priceListId ?? null)) return;
+  const open = kind === 'order' ? ['draft', 'sent'].includes(old.state as string) : old.state === 'draft';
+  if (!open) return;
+  const day = (kind === 'order' ? (data.date ?? old.date) : (data.invoiceDate ?? old.invoiceDate)) as string | null;
+  // die Änderung der Preisliste steht im Verlauf des Belegs; die Positionen folgen ihr
+  await repriceLines(ctx.tx, kind, old.id as number, { listId: (data.priceListId as number | null) ?? null, day, userId: ctx.user.id });
 }
 
 /* ───────────── Aufmaß ───────────── */
@@ -745,6 +809,7 @@ export const invoiceModel = defineModel({
     },
     partnerId: { label: 'Kunde', type: 'many2one', relation: 'partner', required: true, list: true, group: 'main' },
     invoiceDate: { label: 'Rechnungsdatum', type: 'date', list: true, group: 'main', help: 'Leer = Tag des Buchens' },
+    priceListId: { label: 'Preisliste', type: 'many2one', relation: 'price_list', group: 'main', showIf: { state: 'draft' }, help: 'Kundenpreise für frei hinzugefügte Positionen; aus Auftrag bzw. Kunde' },
     serviceStart: { label: 'Leistung von', type: 'date', group: 'main' },
     serviceEnd: { label: 'Leistung bis', type: 'date', group: 'main' },
     state: {
@@ -827,11 +892,22 @@ export const invoiceModel = defineModel({
     postedAt: { label: 'Gebucht am', type: 'datetime', readonly: true, group: 'refs' },
     reversalOfId: { label: 'Storno zu', type: 'many2one', relation: 'invoice', readonly: true, group: 'refs' },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'invoice_line', inverse: 'invoiceId', group: 'lines' },
-    introText: { label: 'Einleitung', type: 'text', group: 'texts' },
-    footerText: { label: 'Schlusstext', type: 'text', group: 'texts' },
+    introText: { label: 'Einleitung', type: 'text', group: 'texts', widget: 'snippet:intro:invoice', help: 'Platzhalter wie {nummer} oder {faellig_am} werden beim Drucken gefüllt' },
+    footerText: { label: 'Schlusstext', type: 'text', group: 'texts', widget: 'snippet:footer:invoice' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },
   actions: [
+    {
+      key: 'reprice',
+      label: 'Preise aus Preisliste',
+      visibleIf: { state: 'draft' },
+      input: { all: { label: 'Auch von Hand gesetzte Preise und Rabatte ersetzen', type: 'bool' } },
+      async run(record, input, ctx) {
+        const n = await repriceLines(ctx.tx, 'invoice', record.id as number, { listId: record.priceListId as number | null, day: record.invoiceDate as string | null, all: input.all === true, userId: ctx.user.id });
+        if (n) await ctx.note(`Preise von ${n} Position${n === 1 ? '' : 'en'} aus der Preisliste übernommen`);
+        return n ? `${n} Position${n === 1 ? '' : 'en'} neu berechnet (Positionen aus Auftrag oder Aufmaß behalten ihren Preis)` : 'Alle Preise stimmen schon';
+      },
+    },
     {
       key: 'post',
       label: 'Buchen',
@@ -1034,9 +1110,20 @@ export const invoiceModel = defineModel({
           data.skontoPercent = p.skontoPercent;
         }
       }
+      if (data.priceListId === undefined) {
+        const [o] = data.orderId ? await ctx.tx.select({ listId: saleOrders.priceListId }).from(saleOrders).where(eq(saleOrders.id, data.orderId as number)) : [];
+        data.priceListId = o ? o.listId : await partnerPriceList(ctx.tx, data.partnerId, data.companyId);
+      }
+      if (data.kind !== 'credit_note') {
+        const docs = snippetDocuments({ model: 'invoice', invoiceType: (data.invoiceType as string) ?? 'standard' });
+        const area = (data.businessAreaId as number) ?? null;
+        if (data.introText === undefined) data.introText = await defaultSnippet(ctx.tx, 'intro', docs, data.companyId as number, area);
+        if (data.footerText === undefined) data.footerText = await defaultSnippet(ctx.tx, 'footer', docs, data.companyId as number, area);
+      }
     },
-    beforeWrite(_data, old) {
+    async beforeWrite(data, old, ctx) {
       if (old.state !== 'draft') throw new UserError('Die Rechnung ist gebucht und kann nicht mehr geändert werden', 409);
+      await followPriceList(data, old, ctx, 'invoice');
     },
   },
 });
@@ -1062,15 +1149,24 @@ export const invoiceLineModel = defineModel({
     taxNoteId: { label: 'Steuerhinweis', type: 'many2one', relation: 'tax_note', readonly: true },
     vendorBillLineId: { label: 'Weiterberechnet aus', type: 'many2one', relation: 'vendor_bill_line', readonly: true },
     locked: { label: 'Gesperrt', type: 'bool', readonly: true, hidden: true },
+    ...priceSourceFields,
     },
   ),
   hooks: {
     async beforeCreate(data, ctx) {
+      await priceFromList(data, null, ctx, await invoicePricing(ctx, data.invoiceId as number));
       await fromProduct(data, ctx);
       needDescription(data);
     },
     async beforeWrite(data, old, ctx) {
+      const fixed = !!(old.orderLineId || old.measurementId || old.deductsInvoiceId || old.vendorBillLineId);
+      await priceFromList(data, old, ctx, { ...(await invoicePricing(ctx, (data.invoiceId ?? old.invoiceId) as number)), fixed });
       if (data.productId && data.productId !== old.productId) await fromProduct(data, ctx);
     },
   },
 });
+
+async function invoicePricing(ctx: HookContext, invoiceId: number) {
+  const [i] = await ctx.tx.select({ listId: invoices.priceListId, day: invoices.invoiceDate }).from(invoices).where(eq(invoices.id, invoiceId));
+  return { listId: i?.listId ?? null, day: i?.day ?? null };
+}

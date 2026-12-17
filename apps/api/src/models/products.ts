@@ -100,6 +100,7 @@ export const productModel = defineModel({
     reorderRuleIds: { label: 'Meldebestände', type: 'one2many', relation: 'stock_reorder_rule', inverse: 'productId', group: 'stock', showIf: { type: 'storable' } },
     salePrice: { label: 'Verkaufspreis (netto)', type: 'money', list: true, group: 'price' },
     costPrice: { label: 'Einkaufspreis (netto)', type: 'money', digits: 4, list: true, group: 'price', help: 'Je Einheit; mit Lieferantenpreisen der Preis des Hauptlieferanten (wird bei neuen Preisen nachgeführt)' },
+    customerPriceIds: { label: 'Kundenpreise (Preislisten)', type: 'one2many', relation: 'price_list_item', inverse: 'productId', group: 'price', readonly: true },
     taxRate: {
       label: 'Umsatzsteuer',
       type: 'selection',

@@ -328,6 +328,8 @@ export const partners = pgTable(
     mobile: varchar('mobile', { length: 50 }),
     website: varchar('website', { length: 200 }),
     vatId: varchar('vat_id', { length: 30 }),
+    /** Preisliste des Kunden (Kundenpreise, Rabatte); Aufträge und Rechnungen übernehmen sie */
+    priceListId: integer('price_list_id').references((): AnyPgColumn => priceLists.id),
     isCustomer: boolean('is_customer').notNull().default(false),
     isSupplier: boolean('is_supplier').notNull().default(false),
     debitorNumber: integer('debitor_number'),
@@ -933,6 +935,9 @@ export const saleOrders = pgTable(
     date: date('date').notNull().default(sql`current_date`),
     validUntil: date('valid_until'),
     introText: text('intro_text'),
+    /** Schlusstext des Angebots bzw. der Auftragsbestätigung; leer = Standardtext (Textbausteine) */
+    footerText: text('footer_text'),
+    priceListId: integer('price_list_id').references((): AnyPgColumn => priceLists.id),
     state: varchar('state', { length: 20 }).notNull().default('draft'),
     /** measured = nach Aufmaß (Einheitspreise), ordered = nach Auftrag (Pauschal/Festpreis) */
     billingMethod: varchar('billing_method', { length: 20 }).notNull().default('measured'),
@@ -1039,6 +1044,9 @@ export const saleOrderLines = pgTable(
     subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
     qtyMeasured: qty('qty_measured'),
     qtyInvoiced: qty('qty_invoiced'),
+    /** Preis aus dieser Regel einer Preisliste; „von Hand“ = Preis oder Rabatt selbst eingetragen */
+    priceRuleId: integer('price_rule_id').references((): AnyPgColumn => priceListItems.id),
+    priceManual: boolean('price_manual').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...custom,
     ...tracking,
@@ -1149,6 +1157,7 @@ export const invoices = pgTable(
     frameOrderRef: varchar('frame_order_ref', { length: 100 }),
     reverseCharge: boolean('reverse_charge').notNull().default(false),
     introText: text('intro_text'),
+    priceListId: integer('price_list_id').references((): AnyPgColumn => priceLists.id),
     footerText: text('footer_text'),
     state: varchar('state', { length: 20 }).notNull().default('draft'),
     amountUntaxed: amount('amount_untaxed'),
@@ -1235,6 +1244,8 @@ export const invoiceLines = pgTable(
     /** weiterberechnete Kosten aus einer Eingangsrechnung */
     vendorBillLineId: integer('vendor_bill_line_id').references((): AnyPgColumn => vendorBillLines.id),
     locked: boolean('locked').notNull().default(false),
+    priceRuleId: integer('price_rule_id').references((): AnyPgColumn => priceListItems.id),
+    priceManual: boolean('price_manual').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...custom,
     ...tracking,
@@ -1715,6 +1726,77 @@ export const equipmentReminders = pgTable('equipment_reminders', {
   sentOn: date('sent_on').notNull(),
   overdue: integer('overdue').notNull().default(0),
 });
+
+/* ───────────── Preislisten und Textbausteine ───────────── */
+
+/** Preisliste (Kundenpreise): Regeln je Produkt, Kategorie oder für alle Produkte – Preis ermittelt price_list_price() */
+export const priceLists = pgTable(
+  'price_lists',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 150 }).notNull(),
+    validFrom: date('valid_from'),
+    validTo: date('valid_to'),
+    /** Rabatt als eigene Spalte auf dem Beleg (sonst gleich im Einzelpreis) */
+    showDiscount: boolean('show_discount').notNull().default(true),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('price_lists_company_idx').on(t.companyId)],
+);
+
+export const priceListItems = pgTable(
+  'price_list_items',
+  {
+    id: serial('id').primaryKey(),
+    priceListId: integer('price_list_id')
+      .notNull()
+      .references(() => priceLists.id, { onDelete: 'cascade' }),
+    /** product | category | all */
+    appliesTo: varchar('applies_to', { length: 10 }).notNull().default('product'),
+    productId: integer('product_id').references(() => products.id, { onDelete: 'cascade' }),
+    categoryId: integer('category_id').references(() => productCategories.id, { onDelete: 'cascade' }),
+    minQuantity: numeric('min_quantity', { precision: 14, scale: 3 }).notNull().default('0'),
+    /** fixed (Festpreis) | discount (Rabatt auf den Verkaufspreis) | markup (Aufschlag auf den Einkaufspreis) */
+    method: varchar('method', { length: 10 }).notNull().default('fixed'),
+    fixedPrice: numeric('fixed_price', { precision: 14, scale: 2 }),
+    percent: numeric('percent', { precision: 6, scale: 2 }),
+    validFrom: date('valid_from'),
+    validTo: date('valid_to'),
+    note: varchar('note', { length: 300 }),
+    displayName: varchar('display_name', { length: 400 }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('price_list_items_list_idx').on(t.priceListId, t.appliesTo),
+    index('price_list_items_product_idx').on(t.productId),
+    index('price_list_items_category_idx').on(t.categoryId),
+  ],
+);
+
+/** Textbaustein für Einleitung, Schlusstext oder Positionen; je Belegart ein Standardtext */
+export const textSnippets = pgTable(
+  'text_snippets',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    /** intro | footer | line */
+    usage: varchar('usage', { length: 10 }).notNull().default('intro'),
+    /** all | quote | confirmation | invoice | down_payment | final */
+    document: varchar('document', { length: 20 }).notNull().default('all'),
+    body: text('body').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    businessAreaId: integer('business_area_id').references((): AnyPgColumn => businessAreas.id),
+    sequence: integer('sequence').notNull().default(10),
+    companyId: integer('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('text_snippets_company_idx').on(t.companyId)],
+);
 
 /* ───────────── Ereignisse und Dienstzugänge (Node-RED und andere Anbindungen) ───────────── */
 
