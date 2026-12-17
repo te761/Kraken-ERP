@@ -11,7 +11,7 @@ import type { Tx } from '../db/client';
 export const PLACEHOLDERS: [string, string][] = [
   ['kunde', 'Name des Kunden'],
   ['projekt', 'Projekt'],
-  ['bezeichnung', 'Bezeichnung des Auftrags'],
+  ['bezeichnung', 'Bezeichnung des Auftrags, sonst Projekt'],
   ['nummer', 'Angebots-, Auftrags- bzw. Rechnungsnummer'],
   ['datum', 'Datum des Belegs'],
   ['gueltig_bis', 'Angebot gültig bis'],

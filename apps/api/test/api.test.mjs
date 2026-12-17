@@ -4635,44 +4635,6 @@ describe('Geschäftsbereiche, Projektvorlagen mit Fristen, Geräte beim Kunden, 
   });
 });
 
-// Offizielle Prüfregeln (XSD, EN 16931, XRechnung) über tools/einvoice-check – braucht Python mit saxonche/lxml/pypdf
-// und die Regeln im Cache (erster Lauf klont sie). Ohne diese Voraussetzungen wird der Test übersprungen; EINVOICE_CHECK=1 erzwingt ihn.
-describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
-  test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
-    const { spawnSync } = await import('node:child_process');
-    const { mkdtempSync, writeFileSync, existsSync } = await import('node:fs');
-    const os = await import('node:os');
-    const deps = spawnSync('python3', ['-I', '-c', 'import saxonche, lxml, pypdf'], { encoding: 'utf8' });
-    const cache = path.join(process.env.KRAKEN_EINVOICE_CACHE ?? path.join(os.homedir(), '.cache', 'kraken-einvoice'));
-    if (!process.env.EINVOICE_CHECK && (deps.status !== 0 || !existsSync(cache))) {
-      t.skip('Prüfwerkzeug nicht eingerichtet (siehe tools/einvoice-check)');
-      return;
-    }
-    const c = new pg.Client(DB);
-    await c.connect();
-    const { rows } = await c.query(
-      `SELECT a.data, i.number FROM attachments a JOIN invoices i ON i.id = a.record_id WHERE a.model = 'invoice' AND a.purpose = 'invoice_pdf' ORDER BY i.id`,
-    );
-    await c.end();
-    assert.ok(rows.length >= 5, `nur ${rows.length} Rechnungen`);
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'kraken-einv-'));
-    const files = rows.map((r) => {
-      const f = path.join(dir, `${r.number}.pdf`);
-      writeFileSync(f, r.data);
-      return f;
-    });
-    const script = path.join(import.meta.dirname, '..', '..', '..', 'tools', 'einvoice-check', 'check.py');
-    const res = spawnSync('python3', ['-I', script, ...files], { encoding: 'utf8', env: { ...process.env, KRAKEN_EINVOICE_JSON: '1' }, timeout: 600_000 });
-    assert.ok(res.stdout, res.stderr);
-    const report = JSON.parse(res.stdout);
-    const bad = report.filter((r) => !r.valid).map((r) => `${path.basename(r.file)}: ${r.errors.map((e) => `${e.rule} ${e.text}`).join(' | ')}`);
-    assert.deepEqual(bad, []);
-    // Hinweise (warning) sollen auch nicht auftreten
-    const warn = report.flatMap((r) => r.errors.map((e) => `${path.basename(r.file)}: ${e.rule} ${e.text}`));
-    assert.deepEqual(warn, []);
-  });
-});
-
 describe('Vertrieb: Leads von Privat- und Geschäftskunden bis zum Auftrag', () => {
   const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
   const defaults = (model, id, key) => admin.get(`/models/${model}/${id}/actions/${key}/defaults`);
@@ -14212,6 +14174,16 @@ describe('Preislisten und Textbausteine: Kundenpreise, Staffeln, Kategorien, Nac
     assert.deepEqual([r.data.unitPrice, r.data.priceManual, r.data.priceRuleId], ['25.00', true, null]);
     r = await act('invoice', inv.id, 'reprice', {});
     assert.equal(r.data.message, 'Alle Preise stimmen schon');
+    // Rabatt aus der Liste (Kategorie 10 %) und krummer Rabatt von Hand: steht im PDF und geht als Nachlass in die
+    // E-Rechnung (die Prüfung am Ende der Datei prüft diese Rechnung mit)
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, productId: sleeve.id, quantity: '3' });
+    assert.deepEqual([r.data.unitPrice, r.data.discount, r.data.priceRuleId], ['20.00', '10.00', ruleCat.id]);
+    r = await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'PL Pauschale Baustelleneinrichtung', quantity: '1', unitPrice: '1249.99', discount: '12.25' });
+    assert.deepEqual([r.status, r.data.priceManual], [201, true], JSON.stringify(r.data));
+    r = await act('invoice', inv.id, 'post');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const posted = await pdfOf(`/models/invoice/${inv.id}/pdf`);
+    assert.ok(posted.includes('abzüglich 10 % Rabatt'), posted);
 
     // Auftrag beauftragen und berechnen: die Rechnung übernimmt Liste und Preise des Auftrags
     assert.equal((await act('sale_order', order.id, 'confirm')).status, 200);
@@ -14283,8 +14255,56 @@ describe('Preislisten und Textbausteine: Kundenpreise, Staffeln, Kategorien, Nac
     text = await pdfOf(`/models/invoice/${inv.id}/pdf`);
     assert.ok(text.includes(`Bitte bei Zahlung ${r.data.record.number} angeben.`), text);
 
+    // {bezeichnung} ohne Auftrag: Name des Projekts (statt „für berechnen wir Ihnen“)
+    const proj = (await admin.post('/models/project', { name: 'PL Netzanschluss Hafen', partnerId: customer.id, state: 'active' })).data;
+    assert.ok(proj.id, JSON.stringify(proj));
+    const free = (await admin.post('/models/invoice', { partnerId: customer.id, projectId: proj.id, introText: 'für {bezeichnung} berechnen wir Ihnen:' })).data;
+    assert.ok(free.id, JSON.stringify(free));
+    text = await pdfOf(`/models/invoice/${free.id}/pdf`);
+    assert.ok(text.includes('für PL Netzanschluss Hafen berechnen wir Ihnen:'), text);
+    await admin.del(`/models/invoice/${free.id}`);
+
     // aufräumen: Standard wieder wie geliefert
     await admin.patch(`/models/text_snippet/${old[0].id}`, { isDefault: true });
     assert.equal((await admin.get(`/models/text_snippet/${mine.id}`)).data.isDefault, false);
+  });
+});
+
+// Offizielle Prüfregeln (XSD, EN 16931, XRechnung) über tools/einvoice-check – braucht Python mit saxonche/lxml/pypdf
+// und die Regeln im Cache (erster Lauf klont sie). Ohne diese Voraussetzungen wird der Test übersprungen; EINVOICE_CHECK=1 erzwingt ihn.
+// Steht als letzter Block in der Datei: so prüft er die Rechnungen aller Abschnitte davor. Neue Abschnitte gehören darüber.
+describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
+  test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
+    const { spawnSync } = await import('node:child_process');
+    const { mkdtempSync, writeFileSync, existsSync } = await import('node:fs');
+    const os = await import('node:os');
+    const deps = spawnSync('python3', ['-I', '-c', 'import saxonche, lxml, pypdf'], { encoding: 'utf8' });
+    const cache = path.join(process.env.KRAKEN_EINVOICE_CACHE ?? path.join(os.homedir(), '.cache', 'kraken-einvoice'));
+    if (!process.env.EINVOICE_CHECK && (deps.status !== 0 || !existsSync(cache))) {
+      t.skip('Prüfwerkzeug nicht eingerichtet (siehe tools/einvoice-check)');
+      return;
+    }
+    const c = new pg.Client(DB);
+    await c.connect();
+    const { rows } = await c.query(
+      `SELECT a.data, i.number FROM attachments a JOIN invoices i ON i.id = a.record_id WHERE a.model = 'invoice' AND a.purpose = 'invoice_pdf' ORDER BY i.id`,
+    );
+    await c.end();
+    assert.ok(rows.length >= 5, `nur ${rows.length} Rechnungen`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kraken-einv-'));
+    const files = rows.map((r) => {
+      const f = path.join(dir, `${r.number}.pdf`);
+      writeFileSync(f, r.data);
+      return f;
+    });
+    const script = path.join(import.meta.dirname, '..', '..', '..', 'tools', 'einvoice-check', 'check.py');
+    const res = spawnSync('python3', ['-I', script, ...files], { encoding: 'utf8', env: { ...process.env, KRAKEN_EINVOICE_JSON: '1' }, timeout: 600_000 });
+    assert.ok(res.stdout, res.stderr);
+    const report = JSON.parse(res.stdout);
+    const bad = report.filter((r) => !r.valid).map((r) => `${path.basename(r.file)}: ${r.errors.map((e) => `${e.rule} ${e.text}`).join(' | ')}`);
+    assert.deepEqual(bad, []);
+    // Hinweise (warning) sollen auch nicht auftreten
+    const warn = report.flatMap((r) => r.errors.map((e) => `${path.basename(r.file)}: ${e.rule} ${e.text}`));
+    assert.deepEqual(warn, []);
   });
 });

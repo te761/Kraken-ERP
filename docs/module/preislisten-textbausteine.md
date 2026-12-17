@@ -113,7 +113,7 @@ So stimmt `{nummer}` auch dann, wenn die Rechnung erst später gebucht wird; im 
 | --- | --- |
 | `{kunde}` | Name des Kunden |
 | `{projekt}` | Projekt |
-| `{bezeichnung}` | Bezeichnung des Auftrags |
+| `{bezeichnung}` | Bezeichnung des Auftrags; ohne Auftrag (bzw. ohne Bezeichnung) der Name des Projekts |
 | `{nummer}` | Angebots-, Auftrags- bzw. Rechnungsnummer |
 | `{datum}` | Datum des Belegs |
 | `{gueltig_bis}` | Angebot gültig bis |
@@ -124,7 +124,8 @@ So stimmt `{nummer}` auch dann, wenn die Rechnung erst später gebucht wird; im 
 | `{firma}` | eigenes Unternehmen |
 
 Ein unbekannter Platzhalter (z. B. Tippfehler `{kunden}`) lässt sich im Textbaustein nicht speichern. Fehlt ein Wert
-(Auftrag ohne Projekt), bleibt die Stelle leer. Positionstexte haben keine Platzhalter: sie sollen in jedem Beleg
+(Auftrag ohne Projekt), bleibt die Stelle leer. `{bezeichnung}` nimmt ohne Auftrag den Namen des Projekts; für Rechnungen
+ohne Auftrag und Projekt den Text besser ohne `{bezeichnung}` schreiben. Positionstexte haben keine Platzhalter: sie sollen in jedem Beleg
 gleich lauten.
 
 Beispiel Einleitung: `gemäß Rahmenvertrag bieten wir Ihnen für {bezeichnung} an (gültig bis {gueltig_bis}):` ergibt

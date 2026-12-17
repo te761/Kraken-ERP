@@ -610,7 +610,8 @@ function invoiceSnippetValues(d: Loaded): SnippetValues {
   return {
     kunde: d.partner.name,
     projekt: d.project?.name,
-    bezeichnung: d.order?.name,
+    // Rechnung ohne Auftrag (oder Auftrag ohne Bezeichnung): das Projekt – sonst stünde „für berechnen wir …“ im Text
+    bezeichnung: d.order?.name || d.project?.name,
     nummer: inv.number ?? 'Entwurf',
     datum: formatDate(inv.invoiceDate ?? today()),
     zahlungsziel: inv.paymentTermDays,
@@ -1102,7 +1103,7 @@ export async function orderDocument(tx: Tx, id: number) {
   const values: SnippetValues = {
     kunde: partner.name,
     projekt: project?.name,
-    bezeichnung: o.name,
+    bezeichnung: o.name || project?.name,
     nummer: o.number,
     datum: formatDate(o.date),
     gueltig_bis: o.validUntil ? formatDate(o.validUntil) : '',
