@@ -85,6 +85,8 @@ async function runAll() {
     if (isModuleOn('acceptance')) await runJob('defect_remind', 'daily', (tx) => tx.execute(sql`SELECT defect_remind()`));
     // Nachträge: Antwortfrist des Kunden verstrichen, zusätzliche Leistung bzw. Behinderung nicht rechtzeitig angekündigt
     if (isModuleOn('change_orders')) await runJob('change_order_remind', 'daily', (tx) => tx.execute(sql`SELECT change_order_remind()`));
+    // Genehmigungen: erteilt → abgelaufen, Erinnerung vor Ablauf und bei geplanten Einsätzen ohne gültige Genehmigung
+    if (isModuleOn('permits')) await runJob('permit_remind', 'daily', (tx) => tx.execute(sql`SELECT permit_remind()`));
     // Arbeitsmittel: Zustand nach Datum, Fehlerquote, Erinnerungen (Defektmeldungen gehen sofort raus)
     if (isModuleOn('safety')) await runJob('equipment_remind', 'daily', (tx) => tx.execute(sql`SELECT equipment_remind()`));
     // fällige Sicherheitseinbehalte, Bürgschaften, Anmeldungen der Bauabzugsteuer, auslaufende Freistellungen

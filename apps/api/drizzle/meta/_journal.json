@@ -1233,6 +1233,13 @@
       "when": 1798125608795,
       "tag": "0175_quote_costing",
       "breakpoints": true
+    },
+    {
+      "idx": 176,
+      "version": "7",
+      "when": 1798125668795,
+      "tag": "0176_permits",
+      "breakpoints": true
     }
   ]
 }

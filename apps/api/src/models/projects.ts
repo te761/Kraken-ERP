@@ -21,6 +21,7 @@ export const projectModel = defineModel({
     { key: 'tasks', label: 'Schritte und Aufgaben' },
     { key: 'devices', label: 'Geräte beim Kunden' },
     { key: 'acceptance', label: 'Abnahme, Mängel und Nachträge' },
+    { key: 'permits', label: 'Genehmigungen und Auskünfte' },
     { key: 'notes', label: 'Beschreibung' },
   ],
   fields: {
@@ -78,6 +79,7 @@ export const projectModel = defineModel({
     acceptanceIds: { label: 'Abnahmen', type: 'one2many', relation: 'acceptance', inverse: 'projectId', group: 'acceptance' },
     defectIds: { label: 'Mängel', type: 'one2many', relation: 'defect', inverse: 'projectId', group: 'acceptance' },
     changeOrderIds: { label: 'Nachträge', type: 'one2many', relation: 'change_order', inverse: 'projectId', group: 'acceptance' },
+    permitIds: { label: 'Genehmigungen', type: 'one2many', relation: 'permit', inverse: 'projectId', group: 'permits' },
     description: { label: 'Beschreibung', type: 'text', group: 'notes' },
   },
   hooks: {

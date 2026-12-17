@@ -15115,6 +15115,186 @@ describe('Angebotskalkulation: Schema, Ansätze je Position, kalkulierter Preis,
   });
 });
 
+describe('Genehmigungen und Auskünfte: Hinweis an Einsätzen, Gültigkeit, Ablauf, Erinnerungen', () => {
+  let pgc, today, dispoId, monteur, project, otherProject, task, worker;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const days = async (n) => (await sqlq(`SELECT (kraken_local_day(now()) + $1::int)::text AS d`, [n]))[0].d;
+  const de = (iso) => iso.split('-').reverse().join('.');
+  const act = (id, key, body = {}, who = admin) => who.post(`/models/permit/${id}/actions/${key}`, body);
+  const get = async (model, id) => (await admin.get(`/models/${model}/${id}`)).data;
+  const warning = async (id) => (await get('assignment', id)).permitWarning;
+  /** Einsatz am Tag (heute + n), 7 bis 15 Uhr */
+  const job = async (n, extra = {}) => {
+    const d = await days(n);
+    const r = await admin.post('/models/assignment', { employeeId: worker, projectId: project.id, start: `${d}T06:00:00Z`, end: `${d}T14:00:00Z`, ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const permit = async (body) => {
+    const r = await admin.post('/models/permit', { projectId: project.id, ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    today = (await sqlq(`SELECT kraken_local_day(now())::text AS d`))[0].d;
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const roleId = (n) => roles.find((r) => r.name === n).id;
+    let u = await admin.post('/models/user', { name: 'Gerd Genehmigung', login: 'gerd.genehmigung@example.com', password: 'gerd-genehmigung-1234', companyId: 1, roleIds: [roleId('Disposition')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    dispoId = u.data.id;
+    const manager = (await admin.post('/models/employee', { firstName: 'Gerd', lastName: 'Genehmigung', userId: dispoId })).data;
+    u = await admin.post('/models/user', { name: 'Otto Ortsbau', login: 'otto.ortsbau@example.com', password: 'otto-ortsbau-1234', companyId: 1, roleIds: [roleId('Monteur')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    monteur = as((await call(null, 'POST', '/auth/login', { login: 'otto.ortsbau@example.com', password: 'otto-ortsbau-1234' })).data.token);
+    project = (await admin.post('/models/project', { name: 'Leitungsbau Musterweg', managerId: manager.id, state: 'active' })).data;
+    otherProject = (await admin.post('/models/project', { name: 'Anderes Projekt Muster', state: 'active' })).data;
+    task = (await admin.post('/models/task', { name: 'Querung Musterweg 7', projectId: project.id })).data;
+    worker = (await admin.post('/models/employee', { firstName: 'Bernd', lastName: 'Bagger' })).data.id;
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Einsätze ohne gültige Genehmigung bekommen einen Hinweis: beantragen, ablehnen, erteilen mit Gültigkeit, verlängern, ablaufen, erledigt', async () => {
+    const soon = await job(3);
+    const later = await job(20);
+    assert.equal(soon.permitWarning, null, 'ohne Genehmigungen kein Hinweis');
+
+    const p = await permit({ name: 'Halbseitige Sperrung Musterweg', kind: 'traffic', location: 'Musterweg 1–15' });
+    assert.match(p.number, /^GA-\d{5}$/);
+    assert.deepEqual([p.state, p.required, p.companyId, p.responsibleUserId, p.remindDays], ['draft', true, 1, dispoId, 14], 'Verantwortlich = Projektleitung');
+    assert.equal(await warning(soon.id), 'Halbseitige Sperrung Musterweg: noch nicht beantragt');
+    assert.equal(await warning(later.id), 'Halbseitige Sperrung Musterweg: noch nicht beantragt');
+    const assignments = (await admin.get(`/models/assignment?f.projectId=${project.id}`)).data.items;
+    assert.ok(assignments.every((a) => a.permitWarning), 'die Liste (Plantafel) liefert den Hinweis mit');
+
+    let r = await act(p.id, 'request', { requestedOn: await days(-10), authorityRef: 'VA-2026-0815' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(await warning(soon.id), 'Halbseitige Sperrung Musterweg: beantragt, noch nicht erteilt');
+    assert.equal((await act(p.id, 'reject', {})).status, 400, 'nur mit Grund');
+    assert.equal((await act(p.id, 'reject', { rejectionReason: 'Verkehrszeichenplan fehlt' })).status, 200);
+    assert.equal(await warning(soon.id), 'Halbseitige Sperrung Musterweg: abgelehnt');
+    assert.equal((await act(p.id, 'request', { requestedOn: await days(-4) })).status, 200);
+    let rec = await get('permit', p.id);
+    assert.deepEqual([rec.state, rec.rejectionReason, rec.requestedOn], ['requested', null, await days(-4)]);
+    assert.equal((await admin.patch(`/models/permit/${p.id}`, { requestedOn: await days(1) })).status, 400, 'Antrag nicht in der Zukunft');
+
+    // erteilt: Gültigkeit prüfen, dann die Einsatztage dagegen
+    assert.equal((await act(p.id, 'grant', { issuedOn: today, validFrom: await days(5), validUntil: await days(1) })).status, 400, 'Ende vor Beginn');
+    assert.equal((await act(p.id, 'grant', { issuedOn: await days(-5), validFrom: await days(5) })).status, 400, 'erteilt vor dem Antrag');
+    r = await act(p.id, 'grant', { issuedOn: today, validFrom: await days(5), validUntil: await days(10), conditions: 'Arbeiten nur 7 bis 16 Uhr' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(await warning(soon.id), `Halbseitige Sperrung Musterweg: gilt erst ab ${de(await days(5))}`);
+    assert.equal(await warning(later.id), `Halbseitige Sperrung Musterweg: gültig nur bis ${de(await days(10))}`);
+    assert.equal((await admin.patch(`/models/permit/${p.id}`, { validFrom: today })).status, 200);
+    assert.equal(await warning(soon.id), null);
+    assert.equal((await act(p.id, 'extend', { validUntil: await days(30) })).status, 200);
+    assert.equal(await warning(later.id), null);
+    const moved = await admin.patch(`/models/assignment/${soon.id}`, { start: `${await days(40)}T06:00:00Z`, end: `${await days(40)}T14:00:00Z` });
+    assert.equal(moved.status, 200, JSON.stringify(moved.data));
+    assert.equal(moved.data.permitWarning, `Halbseitige Sperrung Musterweg: gültig nur bis ${de(await days(30))}`, 'verschobener Einsatz wird neu geprüft');
+    assert.equal((await admin.patch(`/models/assignment/${soon.id}`, { start: `${await days(3)}T06:00:00Z`, end: `${await days(3)}T14:00:00Z` })).data.permitWarning, null);
+
+    // abgelaufen nach Datum, verlängert wieder erteilt
+    assert.equal((await admin.patch(`/models/permit/${p.id}`, { validFrom: await days(-30), validUntil: await days(-1) })).status, 200);
+    rec = await get('permit', p.id);
+    assert.equal(rec.state, 'expired');
+    assert.equal(await warning(soon.id), `Halbseitige Sperrung Musterweg: gültig nur bis ${de(await days(-1))}`);
+    assert.equal((await act(p.id, 'extend', { validUntil: await days(30) })).status, 200);
+    assert.equal((await get('permit', p.id)).state, 'granted');
+    assert.equal(await warning(soon.id), null);
+
+    // nur für eine Aufgabe: betrifft nur deren Einsätze; nicht nötig = kein Hinweis
+    assert.equal((await admin.post('/models/permit', { projectId: project.id, taskId: (await admin.post('/models/task', { name: 'Fremd', projectId: otherProject.id })).data.id, name: 'X' })).status, 400);
+    const info = await permit({ name: 'Leitungsauskunft Querung', kind: 'utility_info', taskId: task.id });
+    const crossing = await job(4, { taskId: task.id });
+    assert.equal(crossing.permitWarning, 'Leitungsauskunft Querung: noch nicht beantragt');
+    assert.equal(await warning(soon.id), null, 'Einsatz ohne die Aufgabe ist nicht betroffen');
+    assert.equal((await admin.patch(`/models/permit/${info.id}`, { required: false })).status, 200);
+    assert.equal(await warning(crossing.id), null);
+    assert.equal((await admin.patch(`/models/permit/${info.id}`, { required: true })).status, 200);
+    assert.equal(await warning(crossing.id), 'Leitungsauskunft Querung: noch nicht beantragt');
+    assert.equal((await admin.del(`/models/permit/${info.id}`)).status, 204);
+    assert.equal(await warning(crossing.id), null, 'gelöscht: Hinweis weg');
+
+    // erledigt: kein Hinweis mehr, gesperrt; wieder öffnen
+    const other = await permit({ name: 'Baumschutz Musterweg', kind: 'nature' });
+    assert.equal(await warning(soon.id), 'Baumschutz Musterweg: noch nicht beantragt');
+    assert.equal((await act(other.id, 'close')).status, 200);
+    assert.equal(await warning(soon.id), null);
+    assert.equal((await admin.patch(`/models/permit/${other.id}`, { name: 'Anders' })).status, 409);
+    assert.equal((await act(other.id, 'reopen')).status, 200);
+    assert.equal((await get('permit', other.id)).state, 'draft');
+    assert.equal(await warning(soon.id), 'Baumschutz Musterweg: noch nicht beantragt');
+    assert.equal((await act(other.id, 'close')).status, 200);
+
+    // Monteure lesen (Leitungsauskunft auf der Baustelle), legen aber keine an
+    assert.equal((await monteur.get(`/models/permit/${p.id}`)).status, 200);
+    assert.equal((await monteur.post('/models/permit', { projectId: project.id, name: 'Darf nicht' })).status, 403);
+    const list = (await admin.get(`/models/permit?f.projectId=${project.id}`)).data.items;
+    assert.deepEqual(list.map((x) => x.id).sort((a, b) => a - b), [p.id, other.id].sort((a, b) => a - b));
+    const meta = (await admin.get('/meta')).data;
+    assert.equal(meta.find((m) => m.name === 'project').fields.find((f) => f.key === 'permitIds')?.relation, 'permit', 'am Projekt unter „Genehmigungen und Auskünfte“');
+    assert.equal(meta.find((m) => m.name === 'assignment').calendar?.warn?.field, 'permitWarning');
+  });
+
+  test('Täglich: Erinnerung vor Ablauf und bei geplanten Einsätzen ohne gültige Genehmigung, je Frist bzw. Stand einmal', async () => {
+    const remind = async () => {
+      await sqlq(`SELECT permit_remind()`);
+      await sqlq(`SELECT permit_remind()`);
+    };
+    const notes = async (id) => sqlq(`SELECT user_id, title, body, url, topic FROM notifications WHERE model = 'permit' AND record_id = $1 ORDER BY id`, [id]);
+
+    // läuft in 5 Tagen ab, danach noch ein Einsatz geplant
+    const p = await permit({ name: 'Aufbruch Gehweg Musterweg', kind: 'road_use' });
+    assert.equal((await act(p.id, 'grant', { issuedOn: today, validFrom: today, validUntil: await days(5) })).status, 200);
+    await job(8);
+    await remind();
+    let n = await notes(p.id);
+    const expiry = n.filter((x) => /läuft ab/.test(x.title));
+    assert.equal(expiry.length, 1, JSON.stringify(n));
+    assert.deepEqual([expiry[0].user_id, expiry[0].url, expiry[0].topic], [dispoId, `/m/permit/${p.id}`, 'projects']);
+    assert.equal(expiry[0].title, 'Genehmigung läuft ab: Aufbruch Gehweg Musterweg (Leitungsbau Musterweg)');
+    // danach geplant: heute + 8 und der Einsatz in 20 Tagen aus dem ersten Test
+    assert.equal(expiry[0].body, `${p.number} gilt bis ${de(await days(5))}. Danach sind noch 2 Einsätze geplant – rechtzeitig verlängern bzw. neu einholen.`);
+    const missing = n.filter((x) => /ohne gültige Genehmigung/.test(x.title));
+    assert.equal(missing.length, 0, 'der Einsatz liegt mehr als 7 Tage voraus');
+
+    // verlängert: neue Frist, neue Erinnerung
+    assert.equal((await act(p.id, 'extend', { validUntil: await days(6) })).status, 200);
+    await remind();
+    assert.equal((await notes(p.id)).filter((x) => /läuft ab/.test(x.title)).length, 2);
+
+    // geplanter Einsatz in 2 Tagen, Genehmigung noch nicht beantragt: einmal; nach dem Antrag noch einmal mit neuem Stand
+    const q = await permit({ name: 'Kampfmittelfreigabe Baufeld', kind: 'ordnance' });
+    await job(2);
+    await remind();
+    n = (await notes(q.id)).filter((x) => /ohne gültige Genehmigung/.test(x.title));
+    assert.equal(n.length, 1, JSON.stringify(n));
+    assert.equal(n[0].title, 'Einsätze ohne gültige Genehmigung: Kampfmittelfreigabe Baufeld (Leitungsbau Musterweg)');
+    // Einsätze in den nächsten 7 Tagen: heute + 2, + 3 und + 4 (die Genehmigung gilt für das ganze Projekt)
+    assert.equal(n[0].body, `3 Einsätze ab ${de(await days(2))} – noch nicht beantragt. Ohne sie nicht mit der Arbeit beginnen.`);
+    assert.equal((await act(q.id, 'request', { requestedOn: today })).status, 200);
+    await remind();
+    n = (await notes(q.id)).filter((x) => /ohne gültige Genehmigung/.test(x.title));
+    assert.equal(n.length, 2, JSON.stringify(n));
+    assert.match(n[1].body, /beantragt, noch nicht erteilt/);
+
+    // erteilt und gültig: keine weitere Erinnerung; nicht nötige Genehmigungen erinnern nie an Einsätze
+    assert.equal((await act(q.id, 'grant', { issuedOn: today, validFrom: await days(-1) })).status, 200);
+    await remind();
+    assert.equal((await notes(q.id)).length, 2);
+    const optional = await permit({ name: 'Ausnahme Sonntagsarbeit', kind: 'noise', required: false });
+    await remind();
+    assert.equal((await notes(optional.id)).length, 0);
+    for (const id of [p.id, q.id, optional.id]) assert.equal((await act(id, 'close')).status, 200);
+  });
+});
+
 describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
   test('alle im Testlauf gebuchten Rechnungen und Gutschriften (ZUGFeRD-PDF)', async (t) => {
     const { spawnSync } = await import('node:child_process');

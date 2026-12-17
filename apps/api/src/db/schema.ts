@@ -792,6 +792,8 @@ export const assignments = pgTable(
     end: timestamp('end', { withTimezone: true }).notNull(),
     label: varchar('label', { length: 60 }),
     note: text('note'),
+    /** vor Arbeitsbeginn nötige Genehmigung fehlt oder deckt den Einsatz nicht ab – rechnet die Datenbank */
+    permitWarning: text('permit_warning'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
@@ -3548,6 +3550,51 @@ export const calcItems = pgTable(
 );
 
 /** Nachtrag zum Auftrag: zusätzliche oder geänderte Leistung, Mengenmehrung, Behinderung – angekündigt, angeboten, entschieden */
+/** Genehmigung bzw. Auskunft am Projekt (Leitungsauskunft, verkehrsrechtliche Anordnung, Aufbruch …) */
+export const permits = pgTable(
+  'permits',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    name: varchar('name', { length: 200 }).notNull(),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id),
+    taskId: integer('task_id').references(() => tasks.id),
+    /** utility_info / traffic / road_use / building / water / ordnance / nature / noise / other */
+    kind: varchar('kind', { length: 12 }).notNull().default('other'),
+    /** vor Arbeitsbeginn nötig: Einsätze ohne gültige Genehmigung bekommen einen Hinweis */
+    required: boolean('required').notNull().default(true),
+    authorityId: integer('authority_id').references(() => partners.id),
+    authorityRef: varchar('authority_ref', { length: 100 }),
+    location: varchar('location', { length: 200 }),
+    /** draft / requested / granted / rejected / expired / closed */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    requestedOn: date('requested_on'),
+    issuedOn: date('issued_on'),
+    validFrom: date('valid_from'),
+    validUntil: date('valid_until'),
+    conditions: text('conditions'),
+    fee: numeric('fee', { precision: 14, scale: 2 }),
+    remindDays: integer('remind_days').notNull().default(14),
+    responsibleUserId: integer('responsible_user_id').references(() => users.id),
+    rejectionReason: text('rejection_reason'),
+    notifiedExpiry: date('notified_expiry'),
+    notifiedMissing: date('notified_missing'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('permits_project_idx').on(t.projectId),
+    index('permits_task_idx').on(t.taskId),
+    index('permits_authority_idx').on(t.authorityId),
+    index('permits_responsible_idx').on(t.responsibleUserId),
+    index('permits_open_idx').on(t.validUntil).where(sql`active AND state IN ('granted', 'expired')`),
+  ],
+);
+
 export const changeOrders = pgTable(
   'change_orders',
   {
