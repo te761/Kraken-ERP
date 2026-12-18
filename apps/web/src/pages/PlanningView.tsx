@@ -150,6 +150,10 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
         out.set(a.id as number, [...(out.get(a.id as number) ?? []), `${a._display?.employeeId} ist abwesend (${l._display?.typeId ?? 'Abwesenheit'})`]);
       }
     }
+    // vor Arbeitsbeginn nötige Genehmigung des Projekts fehlt oder deckt den Einsatz nicht ab (rechnet die Datenbank)
+    for (const a of all) {
+      if (a.permitWarning) out.set(a.id as number, [...(out.get(a.id as number) ?? []), `Genehmigung: ${String(a.permitWarning)}`]);
+    }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignments.data, leaves.data]);
@@ -398,7 +402,7 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
       )}
       {conflictCount > 0 && (
         <p className="banner error" role="status">
-          {conflictCount === 2 ? '2 Einsätze überschneiden sich' : `${conflictCount} Einsätze haben Überschneidungen`} – rot markiert. Mauszeiger auf den Balken zeigt den Grund.
+          {conflictCount === 1 ? '1 Einsatz hat einen Konflikt' : `${conflictCount} Einsätze haben Konflikte`} (Überschneidung, Abwesenheit oder fehlende Genehmigung) – rot markiert. Mauszeiger auf den Balken zeigt den Grund.
         </p>
       )}
       <div className={`plan${loading ? ' busy' : ''}`} ref={container} aria-label="Plantafel" />

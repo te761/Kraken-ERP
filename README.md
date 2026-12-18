@@ -32,8 +32,8 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 - [Branchenneutral: eigene Felder, Vorlagenpakete, Module](docs/module/branchenneutral.md)
 
 **Funktionen je Bereich**
-- [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Abnahme und Mängel (Gewährleistung)](docs/module/abnahme-maengel.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
-- [Vertrieb](docs/module/vertrieb.md) · [Gegliederte Angebote und GAEB](docs/module/gaeb.md) · [Nachträge](docs/module/nachtraege.md) · [Lieferantenpreise und Datanorm](docs/module/lieferantenpreise-datanorm.md) · [Meldebestände und Nachbestellen](docs/module/meldebestaende.md) · [Preislisten und Textbausteine](docs/module/preislisten-textbausteine.md) · [Serviceverträge](docs/module/servicevertraege.md) · [SEPA-Lastschrift](docs/module/sepa-lastschrift.md) · [SEPA-Überweisung (Zahlungsläufe)](docs/module/sepa-ueberweisung.md) · [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](docs/module/sicherheiten-bauabzugsteuer.md)
+- [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Abnahme und Mängel (Gewährleistung)](docs/module/abnahme-maengel.md) · [Genehmigungen und Auskünfte](docs/module/genehmigungen.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
+- [Vertrieb](docs/module/vertrieb.md) · [Gegliederte Angebote und GAEB](docs/module/gaeb.md) · [Angebotskalkulation](docs/module/angebotskalkulation.md) · [Nachträge](docs/module/nachtraege.md) · [Lieferantenpreise und Datanorm](docs/module/lieferantenpreise-datanorm.md) · [Meldebestände und Nachbestellen](docs/module/meldebestaende.md) · [Preislisten und Textbausteine](docs/module/preislisten-textbausteine.md) · [Serviceverträge](docs/module/servicevertraege.md) · [SEPA-Lastschrift](docs/module/sepa-lastschrift.md) · [SEPA-Überweisung (Zahlungsläufe)](docs/module/sepa-ueberweisung.md) · [Sicherheitseinbehalt, Bürgschaften und Bauabzugsteuer](docs/module/sicherheiten-bauabzugsteuer.md)
 - [Qualitätsmanagement](docs/module/qualitaetsmanagement.md) · [Schulungen (LMS)](docs/module/schulungen.md) · [Tickets](docs/module/tickets.md) · [Prüfungen der Arbeitsmittel (DGUV V3)](docs/module/pruefungen-arbeitsmittel.md) · [Führerscheinkontrolle](docs/module/fuehrerscheinkontrolle.md)
 - [Suche und Dubletten](docs/module/suche-und-dubletten.md) · [Dashboards](docs/module/dashboards.md) · [Für alle Bereiche](docs/module/fuer-alle-bereiche.md) · [Datenschutz: Auskunft, Anonymisieren, Löschfristen](docs/module/datenschutz.md) · [Kalender-Abos (Outlook, Google, Handy)](docs/module/kalender-abo.md)
 
@@ -59,8 +59,14 @@ interface and the documentation are **in German**, and several features are buil
 - Acceptance and defects: acceptance request letter with deadline, acceptance protocol with reservations and signature,
   deemed acceptance after the deadline (§ 640 BGB), warranty end per VOB/B or BGB that extends retention money and sets
   guarantee return dates; defects with deadlines, subcontractor recourse letter, limitation per defect and reminders
+- Quote costing: costing schemes (average wage, site and general overheads, risk and profit per cost type), direct costs
+  per quote line (labour hours, materials, equipment, subcontractors) with defaults from the product, calculated unit
+  price and contribution margin, price sheets modelled on the German tender forms 221/223; frozen on award
 - Change orders: announcement and delay notice letters, change order offer with response deadline, approved items added
   to the order under their own heading; reminders for late announcements and unanswered offers
+- Permits per project (utility-line information, traffic orders, road-opening permits, building permits …) with authority,
+  reference, validity and conditions; jobs on the planning board are flagged when a required permit is missing, rejected
+  or does not cover their dates; reminders before expiry and for upcoming jobs without a valid permit
 - Purchasing and stock (locations, cable pieces, inventory), supplier prices with Datanorm 4 import (wholesaler catalogs,
   discount groups), reorder points per warehouse and vehicle with purchase suggestions grouped by supplier and van
   refills from the warehouse, fleet with driving licence checks (licence classes incl. implied classes, check interval,

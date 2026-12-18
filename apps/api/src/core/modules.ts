@@ -55,6 +55,18 @@ export const MODULES: ModuleDef[] = [
     description: 'Zusätzliche und geänderte Leistungen, Mengenänderungen und Behinderungen zum Auftrag: ankündigen, als Nachtrag anbieten, beauftragt in den Auftrag übernehmen; Erinnerung bei fehlender Ankündigung und ausbleibender Antwort',
     models: ['change_order', 'change_order_line'],
   },
+  {
+    code: 'quote_costing',
+    label: 'Angebotskalkulation',
+    description: 'Kalkulationsschemata mit Mittellohn und Zuschlägen, Einzelkosten je Angebotsposition (Lohn, Stoffe, Geräte, Sonstiges), kalkulierter Einheitspreis und Deckungsbeitrag, Preisblätter angelehnt an die Formblätter 221/223; mit der Beauftragung festgeschrieben (Urkalkulation)',
+    models: ['calc_scheme', 'calc_item'],
+  },
+  {
+    code: 'permits',
+    label: 'Genehmigungen und Auskünfte',
+    description: 'Leitungsauskünfte, verkehrsrechtliche Anordnungen, Aufbruch- und Sondernutzungserlaubnisse u. a. je Projekt mit Aktenzeichen, Gültigkeit und Auflagen; Hinweis an Einsätzen ohne gültige Genehmigung, Erinnerung vor Ablauf',
+    models: ['permit'],
+  },
   { code: 'attendance', label: 'Zeiterfassung', description: 'Kommen/Gehen (Ausweis, App, Kiosk), Tagesübersicht, Monatsliste', models: ['attendance', 'attendance_day'] },
   { code: 'leave', label: 'Abwesenheiten', description: 'Urlaub, Krankheit, Freigaben, Urlaubskonto', models: ['leave', 'leave_type', 'leave_adjustment', 'vacation_notice'] },
   { code: 'expenses', label: 'Spesen', description: 'Verpflegungspauschalen, Auslöse, Fahrtkosten und Belege mit Prüfung und Übergabe an die Lohnabrechnung', models: ['expense', 'expense_rate'], requires: ['attendance'] },

@@ -9123,7 +9123,10 @@ describe('Leistungsvorgaben: Kontingent, Tagesvorgabe, Tagesleistung, Bonus, Fre
     assert.ok(q.workdaysLeft >= 8 && q.workdaysLeft <= 11, `Werktage ${q.workdaysLeft}`);
     assert.equal(q.neededPerDay, Math.ceil(329 / q.workdaysLeft));
     assert.equal(q.plannedPerDay, 35, 'Vorgaben von Max (20) und Mia (15)');
-    assert.equal(q.status, 'ok', 'Prognose 71 + 35 × Resttage reicht für 400');
+    // Prognose = erledigt + Vorgaben an den restlichen Arbeitstagen; ob das für 400 reicht, hängt vom Kalender ab
+    // (zwischen den Feiertagen bleiben in 14 Tagen weniger Arbeitstage)
+    assert.equal(q.forecast, 71 + 35 * q.workdaysLeft, 'Prognose 71 + 35 × Resttage');
+    assert.equal(q.status, q.forecast >= 400 ? 'ok' : 'behind');
     const big = (await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: erh.id, quantity: '5000', dateFrom: ago(7), dateTo: inDays(14) })).data;
     assert.equal((await dieter.get('/performance/overview')).data.quotas.find((x) => x.id === big.id).status, 'behind');
     assert.equal((await admin.patch(`/models/work_quota/${big.id}`, { active: false })).status, 200);
@@ -14949,6 +14952,349 @@ describe('Nachträge: ankündigen, anbieten, beauftragt in den Auftrag, Erinneru
     r = await admin.post('/models/change_order', { orderId: order.id, name: 'Doppelt angelegt' });
     assert.equal((await admin.patch(`/models/change_order/${r.data.id}`, { orderId: (await newOrder()).id })).status, 400);
     assert.equal((await admin.del(`/models/change_order/${r.data.id}`)).status, 204);
+  });
+});
+
+describe('Angebotskalkulation: Schema, Ansätze je Position, kalkulierter Preis, Urkalkulation, Preisblätter', () => {
+  let pgc, adminTok, savedCompany, uom, customer, cable, drilling, std, order, l1, l2, l3, l5, viewer;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const act = (model, id, key, body = {}) => admin.post(`/models/${model}/${id}/actions/${key}`, body);
+  const get = async (model, id, who = admin) => (await who.get(`/models/${model}/${id}`)).data;
+  const item = (lineId, body) => admin.post('/models/calc_item', { lineId, ...body });
+  const sheets = async (id, token = adminTok) => fetch(`${BASE}/sales/orders/${id}/calculation`, { headers: { authorization: `Bearer ${token}` } });
+  const newOrder = async (extra = {}) => {
+    const r = await admin.post('/models/sale_order', { partnerId: customer.id, billingMethod: 'measured', name: 'Elektroinstallation Musterhaus', ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const line = async (orderId, body) => {
+    const r = await admin.post('/models/sale_order_line', { orderId, ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    adminTok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    savedCompany = await get('company', 1);
+    await admin.patch('/models/company/1', { defaultHourlyCost: null });
+    const uoms = (await admin.get('/models/uom?limit=100')).data.items;
+    uom = (s) => uoms.find((u) => u.symbol === s).id;
+    customer = (await admin.post('/models/partner', { name: 'Kalkulation Muster GmbH', isCompany: true, isCustomer: true, street: 'Rechenweg 1', zip: '12345', city: 'Musterstadt' })).data;
+    cable = (await admin.post('/models/product', { name: 'Mantelleitung 3x1,5 verlegen', type: 'consu', uomId: uom('m'), salePrice: '4.50', costPrice: '0.80', calcHours: '0.05' })).data;
+    drilling = (await admin.post('/models/product', { name: 'Kernbohrung (Nachunternehmer)', type: 'service', uomId: uom('Stk'), salePrice: '150', costPrice: '120' })).data;
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const u = await admin.post('/models/user', { name: 'Tina Tickets', login: 'tina.tickets@example.com', password: 'tina-tickets-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Tickets bearbeiten').id] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    viewer = { token: (await call(null, 'POST', '/auth/login', { login: 'tina.tickets@example.com', password: 'tina-tickets-1234' })).data.token };
+    viewer.api = as(viewer.token);
+  });
+
+  after(async () => {
+    await admin.patch('/models/company/1', { defaultHourlyCost: savedCompany.defaultHourlyCost ?? null });
+    await pgc.end();
+  });
+
+  test('Schema mit Zuschlägen, Vorgabe je Unternehmen; Ansätze aus dem Produkt und von Hand; kalkulierter Preis und Deckungsbeitrag', async () => {
+    let r = await admin.post('/models/calc_scheme', {
+      name: 'Standard 2027', isDefault: true, wageRate: '48',
+      laborSite: '10', laborOverhead: '12', laborProfit: '8',
+      materialSite: '5', materialOverhead: '7', materialProfit: '3',
+      equipmentSite: '4', equipmentOverhead: '4', equipmentProfit: '2',
+      otherSite: '0', otherOverhead: '5', otherProfit: '3',
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    std = r.data;
+    assert.deepEqual([std.laborSurcharge, std.materialSurcharge, std.equipmentSurcharge, std.otherSurcharge, std.companyId], ['30.00', '15.00', '10.00', '8.00', 1]);
+    assert.equal((await admin.post('/models/calc_scheme', { name: 'Falsch', laborSite: '-5' })).status, 400, 'keine negativen Zuschläge');
+    const tender = (await admin.post('/models/calc_scheme', { name: 'Öffentliche Ausschreibung', isDefault: true, wageRate: '46', laborProfit: '5' })).data;
+    assert.equal((await get('calc_scheme', std.id)).isDefault, false, 'neue Vorgabe löst die alte ab');
+    assert.equal((await admin.patch(`/models/calc_scheme/${std.id}`, { isDefault: true })).status, 200);
+    assert.equal((await get('calc_scheme', tender.id)).isDefault, false);
+
+    order = await newOrder();
+    assert.equal(order.calcSchemeId, std.id, 'neues Angebot: Vorgabe des Unternehmens');
+
+    // Produkt mit Einkaufspreis und Zeitansatz: Stoffe 0,80 + Lohn 0,05 Std × 48 € = 3,20 € Einzelkosten
+    l1 = await line(order.id, { productId: cable.id, quantity: '100' });
+    let items = (await admin.get(`/models/calc_item?f.lineId=${l1.id}`)).data.items.sort((a, b) => a.sequence - b.sequence);
+    assert.deepEqual(items.map((i) => [i.kind, i.description, i.quantity, i.unitCost, i.cost]), [
+      ['material', 'Mantelleitung 3x1,5 verlegen', '1.0000', '0.8000', '0.8000'],
+      ['labor', 'Lohn', '0.0500', null, '2.4000'],
+    ]);
+    l1 = await get('sale_order_line', l1.id);
+    assert.deepEqual([l1.calcHours, l1.calcCost, l1.calcLabor, l1.calcMaterial, l1.calcPrice], ['0.0500', '3.2000', '3.1200', '0.9200', '4.04']);
+
+    // von Hand: Lohn, Gerät, Stoffe mit Verschnitt
+    l2 = await line(order.id, { description: 'Wandschlitz herstellen', quantity: '20', uomId: uom('m'), unitPrice: '18' });
+    assert.equal((await item(l2.id, { kind: 'labor', quantity: '0.3' })).status, 201);
+    assert.equal((await item(l2.id, { kind: 'equipment', description: 'Mauernutfräse', quantity: '0.3', unitCost: '6' })).status, 201);
+    r = await item(l2.id, { kind: 'material', description: 'Gips', quantity: '0.5', unitCost: '0.4', wastePercent: '10' });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.cost, '0.2200');
+    assert.equal((await item(l2.id, { kind: 'material', description: 'ohne Preis', quantity: '1' })).status, 400);
+    l2 = await get('sale_order_line', l2.id);
+    // Lohn 14,40 × 1,30 = 18,72; Gerät 1,80 × 1,10 = 1,98; Stoffe 0,22 × 1,15 = 0,253 → 20,95
+    assert.deepEqual([l2.calcHours, l2.calcCost, l2.calcPrice], ['0.3000', '16.4200', '20.95']);
+
+    // Dienstleistung mit Einkaufspreis: Sonstiges (Nachunternehmer) 120 × 1,08
+    l3 = await line(order.id, { productId: drilling.id, quantity: '2' });
+    assert.equal((await get('sale_order_line', l3.id)).calcPrice, '129.60');
+    const section = await line(order.id, { displayType: 'section', description: 'Sonstiges' });
+    assert.equal((await item(section.id, { kind: 'labor', quantity: '1' })).status, 400, 'Überschriften werden nicht kalkuliert');
+    l5 = await line(order.id, { description: 'Kleinmaterial pauschal', quantity: '1', unitPrice: '50' });
+
+    order = await get('sale_order', order.id);
+    // Stunden 100 × 0,05 + 20 × 0,3; Einzelkosten 320 + 328,40 + 240; Angebot 450 + 360 + 300 + 50
+    assert.deepEqual(
+      [order.calcHours, order.calcCost, order.calcAmount, order.calcLines, order.calcMissing, order.amountUntaxed, order.calcMargin, order.calcMarginPercent],
+      ['11.00', '888.40', '1082.20', 3, 1, '1160.00', '271.60', '23.4'],
+    );
+
+    // Preise übernehmen: nur kalkulierte Positionen, danach „von Hand“
+    r = await act('sale_order', order.id, 'applyCalcPrices');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.message, /^3 Einzelpreise aus der Kalkulation übernommen – Auftragswert 1\.132,20\s€ netto \(vorher 1\.160,00\s€\), Deckungsbeitrag 21,5 %$/);
+    l1 = await get('sale_order_line', l1.id);
+    assert.deepEqual([l1.unitPrice, l1.priceManual, (await get('sale_order_line', l5.id)).unitPrice], ['4.04', true, '50.00']);
+    assert.equal((await act('sale_order', order.id, 'applyCalcPrices')).data.message, 'Alle kalkulierten Positionen haben schon den kalkulierten Preis');
+
+    // Schema geändert: offene Angebote rechnen mit
+    assert.equal((await admin.patch(`/models/calc_scheme/${std.id}`, { laborProfit: '10' })).status, 200);
+    assert.equal((await get('sale_order_line', l1.id)).calcPrice, '4.09', 'Lohn 2,40 × 1,32 + Stoffe 0,92');
+  });
+
+  test('Kosten nur mit Recht „sale_order.costing“; Preisblätter 221/223 mit Abweichungen', async () => {
+    const seen = await get('sale_order', order.id, viewer.api);
+    assert.equal(seen.number, order.number);
+    for (const f of ['calcCost', 'calcAmount', 'calcMargin', 'calcSchemeId']) assert.equal(seen[f] ?? null, null, f);
+    assert.equal((await get('sale_order_line', l1.id, viewer.api)).calcPrice ?? null, null);
+    assert.equal((await viewer.api.get(`/models/calc_item?f.lineId=${l1.id}`)).status, 403);
+    assert.equal((await sheets(order.id, viewer.token)).status, 403);
+
+    const res = await sheets(order.id);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/pdf');
+    const text = await pdfText(Buffer.from(await res.arrayBuffer()));
+    assert.match(text, /Preisermittlung bei Zuschlagskalkulation/);
+    assert.match(text, /Standard 2027/);
+    assert.match(text, /63,36/, 'Kalkulationslohn 48 € × 1,32');
+    assert.match(text, /Aufgliederung der Einheitspreise/);
+    assert.match(text, /Wandschlitz herstellen/);
+    assert.match(text, /Bei 2 Positionen weichen der angebotene vom kalkulierten Einheitspreis ab/, 'Lohnanteil nach der Schemaänderung');
+    assert.match(text, /1 Position ist nicht kalkuliert und fehlt in den Einzelkosten/);
+    assert.match(text, /Seite 2 von 2/);
+  });
+
+  test('Urkalkulation: mit der Beauftragung festgeschrieben, Schema wirkt nur auf offene Angebote; ohne Schema der Kostensatz', async () => {
+    assert.equal((await act('sale_order', order.id, 'applyCalcPrices')).status, 200);
+    assert.equal((await act('sale_order', order.id, 'confirm')).status, 200);
+    let r = await item(l1.id, { kind: 'labor', quantity: '0.01' });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.match(r.data.message, /Urkalkulation/);
+    r = await admin.patch(`/models/sale_order/${order.id}`, { calcSchemeId: null });
+    assert.equal(r.status, 409, JSON.stringify(r.data));
+    assert.equal((await admin.patch(`/models/calc_scheme/${std.id}`, { laborProfit: '20' })).status, 200);
+    assert.equal((await get('sale_order_line', l1.id)).calcPrice, '4.09', 'beauftragt: bleibt bei den Sätzen der Beauftragung');
+    const draft = await newOrder({ name: 'Zweites Angebot' });
+    const dl = await line(draft.id, { productId: cable.id, quantity: '10' });
+    assert.equal((await get('sale_order_line', dl.id)).calcPrice, '4.33', 'offen: Lohn 2,40 × 1,42 + Stoffe 0,92');
+
+    // ohne Schema: Kostensatz des Unternehmens, keine Zuschläge; fehlt er, braucht Lohn einen eigenen Satz
+    const plain = await newOrder({ name: 'Ohne Schema' });
+    assert.equal((await admin.patch(`/models/sale_order/${plain.id}`, { calcSchemeId: null })).status, 200);
+    const pl = await line(plain.id, { description: 'Störungssuche', quantity: '2', uomId: uom('h'), unitPrice: '70' });
+    r = await item(pl.id, { kind: 'labor', quantity: '1' });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Kein Mittellohn/);
+    assert.equal((await admin.patch('/models/company/1', { defaultHourlyCost: '40' })).status, 200);
+    assert.equal((await item(pl.id, { kind: 'labor', quantity: '1' })).status, 201);
+    assert.equal((await get('sale_order_line', pl.id)).calcPrice, '40.00');
+    assert.equal((await admin.patch('/models/company/1', { defaultHourlyCost: '42' })).status, 200);
+    assert.equal((await get('sale_order_line', pl.id)).calcPrice, '42.00', 'offene Angebote folgen dem Kostensatz');
+    const p = await get('sale_order', plain.id);
+    assert.deepEqual([p.calcCost, p.calcMargin, p.calcMarginPercent], ['84.00', '56.00', '40.0']);
+  });
+});
+
+describe('Genehmigungen und Auskünfte: Hinweis an Einsätzen, Gültigkeit, Ablauf, Erinnerungen', () => {
+  let pgc, today, dispoId, monteur, project, otherProject, task, worker;
+  const sqlq = async (text, params = []) => (await pgc.query(text, params)).rows;
+  const days = async (n) => (await sqlq(`SELECT (kraken_local_day(now()) + $1::int)::text AS d`, [n]))[0].d;
+  const de = (iso) => iso.split('-').reverse().join('.');
+  const act = (id, key, body = {}, who = admin) => who.post(`/models/permit/${id}/actions/${key}`, body);
+  const get = async (model, id) => (await admin.get(`/models/${model}/${id}`)).data;
+  const warning = async (id) => (await get('assignment', id)).permitWarning;
+  /** Einsatz am Tag (heute + n), 7 bis 15 Uhr */
+  const job = async (n, extra = {}) => {
+    const d = await days(n);
+    const r = await admin.post('/models/assignment', { employeeId: worker, projectId: project.id, start: `${d}T06:00:00Z`, end: `${d}T14:00:00Z`, ...extra });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const permit = async (body) => {
+    const r = await admin.post('/models/permit', { projectId: project.id, ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+
+  before(async () => {
+    pgc = new pg.Client(DB);
+    await pgc.connect();
+    today = (await sqlq(`SELECT kraken_local_day(now())::text AS d`))[0].d;
+    const roles = (await admin.get('/models/role?limit=200')).data.items;
+    const roleId = (n) => roles.find((r) => r.name === n).id;
+    let u = await admin.post('/models/user', { name: 'Gerd Genehmigung', login: 'gerd.genehmigung@example.com', password: 'gerd-genehmigung-1234', companyId: 1, roleIds: [roleId('Disposition')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    dispoId = u.data.id;
+    const manager = (await admin.post('/models/employee', { firstName: 'Gerd', lastName: 'Genehmigung', userId: dispoId })).data;
+    u = await admin.post('/models/user', { name: 'Otto Ortsbau', login: 'otto.ortsbau@example.com', password: 'otto-ortsbau-1234', companyId: 1, roleIds: [roleId('Monteur')] });
+    assert.equal(u.status, 201, JSON.stringify(u.data));
+    monteur = as((await call(null, 'POST', '/auth/login', { login: 'otto.ortsbau@example.com', password: 'otto-ortsbau-1234' })).data.token);
+    project = (await admin.post('/models/project', { name: 'Leitungsbau Musterweg', managerId: manager.id, state: 'active' })).data;
+    otherProject = (await admin.post('/models/project', { name: 'Anderes Projekt Muster', state: 'active' })).data;
+    task = (await admin.post('/models/task', { name: 'Querung Musterweg 7', projectId: project.id })).data;
+    worker = (await admin.post('/models/employee', { firstName: 'Bernd', lastName: 'Bagger' })).data.id;
+  });
+
+  after(async () => {
+    await pgc.end();
+  });
+
+  test('Einsätze ohne gültige Genehmigung bekommen einen Hinweis: beantragen, ablehnen, erteilen mit Gültigkeit, verlängern, ablaufen, erledigt', async () => {
+    const soon = await job(3);
+    const later = await job(20);
+    assert.equal(soon.permitWarning, null, 'ohne Genehmigungen kein Hinweis');
+
+    const p = await permit({ name: 'Halbseitige Sperrung Musterweg', kind: 'traffic', location: 'Musterweg 1–15' });
+    assert.match(p.number, /^GA-\d{5}$/);
+    assert.deepEqual([p.state, p.required, p.companyId, p.responsibleUserId, p.remindDays], ['draft', true, 1, dispoId, 14], 'Verantwortlich = Projektleitung');
+    assert.equal(await warning(soon.id), 'Halbseitige Sperrung Musterweg: noch nicht beantragt');
+    assert.equal(await warning(later.id), 'Halbseitige Sperrung Musterweg: noch nicht beantragt');
+    const assignments = (await admin.get(`/models/assignment?f.projectId=${project.id}`)).data.items;
+    assert.ok(assignments.every((a) => a.permitWarning), 'die Liste (Plantafel) liefert den Hinweis mit');
+
+    let r = await act(p.id, 'request', { requestedOn: await days(-10), authorityRef: 'VA-2026-0815' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(await warning(soon.id), 'Halbseitige Sperrung Musterweg: beantragt, noch nicht erteilt');
+    assert.equal((await act(p.id, 'reject', {})).status, 400, 'nur mit Grund');
+    assert.equal((await act(p.id, 'reject', { rejectionReason: 'Verkehrszeichenplan fehlt' })).status, 200);
+    assert.equal(await warning(soon.id), 'Halbseitige Sperrung Musterweg: abgelehnt');
+    assert.equal((await act(p.id, 'request', { requestedOn: await days(-4) })).status, 200);
+    let rec = await get('permit', p.id);
+    assert.deepEqual([rec.state, rec.rejectionReason, rec.requestedOn], ['requested', null, await days(-4)]);
+    assert.equal((await admin.patch(`/models/permit/${p.id}`, { requestedOn: await days(1) })).status, 400, 'Antrag nicht in der Zukunft');
+
+    // erteilt: Gültigkeit prüfen, dann die Einsatztage dagegen
+    assert.equal((await act(p.id, 'grant', { issuedOn: today, validFrom: await days(5), validUntil: await days(1) })).status, 400, 'Ende vor Beginn');
+    assert.equal((await act(p.id, 'grant', { issuedOn: await days(-5), validFrom: await days(5) })).status, 400, 'erteilt vor dem Antrag');
+    r = await act(p.id, 'grant', { issuedOn: today, validFrom: await days(5), validUntil: await days(10), conditions: 'Arbeiten nur 7 bis 16 Uhr' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(await warning(soon.id), `Halbseitige Sperrung Musterweg: gilt erst ab ${de(await days(5))}`);
+    assert.equal(await warning(later.id), `Halbseitige Sperrung Musterweg: gültig nur bis ${de(await days(10))}`);
+    assert.equal((await admin.patch(`/models/permit/${p.id}`, { validFrom: today })).status, 200);
+    assert.equal(await warning(soon.id), null);
+    assert.equal((await act(p.id, 'extend', { validUntil: await days(30) })).status, 200);
+    assert.equal(await warning(later.id), null);
+    const moved = await admin.patch(`/models/assignment/${soon.id}`, { start: `${await days(40)}T06:00:00Z`, end: `${await days(40)}T14:00:00Z` });
+    assert.equal(moved.status, 200, JSON.stringify(moved.data));
+    assert.equal(moved.data.permitWarning, `Halbseitige Sperrung Musterweg: gültig nur bis ${de(await days(30))}`, 'verschobener Einsatz wird neu geprüft');
+    assert.equal((await admin.patch(`/models/assignment/${soon.id}`, { start: `${await days(3)}T06:00:00Z`, end: `${await days(3)}T14:00:00Z` })).data.permitWarning, null);
+
+    // abgelaufen nach Datum, verlängert wieder erteilt
+    assert.equal((await admin.patch(`/models/permit/${p.id}`, { validFrom: await days(-30), validUntil: await days(-1) })).status, 200);
+    rec = await get('permit', p.id);
+    assert.equal(rec.state, 'expired');
+    assert.equal(await warning(soon.id), `Halbseitige Sperrung Musterweg: gültig nur bis ${de(await days(-1))}`);
+    assert.equal((await act(p.id, 'extend', { validUntil: await days(30) })).status, 200);
+    assert.equal((await get('permit', p.id)).state, 'granted');
+    assert.equal(await warning(soon.id), null);
+
+    // nur für eine Aufgabe: betrifft nur deren Einsätze; nicht nötig = kein Hinweis
+    assert.equal((await admin.post('/models/permit', { projectId: project.id, taskId: (await admin.post('/models/task', { name: 'Fremd', projectId: otherProject.id })).data.id, name: 'X' })).status, 400);
+    const info = await permit({ name: 'Leitungsauskunft Querung', kind: 'utility_info', taskId: task.id });
+    const crossing = await job(4, { taskId: task.id });
+    assert.equal(crossing.permitWarning, 'Leitungsauskunft Querung: noch nicht beantragt');
+    assert.equal(await warning(soon.id), null, 'Einsatz ohne die Aufgabe ist nicht betroffen');
+    assert.equal((await admin.patch(`/models/permit/${info.id}`, { required: false })).status, 200);
+    assert.equal(await warning(crossing.id), null);
+    assert.equal((await admin.patch(`/models/permit/${info.id}`, { required: true })).status, 200);
+    assert.equal(await warning(crossing.id), 'Leitungsauskunft Querung: noch nicht beantragt');
+    assert.equal((await admin.del(`/models/permit/${info.id}`)).status, 204);
+    assert.equal(await warning(crossing.id), null, 'gelöscht: Hinweis weg');
+
+    // erledigt: kein Hinweis mehr, gesperrt; wieder öffnen
+    const other = await permit({ name: 'Baumschutz Musterweg', kind: 'nature' });
+    assert.equal(await warning(soon.id), 'Baumschutz Musterweg: noch nicht beantragt');
+    assert.equal((await act(other.id, 'close')).status, 200);
+    assert.equal(await warning(soon.id), null);
+    assert.equal((await admin.patch(`/models/permit/${other.id}`, { name: 'Anders' })).status, 409);
+    assert.equal((await act(other.id, 'reopen')).status, 200);
+    assert.equal((await get('permit', other.id)).state, 'draft');
+    assert.equal(await warning(soon.id), 'Baumschutz Musterweg: noch nicht beantragt');
+    assert.equal((await act(other.id, 'close')).status, 200);
+
+    // Monteure lesen (Leitungsauskunft auf der Baustelle), legen aber keine an
+    assert.equal((await monteur.get(`/models/permit/${p.id}`)).status, 200);
+    assert.equal((await monteur.post('/models/permit', { projectId: project.id, name: 'Darf nicht' })).status, 403);
+    const list = (await admin.get(`/models/permit?f.projectId=${project.id}`)).data.items;
+    assert.deepEqual(list.map((x) => x.id).sort((a, b) => a - b), [p.id, other.id].sort((a, b) => a - b));
+    const meta = (await admin.get('/meta')).data;
+    assert.equal(meta.find((m) => m.name === 'project').fields.find((f) => f.key === 'permitIds')?.relation, 'permit', 'am Projekt unter „Genehmigungen und Auskünfte“');
+    assert.equal(meta.find((m) => m.name === 'assignment').calendar?.warn?.field, 'permitWarning');
+  });
+
+  test('Täglich: Erinnerung vor Ablauf und bei geplanten Einsätzen ohne gültige Genehmigung, je Frist bzw. Stand einmal', async () => {
+    const remind = async () => {
+      await sqlq(`SELECT permit_remind()`);
+      await sqlq(`SELECT permit_remind()`);
+    };
+    const notes = async (id) => sqlq(`SELECT user_id, title, body, url, topic FROM notifications WHERE model = 'permit' AND record_id = $1 ORDER BY id`, [id]);
+
+    // läuft in 5 Tagen ab, danach noch ein Einsatz geplant
+    const p = await permit({ name: 'Aufbruch Gehweg Musterweg', kind: 'road_use' });
+    assert.equal((await act(p.id, 'grant', { issuedOn: today, validFrom: today, validUntil: await days(5) })).status, 200);
+    await job(8);
+    await remind();
+    let n = await notes(p.id);
+    const expiry = n.filter((x) => /läuft ab/.test(x.title));
+    assert.equal(expiry.length, 1, JSON.stringify(n));
+    assert.deepEqual([expiry[0].user_id, expiry[0].url, expiry[0].topic], [dispoId, `/m/permit/${p.id}`, 'projects']);
+    assert.equal(expiry[0].title, 'Genehmigung läuft ab: Aufbruch Gehweg Musterweg (Leitungsbau Musterweg)');
+    // danach geplant: heute + 8 und der Einsatz in 20 Tagen aus dem ersten Test
+    assert.equal(expiry[0].body, `${p.number} gilt bis ${de(await days(5))}. Danach sind noch 2 Einsätze geplant – rechtzeitig verlängern bzw. neu einholen.`);
+    const missing = n.filter((x) => /ohne gültige Genehmigung/.test(x.title));
+    assert.equal(missing.length, 0, 'der Einsatz liegt mehr als 7 Tage voraus');
+
+    // verlängert: neue Frist, neue Erinnerung
+    assert.equal((await act(p.id, 'extend', { validUntil: await days(6) })).status, 200);
+    await remind();
+    assert.equal((await notes(p.id)).filter((x) => /läuft ab/.test(x.title)).length, 2);
+
+    // geplanter Einsatz in 2 Tagen, Genehmigung noch nicht beantragt: einmal; nach dem Antrag noch einmal mit neuem Stand
+    const q = await permit({ name: 'Kampfmittelfreigabe Baufeld', kind: 'ordnance' });
+    await job(2);
+    await remind();
+    n = (await notes(q.id)).filter((x) => /ohne gültige Genehmigung/.test(x.title));
+    assert.equal(n.length, 1, JSON.stringify(n));
+    assert.equal(n[0].title, 'Einsätze ohne gültige Genehmigung: Kampfmittelfreigabe Baufeld (Leitungsbau Musterweg)');
+    // Einsätze in den nächsten 7 Tagen: heute + 2, + 3 und + 4 (die Genehmigung gilt für das ganze Projekt)
+    assert.equal(n[0].body, `3 Einsätze ab ${de(await days(2))} – noch nicht beantragt. Ohne sie nicht mit der Arbeit beginnen.`);
+    assert.equal((await act(q.id, 'request', { requestedOn: today })).status, 200);
+    await remind();
+    n = (await notes(q.id)).filter((x) => /ohne gültige Genehmigung/.test(x.title));
+    assert.equal(n.length, 2, JSON.stringify(n));
+    assert.match(n[1].body, /beantragt, noch nicht erteilt/);
+
+    // erteilt und gültig: keine weitere Erinnerung; nicht nötige Genehmigungen erinnern nie an Einsätze
+    assert.equal((await act(q.id, 'grant', { issuedOn: today, validFrom: await days(-1) })).status, 200);
+    await remind();
+    assert.equal((await notes(q.id)).length, 2);
+    const optional = await permit({ name: 'Ausnahme Sonntagsarbeit', kind: 'noise', required: false });
+    await remind();
+    assert.equal((await notes(optional.id)).length, 0);
+    for (const id of [p.id, q.id, optional.id]) assert.equal((await act(id, 'close')).status, 200);
   });
 });
 

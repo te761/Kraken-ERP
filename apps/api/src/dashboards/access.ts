@@ -12,7 +12,9 @@
 export const HIDDEN_TABLES = [
   'api_keys', 'revoked_tokens', 'auth_version', 'odoo_import_state', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
   'inbox_messages', 'health_checks', 'injuries', 'injury_body_parts', 'partner_banks', 'payroll_exports', '__drizzle_migrations',
-  'lms_scorm_files', 'payroll_master_exports', 'job_runs', 'privacy_log', 'calendar_feeds'
+  'lms_scorm_files', 'payroll_master_exports', 'job_runs', 'privacy_log', 'calendar_feeds',
+  // Angebotskalkulation: Einzelkosten und Zuschläge (Feldrecht „sale_order.costing“)
+  'calc_schemes', 'calc_items',
 ];
 
 /** Spalten, die fehlen (Rest der Tabelle lesbar): Kennwörter, private Anschrift, Bankverbindungen, Kartennummern, Freitexte zu Abwesenheiten, Kostensätze */
@@ -25,6 +27,9 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
   ],
   // Kostensatz (Feldrecht „project.costing“): SQL-Panels zeigen allen Betrachtern dasselbe
   companies: ['default_hourly_cost'],
+  // Angebotskalkulation (Feldrecht „sale_order.costing“, models/quote-costing.ts)
+  sale_orders: ['calc_scheme_id', 'calc_rates', 'calc_hours', 'calc_cost', 'calc_amount', 'calc_lines', 'calc_missing', 'calc_margin', 'calc_margin_percent'],
+  sale_order_lines: ['calc_hours', 'calc_cost', 'calc_labor', 'calc_material', 'calc_equipment', 'calc_other', 'calc_price'],
   // Preisliste am Kunden (Feldrecht „price_list.read“): der Name verrät oft den Rabatt
   partners: ['price_list_id'],
   bank_statements: ['iban', 'opening_balance', 'closing_balance'],
@@ -52,7 +57,7 @@ export const READABLE_TABLES = [
   'leave_sick_cuts', 'leave_types', 'leaves', 'lms_assignments', 'lms_attempts', 'lms_completions', 'lms_courses', 'lms_lessons', 'lms_questions',
   'lms_requirement_departments', 'lms_requirement_employees', 'lms_requirement_functions', 'lms_requirements', 'lms_scorm_packages',
   'lms_session_participants', 'lms_sessions', 'maintenance_tags', 'material_request_lines', 'material_requests', 'measurement_lines',
-  'measurement_sheets', 'measurements', 'modules', 'overtime_payouts', 'partners', 'payment_run_lines', 'payment_runs', 'payroll_surcharges', 'price_list_items', 'price_lists', 'product_categories', 'products',
+  'measurement_sheets', 'measurements', 'modules', 'overtime_payouts', 'partners', 'payment_run_lines', 'payment_runs', 'payroll_surcharges', 'permits', 'price_list_items', 'price_lists', 'product_categories', 'products',
   'project_template_steps', 'project_templates', 'projects', 'purchase_order_lines', 'purchase_orders', 'qm_assessments', 'qm_chapters',
   'qm_doc_types', 'qm_doc_versions', 'qm_document_chapters', 'qm_document_departments', 'qm_document_roles', 'qm_documents', 'qm_hazards',
   'qm_measures', 'qm_process_courses', 'qm_process_documents', 'qm_process_snapshots', 'qm_processes', 'qm_read_receipts', 'roles',

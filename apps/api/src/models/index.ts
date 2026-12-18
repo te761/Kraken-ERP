@@ -22,6 +22,8 @@ import { equipmentKindModel, equipmentModel, equipmentTestModel } from './equipm
 import { driverLicenseCheckModel, driverLicenseModel } from './drivers';
 import { acceptanceModel, defectModel } from './acceptance';
 import { changeOrderLineModel, changeOrderModel } from './change-orders';
+import { calcItemModel, calcSchemeModel } from './quote-costing';
+import { permitModel } from './permits';
 import { priceListItemModel, priceListModel, textSnippetModel } from './pricing';
 import { workReportLineModel, workReportModel } from './fieldservice';
 import { formEntryModel, formTemplateModel } from './forms';
@@ -149,6 +151,9 @@ export function registerAllModels() {
     defectModel,
     changeOrderModel,
     changeOrderLineModel,
+    calcSchemeModel,
+    calcItemModel,
+    permitModel,
     expenseModel,
     expenseTripModel,
     expenseCountryModel,

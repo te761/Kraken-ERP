@@ -14,6 +14,7 @@ import { partnerPriceList, priceFromList, repriceLines } from './pricing';
 import { defaultSnippet, snippetDocuments } from '../billing/snippets';
 import { dunningTooSoon } from '../billing/dunning';
 import { exportX84, importGaeb, importSummary } from '../billing/gaeb';
+import { LINE_CALC_FIELDS, ORDER_CALC_ACTIONS, ORDER_CALC_FIELDS } from './quote-costing';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
 import { archivedPdf, archiveInvoice, postedDateHint, postingProblems, createInvoiceFromOrder, openDownPayments, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, withOz, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
@@ -148,6 +149,7 @@ export const saleOrderModel = defineModel({
     { key: 'main', label: 'Auftrag' },
     { key: 'billing', label: 'Abrechnung' },
     { key: 'lines', label: 'Positionen' },
+    { key: 'calc', label: 'Kalkulation' },
     { key: 'docs', label: 'Aufmaße und Rechnungen' },
     { key: 'notes', label: 'Notizen' },
   ],
@@ -215,6 +217,7 @@ export const saleOrderModel = defineModel({
     footerText: { label: 'Schlusstext', type: 'text', group: 'notes', widget: 'snippet:footer:sale_order', help: 'Steht nach der Summe; leer = Standardtext (falls festgelegt)' },
     notes: { label: 'Interne Notizen', type: 'text', group: 'notes' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
+    ...ORDER_CALC_FIELDS,
   },
   pdfAddress: (r) => [String((r._display as Record<string, string> | undefined)?.partnerId ?? '')],
   actions: [
@@ -469,6 +472,7 @@ export const saleOrderModel = defineModel({
         return 'Auftrag storniert';
       },
     },
+    ...ORDER_CALC_ACTIONS,
   ],
   hooks: {
     async beforeCreate(data, ctx) {
@@ -527,6 +531,7 @@ export const saleOrderLineModel = defineModel({
       qtyInvoiced: { label: 'Berechnet', type: 'decimal', readonly: true, list: true, showIf: { displayType: 'item' } },
       ...priceSourceFields,
       changeOrderId: { label: 'Aus Nachtrag', type: 'many2one', relation: 'change_order', readonly: true, showIf: { changeOrderId: { not: null } } },
+      ...LINE_CALC_FIELDS,
     },
     { displayType: 'item' },
   ),

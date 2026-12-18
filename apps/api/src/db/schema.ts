@@ -552,6 +552,8 @@ export const products = pgTable(
     piecesLength: numeric('pieces_length', { precision: 14, scale: 2 }).notNull().default('0'),
     piecesDeviation: numeric('pieces_deviation', { precision: 14, scale: 3 }).generatedAlwaysAs(sql`qty_on_hand - pieces_length`),
     description: text('description'),
+    /** Zeitansatz in Stunden je Einheit für die Angebotskalkulation */
+    calcHours: numeric('calc_hours', { precision: 10, scale: 4 }),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }),
     active: boolean('active').notNull().default(true),
@@ -790,6 +792,8 @@ export const assignments = pgTable(
     end: timestamp('end', { withTimezone: true }).notNull(),
     label: varchar('label', { length: 60 }),
     note: text('note'),
+    /** vor Arbeitsbeginn nötige Genehmigung fehlt oder deckt den Einsatz nicht ab – rechnet die Datenbank */
+    permitWarning: text('permit_warning'),
     companyId: integer('company_id').references(() => companies.id),
     odooRef: varchar('odoo_ref', { length: 150 }).unique(),
     active: boolean('active').notNull().default(true),
@@ -959,6 +963,19 @@ export const saleOrders = pgTable(
     gaeb: jsonb('gaeb').$type<GaebOrderInfo>(),
     /** Langtexte der Positionen im Angebot drucken (aus = Kurztext-Angebot) */
     printLongText: boolean('print_long_text').notNull().default(true),
+    /** Angebotskalkulation: Schema und die daraus festgehaltenen Sätze (mit der Beauftragung eingefroren = Urkalkulation) */
+    calcSchemeId: integer('calc_scheme_id').references((): AnyPgColumn => calcSchemes.id),
+    calcRates: jsonb('calc_rates').$type<CalcRates>(),
+    /** Summen der Kalkulation (Datenbank): Stunden, Einzelkosten, kalkulierte Summe, kalkulierte und fehlende Positionen */
+    calcHours: numeric('calc_hours', { precision: 14, scale: 2 }).notNull().default('0'),
+    calcCost: amount('calc_cost'),
+    calcAmount: amount('calc_amount'),
+    calcLines: integer('calc_lines').notNull().default(0),
+    calcMissing: integer('calc_missing').notNull().default(0),
+    calcMargin: numeric('calc_margin', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`amount_untaxed - calc_cost`),
+    calcMarginPercent: numeric('calc_margin_percent', { precision: 7, scale: 1 }).generatedAlwaysAs(
+      sql`CASE WHEN amount_untaxed <> 0 THEN round((amount_untaxed - calc_cost) / amount_untaxed * 100, 1) END`,
+    ),
     companyId: integer('company_id').references(() => companies.id),
     active: boolean('active').notNull().default(true),
     ...custom,
@@ -969,8 +986,26 @@ export const saleOrders = pgTable(
     index('sale_orders_partner_idx').on(t.partnerId),
     index('sale_orders_project_idx').on(t.projectId),
     index('sale_orders_business_area_idx').on(t.businessAreaId),
+    index('sale_orders_calc_scheme_idx').on(t.calcSchemeId),
   ],
 );
+
+/** Zuschläge einer Kostenart in % (Baustellengemeinkosten, Allgemeine Geschäftskosten, Wagnis und Gewinn) */
+export interface CalcSurcharge {
+  site: number;
+  overhead: number;
+  profit: number;
+  total: number;
+}
+/** Festgehaltene Kalkulationssätze eines Auftrags (calc_rates_of in Migration 0175) */
+export interface CalcRates {
+  scheme: string | null;
+  wage: number | null;
+  labor: CalcSurcharge;
+  material: CalcSurcharge;
+  equipment: CalcSurcharge;
+  other: CalcSurcharge;
+}
 
 /** Gliederungsstufe der Ordnungszahl (GAEB BoQBkdn) */
 export interface GaebBreakdown {
@@ -1053,6 +1088,14 @@ export const saleOrderLines = pgTable(
     priceManual: boolean('price_manual').notNull().default(false),
     /** aus diesem Nachtrag (beim Beauftragen des Nachtrags angelegt) */
     changeOrderId: integer('change_order_id').references((): AnyPgColumn => changeOrders.id),
+    /** Angebotskalkulation je Einheit (Datenbank aus calc_items): Zeitansatz, Einzelkosten, Teilkosten einschl. Zuschlägen, Preis */
+    calcHours: numeric('calc_hours', { precision: 12, scale: 4 }),
+    calcCost: numeric('calc_cost', { precision: 14, scale: 4 }),
+    calcLabor: numeric('calc_labor', { precision: 14, scale: 4 }),
+    calcMaterial: numeric('calc_material', { precision: 14, scale: 4 }),
+    calcEquipment: numeric('calc_equipment', { precision: 14, scale: 4 }),
+    calcOther: numeric('calc_other', { precision: 14, scale: 4 }),
+    calcPrice: numeric('calc_price', { precision: 14, scale: 2 }),
     active: boolean('active').notNull().default(true),
     ...custom,
     ...tracking,
@@ -3443,7 +3486,115 @@ export const defects = pgTable(
   ],
 );
 
+const surcharge = (name: string) => numeric(name, { precision: 6, scale: 2 }).notNull().default('0');
+
+/** Kalkulationsschema: Mittellohn und Zuschläge je Kostenart für die Angebotskalkulation */
+export const calcSchemes = pgTable(
+  'calc_schemes',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    /** Vorgabe für neue Angebote des Unternehmens (höchstens eine aktive je Unternehmen) */
+    isDefault: boolean('is_default').notNull().default(false),
+    /** Mittellohn je Stunde mit Lohnnebenkosten; leer = Kostensatz des Unternehmens */
+    wageRate: numeric('wage_rate', { precision: 10, scale: 2 }),
+    laborSite: surcharge('labor_site'),
+    laborOverhead: surcharge('labor_overhead'),
+    laborProfit: surcharge('labor_profit'),
+    materialSite: surcharge('material_site'),
+    materialOverhead: surcharge('material_overhead'),
+    materialProfit: surcharge('material_profit'),
+    equipmentSite: surcharge('equipment_site'),
+    equipmentOverhead: surcharge('equipment_overhead'),
+    equipmentProfit: surcharge('equipment_profit'),
+    otherSite: surcharge('other_site'),
+    otherOverhead: surcharge('other_overhead'),
+    otherProfit: surcharge('other_profit'),
+    laborSurcharge: numeric('labor_surcharge', { precision: 7, scale: 2 }).generatedAlwaysAs(sql`labor_site + labor_overhead + labor_profit`),
+    materialSurcharge: numeric('material_surcharge', { precision: 7, scale: 2 }).generatedAlwaysAs(sql`material_site + material_overhead + material_profit`),
+    equipmentSurcharge: numeric('equipment_surcharge', { precision: 7, scale: 2 }).generatedAlwaysAs(sql`equipment_site + equipment_overhead + equipment_profit`),
+    otherSurcharge: numeric('other_surcharge', { precision: 7, scale: 2 }).generatedAlwaysAs(sql`other_site + other_overhead + other_profit`),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('calc_schemes_company_idx').on(t.companyId), uniqueIndex('calc_schemes_default_uq').on(sql`coalesce(company_id, 0)`).where(sql`is_default AND active`)],
+);
+
+/** Kalkulationsansatz einer Angebotsposition: Lohn (Stunden), Stoffe, Geräte oder Sonstiges je Einheit der Position */
+export const calcItems = pgTable(
+  'calc_items',
+  {
+    id: serial('id').primaryKey(),
+    lineId: integer('line_id')
+      .notNull()
+      .references(() => saleOrderLines.id, { onDelete: 'cascade' }),
+    sequence: integer('sequence').notNull().default(10),
+    /** labor / material / equipment / other */
+    kind: varchar('kind', { length: 10 }).notNull().default('labor'),
+    productId: integer('product_id').references(() => products.id),
+    description: varchar('description', { length: 200 }).notNull(),
+    /** je Einheit der Position; bei Lohn Stunden */
+    quantity: numeric('quantity', { precision: 12, scale: 4 }).notNull().default('1'),
+    uomId: integer('uom_id').references(() => uoms.id),
+    /** Kosten je Einheit des Ansatzes; bei Lohn leer = Mittellohn */
+    unitCost: numeric('unit_cost', { precision: 14, scale: 4 }),
+    wastePercent: numeric('waste_percent', { precision: 5, scale: 2 }).notNull().default('0'),
+    /** Einzelkosten je Einheit der Position (Datenbank) */
+    cost: numeric('cost', { precision: 14, scale: 4 }).notNull().default('0'),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('calc_items_line_idx').on(t.lineId), index('calc_items_product_idx').on(t.productId)],
+);
+
 /** Nachtrag zum Auftrag: zusätzliche oder geänderte Leistung, Mengenmehrung, Behinderung – angekündigt, angeboten, entschieden */
+/** Genehmigung bzw. Auskunft am Projekt (Leitungsauskunft, verkehrsrechtliche Anordnung, Aufbruch …) */
+export const permits = pgTable(
+  'permits',
+  {
+    id: serial('id').primaryKey(),
+    number: varchar('number', { length: 30 }).notNull().unique(),
+    name: varchar('name', { length: 200 }).notNull(),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id),
+    taskId: integer('task_id').references(() => tasks.id),
+    /** utility_info / traffic / road_use / building / water / ordnance / nature / noise / other */
+    kind: varchar('kind', { length: 12 }).notNull().default('other'),
+    /** vor Arbeitsbeginn nötig: Einsätze ohne gültige Genehmigung bekommen einen Hinweis */
+    required: boolean('required').notNull().default(true),
+    authorityId: integer('authority_id').references(() => partners.id),
+    authorityRef: varchar('authority_ref', { length: 100 }),
+    location: varchar('location', { length: 200 }),
+    /** draft / requested / granted / rejected / expired / closed */
+    state: varchar('state', { length: 10 }).notNull().default('draft'),
+    requestedOn: date('requested_on'),
+    issuedOn: date('issued_on'),
+    validFrom: date('valid_from'),
+    validUntil: date('valid_until'),
+    conditions: text('conditions'),
+    fee: numeric('fee', { precision: 14, scale: 2 }),
+    remindDays: integer('remind_days').notNull().default(14),
+    responsibleUserId: integer('responsible_user_id').references(() => users.id),
+    rejectionReason: text('rejection_reason'),
+    notifiedExpiry: date('notified_expiry'),
+    notifiedMissing: date('notified_missing'),
+    notes: text('notes'),
+    companyId: integer('company_id').references(() => companies.id),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [
+    index('permits_project_idx').on(t.projectId),
+    index('permits_task_idx').on(t.taskId),
+    index('permits_authority_idx').on(t.authorityId),
+    index('permits_responsible_idx').on(t.responsibleUserId),
+    index('permits_open_idx').on(t.validUntil).where(sql`active AND state IN ('granted', 'expired')`),
+  ],
+);
+
 export const changeOrders = pgTable(
   'change_orders',
   {
