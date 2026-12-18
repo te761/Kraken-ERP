@@ -9123,7 +9123,10 @@ describe('Leistungsvorgaben: Kontingent, Tagesvorgabe, Tagesleistung, Bonus, Fre
     assert.ok(q.workdaysLeft >= 8 && q.workdaysLeft <= 11, `Werktage ${q.workdaysLeft}`);
     assert.equal(q.neededPerDay, Math.ceil(329 / q.workdaysLeft));
     assert.equal(q.plannedPerDay, 35, 'Vorgaben von Max (20) und Mia (15)');
-    assert.equal(q.status, 'ok', 'Prognose 71 + 35 × Resttage reicht für 400');
+    // Prognose = erledigt + Vorgaben an den restlichen Arbeitstagen; ob das für 400 reicht, hängt vom Kalender ab
+    // (zwischen den Feiertagen bleiben in 14 Tagen weniger Arbeitstage)
+    assert.equal(q.forecast, 71 + 35 * q.workdaysLeft, 'Prognose 71 + 35 × Resttage');
+    assert.equal(q.status, q.forecast >= 400 ? 'ok' : 'behind');
     const big = (await admin.post('/models/work_quota', { projectId: project.id, unitTypeId: erh.id, quantity: '5000', dateFrom: ago(7), dateTo: inDays(14) })).data;
     assert.equal((await dieter.get('/performance/overview')).data.quotas.find((x) => x.id === big.id).status, 'behind');
     assert.equal((await admin.patch(`/models/work_quota/${big.id}`, { active: false })).status, 200);
