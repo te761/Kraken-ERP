@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Die Tests lesen nur den Quelltext; das Token der Läufe bekommt keine weiteren Rechte
+permissions:
+  contents: read
+
 jobs:
   api:
     name: API (alle Tests mit PostgreSQL)

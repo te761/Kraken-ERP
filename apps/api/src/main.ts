@@ -66,6 +66,6 @@ async function bootstrap() {
 }
 
 bootstrap().catch((err) => {
-  console.error(err);
+  console.error(`Start abgebrochen: ${errText(err)}`);
   process.exit(1);
 });

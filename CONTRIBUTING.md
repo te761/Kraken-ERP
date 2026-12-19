@@ -45,6 +45,10 @@ wird nur zusammengeführt, wenn alle Prüfungen grün sind.
 - **Rechte und Mandanten:** neue Endpunkte prüfen Rechte und Unternehmen wie die vorhandenen (`core/`); dafür gibt es
   Tests in `apps/api/test/`.
 - **Tests:** neue Funktionen und behobene Fehler bekommen einen Test.
+- **Eingaben von außen** (Mails, Importe, Abfrageparameter, SQL der Dashboards): keine Suchmuster, die bei langen
+  Texten zurückverfolgen müssen (z. B. `.*?` direkt vor `[\w.]+`) – solche Texte mit `indexOf` zerlegen. HTML mit
+  `htmlToText`/`cleanHtml` aus `core/html.ts` umwandeln, nicht mit eigenen Suchmustern. Fehler ins Protokoll nur über
+  `errText` bzw. auf der Kommandozeile `errLine` (`core/logsafe.ts`), damit keine Datenwerte darin landen.
 - **Abhängigkeiten:** nur mit Begründung, mit freier Lizenz, die zur AGPL-3.0 passt; in
   [BIBLIOTHEKEN.md](BIBLIOTHEKEN.md) eintragen.
 - **Dokumentation:** sichtbare Änderungen in `docs/` beschreiben.
@@ -80,6 +84,8 @@ Thanks for helping! Issues and pull requests are welcome in **English or German*
 - **Code:** comments, user interface and docs are **German** – please keep new user-facing text in German. Industry-specific
   terms belong in template packages, not in the code (a test enforces this). Schema changes go through
   `npm run db:generate`; never edit existing migrations. New features and bug fixes need a test.
+- **Untrusted input** (mail, imports, query parameters, dashboard SQL): no regular expressions that backtrack on long input;
+  convert HTML with `core/html.ts`; log errors only through `errText`/`errLine` (`core/logsafe.ts`).
 - **Dependencies:** only with a reason and a license compatible with AGPL-3.0; list them in [BIBLIOTHEKEN.md](BIBLIOTHEKEN.md).
 - **License:** by opening a pull request you confirm you have the right to submit it and that it is published under the
   [GNU AGPL-3.0](LICENSE).

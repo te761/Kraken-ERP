@@ -23,7 +23,7 @@ export class PackagesController {
   @Get('export')
   async export(@CurrentUser() user: UserContext, @Query() q: Record<string, string>, @Res() res: Response) {
     admin(user);
-    const code = (q.code || 'eigene-einrichtung').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'eigene-einrichtung';
+    const code = slug(q.code || '') || 'eigene-einrichtung';
     const pkg = await exportPackage({ code, name: (q.name || 'Eigene Einrichtung').slice(0, 120), description: q.description?.slice(0, 500) });
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${code}.json"`);
@@ -55,4 +55,14 @@ function installMessage(r: InstallResult) {
 
 function admin(user: UserContext) {
   if (!user.permissions.has('*')) throw new ForbiddenException({ message: 'Vorlagenpakete installieren nur Administratoren' });
+}
+
+/** Kennung für den Dateinamen: nur a–z, 0–9 und Bindestriche, ohne Bindestriche am Rand, höchstens 60 Zeichen */
+export function slug(text: string): string {
+  const s = text.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+  let a = 0;
+  let b = s.length;
+  while (a < b && s[a] === '-') a++;
+  while (b > a && s[b - 1] === '-') b--;
+  return s.slice(a, b).slice(0, 60);
 }

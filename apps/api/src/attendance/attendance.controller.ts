@@ -120,7 +120,7 @@ export class AttendanceController {
   /** Gesetzliche Feiertage im Zeitraum (Bundesland des aktiven Unternehmens) – für Kalender und Plantafel */
   @Get('holidays')
   async holidays(@CurrentUser() user: UserContext, @Query('from') from?: string, @Query('to') to?: string) {
-    const ok = (d?: string) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    const ok = (d: unknown): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d); // Text liefert schon der Abfrage-Parser (core/query.ts)
     if (!ok(from) || !ok(to) || to! < from! || Number(to!.slice(0, 4)) - Number(from!.slice(0, 4)) > 2) throw new UserError('Zeitraum von/bis (JJJJ-MM-TT) fehlt', 400);
     const res = await db.execute(sql`
       SELECT h.day::text AS day, h.name FROM companies c,

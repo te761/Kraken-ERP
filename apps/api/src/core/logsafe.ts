@@ -29,3 +29,13 @@ export function errText(err: unknown): string {
   const code = (err as { code?: string }).code;
   return `${err.name}${code ? ` ${code}` : ''}: ${redact(err.message)}${frames ? `\n${frames}` : ''}`;
 }
+
+/**
+ * eine Zeile für Befehle auf der Kommandozeile (Import, Vorlagenpakete): eigene Meldungen unverändert, damit sie
+ * verständlich bleiben; Datenbankfehler wie in errText ohne Parameter und mit geschwärzten Werten.
+ */
+export function errLine(err: unknown): string {
+  const fromDb = err instanceof Error && (err.message.startsWith('Failed query: ') || err.name === 'DatabaseError' || 'cause' in err);
+  if (err instanceof Error && !fromDb) return err.message;
+  return errText(err).split('\n')[0];
+}

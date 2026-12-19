@@ -49,6 +49,7 @@ import {
   stockQuants,
   odooImportState,
 } from '../db/schema';
+import { htmlToText } from '../core/html';
 import { ModelDef, UserContext } from '../core/model';
 import { RecordsService } from '../core/records.service';
 import { allModels, getModel } from '../core/registry';
@@ -102,18 +103,7 @@ const refs = (v: unknown) => (Array.isArray(v) ? (v as Ref[]) : ref(v) ? [ref(v)
 /** HTML-Notizen aus Odoo in Klartext umwandeln. */
 const plain = (v: unknown) => {
   const s = str(v);
-  if (!s) return null;
-  const text = s
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  return text || null;
+  return s ? htmlToText(s) || null : null;
 };
 /** Nummern, die das ERP selbst vergibt, wenn sie fehlen. */
 const AUTO_NUMBERS = ['ref', 'debitorNumber', 'creditorNumber', 'personnelNumber'];

@@ -2937,6 +2937,7 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     assert.equal(h.status, 200);
     assert.deepEqual(h.data.items.map((x) => x.day), ['2026-12-25', '2026-12-26', '2027-01-01']);
     assert.equal((await admin.get('/attendance/holidays?from=2026-12-20')).status, 400);
+    assert.equal((await admin.get('/attendance/holidays?from=2026-12-20&from=2026-12-21&to=2027-01-02')).status, 400, 'doppelter Parameter');
     // so fragt der Kalender eine Woche ab
     const r = await admin.get(`/models/attendance_day?f.employeeId=${emp.id}&f.day__gte=2026-10-26&f.day__lt=2026-11-02&f.flags=over10h,missing&limit=2000`);
     assert.deepEqual(r.data.items.map((x) => x.day).sort(), ['2026-10-29', '2026-10-30']);

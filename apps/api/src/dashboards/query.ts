@@ -23,6 +23,7 @@ import type { RecordsService } from '../core/records.service';
 import { canSeeField, columns, getModel, hasPermission } from '../core/registry';
 import { db } from '../db/client';
 import type { ReaderService } from './reader';
+import { stripSqlComments } from './company-scope';
 
 export const RANGES = ['7d', '30d', '90d', 'mtd', 'qtd', 'ytd', '12m', 'lastyear', 'all'] as const;
 export type Range = (typeof RANGES)[number];
@@ -174,7 +175,7 @@ export async function runModelQuery(
   const groupField = q.groupBy ? fieldOf(q.groupBy, ['selection', 'many2one', 'char', 'bool', 'int'], 'Gruppierung') : undefined;
 
   // {{heute}}, {{heute+30}}, {{heute-7}}, {{jetzt}} (Zeitpunkt) im Filter
-  const filterText = (q.filter ?? '').replace(/\{\{\s*heute\s*([+-]\d+)?\s*\}\}/g, (_, n: string | undefined) => {
+  const filterText = (q.filter ?? '').replace(/\{\{\s*heute\s*(?:([+-]\d+)\s*)?\}\}/g, (_, n: string | undefined) => {
     const x = d(berlinToday());
     x.setDate(x.getDate() + Number(n ?? 0));
     return iso(x);
@@ -349,11 +350,8 @@ const PG_TYPES: Record<number, QueryResult['columns'][number]['type']> = {
 /** Platzhalter ersetzen, nur eine Abfrage (SELECT/WITH), höchstens 5000 Zeilen */
 export function prepareSql(text: string, ctx: { from: string | null; to: string | null; interval: string; companies: number[]; user: number; area?: number | null }) {
   // Kommentare entfernen (sie dürfen Platzhalter erwähnen), ein Semikolon am Ende ist erlaubt
-  let body = text
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/--[^\n]*/g, '')
-    .trim()
-    .replace(/;\s*$/, '');
+  let body = stripSqlComments(text, '').trim();
+  if (body.endsWith(';')) body = body.slice(0, -1);
   const stripped = body;
   if (!/^(select|with)\b/i.test(stripped)) throw new UserError('Nur Abfragen mit SELECT oder WITH', 400, { sql: 'Nur lesen' });
   if (/\$\d/.test(body)) throw new UserError('Bitte Platzhalter wie $__from verwenden, nicht $1', 400, { sql: 'Platzhalter' });
