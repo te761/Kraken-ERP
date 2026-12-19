@@ -403,4 +403,17 @@ describe('Node-RED: Beispielabläufe im echten Node-RED', () => {
     // Fehler im Ablauf landen im Protokoll von Node-RED, nicht in Kraken
     assert.doesNotMatch(nrLog, /\[error\]/, nrLog.slice(-2000));
   });
+
+  // Das in Node-RED gebündelte npm (mit tar, glob, minimatch – bekannte Sicherheitsmeldungen ohne behobene Version) darf nie
+  // laufen: Nachinstallieren und Hochladen von Bausteinen sind abgeschaltet, der Zugang dafür fehlt auch für Administratoren
+  test('Bausteine nachinstallieren und hochladen ist abgeschaltet, auch für Administratoren', async () => {
+    const install = await http(NR, nrToken, 'POST', '/nodes', { module: 'node-red-contrib-beispiel' }, { 'Node-RED-API-Version': 'v1' });
+    assert.equal(install.status, 404, JSON.stringify(install.data));
+    const form = new FormData();
+    form.append('tarball', new Blob([Buffer.from('kein echtes Paket')]), 'beispiel-1.0.0.tgz');
+    const upload = await fetch(`${NR}/nodes`, { method: 'POST', headers: { authorization: `Bearer ${nrToken}`, 'Node-RED-API-Version': 'v1' }, body: form });
+    assert.equal(upload.status, 404);
+    assert.match(nrLog, /Palette editor disabled/);
+    assert.doesNotMatch(nrLog, /npm-cli|Installing module/);
+  });
 });
