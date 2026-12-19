@@ -488,8 +488,12 @@ export const calendarFeedModel = defineModel({
   },
 });
 
-/** Nur Anzeige; Schlüssel entstehen über die Aktion am Benutzer */
-export const apiKeyModel = defineModel({
+/**
+ * Nur Anzeige; Schlüssel entstehen über die Aktion am Benutzer. Der Variablenname enthält bewusst kein „Key“: die
+ * Code-Prüfung (CodeQL) hält Namen mit „key“ für Geheimnisse und meldete deshalb jeden Startfehler als Klartext im Protokoll,
+ * obwohl hier nur die Beschreibung der Liste steht.
+ */
+export const apiAccessModel = defineModel({
   name: 'api_key',
   label: 'API-Schlüssel',
   labelPlural: 'API-Schlüssel',

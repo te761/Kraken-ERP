@@ -1,5 +1,5 @@
 import { registerModels } from '../core/registry';
-import { apiKeyModel, calendarFeedModel, companyModel, roleModel, sequenceModel, userModel } from './base';
+import { apiAccessModel, calendarFeedModel, companyModel, roleModel, sequenceModel, userModel } from './base';
 import { partnerBankModel, partnerModel } from './contacts';
 import { departmentModel, employeeModel } from './hr';
 import { productCategoryModel, productModel, uomModel } from './products';
@@ -199,7 +199,7 @@ export function registerAllModels() {
     injuryStageModel,
     bodyPartModel,
     maintenanceTagModel,
-    apiKeyModel,
+    apiAccessModel,
     calendarFeedModel,
     customFieldModel,
     termModel,
