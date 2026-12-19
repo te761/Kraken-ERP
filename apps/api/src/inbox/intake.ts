@@ -403,6 +403,34 @@ async function note(tx: Tx, billId: number, text: string, userId: number) {
 
 const MAX_MAIL = 30 * 1024 * 1024;
 
+const LOCAL_CHAR = /[\w.+-]/;
+const DOMAIN_CHAR = /[\w.-]/;
+const RECIPIENT_HEADER = /^(?:to|delivered-to|x-original-to):/i;
+
+/**
+ * Empfänger aus den Kopfzeilen To, Delivered-To und X-Original-To (die erste Adresse je Zeile), falls der
+ * einliefernde Dienst sie nicht mitschickt. Bewusst ohne Suchmuster mit Rückverfolgung: der Inhalt kommt von außen,
+ * eine lange Zeile ohne „@“ darf nicht minutenlang rechnen lassen. Jedes Zeichen wird höchstens zweimal angesehen.
+ */
+export function headerRecipients(raw: Buffer): string[] {
+  const out: string[] = [];
+  for (const line of raw.subarray(0, 64 * 1024).toString('latin1').split(/[\r\n]/)) {
+    const start = RECIPIENT_HEADER.exec(line)?.[0].length;
+    if (start === undefined) continue;
+    for (let at = line.indexOf('@', start); at >= 0; at = line.indexOf('@', at + 1)) {
+      let from = at;
+      while (from > start && LOCAL_CHAR.test(line[from - 1])) from--;
+      let to = at + 1;
+      while (to < line.length && DOMAIN_CHAR.test(line[to])) to++;
+      if (from < at && to > at + 1) {
+        out.push(line.slice(from, to));
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /** Mail speichern (unverändert als .eml am Eintrag). Doppelte Message-ID → nichts Neues. */
 export async function storeMail(raw: Buffer, envelope: { from?: string | null; to: string[] }): Promise<{ id: number; duplicate: boolean }> {
   if (raw.length > MAX_MAIL) throw new Error('E-Mail zu groß');

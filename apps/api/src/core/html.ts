@@ -16,19 +16,28 @@ const OPTIONS: sanitize.IOptions = {
 
 export const cleanHtml = (html: string) => sanitize(html, { ...OPTIONS, allowedAttributes: { ...OPTIONS.allowedAttributes, a: ['href', 'rel', 'target'] } });
 
-/** reiner Text (Listen, Suche, Export) */
-export const htmlToText = (html: string | null | undefined) =>
-  (html ?? '')
-    .replace(/<(br|\/p|\/h\d|\/li|\/tr)[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+const LINE_END = new Set(['br', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'tr']);
+
+/**
+ * reiner Text (Listen, Suche, Export): Text aus dem zerlegten Dokument statt Ersetzen per Suchmuster – so bleiben
+ * keine Reste von Tags übrig, und Zeichenreferenzen werden genau einmal aufgelöst (`&amp;lt;` ergibt `&lt;`).
+ * Skripte, Stile und Kommentare fallen weg; nach Absätzen, Überschriften, Listenpunkten und Tabellenzeilen ein Umbruch.
+ */
+export const htmlToText = (html: string | null | undefined) => {
+  if (!html) return '';
+  let out = '';
+  const walk = (nodes: ChildNode[]) => {
+    for (const n of nodes) {
+      if (n.type === 'text') out += (n as unknown as { data: string }).data;
+      else if (n.type === 'tag') {
+        walk((n as Element).children);
+        if (LINE_END.has((n as Element).name)) out += '\n';
+      }
+    }
+  };
+  walk(parseDocument(html).children);
+  return out.replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+};
 
 type Marks = { bold?: boolean; italics?: boolean; decoration?: 'underline' | 'lineThrough'; link?: string; font?: string };
 

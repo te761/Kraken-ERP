@@ -26,9 +26,33 @@ export function companyTables(): Promise<string[]> {
   return tables;
 }
 
-/** Kommentare entfernen, damit `-- $__companies` nicht als Einschränkung zählt */
-export function stripSqlComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
+/**
+ * Kommentare entfernen, damit `-- $__companies` nicht als Einschränkung zählt. Blockkommentare werden durch ein
+ * Leerzeichen ersetzt, Zeilenkommentare durch `lineComment`. Ergebnis wie die Suchmuster `/\*[\s\S]*?\*\/` und
+ * `--[^\n]*` nacheinander, aber in linearer Zeit: ein offener Blockkommentar ohne Ende (z. B. viele „/*“) wird nicht
+ * für jede Stelle erneut bis zum Textende abgesucht.
+ */
+export function stripSqlComments(text: string, lineComment = ' '): string {
+  let block = '';
+  let i = 0;
+  for (;;) {
+    const start = text.indexOf('/*', i);
+    const end = start < 0 ? -1 : text.indexOf('*/', start + 2);
+    if (end < 0) break; // ohne „*/“ dahinter beginnt auch später kein vollständiger Kommentar mehr
+    block += text.slice(i, start) + ' ';
+    i = end + 2;
+  }
+  block += text.slice(i);
+  let out = '';
+  i = 0;
+  for (;;) {
+    const start = block.indexOf('--', i);
+    if (start < 0) break;
+    const end = block.indexOf('\n', start);
+    out += block.slice(i, start) + lineComment;
+    i = end < 0 ? block.length : end;
+  }
+  return out + block.slice(i);
 }
 
 /** Tabellen mit company_id, die die Abfrage liest, ohne auf $__companies einzuschränken (leer = in Ordnung) */

@@ -8,7 +8,7 @@ import { CurrentUser } from '../auth/auth';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { hasPermission } from '../core/registry';
-import { queueMessage, storeMail } from './intake';
+import { headerRecipients, queueMessage, storeMail } from './intake';
 import { ModuleOn } from '../core/modules';
 
 const BODY = z.object({ raw: z.string().min(10), from: z.string().max(320).nullish(), to: z.array(z.string().max(320)).max(50).default([]) });
@@ -22,7 +22,7 @@ export class InboxController {
     const r = BODY.safeParse(body);
     if (!r.success) throw new UserError('Bitte die E-Mail als Base64 in „raw“ senden', 400);
     const raw = Buffer.from(r.data.raw, 'base64');
-    const to = r.data.to.length ? r.data.to : [...raw.subarray(0, 64 * 1024).toString('latin1').matchAll(/^(?:To|Delivered-To|X-Original-To):.*?([\w.+-]+@[\w.-]+)/gim)].map((m) => m[1]);
+    const to = r.data.to.length ? r.data.to : headerRecipients(raw);
     const { id, duplicate } = await storeMail(raw, { from: r.data.from ?? null, to });
     if (duplicate) return { id, duplicate: true };
     if (wait) return { id, duplicate: false, ...(await queueMessage(id)) };

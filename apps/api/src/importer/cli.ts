@@ -20,6 +20,7 @@ import 'reflect-metadata';
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pool, runMigrations } from '../db/client';
+import { errLine } from '../core/logsafe';
 import { seed } from '../db/seed';
 import { registerAllModels } from '../models';
 import { loadCustomFields } from '../core/customFields';
@@ -164,7 +165,7 @@ async function main() {
 }
 
 main().catch(async (err) => {
-  console.error(`\nImport abgebrochen: ${err instanceof Error ? err.message : err}`);
+  console.error(`\nImport abgebrochen: ${errLine(err)}`);
   await pool.end().catch(() => undefined);
   // 3 = nach der Umstellung gesperrt (für Skripte und alte Cronjobs unterscheidbar)
   process.exit(err instanceof CutoverError ? 3 : 2);
