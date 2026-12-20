@@ -17,8 +17,10 @@ import {
   tasks,
   taskStages,
   messages,
+  partners,
 } from '../db/schema';
 import { nextSequence } from '../core/sequences';
+import { partnerPriceList } from '../models/pricing';
 
 type Contract = typeof serviceContracts.$inferSelect;
 
@@ -60,12 +62,41 @@ export async function ensureProject(tx: Tx, c: Contract, userId: number | null):
   return p.id;
 }
 
+/** Stichtage der Preisanpassung vom nächsten an bis einschließlich `until` (jährlich, höchstens 50) */
+export function adjustDates(priceAdjustOn: string | null, until: string): string[] {
+  const dates: string[] = [];
+  if (!priceAdjustOn) return dates;
+  for (let d = priceAdjustOn; d <= until && dates.length < 50; d = addMonths(d, 12)) dates.push(d);
+  return dates;
+}
+
+/** Beginn des nächsten noch nicht berechneten Zeitraums (null: keine Rechnung mehr offen) */
+export const openPeriodStart = (c: Pick<Contract, 'billingMonths' | 'billingMode' | 'nextInvoiceOn'>) =>
+  c.billingMonths && c.nextInvoiceOn ? (c.billingMode === 'advance' ? c.nextInvoiceOn : addMonths(c.nextInvoiceOn, -c.billingMonths)) : null;
+
+/**
+ * Abschnitte eines Rechnungszeitraums nach Preisstand: Liegen Stichtage der Preisanpassung mitten im Zeitraum,
+ * gilt bis zum Stichtag der alte, ab dem Stichtag der neue Preis (`steps` = Zahl der Anpassungen seit Beginn des Zeitraums).
+ * `share` ist der Anteil am vollen Zeitraum nach Tagen (endet der Vertrag vorher, zusammen weniger als 1).
+ */
+export function pricePeriods(start: string, end: string, fullEnd: string, inside: string[]) {
+  const cuts = inside.filter((d) => d > start && d <= end);
+  const total = days(start, fullEnd);
+  return [start, ...cuts].map((from, i) => {
+    const to = i < cuts.length ? addDays(cuts[i], -1) : end;
+    return { from, to, steps: i, share: days(from, to) / total };
+  });
+}
+
 /**
  * Fällige Rechnungen eines Vertrags als Entwürfe anlegen (auch mehrere Zeiträume nachholen).
  * Im Voraus: Zeitraum ab nächstem Rechnungsdatum; nachträglich: der Zeitraum davor. Endet der Vertrag
  * im Zeitraum, wird anteilig nach Tagen berechnet.
+ * Preisanpassung: Jeder Zeitraum wird mit dem Preis berechnet, der ab dem Stichtag gilt – Stichtage bis zum Beginn des
+ * Zeitraums werden vorher angewendet, ein Stichtag mitten im Zeitraum teilt ihn (bis dahin alter, danach neuer Preis).
+ * Kunde: Steuerschuldnerschaft (§ 13b UStG), Skonto und Preisliste wie bei jeder anderen Rechnung.
  */
-export async function invoiceContract(tx: Tx, contractId: number, upTo: string, userId: number | null): Promise<number[]> {
+export async function invoiceContract(tx: Tx, contractId: number, upTo: string, userId: number | null, adjusted?: Set<number>): Promise<number[]> {
   const created: number[] = [];
   for (let guard = 0; guard < 36; guard++) {
     const [c] = await tx.select().from(serviceContracts).where(eq(serviceContracts.id, contractId)).for('update');
@@ -77,8 +108,12 @@ export async function invoiceContract(tx: Tx, contractId: number, upTo: string, 
       await tx.update(serviceContracts).set({ nextInvoiceOn: null }).where(eq(serviceContracts.id, c.id));
       break;
     }
+    // Stichtage bis zum Beginn des Zeitraums: der neue Preis gilt schon für diesen Zeitraum
+    if (await applyPriceAdjustment(tx, c, start)) adjusted?.add(c.id);
     const end = stop && stop < fullEnd ? stop : fullEnd;
-    const factor = end === fullEnd ? 1 : days(start, end) / days(start, fullEnd);
+    const pct = Number(c.priceAdjustPercent ?? 0);
+    // Stichtage mitten im Zeitraum: Abschnitte mit altem und neuem Preis (angewendet wird die Anpassung erst danach)
+    const periods = pricePeriods(start, end, fullEnd, pct ? adjustDates(c.priceAdjustOn, end) : []);
     const lines = await tx
       .select({ l: serviceContractLines, uomId: products.uomId })
       .from(serviceContractLines)
@@ -87,6 +122,10 @@ export async function invoiceContract(tx: Tx, contractId: number, upTo: string, 
       .orderBy(asc(serviceContractLines.sequence), asc(serviceContractLines.id));
     const next = addMonths(c.nextInvoiceOn, c.billingMonths);
     if (lines.length) {
+      const [partner] = await tx
+        .select({ reverseCharge: partners.reverseCharge, skontoDays: partners.skontoDays, skontoPercent: partners.skontoPercent })
+        .from(partners)
+        .where(eq(partners.id, c.partnerId));
       const [inv] = await tx
         .insert(invoices)
         .values({
@@ -98,6 +137,10 @@ export async function invoiceContract(tx: Tx, contractId: number, upTo: string, 
           serviceStart: start,
           serviceEnd: end,
           paymentTermDays: c.paymentTermDays,
+          skontoDays: partner?.skontoDays ?? null,
+          skontoPercent: partner?.skontoPercent ?? null,
+          reverseCharge: !!partner?.reverseCharge,
+          priceListId: await partnerPriceList(tx, c.partnerId, c.companyId),
           customerRef: c.number,
           introText: `gemäß Vertrag ${c.number} berechnen wir Ihnen für den Zeitraum ${de(start)} bis ${de(end)}:`,
           companyId: c.companyId!,
@@ -105,20 +148,29 @@ export async function invoiceContract(tx: Tx, contractId: number, upTo: string, 
           updatedBy: userId,
         })
         .returning({ id: invoices.id });
+      const pctDe = pct.toLocaleString('de-DE');
       await tx.insert(invoiceLines).values(
-        lines.map(({ l, uomId }, i) => ({
-          invoiceId: inv.id,
-          sequence: (i + 1) * 10,
-          productId: l.productId,
-          description: factor < 1 ? `${l.description} (anteilig ${days(start, end)} von ${days(start, fullEnd)} Tagen)` : l.description,
-          quantity: l.quantity,
-          uomId: l.uomId ?? uomId,
-          // anteilig: Preis kürzen (Mengen haben nur zwei Nachkommastellen)
-          unitPrice: factor < 1 ? (Math.round(Number(l.unitPrice) * factor * 100) / 100).toFixed(2) : l.unitPrice,
-          taxRate: l.taxRate,
-          createdBy: userId,
-          updatedBy: userId,
-        })),
+        lines
+          .flatMap(({ l, uomId }) =>
+            periods.map((p) => {
+              // Preis im Abschnitt: nach `steps` Anpassungen, gerechnet mit dem ungerundeten Preis
+              const price = p.steps ? Math.round(Number(l.priceExact ?? l.unitPrice) * (1 + pct / 100) ** p.steps * 100) / 100 : Number(l.unitPrice);
+              const note = [
+                periods.length > 1 && `${de(p.from)} bis ${de(p.to)}${p.steps ? `, nach Preisanpassung ${pctDe} %` : ''}`,
+                p.share < 1 && `anteilig ${days(p.from, p.to)} von ${days(start, fullEnd)} Tagen`,
+              ].filter(Boolean);
+              return {
+                productId: l.productId,
+                description: note.length ? `${l.description} (${note.join(', ')})`.slice(0, 500) : l.description,
+                quantity: l.quantity,
+                uomId: l.uomId ?? uomId,
+                // anteilig: Preis kürzen (Mengen haben nur zwei Nachkommastellen)
+                unitPrice: p.share < 1 || p.steps ? (Math.round(price * p.share * 100) / 100).toFixed(2) : l.unitPrice,
+                taxRate: l.taxRate,
+              };
+            }),
+          )
+          .map((line, i) => ({ ...line, invoiceId: inv.id, sequence: (i + 1) * 10, createdBy: userId, updatedBy: userId })),
       );
       await tx.insert(auditLog).values({ model: 'invoice', recordId: inv.id, action: 'create', userId, changes: { aus: c.number, zeitraum: `${start} bis ${end}` } });
       created.push(inv.id);
@@ -199,46 +251,67 @@ async function notifyOwners(tx: Tx, c: Contract, title: string, body: string) {
     WHERE coalesce(array_length(u.ids, 1), 0) > 0`);
 }
 
-/** Tageslauf: Laufzeiten (Datenbank), fällige Rechnungen, fällige Termine */
+/**
+ * Preisanpassung zu allen Stichtagen bis `until` anwenden: Positionen, nächster Stichtag, Vermerk und Hinweis an die Verantwortlichen.
+ * Mehrere verpasste Stichtage in einem Durchgang; gerechnet wird mit dem ungerundeten Preis (price_exact), gerundet nur der Einzelpreis.
+ * Gibt die Zahl der angewendeten Stichtage zurück (0: keiner fällig).
+ */
+async function applyPriceAdjustment(tx: Tx, c: Contract, until: string): Promise<number> {
+  const dates = adjustDates(c.priceAdjustOn, until);
+  if (!dates.length) return 0;
+  const pct = Number(c.priceAdjustPercent ?? 0);
+  const next = addMonths(dates[dates.length - 1], 12);
+  if (pct) {
+    await tx.execute(sql`UPDATE service_contract_lines
+      SET price_exact = coalesce(price_exact, unit_price) * power(${1 + pct / 100}::numeric, ${dates.length}::int),
+          unit_price = round(coalesce(price_exact, unit_price) * power(${1 + pct / 100}::numeric, ${dates.length}::int), 2),
+          updated_at = now()
+      WHERE contract_id = ${c.id} AND active`);
+  }
+  await tx.update(serviceContracts).set({ priceAdjustOn: next, updatedAt: new Date() }).where(eq(serviceContracts.id, c.id));
+  c.priceAdjustOn = next;
+  const [after] = await tx.select({ y: serviceContracts.amountPerYear }).from(serviceContracts).where(eq(serviceContracts.id, c.id));
+  const pctDe = pct.toLocaleString('de-DE');
+  const when = dates.length === 1 ? `zum ${de(dates[0])}` : `zu ${dates.length} verpassten Stichtagen (${dates.map(de).join(', ')}) nachgeholt`;
+  await tx.insert(messages).values({
+    model: 'service_contract',
+    recordId: c.id,
+    body: pct
+      ? `Preisanpassung ${pctDe} % ${when}: neuer Jahresbetrag ${Number(after.y).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}. Nächster Stichtag ${de(next)}.`
+      : `Preisanpassung ${when} übersprungen (0 %).`,
+    createdBy: null,
+  });
+  if (pct) {
+    await notifyOwners(tx, c, `Preisanpassung ${c.number}: ${pctDe} %${dates.length > 1 ? ` × ${dates.length}` : ''}`,
+      `${c.name} – ${dates.length > 1 ? `${dates.length} Stichtage auf einmal nachgeholt. ` : ''}Kunden rechtzeitig informieren (Textform, § 315 BGB bzw. Vertragsklausel).`);
+  }
+  return dates.length;
+}
+
+/** Tageslauf: Laufzeiten (Datenbank), fällige Rechnungen, Preisanpassungen, fällige Termine */
 export async function runContractJobs(tx: Tx, asOf = today()) {
   // Tageslauf und manuelle Aktion nacheinander, nie gleichzeitig (sonst würde eine Preisanpassung doppelt angewendet)
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('kraken_contract_jobs'))`);
   const status = (await tx.execute(sql`SELECT service_contracts_daily() AS r`)).rows[0] as { r: { renewed: number; ended: number; reminded: number } };
-  // Preisanpassung zuerst: fällt der Stichtag auf den Rechnungstag, gilt der neue Preis schon für diesen Zeitraum.
-  // Verpasste Stichtage (Server lief nicht) werden in einem Durchgang nachgeholt, damit Rechnungen dazwischen
-  // keine Zwischenpreise bekommen. Gerechnet wird mit dem ungerundeten Preis (price_exact), gerundet nur der Einzelpreis.
+  // Erst die fälligen Rechnungen: jeder Zeitraum mit dem Preis, der ab dem Stichtag gilt. Was vor dem Stichtag begann
+  // (nachträglich berechnet, auch nachgeholt), bekommt den alten Preis; fällt der Stichtag auf den Beginn des Zeitraums,
+  // gilt schon der neue (die Anpassung wendet invoiceContract dann vorher an).
+  const adjusted = new Set<number>();
+  const due = await tx
+    .select({ id: serviceContracts.id })
+    .from(serviceContracts)
+    .where(and(inArray(serviceContracts.state, ['active', 'notice']), isNotNull(serviceContracts.nextInvoiceOn), lte(serviceContracts.nextInvoiceOn, asOf)));
+  const invoiced: number[] = [];
+  for (const c of due) invoiced.push(...(await invoiceContract(tx, c.id, asOf, null, adjusted)));
+  // Dann die übrigen Stichtage bis heute – aber nur, soweit kein noch nicht berechneter Zeitraum vor dem Stichtag beginnt:
+  // Dieser Zeitraum braucht noch den alten Preis und wird später anteilig berechnet (bis zum Stichtag alt, danach neu).
   const adjust = await tx
     .select()
     .from(serviceContracts)
     .where(and(inArray(serviceContracts.state, ['active', 'notice']), isNotNull(serviceContracts.priceAdjustOn), lte(serviceContracts.priceAdjustOn, asOf)));
   for (const c of adjust) {
-    const pct = Number(c.priceAdjustPercent ?? 0);
-    const dates: string[] = [];
-    for (let d = c.priceAdjustOn!; d <= asOf && dates.length < 50; d = addMonths(d, 12)) dates.push(d);
-    const next = addMonths(dates[dates.length - 1], 12);
-    if (pct) {
-      await tx.execute(sql`UPDATE service_contract_lines
-        SET price_exact = coalesce(price_exact, unit_price) * power(${1 + pct / 100}::numeric, ${dates.length}::int),
-            unit_price = round(coalesce(price_exact, unit_price) * power(${1 + pct / 100}::numeric, ${dates.length}::int), 2),
-            updated_at = now()
-        WHERE contract_id = ${c.id} AND active`);
-    }
-    await tx.update(serviceContracts).set({ priceAdjustOn: next, updatedAt: new Date() }).where(eq(serviceContracts.id, c.id));
-    const [after] = await tx.select({ y: serviceContracts.amountPerYear }).from(serviceContracts).where(eq(serviceContracts.id, c.id));
-    const pctDe = pct.toLocaleString('de-DE');
-    const when = dates.length === 1 ? `zum ${de(dates[0])}` : `zu ${dates.length} verpassten Stichtagen (${dates.map(de).join(', ')}) nachgeholt`;
-    await tx.insert(messages).values({
-      model: 'service_contract',
-      recordId: c.id,
-      body: pct
-        ? `Preisanpassung ${pctDe} % ${when}: neuer Jahresbetrag ${Number(after.y).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}. Nächster Stichtag ${de(next)}.`
-        : `Preisanpassung ${when} übersprungen (0 %).`,
-      createdBy: null,
-    });
-    if (pct) {
-      await notifyOwners(tx, c, `Preisanpassung ${c.number}: ${pctDe} %${dates.length > 1 ? ` × ${dates.length}` : ''}`,
-        `${c.name} – ${dates.length > 1 ? `${dates.length} Stichtage auf einmal nachgeholt. ` : ''}Kunden rechtzeitig informieren (Textform, § 315 BGB bzw. Vertragsklausel).`);
-    }
+    const open = openPeriodStart(c);
+    if (await applyPriceAdjustment(tx, c, open && open < asOf ? open : asOf)) adjusted.add(c.id);
   }
   // Hinweis vorab: so viele Tage vor dem Stichtag, damit der Kunde rechtzeitig informiert werden kann (einmal je Stichtag)
   const upcoming = await tx
@@ -261,12 +334,6 @@ export async function runContractJobs(tx: Tx, asOf = today()) {
     }
     await tx.update(serviceContracts).set({ priceAdjustRemindedFor: c.priceAdjustOn }).where(eq(serviceContracts.id, c.id));
   }
-  const due = await tx
-    .select({ id: serviceContracts.id })
-    .from(serviceContracts)
-    .where(and(inArray(serviceContracts.state, ['active', 'notice']), isNotNull(serviceContracts.nextInvoiceOn), lte(serviceContracts.nextInvoiceOn, asOf)));
-  const invoiced: number[] = [];
-  for (const c of due) invoiced.push(...(await invoiceContract(tx, c.id, asOf, null)));
   const visits = await tx
     .select({ id: serviceContracts.id })
     .from(serviceContracts)
@@ -287,5 +354,5 @@ export async function runContractJobs(tx: Tx, asOf = today()) {
       FROM (SELECT array_agg(DISTINCT x) AS ids FROM (SELECT unnest(kraken_users_with('invoice.write', c.company_id)) x FROM service_contracts c WHERE c.id IN (SELECT service_contract_id FROM invoices WHERE id = ANY(${`{${invoiced.join(',')}}`}::int[]))) y) u
       WHERE u.ids IS NOT NULL`);
   }
-  return { ...status.r, invoiced: invoiced.length, scheduled, adjusted: adjust.length };
+  return { ...status.r, invoiced: invoiced.length, scheduled, adjusted: adjusted.size };
 }

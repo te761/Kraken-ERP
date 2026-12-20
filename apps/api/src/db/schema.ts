@@ -1153,7 +1153,9 @@ export const measurementLines = pgTable(
     quantity: qty('quantity'),
     uomId: integer('uom_id').references(() => uoms.id),
     unitPrice: amount('unit_price'),
-    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    /** Rabatt der Auftragsposition (%), wie auf der Rechnung */
+    discount: numeric('discount', { precision: 5, scale: 2 }).notNull().default('0'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
     taskId: integer('task_id').references(() => tasks.id),
     voucherNumber: varchar('voucher_number', { length: 50 }),
     workReportLineId: integer('work_report_line_id').references(() => workReportLines.id),
