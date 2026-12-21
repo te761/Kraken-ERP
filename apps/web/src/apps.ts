@@ -97,6 +97,8 @@ export function useApps(): AppDef[] {
     for (const m of models) {
       // versteckte Modelle (z. B. Positionen) gehören zur App, stehen aber nicht im Menü
       const a = app(m.app);
+      // neues Menü eines eigenen Bereichs: Symbol des ersten Bereichs
+      if (!a.icon && m.icon) a.icon = m.icon;
       a.models.push(m);
       if (!m.hideInMenu) a.entries.push({ to: modelLink(m.name), label: m.labelPlural, icon: m.icon ?? '', model: m.name });
     }

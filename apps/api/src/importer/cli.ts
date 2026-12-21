@@ -23,7 +23,7 @@ import { pool, runMigrations } from '../db/client';
 import { errLine } from '../core/logsafe';
 import { seed } from '../db/seed';
 import { registerAllModels } from '../models';
-import { loadCustomFields } from '../core/customFields';
+import { loadCustomizing } from '../core/customFields';
 import { installPackage } from '../packages/packages';
 import { EMPTY_MAPPING, loadMapping } from './mapping';
 import { CutoverError, ImportReport, OdooImport, changedSinceImport, importState, setCutover } from './run';
@@ -149,7 +149,7 @@ async function main() {
     const r = await installPackage(code, null);
     console.log(`Vorlagenpaket ${code} installiert (${r.installed.join(', ')})`);
   }
-  await loadCustomFields();
+  await loadCustomizing();
   const job = new OdooImport(source, mapping, { force: arg('force') !== undefined });
   const report = await job.run();
   printReport(report);

@@ -14,7 +14,7 @@ import { sql } from 'drizzle-orm';
 import { db, pool, runMigrations } from '../db/client';
 import { seed } from '../db/seed';
 import { registerAllModels } from '../models';
-import { loadCustomFields } from '../core/customFields';
+import { loadCustomizing } from '../core/customFields';
 import type { UserContext } from '../core/model';
 import { errText } from '../core/logsafe';
 import { DemoBase, DemoBaseFile, DEMO_BASE_FILE } from './base';
@@ -39,7 +39,7 @@ async function main() {
   registerAllModels();
   await runMigrations();
   await seed();
-  await loadCustomFields();
+  await loadCustomizing();
 
   // Grunddaten schon geladen? Erkennbar am ersten Kontakt der Demo (ohne Odoo-Herkunft – sonst stammt er aus einem Import)
   const firstPartner = data.models.find((m) => m.model === 'partner')!.rows[0].name as string;

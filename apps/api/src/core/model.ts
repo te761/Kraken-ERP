@@ -69,6 +69,8 @@ export interface FieldDef {
   showIf?: Record<string, unknown>;
   /** Technisches Feld: nicht in Formular und Liste zeigen (z. B. von der Datenbank gepflegte Sperre). */
   hidden?: boolean;
+  /** char: Vorschläge zum Auswählen, die Eingabe bleibt frei (z. B. vorhandene Menüs) */
+  suggest?: () => string[];
   /** json: Eingabe-Baustein der Oberfläche, z. B. „formdata“ (Formular ausfüllen) oder „formschema“ (Vorlage bauen) */
   widget?: string;
   /**

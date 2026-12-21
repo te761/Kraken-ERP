@@ -15878,3 +15878,194 @@ describe('Formulare und Listen anpassen', () => {
     assert.deepEqual(got.list.columns, ['name']);
   });
 });
+
+describe('Eigene Bereiche', () => {
+  const metaOf = async (api, name) => (await api.get('/meta')).data.find((m) => m.name === name);
+  const field = (m, key) => m?.fields.find((f) => f.key === key);
+  const sqlPanel = (sql) => ({ panel: { id: 's', title: 's', type: 'table', x: 0, y: 0, w: 4, h: 3, source: 'sql', sql }, range: 'all' });
+  const regclass = async (name) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    const r = (await c.query('SELECT to_regclass($1) AS t', [name])).rows[0].t;
+    await c.end();
+    return r;
+  };
+  let area, roleId, project, entry;
+
+  after(async () => {
+    // was die Tests übrig lassen: Datensätze, Rückverweis-Feld am Projekt, Bereiche
+    const c = new pg.Client(DB);
+    await c.connect();
+    for (const { model } of (await c.query(`SELECT model FROM custom_areas`)).rows) await c.query(`DELETE FROM ${model}`);
+    await c.query(`DELETE FROM custom_fields WHERE model = 'project' AND relation LIKE 'x_%'`);
+    await c.query(`DELETE FROM custom_areas`);
+    await c.end();
+  });
+
+  test('Bereich anlegen: Tabelle, Menü, Board, Kalender, Nummer, Phasen, Rechte; Datensätze mit Verlauf und Suche', async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    roleId = roles.find((r) => r.name === 'Vertrieb').id;
+    const r = await admin.post('/models/custom_area', {
+      labelPlural: 'Prüfberichte',
+      label: 'Prüfbericht',
+      app: 'Arbeitssicherheit',
+      icon: 'clipboard',
+      numberPrefix: 'PB-',
+      stagesText: 'Offen\nIn Prüfung\nfertig=Erledigt',
+      withDate: true,
+      withUser: true,
+      roleIds: [roleId],
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    area = r.data;
+    assert.equal(area.code, 'pruefbericht', 'Kürzel aus der Bezeichnung');
+    assert.equal(area.model, 'x_pruefbericht');
+    assert.deepEqual(area.stages, [['offen', 'Offen'], ['in_pruefung', 'In Prüfung'], ['fertig', 'Erledigt']]);
+    assert.ok(await regclass('x_pruefbericht'), 'Tabelle angelegt');
+
+    const m = await metaOf(admin, 'x_pruefbericht');
+    assert.equal(m.app, 'Arbeitssicherheit');
+    assert.equal(m.defaultView, 'kanban');
+    assert.equal(m.kanban.groupBy, 'stage');
+    assert.deepEqual(m.kanban.fields, ['number', 'date', 'userId']);
+    assert.equal(m.calendar.start, 'date');
+    assert.deepEqual(m.fields.map((f) => f.key), ['number', 'name', 'stage', 'date', 'userId', 'companyId']);
+    assert.equal(field(m, 'stage').default, 'offen', 'neue Datensätze in der ersten Phase');
+    assert.ok((await admin.get(`/models/role/${roleId}`)).data.permissions.includes('x_pruefbericht.write'));
+    assert.ok((await admin.get('/automations/info')).data.eventModels.includes('x_pruefbericht'), 'Automatisierungen: Anlegen und Ändern lösen aus');
+
+    // Datensätze
+    const e = await admin.post('/models/x_pruefbericht', { name: '  Leiterprüfung Lager  ', date: '2026-12-21' });
+    assert.equal(e.status, 201, JSON.stringify(e.data));
+    entry = e.data;
+    assert.equal(entry.number, 'PB-0001');
+    assert.equal(entry.name, 'Leiterprüfung Lager');
+    assert.equal(entry.stage, 'offen');
+    assert.equal(entry.companyId, 1);
+    assert.equal((await admin.post('/models/x_pruefbericht', { name: '' })).status, 400);
+    assert.equal((await admin.patch(`/models/x_pruefbericht/${entry.id}`, { stage: 'gibtsnicht' })).status, 400);
+    assert.equal((await admin.patch(`/models/x_pruefbericht/${entry.id}`, { stage: 'fertig' })).data.stage, 'fertig');
+    const hist = (await admin.get(`/models/x_pruefbericht/${entry.id}/history`)).data;
+    assert.ok(hist.some((h) => h.action === 'write' && h.changes.stage), 'Phasenwechsel im Verlauf');
+    const found = (await admin.get('/search?q=Leiterprüfung')).data;
+    assert.ok(found.some((g) => g.model === 'x_pruefbericht' && g.items[0].subtitle === 'PB-0001'), JSON.stringify(found));
+    // Dashboards: SQL liest die neue Tabelle (Freigabe zur Laufzeit)
+    const q = await admin.post('/dashboards/query', sqlPanel('SELECT count(*) AS n FROM x_pruefbericht'));
+    assert.equal(q.status, 200, JSON.stringify(q.data));
+    assert.equal(Number(q.data.rows[0][0]), 1);
+  });
+
+  test('Felder: eigene Felder am Bereich; Verweis erscheint beim Projekt als Liste', async () => {
+    project = (await admin.post('/models/project', { name: 'Prüfprojekt Bereiche' })).data;
+    const f = await admin.post('/models/custom_field', { model: 'x_pruefbericht', label: 'Projekt', type: 'many2one', relation: 'project', showOnTarget: true, inList: true });
+    assert.equal(f.status, 201, JSON.stringify(f.data));
+    const g = await admin.post('/models/custom_field', { model: 'x_pruefbericht', label: 'Ergebnis', type: 'selection', optionsText: 'Bestanden\nMängel', required: true });
+    assert.equal(g.status, 201, JSON.stringify(g.data));
+    const m = await metaOf(admin, 'x_pruefbericht');
+    assert.equal(field(m, 'x_projekt').group, 'main', 'ohne Abschnitt bei Name und Nummer');
+    assert.deepEqual(m.kanban.fields, ['number', 'date', 'userId', 'x_projekt'], 'Karten zeigen die Listenspalten');
+    const back = field(await metaOf(admin, 'project'), 'rel_x_pruefbericht_projekt');
+    assert.deepEqual([back.type, back.relation, back.inverse, back.label], ['one2many', 'x_pruefbericht', 'x_projekt', 'Prüfberichte']);
+
+    assert.equal((await admin.patch(`/models/x_pruefbericht/${entry.id}`, { x_projekt: project.id })).status, 400, 'Ergebnis ist Pflicht');
+    const u = await admin.patch(`/models/x_pruefbericht/${entry.id}`, { x_projekt: project.id, x_ergebnis: 'maengel' });
+    assert.equal(u.status, 200, JSON.stringify(u.data));
+    assert.equal(u.data._display.x_projekt, 'Prüfprojekt Bereiche');
+    const list = (await admin.get(`/models/x_pruefbericht?f.x_projekt=${project.id}`)).data;
+    assert.deepEqual(list.items.map((x) => x.id), [entry.id]);
+    // Pflichtfeld nur am Bereich: das Projekt bleibt ohne Prüfbericht speicherbar
+    assert.equal((await admin.patch(`/models/project/${project.id}`, { name: 'Prüfprojekt Bereiche 2' })).status, 200);
+  });
+
+  test('Rechte: Rollen mit Zugriff lesen, anlegen, bearbeiten – löschen nicht; andere sehen den Bereich nicht', async () => {
+    const support = (await admin.get('/models/role?limit=100')).data.items.find((r) => r.name !== 'Vertrieb' && r.name !== 'Administrator');
+    await admin.post('/models/user', { name: 'Bereich Vertrieb', login: 'bereich.vertrieb@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roleId] });
+    await admin.post('/models/user', { name: 'Bereich Andere', login: 'bereich.andere@example.com', password: 'geheim-1234', companyId: 1, roleIds: [support.id] });
+    const v = await login('bereich.vertrieb@example.com', 'geheim-1234');
+    const o = await login('bereich.andere@example.com', 'geheim-1234');
+    assert.ok(await metaOf(v, 'x_pruefbericht'));
+    assert.ok(!(await metaOf(o, 'x_pruefbericht')), 'ohne Recht nicht im Menü');
+    assert.equal((await o.get('/models/x_pruefbericht')).status, 403);
+    const c = await v.post('/models/x_pruefbericht', { name: 'Vom Vertrieb', x_ergebnis: 'bestanden' });
+    assert.equal(c.status, 201, JSON.stringify(c.data));
+    assert.equal(c.data.number, 'PB-0002');
+    assert.equal((await v.del(`/models/x_pruefbericht/${c.data.id}`)).status, 403);
+    assert.equal((await v.post('/models/custom_area', { labelPlural: 'Nein', label: 'Nein', app: 'Nein' })).status, 403);
+    // Rolle abwählen: Rechte weg
+    assert.equal((await admin.patch(`/models/custom_area/${area.id}`, { roleIds: [] })).status, 200);
+    assert.ok(!(await admin.get(`/models/role/${roleId}`)).data.permissions.some((p) => p.startsWith('x_pruefbericht.')));
+    assert.equal((await v.get('/models/x_pruefbericht')).status, 403);
+    await admin.del(`/models/x_pruefbericht/${c.data.id}`);
+  });
+
+  test('Ändern: umbenennen, Ausstattung abwählen; benutzte Phase und Kürzel bleiben', async () => {
+    let r = await admin.patch(`/models/custom_area/${area.id}`, { stagesText: 'Offen\nIn Prüfung' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Phase „fertig“ ist noch bei einem Datensatz gesetzt/);
+    assert.equal((await admin.patch(`/models/custom_area/${area.id}`, { code: 'anders' })).status, 409);
+    r = await admin.patch(`/models/custom_area/${area.id}`, { labelPlural: 'Prüfprotokolle', withUser: false, nameLabel: 'Prüfgegenstand' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const m = await metaOf(admin, 'x_pruefbericht');
+    assert.equal(m.labelPlural, 'Prüfprotokolle');
+    assert.equal(field(m, 'name').label, 'Prüfgegenstand');
+    assert.ok(!field(m, 'userId'), 'Verantwortlich abgewählt');
+    assert.ok(field(m, 'x_ergebnis'), 'eigene Felder bleiben nach dem Neuaufbau');
+    assert.equal(field(await metaOf(admin, 'project'), 'rel_x_pruefbericht_projekt').label, 'Prüfprotokolle');
+  });
+
+  test('Vorlagenpaket: Bereich mit Feldern wandert mit und wird im anderen Kraken angelegt', async () => {
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const pkg = await (await fetch(`${BASE}/packages/export?code=bereiche-test&name=Bereiche`, { headers: { authorization: `Bearer ${tok}` } })).json();
+    const a = pkg.areas.find((x) => x.code === 'pruefbericht');
+    assert.equal(a.stagesText, 'Offen\nIn Prüfung\nfertig=Erledigt');
+    const fields = pkg.customFields.filter((f) => f.model === 'x_pruefbericht');
+    assert.deepEqual(fields.map((f) => f.code).sort(), ['ergebnis', 'projekt']);
+    assert.equal(fields.find((f) => f.code === 'projekt').showOnTarget, true);
+
+    // „anderes Kraken“: als neuer Bereich mit anderem Kürzel einspielen
+    const copy = { ...a, code: 'pruefbericht2', labelPlural: 'Prüfberichte 2', label: 'Prüfbericht 2' };
+    const up = await admin.post('/packages/upload', {
+      code: 'bereiche-test',
+      name: 'Bereiche',
+      areas: [copy],
+      customFields: fields.map((f) => ({ ...f, model: 'x_pruefbericht2' })),
+    });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const m = await metaOf(admin, 'x_pruefbericht2');
+    assert.ok(field(m, 'x_ergebnis') && field(m, 'x_projekt'));
+    assert.ok(field(await metaOf(admin, 'project'), 'rel_x_pruefbericht2_projekt'));
+    const e = await admin.post('/models/x_pruefbericht2', { name: 'Aus dem Paket', x_ergebnis: 'bestanden' });
+    assert.equal(e.data.number, 'PB-0001', 'eigener Nummernkreis');
+    await admin.del(`/models/x_pruefbericht2/${e.data.id}`);
+  });
+
+  test('Löschen: nur leer und ohne Verweise; danach Tabelle, Rechte und Felder weg – neu angelegt ohne alten Verlauf', async () => {
+    let r = await admin.del(`/models/custom_area/${area.id}`);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /noch einen Datensatz/);
+    await admin.del(`/models/x_pruefbericht/${entry.id}`);
+    // Feld eines anderen Bereichs verweist darauf
+    const ref = await admin.post('/models/custom_field', { model: 'project', label: 'Letzter Prüfbericht', type: 'many2one', relation: 'x_pruefbericht' });
+    assert.equal(ref.status, 201, JSON.stringify(ref.data));
+    r = await admin.del(`/models/custom_area/${area.id}`);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Letzter Prüfbericht/);
+    await admin.del(`/models/custom_field/${ref.data.id}`);
+    assert.equal((await admin.patch(`/models/custom_area/${area.id}`, { roleIds: [roleId] })).status, 200);
+    r = await admin.del(`/models/custom_area/${area.id}`);
+    assert.equal(r.status, 204, JSON.stringify(r.data));
+    assert.equal(await regclass('x_pruefbericht'), null, 'Tabelle entfernt');
+    assert.ok(!(await metaOf(admin, 'x_pruefbericht')));
+    assert.ok(!field(await metaOf(admin, 'project'), 'rel_x_pruefbericht_projekt'), 'Liste am Projekt weg');
+    assert.ok(!(await admin.get(`/models/role/${roleId}`)).data.permissions.some((p) => p.startsWith('x_pruefbericht.')));
+    assert.equal((await admin.get('/models/custom_field?f.model=x_pruefbericht')).data.total, 0);
+
+    // gleiches Kürzel neu: Nummern laufen weiter, damit alter Verlauf nicht an neuen Datensätzen hängt
+    const again = await admin.post('/models/custom_area', { labelPlural: 'Prüfberichte', label: 'Prüfbericht', app: 'Arbeitssicherheit' });
+    assert.equal(again.status, 201, JSON.stringify(again.data));
+    const n = await admin.post('/models/x_pruefbericht', { name: 'Neu' });
+    assert.ok(n.data.id > entry.id, `${n.data.id} > ${entry.id}`);
+    assert.equal((await admin.get(`/models/x_pruefbericht/${n.data.id}/history`)).data.length, 1);
+    assert.equal((await metaOf(admin, 'x_pruefbericht')).defaultView, 'list', 'ohne Phasen: Liste');
+  });
+});

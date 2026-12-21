@@ -28,6 +28,18 @@ export function registerModels(defs: ModelDef[]) {
   }
 }
 
+/** Eigener Bereich (custom_areas, core/areas.ts): Modell und Tabelle heißen x_<kürzel> */
+export const isAreaModel = (name: string) => name.startsWith('x_');
+
+/** Eigene Bereiche ersetzen (beim Start und nach jeder Änderung an custom_areas) – feste Modelle bleiben */
+export function setAreaModels(defs: ModelDef[]) {
+  for (const name of [...models.keys()]) if (isAreaModel(name)) models.delete(name);
+  for (const def of defs) {
+    if (!isAreaModel(def.name) || models.has(def.name)) throw new Error(`Eigener Bereich ${def.name} ungültig oder doppelt`);
+    models.set(def.name, def);
+  }
+}
+
 export function getModel(name: string): ModelDef | undefined {
   return models.get(name);
 }
@@ -87,10 +99,13 @@ export interface CustomFieldRow {
   sequence: number;
   help: string | null;
   active: boolean;
+  /** many2one: beim verknüpften Datensatz als Liste zeigen */
+  showOnTarget?: boolean;
   id: number;
 }
 
-const base = new Map<string, Pick<ModelDef, 'fields' | 'groups'>>();
+/** Felder und Abschnitte ohne eigene Felder – je Modellobjekt (eigene Bereiche werden beim Neuladen neu gebaut) */
+const base = new WeakMap<ModelDef, Pick<ModelDef, 'fields' | 'groups'>>();
 const slug = (t: string) =>
   t
     .toLowerCase()
@@ -101,14 +116,18 @@ const slug = (t: string) =>
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_|_$/g, '');
 
-/** Eigene Felder in die Modelle einhängen (beim Start und nach jeder Änderung an custom_fields) */
+/**
+ * Eigene Felder in die Modelle einhängen (beim Start und nach jeder Änderung an custom_fields). Verweisfelder mit
+ * „beim verknüpften Datensatz zeigen“ erscheinen dort als Liste (one2many), z. B. Prüfberichte am Projekt.
+ */
 export function applyCustomFields(rows: CustomFieldRow[]) {
+  const live = rows.filter((r) => r.active && models.has(r.relation ?? r.model)).sort((x, y) => x.sequence - y.sequence || x.id - y.id);
   for (const def of models.values()) {
-    if (!supportsCustomFields(def)) continue;
-    if (!base.has(def.name)) base.set(def.name, { fields: def.fields, groups: def.groups });
-    const b = base.get(def.name)!;
-    const mine = rows.filter((r) => r.model === def.name && r.active && models.has(r.relation ?? def.name)).sort((x, y) => x.sequence - y.sequence || x.id - y.id);
-    if (!mine.length) {
+    if (!base.has(def)) base.set(def, { fields: def.fields, groups: def.groups });
+    const b = base.get(def)!;
+    const mine = supportsCustomFields(def) ? live.filter((r) => r.model === def.name) : [];
+    const back = live.filter((r) => r.showOnTarget && r.type === 'many2one' && r.relation === def.name && models.has(r.model) && supportsCustomFields(models.get(r.model)!));
+    if (!mine.length && !back.length) {
       def.fields = b.fields;
       def.groups = b.groups;
       continue;
@@ -117,7 +136,8 @@ export function applyCustomFields(rows: CustomFieldRow[]) {
     // ohne Abschnitte: die festen Felder bleiben vorn ohne Überschrift
     const groups = [...(b.groups?.length ? b.groups : [{ key: 'main', label: '' }])];
     for (const r of mine) {
-      const group = r.section ? `x_${slug(r.section)}` : 'x_more';
+      // eigene Bereiche: Felder ohne Abschnitt stehen bei Name und Nummer (dort gibt es nur eigene Felder)
+      const group = r.section ? `x_${slug(r.section)}` : isAreaModel(def.name) ? groups[0].key : 'x_more';
       if (!groups.some((g) => g.key === group)) groups.push({ key: group, label: r.section ?? 'Weitere Angaben' });
       fields[`x_${r.code}`] = {
         label: r.label,
@@ -132,6 +152,15 @@ export function applyCustomFields(rows: CustomFieldRow[]) {
         group,
         custom: r.code,
       };
+    }
+    for (const r of back) {
+      const source = models.get(r.model)!;
+      // zwei Verweise aus demselben Bereich (z. B. Prüfer und Vertretung): Feld dazuschreiben
+      const twice = back.filter((x) => x.model === r.model).length > 1;
+      const key = `rel_${r.model}_${r.code}`;
+      const label = twice ? `${source.labelPlural} (${r.label})` : source.labelPlural;
+      groups.push({ key, label });
+      fields[key] = { label, type: 'one2many', relation: r.model, inverse: `x_${r.code}`, group: key };
     }
     def.fields = fields;
     def.groups = groups;

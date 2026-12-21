@@ -10,6 +10,7 @@ import { customFields } from '../db/schema';
 import { applyCustomFields, CustomFieldRow } from './registry';
 import { loadTerms } from './terms';
 import { loadViews } from './views';
+import { loadAreas } from './areas';
 import { errText } from './logsafe';
 
 export async function loadCustomFields(tx: Tx = db) {
@@ -17,12 +18,23 @@ export async function loadCustomFields(tx: Tx = db) {
   applyCustomFields(rows as CustomFieldRow[]);
 }
 
+/**
+ * Alles, was Administratoren ohne Programmierung einrichten, neu laden – in dieser Reihenfolge: eigene Bereiche (neue
+ * Modellobjekte), eigene Felder daran, eigene Bezeichnungen, angepasste Formulare und Listen.
+ */
+export async function loadCustomizing(tx: Tx = db) {
+  await loadAreas(tx);
+  await loadCustomFields(tx);
+  await loadTerms(tx);
+  await loadViews(tx);
+}
+
 let listener: PoolClient | null = null;
 
 export function listenCustomFields() {
   const log = new Logger('EigeneFelder');
-  // eigene Felder, eigene Bezeichnungen und angepasste Formulare/Listen melden sich über denselben Kanal
-  const reload = () => void Promise.all([loadCustomFields(), loadTerms(), loadViews()]).catch((e) => log.error(errText(e)));
+  // eigene Bereiche, eigene Felder, eigene Bezeichnungen und angepasste Formulare/Listen melden sich über denselben Kanal
+  const reload = () => void loadCustomizing().catch((e) => log.error(errText(e)));
   const listen = async () => {
     try {
       listener = await pool.connect();

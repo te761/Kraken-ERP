@@ -134,6 +134,8 @@ export interface FieldMeta {
   help?: string;
   maxLength?: number;
   options?: [string, string][];
+  /** char: Vorschläge zum Auswählen, Eingabe bleibt frei */
+  suggestions?: string[];
   relation?: string;
   inverse?: string;
   list: boolean;

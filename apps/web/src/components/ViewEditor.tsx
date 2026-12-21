@@ -611,11 +611,20 @@ function NewField({ model, onDone, onCancel }: { model: string; onDone: (key: st
   const [type, setType] = useState('char');
   const [options, setOptions] = useState('');
   const [relation, setRelation] = useState('');
+  const [back, setBack] = useState(false);
+  const target = targets.find(([k]) => k === relation)?.[1];
   const create = useMutation({
     mutationFn: () =>
       api<{ code: string }>('/models/custom_field', {
         method: 'POST',
-        body: { model, label, type, optionsText: type === 'selection' ? options : undefined, relation: type === 'many2one' ? relation || undefined : undefined },
+        body: {
+          model,
+          label,
+          type,
+          optionsText: type === 'selection' ? options : undefined,
+          relation: type === 'many2one' ? relation || undefined : undefined,
+          showOnTarget: type === 'many2one' && back,
+        },
       }),
     onSuccess: async (r) => {
       await qc.refetchQueries({ queryKey: ['viewbase', model] });
@@ -656,6 +665,12 @@ function NewField({ model, onDone, onCancel }: { model: string; onDone: (key: st
               </option>
             ))}
           </select>
+        </label>
+      )}
+      {type === 'many2one' && relation && (
+        <label className="menu-check">
+          <input type="checkbox" checked={back} onChange={(e) => setBack(e.target.checked)} />
+          Bei {target ?? 'dem verknüpften Datensatz'} als Liste zeigen
         </label>
       )}
       {create.error && <p className="field-error">{(create.error as Error).message}</p>}

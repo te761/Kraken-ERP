@@ -4177,6 +4177,8 @@ export const customFields = pgTable(
     reference: boolean('reference').notNull().default(false),
     /** Feldname in einer Fremd-Software für den Import (z. B. ein x_studio_…-Feld aus Odoo) */
     importKey: varchar('import_key', { length: 100 }),
+    /** Verweisfeld: beim verknüpften Datensatz als Liste zeigen (z. B. Prüfberichte am Projekt) – Migration 0179 */
+    showOnTarget: boolean('show_on_target').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...tracking,
   },
@@ -4539,6 +4541,44 @@ export const viewSettings = pgTable('view_settings', {
   list: jsonb('list'),
   ...tracking,
 });
+
+/**
+ * Eigene Bereiche (Migration 0179): je Bereich eine Tabelle x_<kürzel>, angelegt von der Datenbank (core/areas.ts baut die
+ * Drizzle-Tabelle und das Modell zur Laufzeit). Felder darüber hinaus sind eigene Felder.
+ */
+export const customAreas = pgTable('custom_areas', {
+  id: serial('id').primaryKey(),
+  code: varchar('code', { length: 40 }).notNull().unique(),
+  /** x_<kürzel>: Modell und Tabelle (von der Datenbank gesetzt) */
+  model: varchar('model', { length: 50 }).notNull().unique(),
+  label: varchar('label', { length: 100 }).notNull(),
+  labelPlural: varchar('label_plural', { length: 100 }).notNull(),
+  /** Menü (App), z. B. Projekte oder ein neuer Name */
+  app: varchar('app', { length: 60 }).notNull(),
+  icon: varchar('icon', { length: 30 }),
+  nameLabel: varchar('name_label', { length: 60 }).notNull().default('Bezeichnung'),
+  /** laufende Nummer mit diesem Präfix (Nummernkreis x_<kürzel>); leer = ohne Nummer */
+  numberPrefix: varchar('number_prefix', { length: 20 }),
+  stagesText: text('stages_text'),
+  /** Phasen [[wert, bezeichnung], …] aus stagesText (von der Datenbank gesetzt); leer = ohne Board */
+  stages: jsonb('stages').$type<[string, string][]>(),
+  withDate: boolean('with_date').notNull().default(false),
+  withUser: boolean('with_user').notNull().default(false),
+  ...tracking,
+});
+
+export const customAreaRoles = pgTable(
+  'custom_area_roles',
+  {
+    areaId: integer('area_id')
+      .notNull()
+      .references(() => customAreas.id, { onDelete: 'cascade' }),
+    roleId: integer('role_id')
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.areaId, t.roleId] })],
+);
 
 /* ───────────── QM: Dokumentenlenkung ───────────── */
 

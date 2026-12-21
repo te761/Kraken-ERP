@@ -43,6 +43,11 @@ export function applyTerms(rows: { model: string; field: string | null; label: s
   }
 }
 
+/** Gemerkte Standardbezeichnungen vergessen (eigene Bereiche: das Modell wird beim Neuladen neu gebaut) */
+export function forgetTerms(match: (key: string) => boolean) {
+  for (const key of [...originals.keys()]) if (match(key)) originals.delete(key);
+}
+
 /** Standardbezeichnung (für die Anzeige „statt …“) */
 export function originalLabel(model: string, field?: string | null) {
   const m = getModel(model);

@@ -15,6 +15,7 @@ import { db, Tx } from '../db/client';
 import {
   automations,
   businessAreas,
+  customAreas,
   customFields,
   deviceKinds,
   formTemplates,
@@ -32,8 +33,8 @@ import {
 import { loadTerms } from '../core/terms';
 import { UserError } from '../core/errors';
 import { getModel, supportsCustomFields, tableOf } from '../core/registry';
-import { loadCustomFields } from '../core/customFields';
-import { checkLayout, exportLayout, importLayout, loadViews, type FormLayout } from '../core/views';
+import { loadCustomFields, loadCustomizing } from '../core/customFields';
+import { checkLayout, exportLayout, importLayout, type FormLayout } from '../core/views';
 import { formSchemaDef } from '../forms/schema';
 import { checkSpec, type Trigger } from '../automation/spec';
 import { hasEvents } from '../automation/eventModels';
@@ -44,6 +45,19 @@ export interface PackageFile {
   version: number;
   description: string;
   requires?: string[];
+  /** eigene Bereiche (z. B. Prüfberichte); ihre Felder stehen unter customFields mit model x_<kürzel> */
+  areas?: {
+    code: string;
+    label: string;
+    labelPlural: string;
+    app: string;
+    icon?: string;
+    nameLabel?: string;
+    numberPrefix?: string;
+    stagesText?: string;
+    withDate?: boolean;
+    withUser?: boolean;
+  }[];
   customFields?: {
     model: string;
     code: string;
@@ -60,6 +74,7 @@ export interface PackageFile {
     help?: string;
     reference?: boolean;
     importKey?: string;
+    showOnTarget?: boolean;
   }[];
   deviceKinds?: { name: string; sumPower?: boolean; sequence?: number }[];
   taxNotes?: { name: string; rate: string; invoiceNote: string }[];
@@ -92,13 +107,22 @@ const packageSchema = z.object({
   version: z.coerce.number().int().min(1).default(1),
   description: z.string().max(5000).default(''),
   requires: z.array(z.string()).optional(),
+  areas: z
+    .array(
+      z.object({
+        code: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, 'Kürzel des Bereichs: Kleinbuchstaben, Ziffern, _'), label: name, labelPlural: name, app: name,
+        icon: z.string().max(30).optional(), nameLabel: z.string().max(60).optional(), numberPrefix: z.string().max(20).optional(),
+        stagesText: z.string().max(5000).optional(), withDate: z.boolean().optional(), withUser: z.boolean().optional(),
+      }),
+    )
+    .optional(),
   customFields: z
     .array(
       z.object({
         model: z.string(), code: z.string().regex(/^[a-z][a-z0-9_]{0,59}$/, 'Feldkürzel: Kleinbuchstaben, Ziffern, _'), label: name, type: z.string(),
         optionsText: z.string().optional(), relation: z.string().optional(), digits: z.number().int().optional(), required: z.boolean().optional(),
         inList: z.boolean().optional(), searchable: z.boolean().optional(), section: z.string().optional(), sequence: z.number().int().optional(),
-        help: z.string().optional(), reference: z.boolean().optional(), importKey: z.string().optional(),
+        help: z.string().optional(), reference: z.boolean().optional(), importKey: z.string().optional(), showOnTarget: z.boolean().optional(),
       }),
     )
     .optional(),
@@ -172,6 +196,7 @@ export async function listPackages() {
     installed: installed.has(p.code),
     installedAt: installed.get(p.code)?.installedAt ?? null,
     contents: {
+      areas: p.areas?.length ?? 0,
       businessAreas: p.businessAreas?.length ?? 0,
       projectTemplates: p.projectTemplates?.length ?? 0,
       formTemplates: p.formTemplates?.length ?? 0,
@@ -224,12 +249,10 @@ async function installAll(order: PackageFile[], userId: number | null): Promise<
         .values({ code: p.code, name: p.name, version: p.version, installedBy: userId })
         .onConflictDoUpdate({ target: installedPackages.code, set: { name: p.name, version: p.version } });
     }
-    await loadCustomFields(tx);
-    await loadTerms(tx);
-    await loadViews(tx);
+    await loadCustomizing(tx);
   }).catch(async (e) => {
-    // zurückgerollt: Stand aus der Datenbank wiederherstellen (Pakete laden eigene Felder schon während der Installation)
-    await Promise.all([loadCustomFields(), loadTerms(), loadViews()]);
+    // zurückgerollt: Stand aus der Datenbank wiederherstellen (Pakete laden Bereiche und eigene Felder schon während der Installation)
+    await loadCustomizing();
     throw e;
   });
   return { installed: order.map((p) => p.code), created, updated };
@@ -260,8 +283,11 @@ export async function exportPackage(meta: { code: string; name: string; descript
     name: meta.name,
     version: 1,
     description: meta.description ?? `Einrichtung exportiert am ${new Date().toLocaleDateString('de-DE')}`,
+    areas: (await db.select().from(customAreas).orderBy(asc(customAreas.id))).map((a) =>
+      clean({ code: a.code, label: a.label, labelPlural: a.labelPlural, app: a.app, icon: a.icon, nameLabel: a.nameLabel, numberPrefix: a.numberPrefix, stagesText: a.stagesText, withDate: a.withDate, withUser: a.withUser }),
+    ),
     customFields: fields.map((f) =>
-      clean({ model: f.model, code: f.code, label: f.label, type: f.type, optionsText: f.optionsText, relation: f.relation, digits: f.digits, required: f.required, inList: f.inList, searchable: f.searchable, section: f.section, sequence: f.sequence, help: f.help, reference: f.reference, importKey: f.importKey }),
+      clean({ model: f.model, code: f.code, label: f.label, type: f.type, optionsText: f.optionsText, relation: f.relation, digits: f.digits, required: f.required, inList: f.inList, searchable: f.searchable, section: f.section, sequence: f.sequence, help: f.help, reference: f.reference, importKey: f.importKey, showOnTarget: f.showOnTarget }),
     ),
     terms: (await db.select().from(terms).orderBy(asc(terms.model), asc(terms.field))).map((t) => clean({ model: t.model, field: t.field, label: t.label, labelPlural: t.labelPlural })),
     deviceKinds: (await db.select().from(deviceKinds).where(eq(deviceKinds.active, true))).map((k) => clean({ name: k.name, sumPower: k.sumPower, sequence: k.sequence })),
@@ -317,6 +343,32 @@ async function exportAutomations(clean: (o: Record<string, unknown>) => never): 
 async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count: (k: string, n?: number) => void, upgrade: ((k: string) => void) | null) {
   const by = { createdBy: userId, updatedBy: userId };
 
+  // eigene Bereiche zuerst: ihre Felder, Formulare und Automatisierungen brauchen das Modell
+  if (p.areas?.length) {
+    for (const a of p.areas) {
+      const values = {
+        label: a.label,
+        labelPlural: a.labelPlural,
+        app: a.app,
+        icon: a.icon ?? null,
+        nameLabel: a.nameLabel ?? 'Bezeichnung',
+        numberPrefix: a.numberPrefix ?? null,
+        stagesText: a.stagesText ?? null,
+        withDate: !!a.withDate,
+        withUser: !!a.withUser,
+      };
+      const [had] = await tx.select({ id: customAreas.id }).from(customAreas).where(eq(customAreas.code, a.code));
+      if (had && upgrade) {
+        await tx.update(customAreas).set({ ...values, updatedBy: userId, updatedAt: new Date() }).where(eq(customAreas.id, had.id));
+        upgrade('areas');
+      }
+      if (had) continue;
+      await tx.insert(customAreas).values({ code: a.code, model: `x_${a.code}`, ...values, ...by });
+      count('areas');
+    }
+    await loadCustomizing(tx);
+  }
+
   for (const f of p.customFields ?? []) {
     const m = getModel(f.model);
     if (!m || !supportsCustomFields(m)) throw new UserError(`${p.name}: Bereich „${f.model}“ hat keine eigenen Felder`, 400);
@@ -342,6 +394,7 @@ async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count
         help: f.help ?? null,
         reference: !!f.reference,
         importKey: f.importKey ?? null,
+        showOnTarget: !!f.showOnTarget,
         ...by,
       })
       .onConflictDoNothing({ target: [customFields.model, customFields.code] })
@@ -351,7 +404,7 @@ async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count
       // Art und Ziel bleiben (die Spalte existiert schon); Beschriftung, Auswahl und Anordnung aus dem Paket
       await tx
         .update(customFields)
-        .set({ label: f.label, optionsText: f.optionsText ?? null, required: !!f.required, inList: !!f.inList, searchable: !!f.searchable, section: f.section ?? null, sequence: f.sequence ?? 10, help: f.help ?? null, updatedBy: userId, updatedAt: new Date() })
+        .set({ label: f.label, optionsText: f.optionsText ?? null, required: !!f.required, inList: !!f.inList, searchable: !!f.searchable, section: f.section ?? null, sequence: f.sequence ?? 10, help: f.help ?? null, showOnTarget: !!f.showOnTarget, updatedBy: userId, updatedAt: new Date() })
         .where(and(eq(customFields.model, f.model), eq(customFields.code, f.code)));
       upgrade('customFields');
     }

@@ -1254,6 +1254,13 @@
       "when": 1798212128795,
       "tag": "0178_view_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1798298528795,
+      "tag": "0179_custom_areas",
+      "breakpoints": true
     }
   ]
 }

@@ -14,7 +14,7 @@ import { CurrentUser, Public } from '../auth/auth';
 import { appUrl } from '../auth/sso';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
-import { hasPermission } from '../core/registry';
+import { allModels, hasPermission, isAreaModel } from '../core/registry';
 import { db } from '../db/client';
 import { roles } from '../db/schema';
 import { AutomationService, MAX_DEPTH } from './engine';
@@ -113,7 +113,8 @@ export class AutomationController {
     if (!hasPermission(user.permissions, 'automation', 'read')) throw new ForbiddenException({ message: 'Dafür fehlen Ihnen die Rechte' });
     const list = await db.select({ id: roles.id, name: roles.name }).from(roles).where(eq(roles.active, true)).orderBy(asc(roles.name));
     return {
-      eventModels: [...(eventModels() ?? [])],
+      // eigene Bereiche haben immer Ereignisse (auch die nach dem Start angelegten)
+      eventModels: [...new Set([...(eventModels() ?? []), ...allModels().filter((m) => isAreaModel(m.name)).map((m) => m.name)])],
       roles: list,
       hookBase: `${appUrl()}/api/hooks/`,
       maxDepth: MAX_DEPTH,

@@ -51,7 +51,7 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
 /** lesbar (ohne die Spalten aus HIDDEN_COLUMNS) – alles andere bleibt gesperrt */
 export const READABLE_TABLES = [
   'acceptances', 'assignments', 'attendance_days', 'attendances', 'backup_log', 'bank_statement_lines', 'bank_statements', 'billing_reminders', 'body_parts', 'business_areas',
-  'cable_cuts', 'cable_pieces', 'change_order_lines', 'change_orders', 'companies', 'construction_tax_returns', 'custom_fields', 'dashboards', 'datanorm_imports', 'datev_doc_exports', 'datev_payment_exports', 'datev_payment_items',
+  'cable_cuts', 'cable_pieces', 'change_order_lines', 'change_orders', 'companies', 'construction_tax_returns', 'custom_area_roles', 'custom_areas', 'custom_fields', 'dashboards', 'datanorm_imports', 'datev_doc_exports', 'datev_payment_exports', 'datev_payment_items',
   'debit_run_lines', 'debit_runs', 'defects', 'departments', 'device_kinds', 'devices', 'driver_license_checks', 'driver_license_reminders', 'driver_licenses', 'employee_function_links', 'employee_functions', 'employees', 'equipment', 'equipment_kinds', 'equipment_reminders', 'equipment_tests',
   'expense_advances', 'expense_countries', 'expense_rates', 'expense_reminders', 'expense_trips', 'expenses', 'finding_stages', 'findings',
   'form_entries', 'form_template_versions', 'form_templates', 'geocode_cache', 'guarantees', 'injury_stages', 'inspections', 'installed_packages',
@@ -74,6 +74,8 @@ export const READABLE_TABLES = [
 
 const readable = new Set(READABLE_TABLES);
 const hidden = new Set(HIDDEN_TABLES);
-export const isReadableTable = (t: string) => readable.has(t);
+/** Tabellen eigener Bereiche (x_<kürzel>, Migration 0179): lesbar wie die festen Bereiche, die sie ergänzen */
+export const isAreaTable = (t: string) => /^x_[a-z][a-z0-9_]*$/.test(t);
+export const isReadableTable = (t: string) => readable.has(t) || isAreaTable(t);
 /** eingeordnet = ausdrücklich lesbar oder ausdrücklich gesperrt */
-export const isClassified = (t: string) => readable.has(t) || hidden.has(t);
+export const isClassified = (t: string) => isReadableTable(t) || hidden.has(t);

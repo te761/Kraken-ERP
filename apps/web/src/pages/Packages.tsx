@@ -19,6 +19,7 @@ interface Pkg {
 }
 
 const PARTS: [string, string, string][] = [
+  ['areas', 'eigener Bereich', 'eigene Bereiche'],
   ['businessAreas', 'Geschäftsbereich', 'Geschäftsbereiche'],
   ['projectTemplates', 'Projektvorlage', 'Projektvorlagen'],
   ['formTemplates', 'Formular', 'Formulare'],
@@ -76,7 +77,8 @@ export function Packages() {
           <h2>Eigene Einrichtung</h2>
         </div>
         <p>
-          Eigene Felder, eigene Bezeichnungen, Geschäftsbereiche, Projekt- und Formularvorlagen, Geräte-Arten, Steuerhinweise und Ticketkategorien als Paketdatei – zum
+          Eigene Bereiche und Felder, eigene Bezeichnungen, angepasste Formulare und Listen, Automatisierungen, Geschäftsbereiche, Projekt- und Formularvorlagen, Geräte-Arten,
+          Steuerhinweise und Ticketkategorien als Paketdatei – zum
           Sichern oder um sie in einem anderen Kraken (z. B. vom Test- ins Livesystem) zu installieren. Geschäftsdaten wie Kunden oder Rechnungen sind nicht enthalten.
         </p>
         <div className="pkg-own-row">

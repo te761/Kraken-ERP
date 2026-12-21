@@ -10,9 +10,7 @@ import { parseQuery } from './core/query';
 import { runMigrations } from './db/client';
 import { seed } from './db/seed';
 import { registerAllModels } from './models';
-import { listenCustomFields, loadCustomFields } from './core/customFields';
-import { loadTerms } from './core/terms';
-import { loadViews } from './core/views';
+import { listenCustomFields, loadCustomizing } from './core/customFields';
 import { listenModules, loadModules } from './core/modules';
 import { startSmtp } from './inbox/smtp';
 import { stopOcr } from './inbox/reader';
@@ -30,9 +28,7 @@ async function bootstrap() {
     await seed();
     log.log('Datenbank aktuell');
   }
-  await loadCustomFields();
-  await loadTerms();
-  await loadViews();
+  await loadCustomizing();
   listenCustomFields();
   await loadModules();
   listenModules();

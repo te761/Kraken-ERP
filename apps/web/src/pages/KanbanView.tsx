@@ -7,14 +7,27 @@ import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { formatValue, matches } from '../format';
 import { useModel } from '../session';
 
+/** Spalte des Boards: Datensatz des Ziels (Verknüpfung) oder Auswahlwert (z. B. Phasen eines eigenen Bereichs) */
+type ColId = number | string;
+interface Column {
+  id: ColId;
+  title: string;
+  folded?: boolean;
+  closed?: boolean;
+}
+/** Karten ohne Wert */
+const NONE = '__none__';
+
 /**
- * Kanban-Board: Spalten = Datensätze des groupBy-Ziels (z. B. Aufgabenphasen), Karten = Datensätze.
+ * Kanban-Board: Spalten = Datensätze des groupBy-Ziels (z. B. Aufgabenphasen) oder die Werte eines Auswahlfelds
+ * (die letzte gilt als erledigt), Karten = Datensätze.
  * Verschieben per Drag & Drop oder Tastatur (Alt + Pfeil links/rechts auf einer Karte).
  */
 export function KanbanView({ def }: { def: ModelMeta }) {
   const kb = def.kanban!;
   const groupField = def.fields.find((f) => f.key === kb.groupBy)!;
-  const columnDef = useModel(groupField.relation);
+  const bySelection = groupField.type === 'selection';
+  const columnDef = useModel(bySelection ? undefined : groupField.relation);
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -22,8 +35,8 @@ export function KanbanView({ def }: { def: ModelMeta }) {
   const [search, setSearch] = useState(q);
   const [message, setMessage] = useState<string | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
-  const [overCol, setOverCol] = useState<number | 'none' | null>(null);
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [overCol, setOverCol] = useState<ColId | null>(null);
+  const [expanded, setExpanded] = useState<Set<ColId>>(new Set());
 
   useEffect(() => {
     if (search === q) return;
@@ -39,7 +52,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
   const columnsQuery = useQuery({
     queryKey: ['list', groupField.relation, 'kanban-columns'],
     queryFn: () => api<ListResult>(`/models/${groupField.relation}?limit=200`),
-    enabled: !!columnDef,
+    enabled: !bySelection && !!columnDef,
   });
 
   const include = kb.fields.filter((k) => def.fields.find((f) => f.key === k)?.type === 'many2many');
@@ -53,12 +66,14 @@ export function KanbanView({ def }: { def: ModelMeta }) {
     queryFn: () => api<ListResult>(`/models/${def.name}?${recordQuery}`),
   });
 
-  const columns = columnsQuery.data?.items ?? [];
+  const columns: Column[] = bySelection
+    ? (groupField.options ?? []).map(([id, title], i, all) => ({ id, title, closed: i === all.length - 1 }))
+    : (columnsQuery.data?.items ?? []).map((c) => ({ id: c.id, title: String(c[columnDef?.displayField ?? 'name'] ?? ''), folded: !!c.folded, closed: !!c.closed }));
   const cards = data?.items ?? [];
   const byColumn = useMemo(() => {
-    const map = new Map<number | 'none', Rec[]>();
+    const map = new Map<ColId, Rec[]>();
     for (const c of cards) {
-      const key = (c[kb.groupBy] as number | null) ?? 'none';
+      const key = (c[kb.groupBy] as ColId | null) ?? NONE;
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(c);
     }
@@ -68,9 +83,9 @@ export function KanbanView({ def }: { def: ModelMeta }) {
   const filtered = [...params.keys()].some((k) => k.startsWith('f.'));
   const canMove = def.access.write;
 
-  async function move(card: Rec, columnId: number | null) {
+  async function move(card: Rec, columnId: ColId | null) {
     if ((card[kb.groupBy] ?? null) === columnId) return;
-    const name = columns.find((c) => c.id === columnId);
+    const name = columns.find((c) => c.id === columnId)?.title;
     // sofort anzeigen, bei Fehler zurücknehmen
     const previous = qc.getQueryData<ListResult>(listKey);
     qc.setQueryData<ListResult>(listKey, (old) =>
@@ -78,7 +93,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
         ...old,
         items: old.items.map((r) =>
           r.id === card.id
-            ? { ...r, [kb.groupBy]: columnId, _display: { ...r._display, [kb.groupBy]: name?.[columnDef!.displayField] } }
+            ? { ...r, [kb.groupBy]: columnId, ...(bySelection ? {} : { _display: { ...r._display, [kb.groupBy]: name } }) }
             : r,
         ),
       },
@@ -94,7 +109,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
     }
   }
 
-  function onDrop(e: DragEvent, columnId: number | null) {
+  function onDrop(e: DragEvent, columnId: ColId | null) {
     e.preventDefault();
     const id = Number(e.dataTransfer.getData('text/plain'));
     const card = cards.find((c) => c.id === id);
@@ -113,7 +128,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
   }
 
   const fieldOf = (key: string) => def.fields.find((f) => f.key === key);
-  const newLink = (columnId?: number) => {
+  const newLink = (columnId?: ColId) => {
     const d = new URLSearchParams();
     if (columnId) d.set(`default.${kb.groupBy}`, String(columnId));
     for (const [k, v] of params) if (k.startsWith('f.') && v !== 'null') d.set(`default.${k.slice(2)}`, v);
@@ -121,11 +136,11 @@ export function KanbanView({ def }: { def: ModelMeta }) {
     return `/m/${def.name}/new${qs ? `?${qs}` : ''}`;
   };
 
-  const renderColumn = (col: Rec | null) => {
-    const id = col ? col.id : 'none';
+  const renderColumn = (col: Column | null) => {
+    const id = col ? col.id : NONE;
     const list = byColumn.get(id) ?? [];
     const folded = col ? !!col.folded && !expanded.has(col.id) : false;
-    const title = col ? String(col[columnDef?.displayField ?? 'name'] ?? '') : `Ohne ${groupField.label}`;
+    const title = col ? col.title : `Ohne ${groupField.label}`;
     if (folded) {
       return (
         <section key={id} className="kb-col folded" onDragOver={(e) => canMove && e.preventDefault()} onDrop={(e) => onDrop(e, col!.id)}>
@@ -172,7 +187,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
               card={card}
               def={def}
               fieldOf={fieldOf}
-              overdue={!closedIds.has(card[kb.groupBy] as number)}
+              overdue={!closedIds.has(card[kb.groupBy] as ColId)}
               dragging={dragId === card.id}
               draggable={canMove}
               onDragStart={(e) => {
@@ -223,7 +238,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
       {(message || error) && <p className="banner error" role="alert">{message ?? (error as Error).message}</p>}
       {canMove && <p className="kb-hint">Karten zwischen Spalten ziehen – oder Karte auswählen und Alt + ← / → drücken.</p>}
       <div className="kb">
-        {byColumn.has('none') && renderColumn(null)}
+        {byColumn.has(NONE) && renderColumn(null)}
         {columns.map((c) => renderColumn(c))}
       </div>
       {data && data.total > data.items.length && (

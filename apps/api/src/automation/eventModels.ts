@@ -3,7 +3,7 @@
  * eine Automatisierung aus. Zeitplan und Webformular gehen überall.
  */
 import { getTableName, sql } from 'drizzle-orm';
-import { allModels } from '../core/registry';
+import { allModels, isAreaModel } from '../core/registry';
 import type { Tx } from '../db/client';
 import { db } from '../db/client';
 
@@ -22,4 +22,5 @@ export async function loadEventModels(tx: Tx = db) {
 /** null = noch nicht geladen (dann gilt jeder Bereich) */
 export const eventModels = () => models;
 
-export const hasEvents = (model: string) => !models || models.has(model);
+/** eigene Bereiche (x_…) haben immer Ereignisse – die Datenbank legt den Trigger mit der Tabelle an (Migration 0179) */
+export const hasEvents = (model: string) => !models || models.has(model) || isAreaModel(model);

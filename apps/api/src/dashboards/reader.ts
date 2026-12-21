@@ -15,14 +15,24 @@ import type { PgColumn } from 'drizzle-orm/pg-core';
 import { Pool } from 'pg';
 import { config } from '../config';
 import { allModels, tableOf } from '../core/registry';
-import { db, DB_SESSION_OPTIONS } from '../db/client';
-import { HIDDEN_COLUMNS, isClassified, READABLE_TABLES } from './access';
+import { db, DB_SESSION_OPTIONS, Tx } from '../db/client';
+import { HIDDEN_COLUMNS, isClassified, isReadableTable, READABLE_TABLES } from './access';
 import { errText } from '../core/logsafe';
 
 export { HIDDEN_COLUMNS, HIDDEN_TABLES, READABLE_TABLES } from './access';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
 const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+/** Nur-Lese-Anmeldung, sobald eingerichtet (für Tabellen, die zur Laufzeit entstehen: eigene Bereiche) */
+let readerRole = '';
+
+/** Neue Tabelle eines eigenen Bereichs für SQL-Panels freigeben (in der Transaktion, die sie anlegt) */
+export async function grantReader(tx: Tx, table: string) {
+  if (!readerRole || !isReadableTable(table)) return;
+  // klappt die Freigabe nicht (z. B. Anmeldung inzwischen gelöscht), bleibt der Bereich trotzdem nutzbar
+  await tx.transaction((sp) => sp.execute(sql.raw(`GRANT SELECT ON ${ident(table)} TO ${ident(readerRole)}`))).catch(() => undefined);
+}
 
 @Injectable()
 export class ReaderService implements OnModuleInit, OnModuleDestroy {
@@ -77,7 +87,7 @@ export class ReaderService implements OnModuleInit, OnModuleDestroy {
         ((await db.execute(sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)).rows as { tablename: string }[]).map((t) => t.tablename),
       );
       // nur die eingeordneten Tabellen freigeben; alles andere (auch neue Tabellen) bleibt gesperrt
-      const readable = READABLE_TABLES.filter((t) => tables.has(t));
+      const readable = [...tables].filter(isReadableTable).sort();
       if (readable.length) await db.execute(sql.raw(`GRANT SELECT ON ${readable.map(ident).join(', ')} TO ${r}`));
       const unclassified = [...tables].filter((t) => !isClassified(t));
       if (unclassified.length) this.log.warn(`Tabellen ohne Einstufung (für SQL-Panels gesperrt, bitte in dashboards/access.ts eintragen): ${unclassified.join(', ')}`);
@@ -98,6 +108,7 @@ export class ReaderService implements OnModuleInit, OnModuleDestroy {
     this.pool = new Pool({ connectionString: url, max: 4, application_name: 'kraken-dashboards', options: DB_SESSION_OPTIONS });
     this.pool.on('error', (e) => this.log.warn(`Lese-Verbindung: ${e.message}`));
     await this.pool.query('SELECT 1');
+    readerRole = this.role;
     this.log.log(`SQL-Abfragen über die Anmeldung ${this.role} (nur lesend)`);
   }
 

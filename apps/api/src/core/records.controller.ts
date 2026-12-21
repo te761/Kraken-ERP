@@ -102,6 +102,7 @@ export class RecordsController {
           help: t.help ?? f.help,
           maxLength: f.maxLength,
           options: f.options ? resolveOptions(f) : undefined,
+          suggestions: f.suggest?.(),
           relation: f.relation,
           inverse: f.inverse,
           list: cols.includes(key),

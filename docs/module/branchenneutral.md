@@ -1,4 +1,4 @@
-## Branchenneutral: eigene Felder, Vorlagenpakete, Module
+## Branchenneutral: eigene Felder und Bereiche, Vorlagenpakete, Module
 
 Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt als Daten dazu:
 - **Eigene Felder** (Einstellungen › Eigene Felder, wie Odoo Studio): Feld an einem Bereich anlegen (Text, Zahl, Betrag, Datum, Ja/Nein, Auswahl, Verweis …), mit Abschnitt im Formular, Liste, Suche und Pflicht.
@@ -6,6 +6,15 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - Die Datenbank prüft Typ, Pflicht, Auswahlwerte und Verweise (Trigger `kraken_custom_check`) und räumt beim Löschen eines Feldes auf.
   - In API, Export und Automatisierungen heißt ein Feld `x_<kürzel>`. Filtern, Sortieren und Suchen funktionieren wie bei festen Feldern.
   - Ein Feld kann als „Nummer zum Zuordnen von Belegen“ markiert sein (Aufmaßblätter), und es kann ein Feld aus Odoo übernehmen („Feld beim Import“).
+  - Ein Verweisfeld kann **beim verknüpften Datensatz als Liste** erscheinen („Beim verknüpften Datensatz als Liste zeigen“), z. B. Feld „Projekt“ an Prüfberichten → am Projekt die Liste seiner Prüfberichte mit „… hinzufügen“.
+- **Eigene Bereiche** (Einstellungen › Eigene Bereiche, wie eine neue App in Odoo Studio; nur Administratoren): ganz neue Arten von Datensätzen ohne Programmierung, z. B. Prüfberichte, Bautagebücher oder Schlüsselausgaben.
+  - Anlegen mit Name im Menü (Mehrzahl), Einzahl, Menü (vorhandenes wie „Projekte“ oder ein neuer Name = neues Menü) und Symbol. Ausstattung nach Wahl: **laufende Nummer** mit Präfix (Nummernkreis `x_<kürzel>`), **Phasen** (eine Zeile je Phase → der Bereich öffnet als Board zum Verschieben, neue Datensätze starten in der ersten, die letzte gilt als erledigt), **Datum** (mit Kalender) und **verantwortliche Person**.
+  - Danach „Felder und Formular einrichten“: der Formular-Editor (siehe unten) mit „Eigenes Feld“ – alle weiteren Felder sind eigene Felder.
+  - **Rollen mit Zugriff** dürfen lesen, anlegen und bearbeiten; Löschen und Feineres unter Einstellungen › Rollen.
+  - Wie feste Bereiche: Liste, Formular, Verlauf, Notizen, Fotos und Dateien, Suche in der Menüleiste, Export, Drucken (PDF), Unternehmen, Archivieren, Dashboards (auch SQL) und Automatisierungen (Anlegen, Ändern, Zeitplan).
+  - Technisch: Modell und Tabelle heißen `x_<kürzel>`. Die Datenbank legt die Tabelle beim Anlegen an (feste Spalten Name, Nummer, Phase, Datum, Verantwortlich, Unternehmen, `custom`) und prüft je Datensatz Name und Phase (Migration 0179); die API baut daraus zur Laufzeit das Modell (`apps/api/src/core/areas.ts`).
+  - Ändern: Bezeichnungen, Menü und Ausstattung jederzeit (abgewählte Ausstattung blendet nur aus, die Werte bleiben); eine Phase lässt sich nur entfernen, wenn kein Datensatz mehr darin steht. Das Kürzel bleibt.
+  - Löschen geht nur, wenn der Bereich leer ist und kein Feld und keine Automatisierung mehr darauf verweist; dann verschwinden Tabelle, Felder, Einrichtung, Nummernkreis und Rechte. Verlauf, Notizen und Dateien bleiben (GoBD) – ein neuer Bereich mit gleichem Kürzel zählt deshalb bei den Nummern weiter.
 - **Eigene Felder an Positionen** von Aufträgen, Rechnungen, Bestellungen und Eingangsrechnungen (z. B. Kostenstelle). Gleichnamige Felder wandern von der Auftrags- in die Rechnungsposition und von der Bestell- in die Eingangsrechnungsposition (Trigger `kraken_copy_custom`).
 - **Formulare und Listen anpassen** (Knopf „Anpassen“ in jeder Liste, jedem Board und jedem Formular; alle Einrichtungen unter Einstellungen › Formulare und Listen; nur Administratoren). Wie in Odoo Studio, ohne Code:
   - **Formular:** Felder zwischen Abschnitten ziehen (oder mit „Nach oben“/„Nach unten“ und der Auswahl „Abschnitt“), Abschnitte anlegen, umbenennen und umsortieren, eigene Felder gleich an der richtigen Stelle anlegen.
@@ -17,7 +26,7 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - Felder, die später dazukommen (neue eigene Felder, neue Felder nach einem Update), erscheinen hinten in ihrem Abschnitt. „Standard“ setzt Formular oder Liste zurück.
   - Gespeichert in `view_settings` (je Bereich eine Zeile), Wirkung in `apps/api/src/core/views.ts`.
 - **Eigene Bezeichnungen** (Einstellungen › Eigene Bezeichnungen): Bereiche und Felder umbenennen, z. B. „Aufmaß“ → „Leistungsnachweis“ oder das Feld „Frist“ der Aufgaben → „Fertig bis“. Gilt in Menü, Listen, Formularen, Export und Automatisierungen; Löschen stellt den Standard wieder her.
-- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, angepasste Formulare und Listen (Vorbelegung eines Verweises mit Namen; was es im Ziel nicht gibt, entfällt), Geräte-Arten, Steuerhinweise, Ticketkategorien und Automatisierungen.
+- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): eigene Bereiche (ohne Rollen), Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, angepasste Formulare und Listen (Vorbelegung eines Verweises mit Namen; was es im Ziel nicht gibt, entfällt), Geräte-Arten, Steuerhinweise, Ticketkategorien und Automatisierungen.
   - **Eigene Einrichtung exportieren** lädt das alles als Paketdatei herunter; „Paketdatei installieren …“ spielt sie in einem anderen Kraken ein (z. B. vom Test- ins Livesystem). Geschäftsdaten sind nicht enthalten.
   - Installieren legt nur Fehlendes an und lässt sich wiederholen; Voraussetzungen werden mit installiert.
   - Mitgeliefert: „Außendienst: Grundformulare“ und „Energie & Netzbau“.

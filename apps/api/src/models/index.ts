@@ -39,6 +39,7 @@ import { constructionTaxReturnModel, guaranteeModel, taxExemptionModel } from '.
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
 import { viewSettingModel } from './viewSettings';
+import { customAreaModel } from './customAreas';
 import {
   employeeFunctionModel,
   lmsAssignmentModel,
@@ -208,6 +209,7 @@ export function registerAllModels() {
     automationRunModel,
     termModel,
     viewSettingModel,
+    customAreaModel,
     authProviderModel,
     authGroupRoleModel,
     deviceKindModel,
