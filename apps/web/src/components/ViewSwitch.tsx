@@ -1,7 +1,19 @@
 import { Link, useSearchParams } from 'react-router-dom';
 import type { ModelMeta } from '../api';
+import { useModel } from '../session';
 
 type View = 'list' | 'kanban' | 'planning' | 'calendar' | 'org';
+
+/** „Anpassen“: Formular und Liste des Bereichs für alle einrichten – nur für alle, die das dürfen (Administratoren) */
+export function AdjustLink({ def, list }: { def: ModelMeta; list?: boolean }) {
+  const vs = useModel('view_setting');
+  if (!vs || !(vs.access.create || vs.access.write) || def.name === 'view_setting') return null;
+  return (
+    <Link className="btn" to={`/anpassen/${def.name}${list ? '#liste' : ''}`} title="Formular und Liste für alle anpassen: Felder anordnen, ausblenden, Pflichtfelder, Spalten, Sortierung">
+      Anpassen
+    </Link>
+  );
+}
 
 /** Umschalter zwischen den Ansichten eines Modells; Filter bleiben erhalten. */
 export function ViewSwitch({ def, current }: { def: ModelMeta; current: View }) {

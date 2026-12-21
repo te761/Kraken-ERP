@@ -14,7 +14,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import * as vis from 'vis-timeline/standalone';
 import type { TimelineItem, TimelineOptions } from 'vis-timeline/standalone';
 import { api, ListResult, ModelMeta, Rec } from '../api';
-import { ViewSwitch } from '../components/ViewSwitch';
+import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { useModel } from '../session';
 
 // DataSet ist im Standalone-Paket enthalten, aber nicht in dessen Typdefinitionen – hier minimal beschrieben.
@@ -364,6 +364,7 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
     <div className="page page-wide">
       <PageHead icon={def.icon} app={def.app} title="Plantafel" sub={rangeLabel}>
           <ViewSwitch def={def} current="planning" />
+          <AdjustLink def={def} />
           <div className="btn-group" role="group" aria-label="Zeitraum">
             <button type="button" className="btn" onClick={() => shift(-1)} aria-label="Zurück">‹</button>
             <button type="button" className="btn" onClick={() => update({ from: null })}>Heute</button>

@@ -15683,3 +15683,198 @@ describe('Automatisierungen', () => {
     assert.match(full.description, /Rolle „Gibt es nicht“ gab es beim Einspielen nicht/);
   });
 });
+
+describe('Formulare und Listen anpassen', () => {
+  const ids = [];
+  const metaOf = async (api, name) => (await api.get('/meta')).data.find((m) => m.name === name);
+  const field = (m, key) => m.fields.find((f) => f.key === key);
+  const save = async (model, form, list) => {
+    const r = await admin.post('/models/view_setting', { model, form, list });
+    if (r.status === 201) ids.push(r.data.id);
+    return r;
+  };
+  after(async () => {
+    for (const id of ids) await admin.del(`/models/view_setting/${id}`);
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query(`DELETE FROM terms WHERE model IN ('partner', 'lead')`);
+    await c.end();
+  });
+
+  test('Aufbau: Abschnitte, Reihenfolge, ausblenden, Pflicht, Bedingung, Vorbelegung, Hilfetext; Liste mit Spalten und Sortierung', async () => {
+    const base = (await admin.get('/views/partner/base')).data;
+    assert.equal(base.groups[0].key, 'main');
+    assert.ok(base.fields.find((f) => f.key === 'name').needsInput, 'Name ist Pflicht ohne Standardwert');
+    assert.ok(!base.fields.some((f) => f.key === 'custom'), 'technische Felder fehlen');
+    const r = await save(
+      'partner',
+      {
+        sections: [
+          { key: 'main', label: 'Stammdaten', fields: ['name', 'mobile', 'isCompany'] },
+          { key: 'v_intern', label: 'Intern', fields: ['ref'] },
+        ],
+        fields: {
+          website: { hidden: true },
+          phone: { required: true, help: 'Für Rückfragen' },
+          paymentTermDays: { default: 21 },
+          buyerReference: { required: true, showIf: { isCompany: true } },
+          mobile: { label: 'Handy' },
+        },
+      },
+      { columns: ['name', 'city', 'phone'], sort: '-name' },
+    );
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.name, 'Kontakte');
+    assert.equal(r.data.form.fields.mobile, undefined, 'Bezeichnung steht nicht im Aufbau');
+
+    const m = await metaOf(admin, 'partner');
+    assert.deepEqual(m.groups.slice(0, 3).map((g) => g.label), ['Stammdaten', 'Intern', 'Adresse']);
+    const main = m.fields.filter((f) => f.group === 'main').map((f) => f.key);
+    assert.deepEqual(main.slice(0, 3), ['name', 'mobile', 'isCompany']);
+    assert.ok(main.includes('parentId'), 'nicht genannte Felder bleiben in ihrem Abschnitt');
+    assert.deepEqual(m.fields.filter((f) => f.group === 'v_intern').map((f) => f.key), ['ref']);
+    assert.equal(field(m, 'website').formHidden, true);
+    assert.equal(field(m, 'website').hidden, false, 'nur im Formular aus – Liste und Filter bleiben');
+    assert.equal(field(m, 'phone').required, true);
+    assert.equal(field(m, 'phone').help, 'Für Rückfragen');
+    assert.deepEqual(field(m, 'buyerReference').viewIf, { isCompany: true });
+    assert.equal(field(m, 'paymentTermDays').default, 21);
+    assert.equal(field(m, 'mobile').label, 'Handy', 'umbenannt über eigene Bezeichnungen');
+    assert.deepEqual(m.listColumns, ['name', 'city', 'phone']);
+    assert.deepEqual(m.fields.filter((f) => f.list).map((f) => f.key).sort(), ['city', 'name', 'phone']);
+    assert.equal(m.defaultSort, '-name');
+    const terms = (await admin.get('/models/term?f.model=partner&f.field=mobile')).data.items;
+    assert.equal(terms.length, 1);
+    assert.equal(terms[0].label, 'Handy');
+
+    // Standardsortierung der Liste (ohne Angabe), Angabe in der Adresse gewinnt
+    assert.equal((await admin.post('/models/partner', { name: 'AAA Sortierprobe', phone: '1', isCompany: false })).status, 201);
+    assert.equal((await admin.post('/models/partner', { name: 'ZZZ Sortierprobe', phone: '1', isCompany: false })).status, 201);
+    const desc = (await admin.get('/models/partner?q=Sortierprobe')).data.items.map((x) => x.name);
+    assert.deepEqual(desc, ['ZZZ Sortierprobe', 'AAA Sortierprobe']);
+    const asc = (await admin.get('/models/partner?q=Sortierprobe&sort=name')).data.items.map((x) => x.name);
+    assert.deepEqual(asc, ['AAA Sortierprobe', 'ZZZ Sortierprobe']);
+
+    // Stammdatenblatt folgt dem Formular
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const pdf = await fetch(`${BASE}/models/partner/${(await admin.get('/models/partner?q=AAA')).data.items[0].id}/pdf`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(pdf.status, 200);
+
+    // Bezeichnung zurück auf den Standard: eigene Bezeichnung weg
+    const back = await admin.patch(`/models/view_setting/${r.data.id}`, { form: { ...r.data.form, fields: { ...r.data.form.fields, mobile: { label: 'Mobil' } } } });
+    assert.equal(back.status, 200, JSON.stringify(back.data));
+    assert.equal((await admin.get('/models/term?f.model=partner&f.field=mobile')).data.items.length, 0);
+    assert.equal(field(await metaOf(admin, 'partner'), 'mobile').label, 'Mobil');
+  });
+
+  test('Speichern prüft: Pflichtfelder bleiben sichtbar, nur passende Felder, Bedingungen und Spalten', async () => {
+    const vs = (await admin.get('/models/view_setting?f.model=partner')).data.items[0];
+    const bad = async (form, list, re) => {
+      const r = await admin.patch(`/models/view_setting/${vs.id}`, { ...(form !== undefined ? { form } : {}), ...(list !== undefined ? { list } : {}) });
+      assert.equal(r.status, 400, JSON.stringify(r.data));
+      assert.match(r.data.message, re);
+      assert.ok(r.data.fields.form || r.data.fields.list, JSON.stringify(r.data));
+    };
+    await bad({ fields: { name: { hidden: true } } }, undefined, /Pflichtfeld – zum Ausblenden bitte eine Vorbelegung/);
+    await bad({ fields: { name: { showIf: { isCompany: true } } } }, undefined, /muss immer zu sehen sein/);
+    await bad({ fields: { gibtsnicht: { hidden: true } } }, undefined, /kein Feld von Kontakte/);
+    await bad({ fields: { website: { hidden: true, required: true } } }, undefined, /ausgeblendet/);
+    await bad({ fields: { isCompany: { required: true } } }, undefined, /kein|nicht zum Pflichtfeld/);
+    await bad({ fields: { vatId: { showIf: { city: 'Berlin' } } } }, undefined, /nur „ist gesetzt“ oder „ist leer“/);
+    await bad({ fields: { vatId: { showIf: { vatId: null } } } }, undefined, /nicht von sich selbst/);
+    await bad({ fields: { paymentTermDays: { default: 'viele' } } }, undefined, /Vorbelegung/);
+    await bad({ fields: { parentId: { default: 999999 } } }, undefined, /Vorbelegung/);
+    await bad({ fields: { priceListId: { default: 1 } } }, undefined, /nicht vorbelegen/);
+    await bad({ sections: [{ key: 'main', label: '', fields: ['name', 'name'] }] }, undefined, /zweimal/);
+    await bad(undefined, { columns: ['name', 'childIds'] }, /keine Spalte/);
+    await bad(undefined, { sort: 'childIds' }, /sortieren/);
+    await bad(undefined, { columns: [] }, /mindestens eine Spalte/);
+    // Pflichtfeld des Bereichs mit Vorbelegung darf weg
+    const ok = await admin.patch(`/models/view_setting/${vs.id}`, { form: { ...vs.form, fields: { ...vs.form.fields, name: { hidden: true, default: 'Ohne Namen' } } } });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    const back = await admin.patch(`/models/view_setting/${vs.id}`, { form: vs.form });
+    assert.equal(back.status, 200);
+    // Bereich bleibt
+    const moved = await admin.patch(`/models/view_setting/${vs.id}`, { model: 'lead' });
+    assert.equal(moved.status, 400);
+    // je Bereich nur eine Einrichtung
+    assert.equal((await admin.post('/models/view_setting', { model: 'partner' })).status, 409);
+  });
+
+  test('Pflicht und Vorbelegung gelten beim Speichern – auch über die API; Bedingung schaltet die Pflicht', async () => {
+    let r = await admin.post('/models/partner', { name: 'Ohne Telefon', isCompany: false });
+    assert.equal(r.status, 400);
+    assert.deepEqual(r.data.fields, { phone: 'Pflichtfeld' });
+    r = await admin.post('/models/partner', { name: 'Firma ohne Leitweg', phone: '030 1', isCompany: true });
+    assert.equal(r.status, 400, 'Bedingung erfüllt: Pflicht');
+    assert.deepEqual(r.data.fields, { buyerReference: 'Pflichtfeld' });
+    r = await admin.post('/models/partner', { name: 'Privat mit Telefon', phone: '030 1', isCompany: false });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.paymentTermDays, 21, 'Vorbelegung');
+    const kept = await admin.post('/models/partner', { name: 'Eigenes Ziel', phone: '030 2', isCompany: false, paymentTermDays: 7 });
+    assert.equal(kept.data.paymentTermDays, 7, 'mitgeschickter Wert gewinnt');
+    // Ändern: Pflichtfeld leeren geht nicht, anderes ändern schon (auch bei älteren Datensätzen ohne Wert)
+    const cleared = await admin.patch(`/models/partner/${r.data.id}`, { phone: '' });
+    assert.equal(cleared.status, 400);
+    assert.deepEqual(cleared.data.fields, { phone: 'Pflichtfeld' });
+    // Kontakt von vor der Einrichtung (ohne Telefon)
+    const c = new pg.Client(DB);
+    await c.connect();
+    const [old] = (await c.query(`INSERT INTO partners (name) VALUES ('Alt ohne Telefon') RETURNING id`)).rows;
+    await c.end();
+    assert.equal((await admin.patch(`/models/partner/${old.id}`, { city: 'Musterstadt' })).status, 200);
+
+    // Datum relativ: „heute+7“
+    const lead = await save('lead', { fields: { nextActionOn: { default: 'heute+7' }, sourceId: { default: (await admin.get('/models/lead_source?f.name=Website')).data.items[0].id } } });
+    assert.equal(lead.status, 201, JSON.stringify(lead.data));
+    const l = await admin.post('/models/lead', { customerType: 'private', contactName: 'Vorbelegt' });
+    assert.equal(l.status, 201, JSON.stringify(l.data));
+    const in7 = new Date(Date.now() + 7 * 86400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    assert.equal(l.data.nextActionOn, in7);
+    assert.equal(l.data._display.sourceId, 'Website');
+    assert.equal(field(await metaOf(admin, 'lead'), 'nextActionOn').default, 'heute+7', 'Oberfläche rechnet selbst');
+  });
+
+  test('Rechte: einrichten nur Administratoren; die Einrichtung gilt für alle', async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const sales = roles.find((x) => x.name === 'Vertrieb');
+    await admin.post('/models/user', { name: 'Ansicht Vertrieb', login: 'ansicht.vertrieb@example.com', password: 'geheim-1234', companyId: 1, roleIds: [sales.id] });
+    const v = await login('ansicht.vertrieb@example.com', 'geheim-1234');
+    assert.equal((await v.get('/views/partner/base')).status, 403);
+    assert.equal((await v.post('/models/view_setting', { model: 'project' })).status, 403);
+    const m = await metaOf(v, 'partner');
+    assert.equal(field(m, 'website').formHidden, true);
+    assert.equal(field(m, 'phone').required, true);
+    const r = await v.post('/models/partner', { name: 'Vertrieb ohne Telefon', isCompany: false });
+    assert.equal(r.status, 400);
+    assert.ok(!(await metaOf(v, 'view_setting')), 'Bereich Formulare und Listen nicht sichtbar');
+  });
+
+  test('Vorlagenpaket: Formulare und Listen wandern mit, Verweise als Name; Unbekanntes entfällt beim Einspielen', async () => {
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const res = await fetch(`${BASE}/packages/export?code=ansichten-test&name=Ansichten`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(res.status, 200);
+    const pkg = await res.json();
+    const lead = pkg.views.find((x) => x.model === 'lead');
+    assert.deepEqual(lead.form.fields.sourceId.default, { name: 'Website' }, 'Verweis als Name');
+    assert.ok(pkg.views.find((x) => x.model === 'partner').list.columns.includes('phone'));
+
+    // in „ein anderes Kraken“: vorhandene Einrichtung löschen, dann einspielen – mit einem unbekannten Feld und Namen
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query(`DELETE FROM view_settings WHERE model = 'lead'`);
+    await c.end();
+    lead.form.fields.gibtsnicht = { hidden: true };
+    lead.form.fields.lostReasonId = { default: { name: 'Gibt es nicht' } };
+    lead.list = { columns: ['name', 'gibtsnicht'] };
+    // nur die Ansichten einspielen – das Paket enthält sonst auch alles, was frühere Tests eingerichtet haben
+    const up = await admin.post('/packages/upload', { code: 'ansichten-test', name: 'Ansichten', version: pkg.version, views: [lead] });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const got = (await admin.get('/models/view_setting?f.model=lead')).data.items[0];
+    ids.push(got.id);
+    assert.equal(got.form.fields.sourceId.default, (await admin.get('/models/lead_source?f.name=Website')).data.items[0].id);
+    assert.equal(got.form.fields.gibtsnicht, undefined);
+    assert.equal(got.form.fields.lostReasonId, undefined, 'Name gibt es nicht: keine Vorbelegung');
+    assert.deepEqual(got.list.columns, ['name']);
+  });
+});

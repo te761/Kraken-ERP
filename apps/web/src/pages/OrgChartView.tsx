@@ -3,7 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, ListResult, ModelMeta, Rec } from '../api';
 import { PageHead } from '../components/PageHead';
-import { ViewSwitch } from '../components/ViewSwitch';
+import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { useModel } from '../session';
 
 /**
@@ -188,6 +188,7 @@ export default function OrgChartView({ def }: { def: ModelMeta }) {
         }
       >
         <ViewSwitch def={def} current="org" />
+          <AdjustLink def={def} />
         <input
           type="search"
           className="search"

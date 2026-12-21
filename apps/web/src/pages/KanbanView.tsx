@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DragEvent, KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, FieldMeta, ListResult, ModelMeta, Rec } from '../api';
-import { ViewSwitch } from '../components/ViewSwitch';
+import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { formatValue, matches } from '../format';
 import { useModel } from '../session';
 
@@ -197,6 +197,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
     <div className="page page-wide">
       <PageHead icon={def.icon} app={def.app} title={def.labelPlural}>
           <ViewSwitch def={def} current="kanban" />
+          <AdjustLink def={def} />
           <input
             type="search"
             className="search"

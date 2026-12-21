@@ -1247,6 +1247,13 @@
       "when": 1798125728795,
       "tag": "0177_automations",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1798212128795,
+      "tag": "0178_view_settings",
+      "breakpoints": true
     }
   ]
 }

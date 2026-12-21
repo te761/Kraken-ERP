@@ -30,7 +30,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 **Entwicklung**
 - [Mitmachen](CONTRIBUTING.md) · [Verhaltenskodex](CODE_OF_CONDUCT.md)
 - [Entwickeln, Aufbau, Modelle beschreiben](docs/entwicklung.md) · [Bibliotheken und Lizenzen](BIBLIOTHEKEN.md)
-- [Branchenneutral: eigene Felder, Vorlagenpakete, Module](docs/module/branchenneutral.md) · [Automatisierungen ohne Programmierung](docs/module/automatisierungen.md)
+- [Branchenneutral: eigene Felder, Formulare und Listen anpassen, Vorlagenpakete, Module](docs/module/branchenneutral.md) · [Automatisierungen ohne Programmierung](docs/module/automatisierungen.md)
 
 **Funktionen je Bereich**
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Abnahme und Mängel (Gewährleistung)](docs/module/abnahme-maengel.md) · [Genehmigungen und Auskünfte](docs/module/genehmigungen.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
@@ -87,6 +87,9 @@ interface and the documentation are **in German**, and several features are buil
   change, status change, schedules (per record, as a summary or grouped per person) and public web forms; conditions;
   actions to notify, add a note, send an e-mail with PDF, set fields, create a record, press a button or look up records;
   placeholders, a test run, a run log and loop protection. Rules act with the rights of the person who set them up
+- Form and list editor for administrators (like Odoo Studio): drag fields between sections, add sections and custom
+  fields, rename, hide, make required, show only when another field matches, default values; list columns and default
+  sort. Required fields and defaults also apply to the API, imports and automation rules
 - Native Android and iOS apps (to be published separately)
 
 **Stack:** NestJS (Node.js) and PostgreSQL 16 with Drizzle ORM, React web app with offline support, all in Docker

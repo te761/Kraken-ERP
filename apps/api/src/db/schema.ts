@@ -4529,6 +4529,17 @@ export const terms = pgTable(
   (t) => [unique('terms_model_field_uq').on(t.model, t.field).nullsNotDistinct()],
 );
 
+/** Formulare und Listen anpassen (core/views.ts): je Bereich Aufbau des Formulars und Spalten der Liste */
+export const viewSettings = pgTable('view_settings', {
+  id: serial('id').primaryKey(),
+  model: varchar('model', { length: 60 }).notNull().unique(),
+  /** Bezeichnung des Bereichs beim Speichern (Anzeige in der Übersicht) */
+  name: varchar('name', { length: 200 }).notNull(),
+  form: jsonb('form'),
+  list: jsonb('list'),
+  ...tracking,
+});
+
 /* ───────────── QM: Dokumentenlenkung ───────────── */
 
 export const qmDocTypes = pgTable('qm_doc_types', {

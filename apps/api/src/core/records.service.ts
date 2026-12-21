@@ -13,6 +13,7 @@ import { nextSequence } from './sequences';
 import { userTransaction } from './userTransaction';
 import { isModuleOn } from './modules';
 import { actionSchema, createSchema, updateSchema } from './validation';
+import { checkRequired, withDefaults } from './views';
 import { docExpression, searchTerms, termsCondition } from '../search/search';
 import { namesFor, relatedIds } from './history';
 
@@ -397,7 +398,8 @@ export class RecordsService {
    * @param opts.system Werte für Spalten, die nicht über die Oberfläche schreibbar sind (z. B. odooRef beim Import).
    */
   async create(def: ModelDef, user: UserContext, input: unknown, opts: WriteOptions = {}) {
-    const data: Row = createSchema(def).parse(input ?? {});
+    // Vorbelegungen aus „Formular anpassen“ für alles, was nicht mitkommt
+    const data: Row = createSchema(def).parse(withDefaults(def, input ?? {}));
     this.checkRestrictedWrite(def, user, data);
     const id = await userTransaction(user, async (tx) => {
       const ctx = this.hookContext(tx, user);
@@ -407,6 +409,7 @@ export class RecordsService {
       this.checkCompany(def, user, data);
       await this.checkReferences(tx, def.fields, data, user);
       await def.hooks?.beforeCreate?.(data, ctx);
+      checkRequired(def, data);
 
       const { values, m2m } = await this.split(def, data, 'create');
       Object.assign(values, opts.system);
@@ -447,6 +450,7 @@ export class RecordsService {
     this.checkCompany(def, user, data);
     await this.checkReferences(tx, def.fields, data, user, old);
     await def.hooks?.beforeWrite?.(data, old, this.hookContext(tx, user));
+    checkRequired(def, data, old);
 
     const changes: Record<string, [unknown, unknown]> = {};
     for (const [key, value] of Object.entries(data)) {

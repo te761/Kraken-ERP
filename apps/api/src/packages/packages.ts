@@ -27,11 +27,13 @@ import {
   ticketCategories,
   userRoles,
   users,
+  viewSettings,
 } from '../db/schema';
 import { loadTerms } from '../core/terms';
 import { UserError } from '../core/errors';
 import { getModel, supportsCustomFields, tableOf } from '../core/registry';
 import { loadCustomFields } from '../core/customFields';
+import { checkLayout, exportLayout, importLayout, loadViews, type FormLayout } from '../core/views';
 import { formSchemaDef } from '../forms/schema';
 import { checkSpec, type Trigger } from '../automation/spec';
 import { hasEvents } from '../automation/eventModels';
@@ -78,6 +80,8 @@ export interface PackageFile {
    * Benutzer gibt es im Paket nicht. Installiert ausgeschaltet.
    */
   automations?: { name: string; description?: string; trigger: string; model?: string | null; hookPath?: string | null; sequence?: number; spec: Record<string, unknown> }[];
+  /** angepasste Formulare und Listen je Bereich; Vorbelegung eines Verweises als { name } */
+  views?: { model: string; form?: Record<string, unknown> | null; list?: Record<string, unknown> | null }[];
 }
 
 /** Prüfung einer hochgeladenen Paketdatei – mit verständlicher Meldung, wo etwas fehlt */
@@ -131,6 +135,7 @@ const packageSchema = z.object({
       }),
     )
     .optional(),
+  views: z.array(z.object({ model: z.string(), form: z.record(z.string(), z.unknown()).nullish(), list: z.record(z.string(), z.unknown()).nullish() })).optional(),
 });
 
 /** Paketdatei prüfen; Fehler nennt die Stelle (z. B. „projectTemplates › 2 › steps › 1 › kind“) */
@@ -176,6 +181,7 @@ export async function listPackages() {
       terms: p.terms?.length ?? 0,
       ticketCategories: p.ticketCategories?.length ?? 0,
       automations: p.automations?.length ?? 0,
+      views: p.views?.length ?? 0,
     },
   }));
 }
@@ -220,6 +226,11 @@ async function installAll(order: PackageFile[], userId: number | null): Promise<
     }
     await loadCustomFields(tx);
     await loadTerms(tx);
+    await loadViews(tx);
+  }).catch(async (e) => {
+    // zurückgerollt: Stand aus der Datenbank wiederherstellen (Pakete laden eigene Felder schon während der Installation)
+    await Promise.all([loadCustomFields(), loadTerms(), loadViews()]);
+    throw e;
   });
   return { installed: order.map((p) => p.code), created, updated };
 }
@@ -272,7 +283,19 @@ export async function exportPackage(meta: { code: string; name: string; descript
     ),
     ticketCategories: (await db.select().from(ticketCategories).where(eq(ticketCategories.active, true))).map((c) => clean({ name: c.name, responseHours: c.responseHours, resolveHours: c.resolveHours, sequence: c.sequence })),
     automations: await exportAutomations(clean),
+    views: await exportViews(clean),
   };
+}
+
+/** Formulare und Listen: Vorbelegung eines Verweises als Name (Nummern passen im anderen Kraken nicht) */
+async function exportViews(clean: (o: Record<string, unknown>) => never): Promise<NonNullable<PackageFile['views']>> {
+  const out: NonNullable<PackageFile['views']> = [];
+  for (const v of await db.select().from(viewSettings).orderBy(asc(viewSettings.model))) {
+    const def = getModel(v.model);
+    if (!def) continue;
+    out.push(clean({ model: v.model, form: await exportLayout(def, v.form as FormLayout | null), list: v.list }));
+  }
+  return out;
 }
 
 /** Automatisierungen für ein Paket: Rollen mit Namen, ohne Benutzer (die gibt es im anderen Kraken nicht) */
@@ -459,6 +482,27 @@ async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count
   }
 
   if (p.automations?.length) await applyAutomations(tx, p, userId, count, upgrade);
+
+  if (p.views?.length) {
+    // Felder aus diesem Paket müssen bekannt sein, bevor ihr Platz im Formular geprüft wird
+    await loadCustomFields(tx);
+    await loadTerms(tx);
+    for (const v of p.views) {
+      const def = getModel(v.model);
+      if (!def || v.model === 'view_setting') throw new UserError(`${p.name}: Bereich „${v.model}“ unbekannt`, 400);
+      const [had] = await tx.select({ id: viewSettings.id }).from(viewSettings).where(eq(viewSettings.model, v.model));
+      if (had && !upgrade) continue;
+      // nachsichtig: was es hier nicht gibt (Feld, Verweis), entfällt
+      const { form, list } = await checkLayout(def, await importLayout(def, structuredClone(v.form ?? null), tx), v.list ?? null, tx, true);
+      if (had) {
+        await tx.update(viewSettings).set({ form, list, name: def.labelPlural, updatedBy: userId, updatedAt: new Date() }).where(eq(viewSettings.id, had.id));
+        upgrade!('views');
+      } else {
+        await tx.insert(viewSettings).values({ model: v.model, name: def.labelPlural, form, list, ...by });
+        count('views');
+      }
+    }
+  }
 }
 
 /**

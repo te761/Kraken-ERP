@@ -34,6 +34,7 @@ import { RecordsService } from './records.service';
 import { allModels, canSeeField, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
 import { isModelOn, isModuleOn } from './modules';
 import { mayNote, modelFor, requiresOk } from './access';
+import { arrange, listColumns, listSort, tweakOf } from './views';
 
 @Controller()
 export class RecordsController {
@@ -44,7 +45,8 @@ export class RecordsController {
   meta(@CurrentUser() user: UserContext) {
     return allModels()
       .filter((m) => hasPermission(user.permissions, m.name, 'read') && isModelOn(m.name))
-      .map((m) => ({
+      .map((m) => ({ m, view: arrange(m), cols: listColumns(m) }))
+      .map(({ m, view, cols }) => ({
         name: m.name,
         label: m.label,
         labelPlural: m.labelPlural,
@@ -82,27 +84,33 @@ export class RecordsController {
         orgChart: m.orgChart,
         calendar: m.calendar,
         archivable: !!columns(m).active,
-        groups: m.groups ?? [],
+        // Formular und Liste wie unter „Anpassen“ eingerichtet (core/views.ts)
+        groups: view.groups,
+        listColumns: cols,
+        defaultSort: listSort(m),
         access: {
           ...Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a)])),
           note: hasPermission(user.permissions, m.name, 'write') || user.permissions.has('notes.write'),
         },
         // Verweise auf ausgeschaltete Module ausblenden
-        fields: Object.entries(m.fields).filter(([, f]) => !f.relation || isModelOn(f.relation)).map(([key, f]) => ({
+        fields: view.order.map((key) => [key, m.fields[key], tweakOf(m, key)] as const).filter(([, f]) => !f.relation || isModelOn(f.relation)).map(([key, f, t]) => ({
           key,
           label: f.label,
           type: f.type,
-          required: !!f.required,
+          required: !!f.required || !!t.required,
           readonly: !!f.readonly,
-          help: f.help,
+          help: t.help ?? f.help,
           maxLength: f.maxLength,
           options: f.options ? resolveOptions(f) : undefined,
           relation: f.relation,
           inverse: f.inverse,
-          list: !!f.list,
+          list: cols.includes(key),
           search: !!f.search,
-          group: f.group,
+          group: view.groupOf.get(key),
           showIf: f.showIf,
+          // angepasst: im Formular ausgeblendet bzw. nur unter dieser Bedingung (zusätzlich zu showIf)
+          formHidden: t.hidden,
+          viewIf: t.showIf,
           hidden: !!f.hidden,
           widget: f.widget,
           domain: f.domain ? domainMeta(m, f.domain) : undefined,
@@ -110,7 +118,7 @@ export class RecordsController {
           custom: f.custom ? true : undefined,
           // Feldrecht: ohne das Recht bleiben die Werte leer (außer in der eigenen Zeile) – die Oberfläche blendet sie dann aus
           restricted: f.restricted ? { canSee: canSeeField(user, f), self: f.restricted.self } : undefined,
-          default: staticDefault(m, key),
+          default: t.default !== undefined ? t.default : staticDefault(m, key),
         })),
       }));
   }
@@ -120,7 +128,8 @@ export class RecordsController {
     const def = this.model(model, user, 'read');
     const limit = Math.min(Math.max(Number(query.limit) || 80, 1), 2000);
     const include = query.include ? query.include.split(',') : undefined;
-    return this.records.list(def, user, { ...listParams(query), limit, include });
+    // ohne Sortierung in der Adresse: Standardsortierung aus „Liste anpassen“, sonst die des Bereichs
+    return this.records.list(def, user, { ...listParams(query), sort: query.sort || listSort(def), limit, include });
   }
 
   /** Excel- oder CSV-Export mit denselben Filtern wie die Liste; optional nur ausgewählte Zeilen und Spalten. */
@@ -133,6 +142,7 @@ export class RecordsController {
   ) {
     const def = this.model(model, user, 'read');
     const params = listParams(query);
+    params.sort ||= listSort(def);
     if (query.ids) params.filters.id = query.ids;
     const { items } = await this.records.list(def, user, { ...params, offset: 0, limit: EXPORT_LIMIT });
     const fields = exportableFields(def, query.columns ? query.columns.split(',') : undefined);

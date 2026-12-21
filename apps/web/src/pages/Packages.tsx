@@ -28,6 +28,7 @@ const PARTS: [string, string, string][] = [
   ['terms', 'eigene Bezeichnung', 'eigene Bezeichnungen'],
   ['ticketCategories', 'Ticketkategorie', 'Ticketkategorien'],
   ['automations', 'Automatisierung (ausgeschaltet)', 'Automatisierungen (ausgeschaltet)'],
+  ['views', 'angepasster Bereich (Formular, Liste)', 'angepasste Bereiche (Formular, Liste)'],
 ];
 
 export function Packages() {

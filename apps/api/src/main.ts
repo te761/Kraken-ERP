@@ -12,6 +12,7 @@ import { seed } from './db/seed';
 import { registerAllModels } from './models';
 import { listenCustomFields, loadCustomFields } from './core/customFields';
 import { loadTerms } from './core/terms';
+import { loadViews } from './core/views';
 import { listenModules, loadModules } from './core/modules';
 import { startSmtp } from './inbox/smtp';
 import { stopOcr } from './inbox/reader';
@@ -31,6 +32,7 @@ async function bootstrap() {
   }
   await loadCustomFields();
   await loadTerms();
+  await loadViews();
   listenCustomFields();
   await loadModules();
   listenModules();

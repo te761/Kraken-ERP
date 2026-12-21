@@ -38,6 +38,7 @@ import { paymentRunLineModel, paymentRunModel } from './transfer';
 import { constructionTaxReturnModel, guaranteeModel, taxExemptionModel } from './securities';
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
+import { viewSettingModel } from './viewSettings';
 import {
   employeeFunctionModel,
   lmsAssignmentModel,
@@ -206,6 +207,7 @@ export function registerAllModels() {
     automationModel,
     automationRunModel,
     termModel,
+    viewSettingModel,
     authProviderModel,
     authGroupRoleModel,
     deviceKindModel,

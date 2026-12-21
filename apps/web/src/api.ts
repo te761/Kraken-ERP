@@ -148,7 +148,12 @@ export interface FieldMeta {
   digits?: number;
   /** Feldrecht: ohne canSee sind die Werte leer (außer in der eigenen Zeile, `self` = Feld mit dem Benutzer des Datensatzes) */
   restricted?: { canSee: boolean; self?: string };
+  /** Vorbelegung beim Anlegen; Datum auch „heute“, „heute+7“ (siehe relativeDay) */
   default?: unknown;
+  /** „Formular anpassen“: im Formular ausgeblendet (Werte, Liste und Export bleiben) */
+  formHidden?: boolean;
+  /** „Formular anpassen“: nur zeigen, wenn … (zusätzlich zu showIf) */
+  viewIf?: Record<string, unknown>;
 }
 
 export interface ModelMeta {
@@ -186,6 +191,10 @@ export interface ModelMeta {
   groups: { key: string; label: string }[];
   access: { read: boolean; create: boolean; write: boolean; delete: boolean; note?: boolean };
   fields: FieldMeta[];
+  /** Spalten der Liste in Reihenfolge („Liste anpassen“ oder Standard des Bereichs) */
+  listColumns?: string[];
+  /** Standardsortierung aus „Liste anpassen“ (ohne Sortierung in der Adresse) */
+  defaultSort?: string;
 }
 
 /** Datei aus einer Aktion (Base64) im Browser speichern */

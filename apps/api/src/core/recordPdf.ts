@@ -9,6 +9,7 @@ import type { ModelDef, UserContext } from './model';
 import { renderLetter, recordSheet } from './pdf';
 import type { RecordsService } from './records.service';
 import { getModel, hasPermission } from './registry';
+import { laidOut } from './views';
 
 export async function renderRecordPdf(records: RecordsService, def: ModelDef, user: UserContext, id: number): Promise<{ buf: Buffer; fileName: string }> {
   const row = await records.read(def, user, id);
@@ -19,9 +20,12 @@ export async function renderRecordPdf(records: RecordsService, def: ModelDef, us
     const buf = doc.archived ?? (await renderLetter({ company: comp, recipient: doc.recipient, info: doc.info, subject: doc.subject, body: doc.body }));
     return { buf: Buffer.from(buf), fileName: doc.fileName };
   }
+  // Stammdatenblatt wie das (angepasste) Formular
+  const sheet = laidOut(def, row);
   const children = [];
-  for (const [key, f] of Object.entries(def.fields)) {
-    if (f.type !== 'one2many') continue;
+  for (const [key, f] of Object.entries(sheet.fields)) {
+    // im Formular ausgeblendete Positionen auch hier weglassen
+    if (f.type !== 'one2many' || (f.hidden && !def.fields[key].hidden)) continue;
     const target = getModel(f.relation!)!;
     if (!hasPermission(user.permissions, target.name, 'read')) continue;
     const { items } = await records.list(target, user, { filters: { [f.inverse!]: String(id) }, active: 'true', limit: 100, offset: 0 });
@@ -41,7 +45,7 @@ export async function renderRecordPdf(records: RecordsService, def: ModelDef, us
     recipient: (def.pdfAddress?.(row) ?? []).filter((l): l is string => !!l && l.trim() !== ''),
     info,
     subject: `Stammdatenblatt ${def.label}: ${display}`,
-    body: [...recordSheet(def, row, children), ...((await def.pdfAppend?.(row, { tx: db })) ?? [])],
+    body: [...recordSheet(sheet, row, children), ...((await def.pdfAppend?.(row, { tx: db })) ?? [])],
   });
   return { buf: Buffer.from(buf), fileName: `${def.label}_${display}.pdf` };
 }
