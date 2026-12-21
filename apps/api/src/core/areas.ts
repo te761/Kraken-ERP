@@ -2,7 +2,7 @@
  * Eigene Bereiche (wie Odoo Studio „neue App“): Administratoren legen z. B. „Prüfberichte“ an – mit Liste, Formular,
  * Rechten, Verlauf, Notizen, Dateien, Suche, Export, PDF, Automatisierungen und Dashboards wie jeder feste Bereich.
  *
- * Die Datenbank legt je Bereich die Tabelle x_<kürzel> mit festen Spalten an (Migration 0179); hier entstehen daraus zur
+ * Die Datenbank legt je Bereich die Tabelle x_<kürzel> mit festen Spalten an (Migration 0180); hier entstehen daraus zur
  * Laufzeit Drizzle-Tabelle und Modell. Alle weiteren Felder sind eigene Felder (custom_fields) und kommen wie bei festen
  * Bereichen über applyCustomFields dazu. Neu geladen wird beim Start, nach jeder Änderung und über LISTEN (customFields.ts).
  */
@@ -54,7 +54,7 @@ export const AREA_ICONS: Options = [
   ['map', 'Karte'],
 ];
 
-/** Tabelle eines Bereichs – dieselben Spalten wie in custom_area_created() (Migration 0179) */
+/** Tabelle eines Bereichs – dieselben Spalten wie in custom_area_created() (Migration 0180) */
 function areaTable(model: string, firstStage: string | undefined) {
   const stage = varchar('stage', { length: 60 });
   return pgTable(model, {

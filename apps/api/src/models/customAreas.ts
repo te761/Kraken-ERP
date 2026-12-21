@@ -1,6 +1,6 @@
 /**
  * Eigene Bereiche (wie Odoo Studio „neue App“): Administratoren legen unter Einstellungen einen Bereich an, z. B.
- * „Prüfberichte“ im Menü Projekte. Die Datenbank legt die Tabelle an (Migration 0179), core/areas.ts das Modell. Felder
+ * „Prüfberichte“ im Menü Projekte. Die Datenbank legt die Tabelle an (Migration 0180), core/areas.ts das Modell. Felder
  * kommen danach im Formular-Editor dazu („Felder und Formular einrichten“) – als eigene Felder.
  */
 import { eq } from 'drizzle-orm';

@@ -154,7 +154,7 @@ export class AttendanceController {
         (SELECT json_build_object('id', p.id, 'name', p.name, 'code', p.code) FROM attendances a JOIN projects p ON p.id = a.project_id
           WHERE a.employee_id = ${emp.id} AND a.active AND a.check_out IS NULL) AS "openProject",
         t.m AS "todayMinutes",
-        (t.m - greatest(0, kraken_required_break(t.m) - coalesce((SELECT break_minutes FROM attendance_days
+        (t.m - kraken_break_deduction(t.m, coalesce((SELECT break_minutes FROM attendance_days
            WHERE employee_id = ${emp.id} AND day = kraken_local_day(now())), 0)))::int AS "todayNetMinutes",
         (SELECT overtime_minutes FROM employees WHERE id = ${emp.id}) AS "balanceMinutes",
         (SELECT coalesce(json_agg(json_build_object('day', day, 'netMinutes', net_minutes, 'targetMinutes', target_minutes, 'balanceMinutes', balance_minutes,

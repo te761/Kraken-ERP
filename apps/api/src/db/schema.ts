@@ -1153,7 +1153,9 @@ export const measurementLines = pgTable(
     quantity: qty('quantity'),
     uomId: integer('uom_id').references(() => uoms.id),
     unitPrice: amount('unit_price'),
-    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price, 2)`),
+    /** Rabatt der Auftragsposition (%), wie auf der Rechnung */
+    discount: numeric('discount', { precision: 5, scale: 2 }).notNull().default('0'),
+    subtotal: numeric('subtotal', { precision: 14, scale: 2 }).generatedAlwaysAs(sql`round(quantity * unit_price * (1 - discount / 100), 2)`),
     taskId: integer('task_id').references(() => tasks.id),
     voucherNumber: varchar('voucher_number', { length: 50 }),
     workReportLineId: integer('work_report_line_id').references(() => workReportLines.id),
@@ -4177,7 +4179,7 @@ export const customFields = pgTable(
     reference: boolean('reference').notNull().default(false),
     /** Feldname in einer Fremd-Software für den Import (z. B. ein x_studio_…-Feld aus Odoo) */
     importKey: varchar('import_key', { length: 100 }),
-    /** Verweisfeld: beim verknüpften Datensatz als Liste zeigen (z. B. Prüfberichte am Projekt) – Migration 0179 */
+    /** Verweisfeld: beim verknüpften Datensatz als Liste zeigen (z. B. Prüfberichte am Projekt) – Migration 0180 */
     showOnTarget: boolean('show_on_target').notNull().default(false),
     active: boolean('active').notNull().default(true),
     ...tracking,
@@ -4543,7 +4545,7 @@ export const viewSettings = pgTable('view_settings', {
 });
 
 /**
- * Eigene Bereiche (Migration 0179): je Bereich eine Tabelle x_<kürzel>, angelegt von der Datenbank (core/areas.ts baut die
+ * Eigene Bereiche (Migration 0180): je Bereich eine Tabelle x_<kürzel>, angelegt von der Datenbank (core/areas.ts baut die
  * Drizzle-Tabelle und das Modell zur Laufzeit). Felder darüber hinaus sind eigene Felder.
  */
 export const customAreas = pgTable('custom_areas', {

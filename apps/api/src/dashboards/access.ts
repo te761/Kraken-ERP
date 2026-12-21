@@ -76,7 +76,7 @@ export const READABLE_TABLES = [
 
 const readable = new Set(READABLE_TABLES);
 const hidden = new Set(HIDDEN_TABLES);
-/** Tabellen eigener Bereiche (x_<kürzel>, Migration 0179): lesbar wie die festen Bereiche, die sie ergänzen */
+/** Tabellen eigener Bereiche (x_<kürzel>, Migration 0180): lesbar wie die festen Bereiche, die sie ergänzen */
 export const isAreaTable = (t: string) => /^x_[a-z][a-z0-9_]*$/.test(t);
 export const isReadableTable = (t: string) => readable.has(t) || isAreaTable(t);
 /** eingeordnet = ausdrücklich lesbar oder ausdrücklich gesperrt */

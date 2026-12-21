@@ -1,7 +1,7 @@
 /**
  * Freigaberegeln (wie „Approval Rules“ in Odoo Studio): unter Einstellungen › Freigaberegeln legen Administratoren fest, welcher
  * Knopf unter welchen Bedingungen erst die Freigabe einer Rolle oder Person braucht – z. B. „Bestellen“ bei Bestellungen ab
- * 5.000 € durch die Geschäftsführung. Die Prüfung beim Ausführen steht in core/approvals.ts, die Rechte in Migration 0180.
+ * 5.000 € durch die Geschäftsführung. Die Prüfung beim Ausführen steht in core/approvals.ts, die Rechte in Migration 0181.
  *
  * Die Anfragen stehen unter Freigaben: wer angefragt hat, sieht die eigenen, wer freigeben darf, die der eigenen Regeln.
  * Zurückziehen geht in der Leiste am Datensatz (nur wer angefragt hat).

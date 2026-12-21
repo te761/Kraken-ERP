@@ -5,7 +5,7 @@
  *
  * Geprüft wird beim Ausführen jedes Knopfs (RecordsService.runActionIn) – also auch für mehrere Datensätze auf einmal und für
  * Automatisierungen. Eine Freigabe gilt nur, solange der Datensatz danach nicht geändert wurde, und wird beim Ausführen
- * verbraucht. Wer freigeben darf, das Vier-Augen-Prinzip und die erlaubten Übergänge prüft die Datenbank (Migration 0180).
+ * verbraucht. Wer freigeben darf, das Vier-Augen-Prinzip und die erlaubten Übergänge prüft die Datenbank (Migration 0181).
  */
 import { NotFoundException } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';

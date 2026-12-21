@@ -1117,6 +1117,35 @@ describe('Faktura: Auftrag → Aufmaß → Rechnung', () => {
     }
   });
 
+  test('Logikprüfung 3, Punkt 5: Aufmaß mit dem Rabatt der Auftragsposition – Wert wie auf der Rechnung', async () => {
+    const o = (await admin.post('/models/sale_order', { partnerId: customer, billingMethod: 'measured', name: 'Rabatt im Aufmaß' })).data.id;
+    const ol = (await admin.post('/models/sale_order_line', { orderId: o, description: 'Kabelgraben', quantity: '100', unitPrice: '40', discount: '10', uomId: uomM })).data;
+    assert.equal(ol.subtotal, '3600.00');
+    assert.equal((await act('sale_order', o, 'confirm')).status, 200);
+    const m = (await admin.post('/models/measurement', { orderId: o })).data;
+    const ml = await admin.post('/models/measurement_line', { measurementId: m.id, orderLineId: ol.id, quantity: '25', include: true });
+    assert.equal(ml.status, 201, JSON.stringify(ml.data));
+    assert.deepEqual([ml.data.discount, ml.data.subtotal], ['10.00', '900.00'], 'bisher 1.000 € ohne Rabatt');
+    // auch Positionen aus Bericht, Formular oder Aufmaßblatt (direkt eingefügt) bekommen den Rabatt; Nachtrag ohne Position keinen
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      await c.query(`INSERT INTO measurement_lines (measurement_id, order_line_id, description, quantity, unit_price) VALUES ($1, $2, 'Import', 5, 40)`, [m.id, ol.id]);
+      await c.query(`INSERT INTO measurement_lines (measurement_id, description, quantity, unit_price, include) VALUES ($1, 'Nachtrag', 1, 100, false)`, [m.id]);
+      const rows = (await c.query(`SELECT description, discount::float AS discount, subtotal::float AS subtotal FROM measurement_lines WHERE measurement_id = $1 ORDER BY id`, [m.id])).rows;
+      assert.deepEqual(rows.map((r) => [r.discount, r.subtotal]), [[10, 900], [10, 180], [0, 100]]);
+    } finally {
+      await c.end();
+    }
+    assert.equal((await admin.get(`/models/measurement/${m.id}`)).data.amountUntaxed, '1080.00');
+    assert.equal((await act('measurement', m.id, 'submit')).status, 200);
+    assert.equal((await act('measurement', m.id, 'approve')).status, 200);
+    const r = await act('sale_order', o, 'invoice', { invoiceType: 'standard', basis: 'measured' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await admin.get(`/models/invoice/${r.data.open.id}`)).data.amountUntaxed, '1080.00', 'Rechnung = Wert des Aufmaßes');
+    await admin.del(`/models/invoice/${r.data.open.id}`);
+  });
+
   test('Faktura-Rolle sieht Rechnungen, Monteur nicht', async () => {
     const { data: roles } = await admin.get('/models/role?q=Faktura');
     await admin.post('/models/user', { name: 'Fiona Faktura', login: 'fiona@example.com', password: 'faktura123', companyId: 1, roleIds: [roles.items[0].id] });
@@ -2793,7 +2822,7 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
   test('Tagesübersicht: Pausenabzug nach ArbZG (gekappt), gestempelte Pausen, Hinweise, Feiertag, Saldo', async () => {
     // Woche ab Montag, 26.10.2026 (Winterzeit, +01:00)
     for (const [a, b] of [
-      ['2026-10-26T06:45:00+01:00', '2026-10-26T16:15:00+01:00'], // 9:30 gestempelt → 45 min Pause abgezogen
+      ['2026-10-26T06:45:00+01:00', '2026-10-26T16:15:00+01:00'], // 9:30 gestempelt → 30 min Pause abgezogen (9:00 Arbeit brauchen nur 30)
       ['2026-10-27T07:00:00+01:00', '2026-10-27T11:00:00+01:00'],
       ['2026-10-27T11:30:00+01:00', '2026-10-27T15:40:00+01:00'], // 30 min Pause gestempelt → nichts abziehen
       ['2026-10-28T07:00:00+01:00', '2026-10-28T13:10:00+01:00'], // 6:10 → nur 10 min abziehen
@@ -2806,7 +2835,7 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     }
     await pgc.query(`SELECT attendance_mark_missing('2026-10-29')`);
     const mon = await day(emp.id, '2026-10-26');
-    assert.deepEqual([mon.workedMinutes, mon.deductedMinutes, mon.netMinutes, mon.targetMinutes, mon.balanceMinutes], [570, 45, 525, 480, 45]);
+    assert.deepEqual([mon.workedMinutes, mon.deductedMinutes, mon.netMinutes, mon.targetMinutes, mon.balanceMinutes], [570, 30, 540, 480, 60]);
     assert.deepEqual(mon.flags.sort(), ['break_deducted', 'early']);
     const tue = await day(emp.id, '2026-10-27');
     assert.deepEqual([tue.workedMinutes, tue.breakMinutes, tue.deductedMinutes, tue.netMinutes, tue.flags], [490, 30, 0, 490, []]);
@@ -2821,8 +2850,8 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     const sun = await day(emp.id, '2026-11-01');
     assert.equal(sun.holiday, 'Allerheiligen');
     assert.deepEqual(sun.flags, ['sunday_holiday']);
-    // Saldo: 45 + 10 − 120 − 480 + 165 + 120 + 120
-    assert.equal((await admin.get(`/models/employee/${emp.id}`)).data.overtimeMinutes, -140);
+    // Saldo: 60 + 10 − 120 − 480 + 165 + 120 + 120
+    assert.equal((await admin.get(`/models/employee/${emp.id}`)).data.overtimeMinutes, -125);
   });
 
   test('Regeln: keine Überschneidung, Begründung bei Nachträgen, nichts in der Zukunft, höchstens 16 Stunden', async () => {
@@ -3020,6 +3049,36 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     assert.equal(await lastMinutes(), 1);
     assert.equal(d.worked_minutes, 541);
     await q(`DELETE FROM attendances WHERE employee_id = $1`, [id]);
+  });
+
+  test('Logikprüfung 3, Punkt 1: Pflichtpause nach der Arbeitszeit nach Abzug der Pause (ArbZG § 4), gestempelte Pausen zählen mit', async () => {
+    const deduction = async (worked, brk) => (await pgc.query('SELECT kraken_break_deduction($1, $2) AS d', [worked, brk])).rows[0].d;
+    // [gestempelt, gestempelte Pause] → Abzug: bis 9 Std. Arbeit reichen 30 Min. Pause, erst darüber 45
+    for (const [worked, brk, want] of [[360, 0, 0], [370, 0, 10], [480, 0, 30], [540, 0, 30], [555, 0, 30], [570, 0, 30], [580, 0, 40], [585, 0, 45], [600, 0, 45],
+      [380, 15, 15], [400, 15, 15], [490, 30, 0], [545, 30, 5], [560, 20, 20], [600, 20, 25], [350, 20, 0], [560, 45, 0]]) {
+      assert.equal(await deduction(worked, brk), want, `${worked} Min. gestempelt, ${brk} Min. Pause`);
+    }
+    const e = (await admin.post('/models/employee', { firstName: 'Pause', lastName: 'Prüfung', weeklyHours: '40', workDays: '12345', entryDate: '2026-01-01' })).data;
+    for (const [a, b] of [
+      ['2026-11-16T07:00:00+01:00', '2026-11-16T16:15:00+01:00'], // 9:15 ohne Pause → 8:45 Arbeit (bisher 8:30)
+      ['2026-11-17T07:00:00+01:00', '2026-11-17T10:00:00+01:00'], // 6:20 gestempelt mit 15 Min. Pause → noch 15 Min. abziehen (bisher 5)
+      ['2026-11-17T10:15:00+01:00', '2026-11-17T13:35:00+01:00'],
+      ['2026-11-18T07:00:00+01:00', '2026-11-18T16:45:00+01:00'], // 9:45 ohne Pause → 9:00 Arbeit
+    ]) {
+      const r = await add(e.id, a, b);
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+    }
+    const row = async (d) => { const x = await day(e.id, d); return [x.workedMinutes, x.breakMinutes, x.deductedMinutes, x.netMinutes]; };
+    assert.deepEqual(await row('2026-11-16'), [555, 0, 30, 525]);
+    assert.deepEqual(await row('2026-11-17'), [380, 15, 15, 365]);
+    assert.deepEqual(await row('2026-11-18'), [585, 0, 45, 540]);
+
+    // automatisch beendet bei einem Soll über 9 Std. (45,5 Std./Woche = 9:06 am Tag): genau das Soll, 45 Min. Pause
+    const long = (await admin.post('/models/employee', { firstName: 'Lang', lastName: 'Tag', weeklyHours: '45.5', workDays: '12345', entryDate: '2026-01-01' })).data;
+    await pgc.query(`INSERT INTO attendances (employee_id, check_in, source) VALUES ($1, '2026-11-19T06:00:00+01:00', 'app')`, [long.id]);
+    await pgc.query('SELECT attendance_auto_close()');
+    const d = (await pgc.query('SELECT worked_minutes, deducted_minutes, net_minutes, target_minutes, balance_minutes FROM attendance_days WHERE employee_id = $1 AND day = $2', [long.id, '2026-11-19'])).rows[0];
+    assert.deepEqual([d.target_minutes, d.worked_minutes, d.deducted_minutes, d.net_minutes, d.balance_minutes], [546, 591, 45, 546, 0], JSON.stringify(d));
   });
 });
 
@@ -3230,6 +3289,38 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     assert.match(JSON.stringify(r.data), /0 von 1 Abschnitten/);
     const msg = (await pgc.query(`SELECT body FROM messages WHERE model = 'leave' AND body LIKE '%nicht wiederhergestellt%' ORDER BY id DESC LIMIT 1`)).rows[0].body;
     assert.match(msg, /Krankmeldung 14\.06\.2027 ist nicht mehr gültig.*Urlaub danach inzwischen storniert/);
+  });
+
+  test('Logikprüfung 3, Punkt 4: halber Tag krank in einem ganzen Urlaubstag – nur diese Hälfte geht aufs Konto zurück, Storno stellt sie wieder her', async () => {
+    const bal = async (id, y) => (await pgc.query('SELECT * FROM leave_vacation_balance($1, $2)', [id, y])).rows[0];
+    const hanna = (await admin.post('/models/employee', { firstName: 'Hanna', lastName: 'Halbtag', weeklyHours: '40', workDays: '12345', entryDate: '2020-01-01' })).data;
+    // Mo–Fr 23.–27.11.2026 (vergangen: die Tagesübersicht steht schon)
+    const vac = (await admin.post('/models/leave', { employeeId: hanna.id, typeId: types.vacation, dateFrom: '2026-11-23', dateTo: '2026-11-27' })).data;
+    assert.equal((await act(admin, 'leave', vac.id, 'approve')).status, 200);
+    assert.equal(Number((await bal(hanna.id, 2026)).taken), 5);
+    const sick = await admin.post('/models/leave', { employeeId: hanna.id, typeId: types.sick, dateFrom: '2026-11-25', dateTo: '2026-11-25', dayPart: 'pm' });
+    assert.equal(sick.status, 201, JSON.stringify(sick.data));
+    assert.equal(sick.data.certificateRequired, true);
+    const parts = async () => (await pgc.query(`SELECT l.date_from::text, l.date_to::text, l.day_part, t.kind, l.days::float AS days FROM leaves l JOIN leave_types t ON t.id = l.type_id
+      WHERE l.employee_id = $1 AND l.state = 'approved' ORDER BY l.date_from, l.day_part`, [hanna.id])).rows.map((r) => [r.date_from, r.date_to, r.day_part, r.kind, r.days]);
+    assert.deepEqual(await parts(), [
+      ['2026-11-23', '2026-11-24', 'full', 'vacation', 2],
+      ['2026-11-25', '2026-11-25', 'am', 'vacation', 0.5],
+      ['2026-11-25', '2026-11-25', 'pm', 'sick', 0.5],
+      ['2026-11-26', '2026-11-27', 'full', 'vacation', 2],
+    ]);
+    assert.equal(Number((await bal(hanna.id, 2026)).taken), 4.5, 'nur der halbe Tag zurück (bisher 4)');
+    const note = (await pgc.query(`SELECT body FROM messages WHERE model = 'leave' AND record_id = $1 ORDER BY id DESC LIMIT 1`, [vac.id])).rows[0].body;
+    assert.match(note, /Krankmeldung 25\.11\.2026 \(nachmittags\) gekürzt.*Der Vormittag am 25\.11\.2026 bleibt Urlaub/);
+    // der Tag ist voll abgedeckt: keine Fehlzeit mehr (bisher halbes Soll offen und „keine Anwesenheit“)
+    const day = (await pgc.query('SELECT target_minutes, leave_minutes, balance_minutes, flags, leave_name FROM attendance_days WHERE employee_id = $1 AND day = $2', [hanna.id, '2026-11-25'])).rows[0];
+    assert.deepEqual([day.target_minutes, day.leave_minutes, day.balance_minutes, day.flags], [480, 480, 0, []], JSON.stringify(day));
+    assert.equal(day.leave_name, 'Urlaub (vormittags) + Krankheit (nachmittags)');
+    // Storno der Krankmeldung: der Nachmittag ist wieder Urlaub
+    const r = await act(admin, 'leave', sick.data.id, 'cancel', { reason: 'AU kam nicht' });
+    assert.match(JSON.stringify(r.data), /der gekürzte Urlaub steht wieder/);
+    assert.equal(Number((await bal(hanna.id, 2026)).taken), 5);
+    assert.deepEqual((await parts()).filter((p) => p[0] === '2026-11-25'), [['2026-11-25', '2026-11-25', 'am', 'vacation', 0.5], ['2026-11-25', '2026-11-25', 'pm', 'vacation', 0.5]]);
   });
 
   test('App: Antrag geht an die Vorgesetzte; nur sie (oder Personal) entscheidet, nie man selbst', async () => {
@@ -10678,8 +10769,9 @@ describe('Serviceverträge (Issue #1): Kündigung zurücknehmen, Erinnerung vor 
 
   test('Preisanpassung: verpasste Stichtage auf einmal, ungerundet weitergerechnet; von Hand geänderter Preis gilt', async () => {
     // 0,10 € × 1000: jährlich gerundet bliebe der Preis bei 0,10 € (0,1035 → 0,10)
+    // Beginn vor 30 Tagen: beide verpassten Stichtage liegen vor dem ersten Zeitraum und gelten schon für ihn
     const first = day(-400);
-    const c = await contract({ priceAdjustPercent: '3.5', priceAdjustOn: first }, { quantity: '1000', unitPrice: '0.10' });
+    const c = await contract({ startDate: day(-30), priceAdjustPercent: '3.5', priceAdjustOn: first }, { quantity: '1000', unitPrice: '0.10' });
     const r = await admin.post('/models/service_contract/list-actions/run_due', {});
     assert.equal(r.status, 200, JSON.stringify(r.data));
     const line = async () => (await sql(`SELECT unit_price, price_exact FROM service_contract_lines WHERE contract_id = $1`, [c.id]))[0];
@@ -10717,6 +10809,56 @@ describe('Serviceverträge (Issue #1): Kündigung zurücknehmen, Erinnerung vor 
     assert.equal((await notes(c.id, 'Preisanpassung%am%')).length, 1, 'nur einmal');
     const line = (await sql(`SELECT unit_price FROM service_contract_lines WHERE contract_id = $1`, [c.id]))[0];
     assert.equal(line.unit_price, '100.00', 'angepasst wird erst am Stichtag');
+  });
+
+  test('Logikprüfung 3, Punkt 2: Vertragsrechnung übernimmt § 13b, Skonto und Preisliste des Kunden', async () => {
+    const list = (await admin.post('/models/price_list', { name: 'LP3 Vertragskunden' })).data;
+    const rc = (await admin.post('/models/partner', {
+      name: 'LP3 Bau GmbH', isCompany: true, isCustomer: true, reverseCharge: true, skontoDays: 10, skontoPercent: '2', paymentTermDays: 30, priceListId: list.id,
+    })).data;
+    assert.ok(rc.id, JSON.stringify(rc));
+    const c = await contract({ partnerId: rc.id, billingMonths: '3' }, { quantity: '1', unitPrice: '1000' });
+    const r = await act(c.id, 'invoice_now', { upTo: '2026-01-01' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const inv = (await admin.get(`/models/invoice/${r.data.open.id}`)).data;
+    assert.deepEqual([inv.reverseCharge, inv.skontoDays, Number(inv.skontoPercent), inv.paymentTermDays, inv.priceListId], [true, 10, 2, 30, list.id]);
+    assert.deepEqual([Number(inv.amountUntaxed), Number(inv.amountTax)], [1000, 0], 'Steuerschuld beim Kunden: keine Umsatzsteuer (bisher 190 €)');
+  });
+
+  test('Logikprüfung 3, Punkt 3: Preisanpassung gilt erst für Zeiträume ab dem Stichtag – nachträglich, im Voraus, Stichtag mitten im Zeitraum', async () => {
+    // relativ zum Monatsersten (Berlin), damit der Tageslauf heute alles nachholt
+    const m0 = `${day().slice(0, 7)}-01`;
+    const months = (n) => { const d = new Date(`${m0}T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); };
+    const nights = (a, b) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86_400_000);
+    const invoicesOf = async (id) => sql(`SELECT i.service_start::text AS von, i.service_end::text AS bis, l.description, l.unit_price::float AS price
+      FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id WHERE i.service_contract_id = $1 ORDER BY i.service_start, l.sequence`, [id]);
+    const base = { minTermMonths: 0, priceAdjustPercent: '10' };
+    // nachträglich vierteljährlich, Stichtag = Rechnungstag des dritten Quartals: das Quartal davor kostet noch den alten Preis (bisher schon den neuen)
+    const arrears = await contract({ ...base, startDate: months(-9), billingMonths: '3', billingMode: 'arrears', priceAdjustOn: m0 }, { quantity: '1', unitPrice: '1000' });
+    // im Voraus vierteljährlich, Stichtag = Beginn des zweiten Quartals: ab da der neue Preis
+    const advance = await contract({ ...base, startDate: months(-6), billingMonths: '3', billingMode: 'advance', priceAdjustOn: months(-3) }, { quantity: '1', unitPrice: '1000' });
+    // nachträglich jährlich, Stichtag mitten im Jahr: bis dahin alter, danach neuer Preis (anteilig nach Tagen)
+    const yearly = await contract({ ...base, startDate: months(-12), billingMonths: '12', billingMode: 'arrears', priceAdjustOn: months(-6) }, { quantity: '1', unitPrice: '1000' });
+    const r = await admin.post('/models/service_contract/list-actions/run_due', {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+
+    assert.deepEqual((await invoicesOf(arrears.id)).map((i) => [i.von, i.price]), [[months(-9), 1000], [months(-6), 1000], [months(-3), 1000]]);
+    assert.deepEqual((await invoicesOf(advance.id)).map((i) => [i.von, i.price]), [[months(-6), 1000], [months(-3), 1100], [m0, 1100]]);
+    const y = await invoicesOf(yearly.id);
+    const total = nights(months(-12), m0);
+    const before = nights(months(-12), months(-6));
+    assert.equal(y.length, 2, JSON.stringify(y));
+    assert.match(y[0].description, /^Pauschale \(.* bis .*, anteilig \d+ von \d+ Tagen\)$/);
+    assert.match(y[1].description, /nach Preisanpassung 10 %/);
+    assert.deepEqual(y.map((i) => i.price), [Math.round(1000 * (before / total) * 100) / 100, Math.round(1100 * ((total - before) / total) * 100) / 100]);
+    // danach gilt überall der neue Preis, der nächste Stichtag ist ein Jahr später
+    for (const c of [arrears, advance, yearly]) {
+      const [l] = await sql(`SELECT unit_price FROM service_contract_lines WHERE contract_id = $1`, [c.id]);
+      assert.equal(l.unit_price, '1100.00');
+    }
+    assert.equal((await get(arrears.id)).priceAdjustOn, months(12));
+    // ein zweiter Lauf ändert nichts mehr
+    assert.doesNotMatch((await admin.post('/models/service_contract/list-actions/run_due', {})).data.message, /Preis/);
   });
 });
 

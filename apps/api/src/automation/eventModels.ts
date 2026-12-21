@@ -22,5 +22,5 @@ export async function loadEventModels(tx: Tx = db) {
 /** null = noch nicht geladen (dann gilt jeder Bereich) */
 export const eventModels = () => models;
 
-/** eigene Bereiche (x_…) haben immer Ereignisse – die Datenbank legt den Trigger mit der Tabelle an (Migration 0179) */
+/** eigene Bereiche (x_…) haben immer Ereignisse – die Datenbank legt den Trigger mit der Tabelle an (Migration 0180) */
 export const hasEvents = (model: string) => !models || models.has(model) || isAreaModel(model);
