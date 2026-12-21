@@ -42,7 +42,7 @@ export const OPERATORS: [string, string][] = [
 ];
 
 const fieldKey = z.string().trim().min(1).max(80);
-const condition = z.object({
+export const condition = z.object({
   field: fieldKey,
   op: z.enum(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'set', 'empty', 'like']),
   value: z.string().max(500).default(''),
@@ -347,7 +347,45 @@ function writable(def: ModelDef, key: string, step: string) {
 /** Schlüssel des Listenfilters einer Bedingung (zwei Bedingungen mit gleichem Schlüssel gingen ineinander auf) */
 export const filterKey = (c: Condition) => (c.op === 'eq' ? c.field : ['set', 'empty'].includes(c.op) ? `${c.field}__set` : `${c.field}__${c.op}`);
 
-function checkConditions(def: ModelDef | undefined, conds: Condition[], what: string) {
+/**
+ * Bedingungen als Listenfilter (f.feld=…, f.feld__ne=…) – für Automatisierungen und Freigaberegeln.
+ * `valueOf` liefert den Vergleichswert (bei Automatisierungen mit Platzhaltern); null = kann nicht zutreffen (Vergleich mit leerem Wert).
+ */
+export function conditionFilters(def: ModelDef, conds: Condition[], valueOf: (c: Condition) => unknown = (c) => c.value): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  for (const c of conds) {
+    const f = def.fields[c.field];
+    const v = valueOf(c);
+    let s = v === null || v === undefined ? '' : Array.isArray(v) ? v.join(',') : v instanceof Date ? v.toISOString() : String(v).trim();
+    if (f?.type === 'bool' && s !== '') s = /^(true|ja|1|wahr|yes)$/i.test(s) ? 'true' : 'false';
+    if (f?.type === 'date' && /^\d{4}-\d{2}-\d{2}T/.test(s)) s = s.slice(0, 10);
+    const key = filterKey(c);
+    switch (c.op) {
+      case 'eq':
+        out[key] = s === '' ? 'null' : s;
+        break;
+      case 'ne':
+        if (s === '') out[`${c.field}__set`] = 'true';
+        else out[key] = s;
+        break;
+      case 'set':
+        out[key] = 'true';
+        break;
+      case 'empty':
+        out[key] = 'false';
+        break;
+      case 'like':
+        if (s !== '') out[key] = s;
+        break;
+      default:
+        if (s === '') return null;
+        out[key] = s;
+    }
+  }
+  return out;
+}
+
+export function checkConditions(def: ModelDef | undefined, conds: Condition[], what: string) {
   const seen = new Set<string>();
   for (const c of conds) {
     if (seen.has(filterKey(c))) throw bad(`${what}: „${def?.fields[c.field]?.label ?? c.field}“ steht doppelt mit demselben Vergleich – bitte zusammenfassen (mehrere Werte durch Komma)`);

@@ -11,6 +11,7 @@ import { applyCustomFields, CustomFieldRow } from './registry';
 import { loadTerms } from './terms';
 import { loadViews } from './views';
 import { loadAreas } from './areas';
+import { loadApprovals } from './approvals';
 import { errText } from './logsafe';
 
 export async function loadCustomFields(tx: Tx = db) {
@@ -20,13 +21,14 @@ export async function loadCustomFields(tx: Tx = db) {
 
 /**
  * Alles, was Administratoren ohne Programmierung einrichten, neu laden – in dieser Reihenfolge: eigene Bereiche (neue
- * Modellobjekte), eigene Felder daran, eigene Bezeichnungen, angepasste Formulare und Listen.
+ * Modellobjekte), eigene Felder daran, eigene Bezeichnungen, angepasste Formulare und Listen, Freigaberegeln.
  */
 export async function loadCustomizing(tx: Tx = db) {
   await loadAreas(tx);
   await loadCustomFields(tx);
   await loadTerms(tx);
   await loadViews(tx);
+  await loadApprovals(tx);
 }
 
 let listener: PoolClient | null = null;

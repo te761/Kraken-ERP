@@ -45,12 +45,14 @@ export const HIDDEN_COLUMNS: Record<string, string[]> = {
   leaves: ['note', 'reject_reason'],
   vacation_notices: ['note'],
   vendor_bills: ['document_text'],
+  // Freigaben: Begründungen und Name des Datensatzes (sonst sähe man Datensätze, die man nicht lesen darf)
+  approval_requests: ['note', 'decision_note', 'record_name'],
   tickets: ['reply_token'],
 };
 
 /** lesbar (ohne die Spalten aus HIDDEN_COLUMNS) – alles andere bleibt gesperrt */
 export const READABLE_TABLES = [
-  'acceptances', 'assignments', 'attendance_days', 'attendances', 'backup_log', 'bank_statement_lines', 'bank_statements', 'billing_reminders', 'body_parts', 'business_areas',
+  'acceptances', 'approval_requests', 'approval_rules', 'assignments', 'attendance_days', 'attendances', 'backup_log', 'bank_statement_lines', 'bank_statements', 'billing_reminders', 'body_parts', 'business_areas',
   'cable_cuts', 'cable_pieces', 'change_order_lines', 'change_orders', 'companies', 'construction_tax_returns', 'custom_area_roles', 'custom_areas', 'custom_fields', 'dashboards', 'datanorm_imports', 'datev_doc_exports', 'datev_payment_exports', 'datev_payment_items',
   'debit_run_lines', 'debit_runs', 'defects', 'departments', 'device_kinds', 'devices', 'driver_license_checks', 'driver_license_reminders', 'driver_licenses', 'employee_function_links', 'employee_functions', 'employees', 'equipment', 'equipment_kinds', 'equipment_reminders', 'equipment_tests',
   'expense_advances', 'expense_countries', 'expense_rates', 'expense_reminders', 'expense_trips', 'expenses', 'finding_stages', 'findings',

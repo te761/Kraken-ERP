@@ -31,6 +31,7 @@ const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
   leaves_no_overlap: ['In diesem Zeitraum ist schon eine Abwesenheit beantragt oder genehmigt', 'dateFrom'],
   attendances_no_overlap: ['Die Zeiten überschneiden sich mit einer anderen Anwesenheit', 'checkIn'],
   employees_deputy_not_self_ck: ['Niemand kann sich selbst vertreten', 'deputyId'],
+  approval_requests_rule_id_fkey: ['Zu dieser Regel gibt es schon Freigaben – bitte ausschalten statt löschen', 'active'],
   driver_licenses_employee_uq: ['Für diesen Mitarbeiter ist schon ein Führerschein erfasst – bitte den vorhandenen ändern (oder archivieren)', 'employeeId'],
 };
 
@@ -51,10 +52,12 @@ export function uniqueField(detail: string | undefined): string | undefined {
 }
 const camel = (c: string) => c.replace(/_([a-z0-9])/g, (_, x: string) => x.toUpperCase());
 
-/** Meldung einer Geschäftsregel aus einem Datenbank-Trigger (SQLSTATE KR409/KR400), sonst undefined */
+const RULE_STATUS: Record<string, number> = { KR400: 400, KR403: 403, KR409: 409 };
+
+/** Meldung einer Geschäftsregel aus einem Datenbank-Trigger (SQLSTATE KR409/KR400/KR403), sonst undefined */
 export function ruleMessage(err: unknown): string | undefined {
   const pg = (err as { cause?: { code?: string; message?: string } })?.cause ?? (err as { code?: string; message?: string });
-  return pg?.code === 'KR409' || pg?.code === 'KR400' ? pg.message : undefined;
+  return pg?.code && RULE_STATUS[pg.code] ? pg.message : undefined;
 }
 
 export interface ErrorBody {
@@ -75,13 +78,13 @@ export function errorBody(err: unknown, log: Logger): { status: number; body: Er
   if (err instanceof ZodError) return { status: 400, body: { message: 'Bitte die markierten Felder prüfen', fields: fieldErrors(err) } };
   // drizzle verpackt den pg-Fehler in `cause`
   const pg = (err as { cause?: { code?: string; detail?: string; constraint?: string } })?.cause ?? (err as { code?: string });
-  // Geschäftsregeln aus Datenbank-Triggern (SQLSTATE KR409 = gesperrt, KR400 = ungültig): Meldung direkt anzeigen
+  // Geschäftsregeln aus Datenbank-Triggern (SQLSTATE KR409 = gesperrt, KR400 = ungültig, KR403 = nicht erlaubt): Meldung direkt anzeigen
   const code = pg && 'code' in pg ? pg.code : undefined;
-  if (code === 'KR409' || code === 'KR400') {
+  if (code && RULE_STATUS[code]) {
     const msg = (pg as { message?: string }).message ?? (err as Error).message;
     // HINT = betroffenes Feld, damit die Oberfläche es markiert
     const hint = (pg as { hint?: string }).hint;
-    return { status: code === 'KR409' ? 409 : 400, body: { message: msg, ...(hint && /^([a-zA-Z.]+|x_[a-z0-9_]+)$/.test(hint) ? { fields: { [hint]: msg } } : {}) } };
+    return { status: RULE_STATUS[code], body: { message: msg, ...(hint && /^([a-zA-Z.]+|x_[a-z0-9_]+)$/.test(hint) ? { fields: { [hint]: msg } } : {}) } };
   }
   const constraint = (pg as { constraint?: string }).constraint;
   const special = constraint ? CONSTRAINT_MESSAGES[constraint] : undefined;

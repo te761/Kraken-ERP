@@ -9,6 +9,7 @@ import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
 import { FormDataInput, FormSchema, FormSchemaEditor } from '../components/FormBuilder';
 import { AutomationEditor, AutomationSpec } from '../components/AutomationEditor';
+import { ApprovalPanel, ApprovalRuleEditor, ApprovalSpec } from '../components/Approvals';
 import { FormLayout, FormLayoutEditor, ListLayout, ListLayoutEditor } from '../components/ViewEditor';
 import { History, One2Many } from '../components/Related';
 import { displayName, matches, relativeDay } from '../format';
@@ -107,6 +108,8 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       qc.invalidateQueries({ queryKey: ['list'] });
       qc.invalidateQueries({ queryKey: ['count'] });
       qc.invalidateQueries({ queryKey: ['history', def.name, rec.id] });
+      // Änderung nach einer Freigabe macht sie ungültig
+      qc.invalidateQueries({ queryKey: ['approvals', def.name, rec.id] });
       if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['meta'] });
       if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['viewbase'] });
       setDraft({});
@@ -141,6 +144,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     qc.invalidateQueries({ queryKey: ['attachments', def.name, id] });
     qc.invalidateQueries({ queryKey: ['list'] });
     qc.invalidateQueries({ queryKey: ['record'] });
+    qc.invalidateQueries({ queryKey: ['approvals', def.name, id] });
     // Aktion hat einen neuen Beleg erzeugt (z. B. Rechnung aus Auftrag): direkt dorthin
     if (res.download) download(`/attachments/${res.download}`).catch(() => undefined);
     if (res.open) navigate(`/m/${res.open.model}/${res.open.id}`, { state: { flash: res.message } });
@@ -227,7 +231,14 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
             def.actions
               .filter((a) => matches(a.visibleIf, record))
               .map((a) => (
-                <button key={a.key} type="button" className={`btn${a.primary ? ' primary' : ''}`} disabled={dirty} title={dirty ? 'Erst speichern' : undefined} onClick={() => startAction(a)}>
+                <button
+                  key={a.key}
+                  type="button"
+                  className={`btn${a.primary ? ' primary' : ''}`}
+                  disabled={dirty}
+                  title={dirty ? 'Erst speichern' : a.approval ? 'Braucht unter Umständen eine Freigabe – siehe Freigabe-Leiste' : undefined}
+                  onClick={() => startAction(a)}
+                >
                   {a.label}
                 </button>
               ))}
@@ -282,6 +293,19 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
         </p>
       )}
 
+      {!isNew && def.actions.some((a) => a.approval) && (
+        <ApprovalPanel
+          model={def.name}
+          id={Number(id)}
+          dirty={dirty}
+          onMessage={setMessage}
+          onChanged={() => {
+            qc.invalidateQueries({ queryKey: ['history', def.name, id] });
+            qc.invalidateQueries({ queryKey: ['record', def.name, id] });
+          }}
+        />
+      )}
+
       {def.duplicateCheck && canEdit && (
         <DuplicateHint
           model={def.name}
@@ -328,6 +352,16 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                     readOnly={!canEdit}
                     error={fieldErrors[f.key]}
                     onChange={(v) => change(f.key, v)}
+                  />
+                ) : f.type === 'json' && f.widget === 'approval' ? (
+                  <ApprovalRuleEditor
+                    key={f.key}
+                    record={values}
+                    value={values[f.key] as Partial<ApprovalSpec> | null | undefined}
+                    readOnly={!canEdit}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                    onAction={(k) => change('action', k)}
                   />
                 ) : f.type === 'json' && f.widget === 'automation' ? (
                   <AutomationEditor

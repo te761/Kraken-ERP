@@ -4580,6 +4580,58 @@ export const customAreaRoles = pgTable(
   (t) => [primaryKey({ columns: [t.areaId, t.roleId] })],
 );
 
+/* ───────────── Freigaberegeln ───────────── */
+
+/** Ein Knopf (Modell + Aktion) braucht unter Bedingungen erst die Freigabe einer Rolle oder Person */
+export const approvalRules = pgTable(
+  'approval_rules',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    model: varchar('model', { length: 50 }).notNull(),
+    action: varchar('action', { length: 60 }).notNull(),
+    /** Bedingungen wie bei den Automatisierungen ({ conditions: [{ field, op, value }] }); leer = immer */
+    spec: jsonb('spec').$type<{ conditions: { field: string; op: string; value: string }[] }>().notNull().default({ conditions: [] }),
+    roleId: integer('role_id').references(() => roles.id),
+    userId: integer('user_id').references(() => users.id),
+    /** die eigene Anfrage gibt jemand anderes frei */
+    fourEyes: boolean('four_eyes').notNull().default(true),
+    /** Freigebende bei einer Anfrage benachrichtigen */
+    notify: boolean('notify').notNull().default(true),
+    message: text('message'),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('approval_rules_user_idx').on(t.userId)],
+);
+
+export const approvalRequests = pgTable('approval_requests', {
+  id: serial('id').primaryKey(),
+  ruleId: integer('rule_id')
+    .notNull()
+    .references(() => approvalRules.id),
+  model: varchar('model', { length: 50 }).notNull(),
+  recordId: integer('record_id').notNull(),
+  action: varchar('action', { length: 60 }).notNull(),
+  recordName: varchar('record_name', { length: 300 }).notNull(),
+  actionLabel: varchar('action_label', { length: 100 }).notNull(),
+  companyId: integer('company_id').references(() => companies.id),
+  /** pending | approved | rejected | withdrawn | used */
+  state: varchar('state', { length: 12 }).notNull().default('pending'),
+  note: text('note'),
+  requestedBy: integer('requested_by')
+    .notNull()
+    .references(() => users.id),
+  decidedBy: integer('decided_by').references(() => users.id),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+  decisionNote: text('decision_note'),
+  /** Stand des Datensatzes bei der Freigabe: später geändert = Freigabe gilt nicht mehr */
+  recordUpdatedAt: timestamp('record_updated_at', { withTimezone: true }),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  ...tracking,
+});
+
 /* ───────────── QM: Dokumentenlenkung ───────────── */
 
 export const qmDocTypes = pgTable('qm_doc_types', {

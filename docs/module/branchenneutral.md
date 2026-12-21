@@ -1,4 +1,4 @@
-## Branchenneutral: eigene Felder und Bereiche, Vorlagenpakete, Module
+## Branchenneutral: eigene Felder und Bereiche, Freigaberegeln, Vorlagenpakete, Module
 
 Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt als Daten dazu:
 - **Eigene Felder** (Einstellungen › Eigene Felder, wie Odoo Studio): Feld an einem Bereich anlegen (Text, Zahl, Betrag, Datum, Ja/Nein, Auswahl, Verweis …), mit Abschnitt im Formular, Liste, Suche und Pflicht.
@@ -25,6 +25,15 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - Das Stammdatenblatt („Drucken“) folgt dem angepassten Formular.
   - Felder, die später dazukommen (neue eigene Felder, neue Felder nach einem Update), erscheinen hinten in ihrem Abschnitt. „Standard“ setzt Formular oder Liste zurück.
   - Gespeichert in `view_settings` (je Bereich eine Zeile), Wirkung in `apps/api/src/core/views.ts`.
+- **Freigaberegeln** (Einstellungen › Freigaberegeln, wie „Approval Rules“ in Odoo Studio; nur Administratoren): ein Knopf braucht unter Bedingungen erst die Freigabe einer Rolle oder Person – z. B. „Bestellen“ bei Bestellungen ab 5.000 € durch die Geschäftsführung.
+  - Regel: Bereich, **Knopf**, **Bedingungen** wie bei den Automatisierungen (Feld, Vergleich, Wert; alle müssen zutreffen; ohne Bedingung immer), **Rolle und/oder Person**, die freigibt, ein **Hinweis** (steht in der Meldung), **Vier-Augen-Prinzip** (Standard: an) und **Benachrichtigen** (Standard: an).
+  - Ohne gültige Freigabe bricht der Knopf mit einer Meldung ab – auch für mehrere ausgewählte Datensätze und in Automatisierungen. Mehrere Regeln am selben Knopf brauchen jede ihre Freigabe.
+  - Am Datensatz zeigt eine **Freigabe-Leiste**, was fehlt, wer freigibt und wie es steht. Dort **Freigabe anfragen** (mit Begründung), **freigeben**, **ablehnen** (mit Grund) und **zurückziehen** (nur, wer angefragt hat). Alles landet als Notiz im Verlauf des Datensatzes.
+  - Freigebende werden benachrichtigt (App bzw. E-Mail, wie eingestellt) und finden die Anfragen im Menü **Freigaben** (die Rolle einer Regel bekommt dafür das Leserecht). Wer angefragt hat, erfährt die Entscheidung.
+  - Eine Freigabe gilt, bis der Knopf gedrückt wird (dann ist sie verbraucht – beim nächsten Mal wieder anfragen) oder bis jemand den Datensatz ändert (dann bitte neu anfragen).
+  - Ohne Vier-Augen-Prinzip gibt frei, wer freigeben darf, gleich beim Drücken des Knopfs (mit Eintrag unter Freigaben).
+  - Ausschalten („Aktiv“) nimmt die Regel sofort aus der Wirkung. Löschen geht nur, solange es keine Anfragen gibt.
+  - Technisch: Tabellen `approval_rules` und `approval_requests` (Migration 0180). Wer freigeben darf, das Vier-Augen-Prinzip und die erlaubten Übergänge prüft die Datenbank; die Sperre am Knopf steht in `apps/api/src/core/approvals.ts`. Vorlagenpakete enthalten keine Freigaberegeln (sie verweisen auf Rollen und Personen der Installation).
 - **Eigene Bezeichnungen** (Einstellungen › Eigene Bezeichnungen): Bereiche und Felder umbenennen, z. B. „Aufmaß“ → „Leistungsnachweis“ oder das Feld „Frist“ der Aufgaben → „Fertig bis“. Gilt in Menü, Listen, Formularen, Export und Automatisierungen; Löschen stellt den Standard wieder her.
 - **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): eigene Bereiche (ohne Rollen), Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, angepasste Formulare und Listen (Vorbelegung eines Verweises mit Namen; was es im Ziel nicht gibt, entfällt), Geräte-Arten, Steuerhinweise, Ticketkategorien und Automatisierungen.
   - **Eigene Einrichtung exportieren** lädt das alles als Paketdatei herunter; „Paketdatei installieren …“ spielt sie in einem anderen Kraken ein (z. B. vom Test- ins Livesystem). Geschäftsdaten sind nicht enthalten.

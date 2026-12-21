@@ -16069,3 +16069,222 @@ describe('Eigene Bereiche', () => {
     assert.equal((await metaOf(admin, 'x_pruefbericht')).defaultView, 'list', 'ohne Phasen: Liste');
   });
 });
+
+describe('Freigaberegeln', () => {
+  let gf, vera, gina, otto, rule, small, big;
+  const users = {};
+  const followup = (who, id) => who.post(`/models/lead/${id}/actions/followup`, { nextActionOn: '2026-12-01' });
+  const status = async (who, id) => (await who.get(`/approvals/record/lead/${id}`)).data.actions.find((a) => a.key === 'followup');
+  const query = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const sales = roles.find((r) => r.name === 'Vertrieb').id;
+    gf = (await admin.post('/models/role', { name: 'Geschäftsführung (Freigaben)', permissions: ['company.read'] })).data.id;
+    for (const [key, name, login, roleIds] of [
+      ['vera', 'Vera Vertrieb', 'vera.freigabe@example.com', [sales]],
+      ['gina', 'Gina Geschäftsführung', 'gina.freigabe@example.com', [gf]],
+      ['otto', 'Otto Kollege', 'otto.freigabe@example.com', [sales]],
+    ]) {
+      const r = await admin.post('/models/user', { name, login, password: 'freigabe-123', companyId: 1, roleIds });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      users[key] = r.data.id;
+    }
+    vera = await login('vera.freigabe@example.com', 'freigabe-123');
+    otto = await login('otto.freigabe@example.com', 'freigabe-123');
+    const s = await vera.post('/models/lead', { customerType: 'private', contactName: 'Frau Klein', expectedRevenue: '500' });
+    const b = await vera.post('/models/lead', { customerType: 'business', companyName: 'Großbau AG', contactName: 'Herr Groß', expectedRevenue: '25000' });
+    assert.equal(s.status, 201, JSON.stringify(s.data));
+    assert.equal(b.status, 201, JSON.stringify(b.data));
+    [small, big] = [s.data.id, b.data.id];
+  });
+
+  after(async () => {
+    await query(`DELETE FROM approval_requests`);
+    await query(`DELETE FROM approval_rules`);
+  });
+
+  test('Regel anlegen: Knopf, Bedingungen und Freigebende werden geprüft; die Rolle sieht danach die Freigaben', async () => {
+    const base = { name: 'Wiedervorlage ab 10.000 €', model: 'lead', action: 'followup', spec: { conditions: [{ field: 'expectedRevenue', op: 'gte', value: '10000' }] }, message: 'Bitte vorher mit der Geschäftsführung sprechen.' };
+    let r = await admin.post('/models/approval_rule', base);
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.roleId, JSON.stringify(r.data));
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf, action: 'gibtsnicht' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Welcher Knopf/);
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf, spec: { conditions: [{ field: 'gibtsnicht', op: 'eq', value: '1' }] } });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.spec, JSON.stringify(r.data));
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf, model: 'approval_request', action: 'approve' });
+    assert.equal(r.status, 400, 'keine Regel auf die Freigaben selbst');
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    rule = r.data;
+    assert.equal(rule.fourEyes, true);
+    assert.equal(rule.notify, true);
+    const role = (await admin.get(`/models/role/${gf}`)).data;
+    assert.ok(role.permissions.includes('approval_request.read'), role.permissions.join(','));
+    gina = await login('gina.freigabe@example.com', 'freigabe-123');
+    const lead = (await vera.get('/meta')).data.find((m) => m.name === 'lead');
+    assert.equal(lead.actions.find((a) => a.key === 'followup').approval, true);
+    assert.equal(lead.actions.find((a) => a.key === 'visit').approval, undefined);
+  });
+
+  test('Knopf ohne Freigabe gesperrt (nur wenn die Bedingung zutrifft); anfragen, benachrichtigen, freigeben, ausführen, verbraucht', async () => {
+    assert.equal((await followup(vera, small)).status, 200, 'kleiner Lead: keine Freigabe nötig');
+    let r = await followup(vera, big);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /„Wiedervorlage“ braucht erst eine Freigabe: Wiedervorlage ab 10\.000 €\. Bitte vorher mit der Geschäftsführung sprechen\./);
+
+    let s = await status(vera, big);
+    assert.equal(s.ready, false);
+    assert.equal(s.canRequest, true);
+    assert.equal(s.rules[0].approver, 'Rolle Geschäftsführung (Freigaben)');
+    assert.equal(s.rules[0].request, null);
+    assert.equal((await status(vera, small)), undefined, 'kleiner Lead: keine Leiste');
+
+    r = await vera.post(`/approvals/record/lead/${big}/followup/request`, { note: 'Großkunde, Termin eilt' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await vera.post(`/approvals/record/lead/${big}/followup/request`, {});
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /schon angefragt/);
+    s = await status(vera, big);
+    assert.equal(s.canRequest, false);
+    assert.equal(s.rules[0].request.state, 'pending');
+    assert.equal(s.rules[0].canWithdraw, true);
+    assert.equal(s.rules[0].canDecide, false);
+
+    const note = await query(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'approval'`, [users.gina]);
+    assert.equal(note.length, 1);
+    assert.match(note[0].title, /^Freigabe erbeten: Wiedervorlage – /);
+    assert.match(note[0].url, /^\/m\/approval_request\/\d+$/);
+    assert.equal((await query(`SELECT 1 FROM notifications WHERE user_id = $1 AND topic = 'approval'`, [users.vera])).length, 0, 'nicht an sich selbst');
+
+    // sehen: wer angefragt hat und wer freigeben darf – nicht die Kollegen
+    const mine = (await vera.get('/models/approval_request')).status;
+    assert.equal(mine, 403, 'ohne Leserecht keine Liste – die Leiste am Datensatz genügt');
+    const list = (await gina.get('/models/approval_request')).data;
+    assert.equal(list.total, 1);
+    const req = list.items[0];
+    assert.equal(req.state, 'pending');
+    assert.equal(req.actionLabel, 'Wiedervorlage');
+    assert.equal(req.note, 'Großkunde, Termin eilt');
+    assert.equal((await gina.get(`/approvals/record/lead/${big}`)).status, 403, 'Gina darf Leads nicht lesen');
+
+    // nur Freigebende; Ablehnen braucht einen Grund
+    r = await vera.post(`/approvals/${req.id}/approve`, {});
+    assert.equal(r.status, 403);
+    assert.match(r.data.message, /Freigeben oder ablehnen dürfen nur Mitglieder der Rolle Geschäftsführung \(Freigaben\)/);
+    r = await otto.post(`/approvals/${req.id}/approve`, {});
+    assert.equal(r.status, 404, 'fremde Anfrage: nicht sichtbar');
+    r = await gina.post(`/models/approval_request/${req.id}/actions/reject`, { decisionNote: '  ' });
+    assert.equal(r.status, 400);
+    r = await gina.post(`/models/approval_request/${req.id}/actions/approve`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'approved');
+    assert.equal((await gina.post(`/approvals/${req.id}/reject`, { note: 'doch nicht' })).status, 409, 'schon entschieden');
+
+    const back = await query(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'approval'`, [users.vera]);
+    assert.equal(back.length, 1);
+    assert.match(back[0].title, /^Freigegeben: Wiedervorlage – /);
+    assert.equal(back[0].url, `/m/lead/${big}`);
+
+    s = await status(vera, big);
+    assert.equal(s.ready, true);
+    assert.equal(s.rules[0].valid, true);
+    r = await followup(vera, big);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const used = (await query(`SELECT state, used_at FROM approval_requests WHERE id = $1`, [req.id]))[0];
+    assert.equal(used.state, 'used');
+    assert.ok(used.used_at);
+    // verbraucht: beim nächsten Mal wieder anfragen
+    assert.equal((await followup(vera, big)).status, 409);
+
+    const notes = (await query(`SELECT body FROM messages WHERE model = 'lead' AND record_id = $1 ORDER BY id`, [big])).map((m) => m.body);
+    assert.ok(notes.some((b) => b === 'Freigabe für „Wiedervorlage“ angefragt (Wiedervorlage ab 10.000 €): Großkunde, Termin eilt'), notes.join(' | '));
+    assert.ok(notes.some((b) => b === '„Wiedervorlage“ freigegeben (Wiedervorlage ab 10.000 €)'), notes.join(' | '));
+  });
+
+  test('Änderung nach der Freigabe macht sie ungültig; zurückziehen; Ablehnung mit Grund', async () => {
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    let [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    assert.equal((await gina.post(`/approvals/${req.id}/approve`, { note: 'ok' })).status, 200);
+    assert.equal((await vera.patch(`/models/lead/${big}`, { contactName: 'Herr Größer' })).status, 200);
+    let s = await status(vera, big);
+    assert.equal(s.rules[0].valid, false);
+    assert.equal(s.rules[0].request.stale, true);
+    assert.equal(s.canRequest, true);
+    assert.equal((await followup(vera, big)).status, 409);
+
+    // zurückziehen nur, wer angefragt hat
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    assert.equal((await gina.post(`/approvals/${req.id}/withdraw`, {})).status, 403);
+    assert.equal((await vera.post(`/approvals/${req.id}/withdraw`, {})).status, 200);
+    assert.equal((await status(vera, big)).rules[0].request.state, 'withdrawn');
+
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    let r = await gina.post(`/approvals/${req.id}/reject`, {});
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.decisionNote);
+    assert.equal((await gina.post(`/approvals/${req.id}/reject`, { note: 'Budget ist aufgebraucht' })).status, 200);
+    s = await status(vera, big);
+    assert.equal(s.rules[0].request.state, 'rejected');
+    assert.equal(s.rules[0].request.decisionNote, 'Budget ist aufgebraucht');
+    assert.equal(s.rules[0].request.decidedBy, 'Gina Geschäftsführung');
+    assert.equal(s.canRequest, true, 'nach einer Ablehnung neu anfragen');
+    assert.match((await query(`SELECT title FROM notifications WHERE user_id = $1 AND topic = 'approval' ORDER BY id DESC LIMIT 1`, [users.vera]))[0].title, /^Abgelehnt: /);
+  });
+
+  test('Vier-Augen-Prinzip; ohne gibt frei, wer darf, gleich beim Ausführen; Regel ausschalten; Löschen nur ohne Anfragen', async () => {
+    // Vera ist jetzt auch selbst freigebende Person
+    assert.equal((await admin.patch(`/models/approval_rule/${rule.id}`, { userId: users.vera })).status, 200);
+    let s = await status(vera, big);
+    assert.equal(s.rules[0].approver, 'Rolle Geschäftsführung (Freigaben) oder Vera Vertrieb');
+    assert.equal(s.rules[0].self, false);
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    const [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    let r = await vera.post(`/approvals/${req.id}/approve`, {});
+    assert.equal(r.status, 403);
+    assert.match(r.data.message, /Vier-Augen-Prinzip/);
+    assert.equal((await vera.post(`/approvals/${req.id}/withdraw`, {})).status, 200);
+
+    assert.equal((await admin.patch(`/models/approval_rule/${rule.id}`, { fourEyes: false })).status, 200);
+    s = await status(vera, big);
+    assert.equal(s.rules[0].self, true);
+    assert.equal(s.ready, true);
+    assert.equal(s.canRequest, false);
+    r = await followup(vera, big);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const self = (await query(`SELECT state, requested_by, decided_by FROM approval_requests WHERE record_id = $1 ORDER BY id DESC LIMIT 1`, [big]))[0];
+    assert.deepEqual(self, { state: 'used', requested_by: users.vera, decided_by: users.vera });
+    // Otto darf nicht freigeben: weiter gesperrt
+    assert.equal((await followup(otto, big)).status, 409);
+    // direkt in der Datenbank: freigegeben anlegen geht nur ohne Vier-Augen-Prinzip und als Freigebende
+    await assert.rejects(
+      query(`INSERT INTO approval_requests (rule_id, model, record_id, action, record_name, action_label, state, requested_by, decided_by) VALUES ($1, 'lead', $2, 'followup', 'x', 'x', 'approved', $3, $3)`, [rule.id, big, users.otto]),
+      /Eine Freigabe beginnt als Anfrage/,
+    );
+
+    // ausgeschaltet: keine Wirkung, keine Leiste
+    assert.equal((await admin.patch(`/models/approval_rule/${rule.id}`, { active: false })).status, 200);
+    assert.equal((await followup(otto, big)).status, 200);
+    assert.equal(await status(vera, big), undefined);
+    assert.equal((await vera.get('/meta')).data.find((m) => m.name === 'lead').actions.find((a) => a.key === 'followup').approval, undefined);
+
+    r = await admin.del(`/models/approval_rule/${rule.id}`);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /ausschalten statt löschen/);
+    const spare = (await admin.post('/models/approval_rule', { name: 'Ohne Anfragen', model: 'lead', action: 'lost', userId: users.gina })).data;
+    assert.equal((await admin.del(`/models/approval_rule/${spare.id}`)).status, 204);
+  });
+});

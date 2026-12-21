@@ -12,7 +12,7 @@ import { Combobox } from './Fields';
 
 /* ───────────── Aufbau (wie automation/spec.ts) ───────────── */
 
-interface Cond {
+export interface Cond {
   field: string;
   op: string;
   value: string;
@@ -405,7 +405,8 @@ function When({ ctx, set }: { ctx: Ctx; set: (p: Partial<AutomationSpec>) => voi
 
 /* ───────────── Bedingungen ───────────── */
 
-function Conditions(props: { ctx: Ctx; upTo: number; model: ModelMeta; conds: Cond[]; onChange: (c: Cond[]) => void }) {
+/** Bedingungen bearbeiten; ohne `ctx` ohne Platzhalter (z. B. Freigaberegeln: feste Werte) */
+export function Conditions(props: { ctx?: Ctx; upTo?: number; model: ModelMeta; conds: Cond[]; onChange: (c: Cond[]) => void }) {
   const fields = props.model.fields.filter((f) => FILTERABLE.includes(f.type) && !f.hidden);
   const setAt = (i: number, patch: Partial<Cond>) => props.onChange(props.conds.map((c, j) => (j === i ? { ...c, ...patch } : c)));
   return (
@@ -430,7 +431,7 @@ function Conditions(props: { ctx: Ctx; upTo: number; model: ModelMeta; conds: Co
                 </option>
               ))}
             </select>
-            {!['set', 'empty'].includes(c.op) && f && <ValueInput field={f} value={c.value} onChange={(value) => setAt(i, { value })} suggest={valueSuggestions(props.ctx, f, props.upTo, true)} multi={['eq', 'ne'].includes(c.op)} />}
+            {!['set', 'empty'].includes(c.op) && f && <ValueInput field={f} value={c.value} onChange={(value) => setAt(i, { value })} suggest={props.ctx ? valueSuggestions(props.ctx, f, props.upTo ?? 0, true) : []} multi={['eq', 'ne'].includes(c.op)} />}
             <button type="button" className="btn small" aria-label="Bedingung entfernen" onClick={() => props.onChange(props.conds.filter((_, j) => j !== i))}>
               ×
             </button>
@@ -448,6 +449,7 @@ function Conditions(props: { ctx: Ctx; upTo: number; model: ModelMeta; conds: Co
 function ValueInput(props: { field: FieldMeta; value: string; onChange: (v: string) => void; suggest: Group[]; multi?: boolean }) {
   const { field: f, value } = props;
   const placeholder = value.includes('{{');
+  const orPlaceholder = props.suggest.some((g) => g.items.length) ? ' oder Platzhalter' : '';
   let input: ReactNode;
   if (placeholder) input = <input value={value} onChange={(e) => props.onChange(e.target.value)} />;
   else if ((f.type === 'selection' || f.type === 'multiselect') && f.options) {
@@ -476,7 +478,7 @@ function ValueInput(props: { field: FieldMeta; value: string; onChange: (v: stri
       <input
         value={value}
         onChange={(e) => props.onChange(e.target.value)}
-        placeholder={f.type === 'date' ? 'JJJJ-MM-TT oder Platzhalter' : f.type === 'datetime' ? 'JJJJ-MM-TTThh:mm oder Platzhalter' : ''}
+        placeholder={f.type === 'date' ? `JJJJ-MM-TT${orPlaceholder}` : f.type === 'datetime' ? `JJJJ-MM-TTThh:mm${orPlaceholder}` : ''}
       />
     );
   return (
@@ -1029,14 +1031,21 @@ function UserChips(props: { value: number[]; onChange: (v: number[]) => void }) 
 
 /* ───────────── Zusammenfassung ───────────── */
 
+/** Bedingungen als Satz: „Betrag“ mindestens/ab 5000 und „Status“ ist Entwurf */
+export function conditionsText(model: ModelMeta | undefined, conds: Cond[]): string {
+  const label = (k: string) => model?.fields.find((f) => f.key === k)?.label ?? k;
+  const opt = (k: string, v: string) => model?.fields.find((f) => f.key === k)?.options?.find(([x]) => x === v)?.[1] ?? v;
+  return conds
+    .map((c) => `„${label(c.field)}“ ${opsFor(model?.fields.find((f) => f.key === c.field)).find(([k]) => k === c.op)?.[1] ?? c.op}${['set', 'empty'].includes(c.op) ? '' : ` ${c.value.split(',').map((v) => opt(c.field, v)).join('/')}`}`)
+    .join(' und ');
+}
+
 function describe(ctx: Ctx): string {
   const { trigger, spec, model, models } = ctx;
   const label = (m: ModelMeta | undefined, k: string) => m?.fields.find((f) => f.key === k)?.label ?? k;
   const opt = (k: string, v: string) => model?.fields.find((f) => f.key === k)?.options?.find(([x]) => x === v)?.[1] ?? v;
   const area = model ? `„${model.labelPlural}“` : 'diesem Bereich';
-  const conds = spec.conditions
-    .map((c) => `„${label(model, c.field)}“ ${opsFor(model?.fields.find((f) => f.key === c.field)).find(([k]) => k === c.op)?.[1] ?? c.op}${['set', 'empty'].includes(c.op) ? '' : ` ${c.value.split(',').map((v) => opt(c.field, v)).join('/')}`}`)
-    .join(' und ');
+  const conds = conditionsText(model, spec.conditions);
   let when = '';
   if (trigger === 'created') when = `Wenn ein Datensatz in ${area} angelegt wird${conds ? ` und gilt: ${conds}` : ''}`;
   else if (trigger === 'updated')

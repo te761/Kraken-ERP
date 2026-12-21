@@ -33,7 +33,7 @@ import { sendRecordMail } from '../notify/mail.controller';
 import { intArray, sendNotification } from '../notify/send';
 import { hasEvents, loadEventModels } from './eventModels';
 import { nextRun } from './schedule';
-import { type Action, checkSpec, type Condition, filterKey, isPersonField, missingRights, type Spec, type Trigger, actionLabel } from './spec';
+import { type Action, checkSpec, type Condition, conditionFilters, isPersonField, missingRights, type Spec, type Trigger, actionLabel } from './spec';
 import { fill, fillText, type ListContext, placeholders, type TemplateContext } from './template';
 
 type Row = Record<string, unknown>;
@@ -671,39 +671,9 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     return res.items.length > 0;
   }
 
-  /** Bedingungen als Listenfilter (f.feld=…, f.feld__ne=…); null = kann nicht zutreffen (Vergleich mit leerem Wert) */
+  /** Bedingungen als Listenfilter mit den Werten aus den Vorlagen; null = kann nicht zutreffen */
   private filters(def: ModelDef, conds: Condition[], t: TemplateContext): Record<string, string> | null {
-    const out: Record<string, string> = {};
-    for (const c of conds) {
-      const f = def.fields[c.field];
-      const v = fill(c.value, t, true);
-      let s = v === null || v === undefined ? '' : Array.isArray(v) ? v.join(',') : v instanceof Date ? v.toISOString() : String(v).trim();
-      if (f?.type === 'bool' && s !== '') s = /^(true|ja|1|wahr|yes)$/i.test(s) ? 'true' : 'false';
-      if (f?.type === 'date' && /^\d{4}-\d{2}-\d{2}T/.test(s)) s = s.slice(0, 10);
-      const key = filterKey(c);
-      switch (c.op) {
-        case 'eq':
-          out[key] = s === '' ? 'null' : s;
-          break;
-        case 'ne':
-          if (s === '') out[`${c.field}__set`] = 'true';
-          else out[key] = s;
-          break;
-        case 'set':
-          out[key] = 'true';
-          break;
-        case 'empty':
-          out[key] = 'false';
-          break;
-        case 'like':
-          if (s !== '') out[key] = s;
-          break;
-        default:
-          if (s === '') return null;
-          out[key] = s;
-      }
-    }
-    return out;
+    return conditionFilters(def, conds, (c) => fill(c.value, t, true));
   }
 
   /** Werte für Felder (Anlegen, Ändern, Eingaben eines Knopfs) aus den Vorlagen, passend zum Feldtyp */

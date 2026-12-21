@@ -35,6 +35,7 @@ import { allModels, canSeeField, columns, getModel, hasPermission, PERMISSION_AC
 import { isModelOn, isModuleOn } from './modules';
 import { mayNote, modelFor, requiresOk } from './access';
 import { arrange, listColumns, listSort, tweakOf } from './views';
+import { rulesFor } from './approvals';
 
 @Controller()
 export class RecordsController {
@@ -69,6 +70,8 @@ export class RecordsController {
             primary: !!a.primary,
             bulk: a.bulk || undefined,
             hasDefaults: !!a.defaults,
+            // Freigaberegel am Knopf: das Formular zeigt die Freigabe-Leiste
+            approval: rulesFor(m.name, a.key).length ? true : undefined,
             input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, hidden: f.hidden || undefined, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
         listActions: (m.listActions ?? [])

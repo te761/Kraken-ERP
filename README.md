@@ -30,7 +30,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 **Entwicklung**
 - [Mitmachen](CONTRIBUTING.md) · [Verhaltenskodex](CODE_OF_CONDUCT.md)
 - [Entwickeln, Aufbau, Modelle beschreiben](docs/entwicklung.md) · [Bibliotheken und Lizenzen](BIBLIOTHEKEN.md)
-- [Branchenneutral: eigene Felder und Bereiche, Formulare und Listen anpassen, Vorlagenpakete, Module](docs/module/branchenneutral.md) · [Automatisierungen ohne Programmierung](docs/module/automatisierungen.md)
+- [Branchenneutral: eigene Felder und Bereiche, Formulare und Listen anpassen, Freigaberegeln, Vorlagenpakete, Module](docs/module/branchenneutral.md) · [Automatisierungen ohne Programmierung](docs/module/automatisierungen.md)
 
 **Funktionen je Bereich**
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Abnahme und Mängel (Gewährleistung)](docs/module/abnahme-maengel.md) · [Genehmigungen und Auskünfte](docs/module/genehmigungen.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
@@ -94,6 +94,10 @@ interface and the documentation are **in German**, and several features are buil
   new menu of its own, with optional numbering, a board by phases, a calendar and a responsible person; fields are added
   in the form editor. Rights per role, history, notes, files, search, export, PDF, dashboards and automation rules work
   as for built-in areas. A link field can show its records as a list on the linked record (e.g. reports on the project)
+- Approval rules (like Odoo Studio's approval rules): a button, e.g. "Order" on purchase orders above 5,000 €, needs
+  approval by a role or person first; conditions as in automation rules, four-eyes principle, notifications, an
+  approval bar on the record (request, approve, reject, withdraw) and an approvals inbox. Applies to bulk actions and
+  automation rules too; an approval is used up when the button runs and lapses when the record changes
 - Native Android and iOS apps (to be published separately)
 
 **Stack:** NestJS (Node.js) and PostgreSQL 16 with Drizzle ORM, React web app with offline support, all in Docker

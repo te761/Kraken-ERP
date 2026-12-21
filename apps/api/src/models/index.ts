@@ -40,6 +40,7 @@ import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } f
 import { termModel } from './terms';
 import { viewSettingModel } from './viewSettings';
 import { customAreaModel } from './customAreas';
+import { approvalRequestModel, approvalRuleModel } from './approvals';
 import {
   employeeFunctionModel,
   lmsAssignmentModel,
@@ -210,6 +211,8 @@ export function registerAllModels() {
     termModel,
     viewSettingModel,
     customAreaModel,
+    approvalRuleModel,
+    approvalRequestModel,
     authProviderModel,
     authGroupRoleModel,
     deviceKindModel,

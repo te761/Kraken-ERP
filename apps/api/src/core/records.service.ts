@@ -16,6 +16,7 @@ import { actionSchema, createSchema, updateSchema } from './validation';
 import { checkRequired, withDefaults } from './views';
 import { docExpression, searchTerms, termsCondition } from '../search/search';
 import { namesFor, relatedIds } from './history';
+import { checkApprovals, consumeApprovals, type FilterSql } from './approvals';
 
 export interface ListParams {
   q?: string;
@@ -356,9 +357,21 @@ export class RecordsService {
         await tx.insert(messages).values({ model: def.name, recordId: id, body: text, createdBy: user.id });
       },
     };
+    // Freigaberegeln: ohne gültige Freigabe bricht der Knopf hier ab; nach dem Ausführen ist sie verbraucht
+    const approvals = await checkApprovals(tx, def, user, row, action, this.approvalFilter(user));
     const result = await action.run(row, data, ctx);
+    await consumeApprovals(tx, user, approvals);
     await this.audit(tx, def, id, 'action', user, { action: action.label });
     return result;
+  }
+
+  /**
+   * Bedingungen einer Freigaberegel als SQL – wie ein Listenfilter, aber ohne Feldrechte: eine Regel auf „Betrag“ gilt auch
+   * für jemanden, der den Betrag nicht sehen darf. Der Datensatz selbst ist schon mit den Rechten des Benutzers gelesen.
+   */
+  approvalFilter(user: UserContext): FilterSql {
+    const all: UserContext = { ...user, permissions: new Set(['*']) };
+    return (def, filters) => this.conditions(def, all, { filters, active: 'all' });
   }
 
   /** Aktion (bulk) für mehrere Datensätze in einer Transaktion, jeder in einem Sicherungspunkt – wie bulk() */

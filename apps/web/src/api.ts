@@ -221,6 +221,8 @@ export interface ActionMeta {
   /** auch für mehrere ausgewählte Datensätze in der Liste */
   bulk?: boolean;
   hasDefaults?: boolean;
+  /** Freigaberegel am Knopf: das Formular zeigt die Freigabe-Leiste */
+  approval?: boolean;
   input: FieldMeta[];
 }
 

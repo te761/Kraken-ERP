@@ -46,6 +46,7 @@ const APP_ICON: Record<string, string> = {
   Arbeitssicherheit: 'shield',
   Zeiterfassung: 'clock',
   Einstellungen: 'settings',
+  Freigaben: 'check',
   Dashboards: 'chart',
 };
 

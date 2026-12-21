@@ -5,6 +5,7 @@ import { AuthController, AuthGuard, Public } from './auth/auth';
 import { ErrorFilter } from './core/errors';
 import { RecordsController } from './core/records.controller';
 import { ViewsController } from './core/views.controller';
+import { ApprovalsController } from './core/approvals.controller';
 import { RecordsService } from './core/records.service';
 import { db } from './db/client';
 import { FormsController } from './forms/forms.controller';
@@ -56,7 +57,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, CalculationController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController, PrivacyController, CalendarController, EquipmentController, AutomationController, ViewsController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, CalculationController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController, PrivacyController, CalendarController, EquipmentController, AutomationController, ViewsController, ApprovalsController],
   providers: [
     RecordsService,
     EventsService,
