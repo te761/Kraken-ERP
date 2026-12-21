@@ -97,7 +97,7 @@ export const serviceContractModel = defineModel({
     amountPerPeriod: { label: 'Betrag je Zeitraum (netto)', type: 'money', readonly: true, list: true, group: 'billing' },
     amountPerYear: { label: 'Betrag im Jahr (netto)', type: 'money', readonly: true, group: 'billing' },
     priceAdjustPercent: { label: 'Preisanpassung % pro Jahr', type: 'decimal', group: 'billing', help: 'Positiv = Erhöhung; wird am Stichtag auf alle Positionen angewandt' },
-    priceAdjustOn: { label: 'Nächste Preisanpassung am', type: 'date', group: 'billing', help: 'Leer = keine automatische Anpassung; danach automatisch +12 Monate. Hinweis an die Verantwortlichen 60 Tage vorher; verpasste Stichtage werden auf einmal nachgeholt.' },
+    priceAdjustOn: { label: 'Nächste Preisanpassung am', type: 'date', group: 'billing', help: 'Leer = keine automatische Anpassung; danach automatisch +12 Monate. Hinweis an die Verantwortlichen 60 Tage vorher; verpasste Stichtage werden nachgeholt. Der neue Preis gilt ab dem Stichtag: Zeiträume, die vorher beginnen, kosten noch den alten Preis, ein Zeitraum über den Stichtag hinweg wird anteilig berechnet.' },
     paymentTermDays: { label: 'Zahlungsziel (Tage)', type: 'int', group: 'billing', help: 'Leer = vom Kunden' },
     lineIds: { label: 'Positionen', type: 'one2many', relation: 'service_contract_line', inverse: 'contractId', group: 'lines' },
     serviceMonths: { label: 'Termin vor Ort', type: 'selection', options: SERVICE, required: true, group: 'service' },

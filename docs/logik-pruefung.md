@@ -2,7 +2,7 @@
 
 - **Mahnen:** Die nächste Mahnstufe ist erst nach `DUNNING_GAP_DAYS` Tagen (Standard 7, die Frist des vorigen Schreibens) möglich; vorher meldet Kraken das früheste Datum.
 - **Leistungsbonus:** Die eigene Tagesleistung gibt eine andere Person frei (Datenbank-Regel); „Monat freigeben“ überspringt die eigenen Einträge.
-- **Serviceverträge:** Die Preisanpassung läuft vor der Rechnungserstellung (gilt ab dem Stichtag), der Tageslauf wird nie doppelt gestartet, und ein Vertrag endet erst, wenn die letzte Rechnung (nachträgliche Abrechnung) erzeugt ist.
+- **Serviceverträge:** Die Preisanpassung gilt ab dem Stichtag (genauer seit Logikprüfung 3, siehe unten), der Tageslauf wird nie doppelt gestartet, und ein Vertrag endet erst, wenn die letzte Rechnung (nachträgliche Abrechnung) erzeugt ist.
 - **Bestellungen:** Kam die Ware vor „als bestellt markieren“, springt die Bestellung beim Markieren sofort auf „geliefert“.
 - **Meine Tickets:** Dateien der Bearbeitenden (intern) sind für die anfragende Person nicht abrufbar.
 - **Mahnschreiben, Verzugszinsen:** Die letzte Mahnung nennt 9 Prozentpunkte über dem Basiszinssatz nur, wenn der Kunde ein Unternehmen ist (Kontakt als Firma oder zu einer Firma gehörend, § 288 Abs. 2 BGB), sonst 5 Prozentpunkte (§ 288 Abs. 1 BGB).
@@ -39,3 +39,11 @@
 - **Skonto:** Insgesamt höchstens das vereinbarte Skonto über alle Zahlungen (zurückgenommene heben ihres auf); Dialog und Bankabgleich rechnen mit dem Rest.
 - **Angebote zu einem Lead:** Variante oder eigene Leistung; beim Beauftragen einer Variante werden nur die anderen Varianten storniert, mit Vermerk am stornierten Angebot.
 - **Archivierte Aufmaße:** Freigegebene lassen sich nicht archivieren, archivierte nicht freigeben; bestehende archivierte Freigaben wurden zurückgenommen.
+
+## Logikprüfung 3
+
+- **Pause nach ArbZG § 4:** Die Pflichtpause richtet sich nach der Arbeitszeit nach Abzug der Pause, gerechnet aus der Anwesenheit (gestempelte Zeit plus Pausen ab 15 Minuten): über 6 Std. Arbeit 30 Min., über 9 Std. 45 Min.; abgezogen wird nur, was an gestempelter Pause fehlt. Bisher wurde die Pause aus der gestempelten Zeit allein bestimmt: 9:15 Std. ohne Pause ergaben 8:30 statt 8:45 Std. Arbeit, 9:30 Std. 8:45 statt 9:00; 6:20 Std. mit 15 Min. Pause zogen nur 5 statt 15 Min. ab. Gilt für die Tagesübersicht, „Abmelden vergessen“ und die Anzeige beim Stempeln. Bereits berechnete Tage ändern sich erst mit „Zeiten neu berechnen“ am Mitarbeiter.
+- **Vertragsrechnungen:** übernehmen vom Kunden die Steuerschuldnerschaft (§ 13b UStG, Rechnung ohne Umsatzsteuer), Skonto und Preisliste – wie Rechnungen aus dem Auftrag. Bisher stand auf ihnen Umsatzsteuer auch für Bauleister-Kunden.
+- **Preisanpassung bei Verträgen:** Jeder Zeitraum kostet den Preis, der ab dem Stichtag gilt. Der Tageslauf legt erst die fälligen Rechnungen an und passt danach die Preise an; was vor dem Stichtag beginnt, bekommt den alten Preis. Bisher kam die Anpassung zuerst: Bei nachträglicher Abrechnung kostete das Quartal vor dem Stichtag schon den neuen Preis, beim Nachholen auch alle früheren. Fällt der Stichtag auf den Beginn eines Zeitraums, gilt der neue Preis schon dafür. Liegt er mitten in einem Zeitraum, wird dieser geteilt: bis zum Stichtag alter, danach neuer Preis, anteilig nach Tagen. Die Positionen zeigen den neuen Preis in diesem Fall erst, wenn der Zeitraum berechnet ist.
+- **Halber Tag krank im Urlaub:** Fällt eine halbe Krankmeldung in einen ganzen Urlaubstag, geht nur diese Hälfte aufs Urlaubskonto zurück; die andere Hälfte bleibt Urlaub (eigener Eintrag). Bisher ging der ganze Tag zurück, und in der Tagesübersicht fehlte ein halber Tag. Storno der Krankmeldung stellt die Hälfte wieder her.
+- **Aufmaß mit Rabatt:** Aufmaßpositionen übernehmen den Rabatt der Auftragsposition; der Wert des Aufmaßes (und damit „freigegebene Aufmaße“ in der Nachkalkulation) entspricht der Rechnung. Bestehende Aufmaße wurden nachgerechnet, auch freigegebene und abgerechnete.

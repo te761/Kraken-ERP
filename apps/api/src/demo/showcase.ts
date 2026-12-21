@@ -56,6 +56,12 @@ function pastWorkdays(n: number): string[] {
   for (let i = 1; out.length < n && i < 200; i++) if (isoDow(day(-i)) <= 5) out.push(day(-i));
   return out.reverse();
 }
+/** die nächsten n Werktage (Mo–Fr) ab heute + offset Tage */
+function futureWorkdays(n: number, offset: number): string[] {
+  const out: string[] = [];
+  for (let i = offset; out.length < n && i < offset + 200; i++) if (isoDow(day(i)) <= 5) out.push(day(i));
+  return out;
+}
 
 export interface ShowcaseReport {
   sections: { name: string; ok: boolean; info: string }[];
@@ -482,6 +488,8 @@ export class Showcase {
       'Nina Hartmann': ['07:00', '15:30', [1, 2, 3, 4]],
     };
     const petra = this.who('petra');
+    // Urlaubsantrag in knapp zwei Wochen über drei Werktage: ein fester Abstand träfe am 20.12. nur Neujahr und Wochenende
+    const soon = futureWorkdays(3, 12);
     // Abwesenheiten zuerst (an diesen Tagen kein Stempel)
     const leaves: [string, number, string, string, boolean][] = [
       ['Ivan Petrov', 1, days[5], days[9], true],
@@ -490,7 +498,7 @@ export class Showcase {
       ['Tim Neumann', 6, days[2], days[2], true],
       ['Daniel Wolff', 5, days[24], days[24], true],
       ['Mehmet Yılmaz', 1, day(30), day(39), false],
-      ['Jonas Klein', 1, day(12), day(14), false],
+      ['Jonas Klein', 1, soon[0], soon[2], false],
     ];
     const off = new Set<string>();
     for (const [name, typeId, from, to, approve] of leaves) {

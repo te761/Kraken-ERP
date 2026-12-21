@@ -35,11 +35,51 @@ test('Mahnen prüft den Abstand erst ab der zweiten Stufe', () => {
   assert.match(s, /level > 0 \? dunningTooSoon\(record\.dunnedAt/);
 });
 
-test('Preisanpassung läuft vor der Rechnungserstellung und unter Sperre', () => {
+test('Preisanpassung unter Sperre: erst die fälligen Zeiträume (Stichtage bis zum Beginn vorher angewendet), dann die übrigen Stichtage', () => {
   const s = src('src/contracts/contracts.ts');
   const job = s.slice(s.indexOf('export async function runContractJobs'));
   assert.ok(job.indexOf('pg_advisory_xact_lock') > -1 && job.indexOf('pg_advisory_xact_lock') < job.indexOf('service_contracts_daily'));
-  assert.ok(job.indexOf('priceAdjustOn') < job.indexOf('invoiceContract('), 'Anpassung vor der Rechnung');
+  // Logikprüfung 3, Punkt 3: bisher kam die Anpassung zuerst – ein nachträglich berechnetes Quartal vor dem Stichtag bekam schon den neuen Preis
+  assert.ok(job.indexOf('invoiceContract(') > -1 && job.indexOf('invoiceContract(') < job.indexOf('applyPriceAdjustment('), 'Rechnungen vor den übrigen Stichtagen');
+  const inv = s.slice(s.indexOf('export async function invoiceContract'), s.indexOf('export async function scheduleContract'));
+  assert.ok(inv.indexOf('applyPriceAdjustment(tx, c, start)') > -1 && inv.indexOf('applyPriceAdjustment(tx, c, start)') < inv.indexOf('insert(invoices)'), 'Stichtage bis zum Beginn des Zeitraums vor der Rechnung');
+});
+
+test('Logikprüfung 3, Punkt 3: Rechnungszeitraum nach Preisstand – Stichtag mitten im Zeitraum teilt ihn, anteilig nach Tagen', () => {
+  const { pricePeriods, adjustDates, openPeriodStart } = createRequire(import.meta.url)('../dist/contracts/contracts.js');
+  assert.deepEqual(pricePeriods('2026-01-01', '2026-03-31', '2026-03-31', []), [{ from: '2026-01-01', to: '2026-03-31', steps: 0, share: 1 }]);
+  // Stichtag am Beginn: kein Abschnitt (die Anpassung gilt schon für den ganzen Zeitraum)
+  assert.equal(pricePeriods('2026-01-01', '2026-03-31', '2026-03-31', ['2026-01-01']).length, 1);
+  // jährlich, Stichtag 01.07.: 181 Tage alt, 184 Tage neu; der nächste Stichtag liegt nach dem Zeitraum
+  const y = pricePeriods('2026-01-01', '2026-12-31', '2026-12-31', ['2026-07-01', '2027-07-01']);
+  assert.deepEqual(y.map((p) => [p.from, p.to, p.steps, Math.round(p.share * 365)]), [['2026-01-01', '2026-06-30', 0, 181], ['2026-07-01', '2026-12-31', 1, 184]]);
+  // Vertrag endet am 30.09.: der zweite Abschnitt nur bis dahin, Anteile am vollen Jahr
+  const e = pricePeriods('2026-01-01', '2026-09-30', '2026-12-31', ['2026-07-01']);
+  assert.deepEqual(e.map((p) => [p.to, Math.round(p.share * 365)]), [['2026-06-30', 181], ['2026-09-30', 92]]);
+  assert.deepEqual(adjustDates('2025-11-15', '2026-12-20'), ['2025-11-15', '2026-11-15']);
+  assert.deepEqual(adjustDates(null, '2026-12-20'), []);
+  assert.equal(openPeriodStart({ billingMonths: 3, billingMode: 'arrears', nextInvoiceOn: '2027-01-01' }), '2026-10-01');
+  assert.equal(openPeriodStart({ billingMonths: 3, billingMode: 'advance', nextInvoiceOn: '2027-01-01' }), '2027-01-01');
+  assert.equal(openPeriodStart({ billingMonths: 0, billingMode: 'advance', nextInvoiceOn: null }), null);
+});
+
+test('Logikprüfung 3, Punkt 2: Vertragsrechnung mit § 13b, Skonto und Preisliste des Kunden', () => {
+  const inv = src('src/contracts/contracts.ts');
+  for (const f of ['reverseCharge: !!partner?.reverseCharge', 'skontoDays: partner?.skontoDays', 'skontoPercent: partner?.skontoPercent', 'priceListId: await partnerPriceList(']) {
+    assert.ok(inv.includes(f), f);
+  }
+});
+
+test('Logikprüfung 3, Punkte 1, 4, 5: Migration (Pause nach Anwesenheit, halber Krankheitstag, Aufmaß mit Rabatt)', () => {
+  const m = src('drizzle/0177_logic_audit_3.sql');
+  assert.match(m, /CREATE FUNCTION kraken_required_break\(presence int\)/);
+  assert.match(m, /deducted := kraken_break_deduction\(worked, brk\)/);
+  assert.doesNotMatch(m, /kraken_required_break\(worked\)|kraken_required_break\(total\)|kraken_required_break\(today_min\)/, 'keine Aufrufe mit der gestempelten Zeit allein');
+  assert.match(m, /keep_part := CASE WHEN NEW\.day_part <> 'full' AND v\.day_part = 'full'/);
+  assert.match(m, /AND NOT \(r\.day_part <> 'full' AND l\.day_part <> 'full' AND l\.day_part <> r\.day_part\)/);
+  assert.match(m, /GENERATED ALWAYS AS \(round\(quantity \* unit_price \* \(1 - discount \/ 100\), 2\)\) STORED/);
+  assert.match(src('drizzle/meta/_journal.json'), /"0177_logic_audit_3"/);
+  assert.doesNotMatch(src('src/attendance/attendance.controller.ts'), /kraken_required_break/);
 });
 
 test('Meine Tickets: Datei nur, wenn der Anfragende sie selbst angelegt hat (wie in der Liste)', () => {
