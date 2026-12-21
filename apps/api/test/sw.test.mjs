@@ -1,8 +1,7 @@
 /**
  * Service Worker der Weboberfläche (apps/web/public/sw.js) – ohne Browser: das Skript läuft in einer nachgebauten
- * Worker-Umgebung (self, caches, fetch). Hintergrund: Der Prozess-Editor (Node-RED) liegt unter /prozesse/ auf derselben
- * Herkunft. Die erste Fassung merkte sich beim Öffnen des Editors dessen Seite als Startseite der App und lieferte seine
- * Schnittstellen (z. B. /prozesse/flows) danach veraltet aus dem Speicher.
+ * Worker-Umgebung (self, caches, fetch). Hintergrund: Die erste Fassung konnte eine fremde Seite derselben Herkunft
+ * (den früheren Prozess-Editor) als Startseite der App behalten; deshalb verwirft die jetzige alte Speicher.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,15 +71,13 @@ function worker(net) {
 
 const html = (body, status = 200) => new Response(body, { status, headers: { 'content-type': 'text/html' } });
 
-test('Service Worker: Prozess-Editor (/prozesse/) und API laufen am Speicher vorbei', async () => {
+test('Service Worker: API läuft am Speicher vorbei', async () => {
   let rev = 0;
-  const w = worker((p) => (p === '/prozesse/flows' ? new Response(JSON.stringify({ rev: ++rev })) : p === '/prozesse/' ? html('NODE-RED') : html('APP')));
+  const w = worker((p) => (p.startsWith('/api/') ? new Response(JSON.stringify({ rev: ++rev })) : html('APP')));
   await w.handlers.install({ waitUntil: () => undefined });
-  assert.equal(await w.request('/prozesse/', 'navigate'), null, 'Seite des Editors geht direkt an den Browser');
-  assert.equal(await w.request('/prozesse/flows'), null);
-  assert.equal(await w.request('/api/models/partner'), null);
-  assert.equal(await w.cached('/prozesse/flows'), null);
-  assert.doesNotMatch((await w.cached('/')) ?? '', /NODE-RED/, 'Startseite der App bleibt die App');
+  assert.equal(await w.request('/api/models/partner'), null, 'geht direkt an den Browser');
+  assert.equal(await w.request('/api/hooks/anfrage'), null);
+  assert.equal(await w.cached('/api/models/partner'), null);
 });
 
 test('Service Worker: Startseite nur aus einer echten Seite, ohne Netz aus dem Speicher', async () => {
@@ -100,8 +97,8 @@ test('Service Worker: /assets/ aus dem Speicher, übrige Dateien erst aus dem Ne
   let version = 1;
   let online = true;
   const w = worker((p) => (online ? new Response(`${p} v${version}`) : null));
-  // Speicher der ersten Fassung (konnte die Seite des Editors enthalten)
-  await (await w.caches.open('kraken-shell-v1')).put(`${ORIGIN}/`, html('NODE-RED'));
+  // Speicher der ersten Fassung (konnte eine fremde Seite als Startseite enthalten)
+  await (await w.caches.open('kraken-shell-v1')).put(`${ORIGIN}/`, html('FREMD'));
   let done;
   await w.handlers.activate({ waitUntil: (p) => (done = p) });
   await done;

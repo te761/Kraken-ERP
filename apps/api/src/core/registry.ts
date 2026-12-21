@@ -145,12 +145,10 @@ export const PERMISSION_ACTIONS = [
   ['delete', 'Löschen'],
 ] as const;
 
-/** Rechte, die an keinem Modell hängen (z. B. für den Prozess-Editor Node-RED) */
+/** Rechte, die an keinem Modell hängen (z. B. Benachrichtigungen senden – auch für Automatisierungen) */
 export const EXTRA_PERMISSIONS: [string, string][] = [
   ['employee.private', 'Mitarbeiter: Privatdaten sehen und ändern (Anschrift, Geburtsdatum, Notizen, Ausweisnummer, Entlohnung, Urlaubsanspruch und -rest, Überstunden-Saldo) – alle anderen sehen nur ihre eigenen'],
-  ['notes.write', 'Notizen: an alle lesbaren Datensätze Notizen schreiben, auch ohne Bearbeiten-Recht (z. B. Dienstzugang Node-RED) – nicht an gesperrte'],
-  ['prozesse.edit', 'Prozess-Editor (Node-RED): Abläufe bearbeiten und übernehmen – die Abläufe handeln mit dem Dienstzugang von Kraken; neue öffentliche Webhooks gibt ein Administrator frei. Mit NODERED_ALLOW_CODE=1 wirkt das Recht nur noch wie „ansehen“ (Bearbeiten mit Code-Bausteinen = Serverzugang, nur Administratoren)'],
-  ['prozesse.view', 'Prozess-Editor (Node-RED): Abläufe nur ansehen'],
+  ['notes.write', 'Notizen: an alle lesbaren Datensätze Notizen schreiben, auch ohne Bearbeiten-Recht (z. B. Automatisierungen, Dienstzugang einer Anbindung) – nicht an gesperrte'],
   ['attendance.self', 'Zeiterfassung: selbst Kommen/Gehen buchen (App)'],
   ['attendance.kiosk', 'Zeiterfassung: Stempel-Terminal/Kiosk (RFID-Ausweise aller Mitarbeiter)'],
   ['leave.self', 'Abwesenheiten: selbst Urlaub beantragen und krank melden (App)'],
@@ -163,8 +161,8 @@ export const EXTRA_PERMISSIONS: [string, string][] = [
   ['sale_order.costing', 'Angebote: Kalkulation sehen und bearbeiten (Mittellohn, Einzelkosten, Zuschläge, kalkulierter Preis, Deckungsbeitrag, Preisblätter)'],
   ['project.costing', 'Projekte: Nachkalkulation sehen (Erlöse, Kosten und Ergebnis je Projekt) und Kostensätze je Stunde an Mitarbeitern und Unternehmen pflegen'],
   ['expense.approve', 'Spesen: alle Spesen prüfen (sonst nur die der eigenen Projekte und Mitarbeiter)'],
-  ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Node-RED)'],
-  ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Node-RED)'],
+  ['notification.send', 'Benachrichtigungen an andere Benutzer senden (z. B. Automatisierungen, Anbindungen über die API)'],
+  ['mail.send', 'E-Mails zu Datensätzen versenden, auch an Kunden und Lieferanten (z. B. Automatisierungen, Anbindungen über die API)'],
   ['lms.self', 'Meine Schulungen: eigene fällige Schulungen machen, Nachweise ansehen und hochladen'],
   ['qm.read', 'QM-Handbuch: gültige Dokumente lesen und Kenntnisnahme bestätigen, Prozesslandkarte ansehen'],
   ['ticket.self', 'Tickets: eigene Anliegen an interne Teams melden (Meine Tickets, z. B. IT)'],

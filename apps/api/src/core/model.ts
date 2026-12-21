@@ -116,8 +116,13 @@ export interface UserContext {
    */
   allCompanyIds?: number[];
   permissions: Set<string>;
-  /** Herkunft bei Dienstzugängen (Node-RED: Ablauf und Baustein, Kopf „X-Kraken-Source“) – steht im Verlauf (Issue #10) */
+  /**
+   * Herkunft einer Änderung, steht im Verlauf (Issue #10): bei Automatisierungen die Regel, bei Dienstzugängen
+   * (API-Schlüssel) die Angabe im Kopf „X-Kraken-Source“
+   */
   source?: string | null;
+  /** Läuft im Auftrag einer Automatisierung: deren Nummer und Tiefe der Kette (Schutz vor Schleifen, siehe userTransaction) */
+  automation?: { id: number; depth: number };
 }
 
 export interface HookContext {

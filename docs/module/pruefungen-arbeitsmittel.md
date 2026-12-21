@@ -109,7 +109,7 @@ kann als Kontakt eingetragen werden.
 
 Bei RCDs werden Auslösezeit und Auslösestrom erfasst (ohne Grenzwert in Kraken – der hängt vom Typ ab).
 
-**Regeln beim Speichern** (prüft die Datenbank, gilt auch für Import und Node-RED):
+**Regeln beim Speichern** (prüft die Datenbank, gilt auch für Import, API und Automatisierungen):
 
 - Prüfdatum nicht in der Zukunft; Prüfer ist Pflicht.
 - **Nicht bestanden** braucht die festgestellten Mängel. Das Gerät ist gesperrt, bis eine bestandene Prüfung folgt.

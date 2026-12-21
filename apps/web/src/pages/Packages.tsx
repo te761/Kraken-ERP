@@ -27,6 +27,7 @@ const PARTS: [string, string, string][] = [
   ['taxNotes', 'Steuerhinweis', 'Steuerhinweise'],
   ['terms', 'eigene Bezeichnung', 'eigene Bezeichnungen'],
   ['ticketCategories', 'Ticketkategorie', 'Ticketkategorien'],
+  ['automations', 'Automatisierung (ausgeschaltet)', 'Automatisierungen (ausgeschaltet)'],
 ];
 
 export function Packages() {

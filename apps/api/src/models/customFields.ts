@@ -1,6 +1,6 @@
 /**
  * Eigene Felder (wie Odoo Studio): Administratoren legen in der Oberfläche Felder an Bereichen an
- * (z. B. eine Kundennummer des Auftraggebers an Aufgaben). Sie erscheinen in Formular, Liste, Suche, Filter, Export, API und Node-RED.
+ * (z. B. eine Kundennummer des Auftraggebers an Aufgaben). Sie erscheinen in Formular, Liste, Suche, Filter, Export, API und Automatisierungen.
  * Werte stehen im JSONB <tabelle>.custom; Prüfung in der Datenbank (Migration 0044).
  */
 import { customFields } from '../db/schema';
@@ -62,7 +62,7 @@ export const customFieldModel = defineModel({
       list: true,
       search: true,
       group: 'main',
-      help: 'Leer = aus der Bezeichnung. In API, Export und Node-RED heißt das Feld x_<Kürzel>. Später nicht änderbar.',
+      help: 'Leer = aus der Bezeichnung. In API und Export heißt das Feld x_<Kürzel>. Später nicht änderbar.',
     },
     type: { label: 'Typ', type: 'selection', required: true, list: true, options: CUSTOM_FIELD_TYPES, group: 'main', help: 'Später nicht änderbar' },
     optionsText: {

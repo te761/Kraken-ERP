@@ -13,6 +13,8 @@ export const HIDDEN_TABLES = [
   'api_keys', 'revoked_tokens', 'auth_version', 'odoo_import_state', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
   'inbox_messages', 'health_checks', 'injuries', 'injury_body_parts', 'partner_banks', 'payroll_exports', '__drizzle_migrations',
   'lms_scorm_files', 'payroll_master_exports', 'job_runs', 'privacy_log', 'calendar_feeds',
+  // Automatisierungen: Regeln (Adressen der Webformulare), Protokoll mit Inhalten der Datensätze, Lesestand
+  'automations', 'automation_runs', 'automation_done', 'automation_cursor',
   // Angebotskalkulation: Einzelkosten und Zuschläge (Feldrecht „sale_order.costing“)
   'calc_schemes', 'calc_items',
 ];
@@ -60,7 +62,7 @@ export const READABLE_TABLES = [
   'measurement_sheets', 'measurements', 'modules', 'overtime_payouts', 'partners', 'payment_run_lines', 'payment_runs', 'payroll_surcharges', 'permits', 'price_list_items', 'price_lists', 'product_categories', 'products',
   'project_template_steps', 'project_templates', 'projects', 'purchase_order_lines', 'purchase_orders', 'qm_assessments', 'qm_chapters',
   'qm_doc_types', 'qm_doc_versions', 'qm_document_chapters', 'qm_document_departments', 'qm_document_roles', 'qm_documents', 'qm_hazards',
-  'qm_measures', 'qm_process_courses', 'qm_process_documents', 'qm_process_snapshots', 'qm_processes', 'qm_read_receipts', 'roles',
+  'qm_measures', 'qm_process_automations', 'qm_process_courses', 'qm_process_documents', 'qm_process_snapshots', 'qm_processes', 'qm_read_receipts', 'roles',
   'sale_order_lines', 'sale_orders', 'sequences', 'service_contract_devices', 'service_contract_lines', 'service_contracts',
   'stock_inventories', 'stock_inventory_lines', 'stock_locations', 'stock_moves', 'stock_quants', 'stock_reorder_rules', 'supplier_discounts', 'supplier_items', 'task_assignees', 'task_stages', 'tasks',
   'tax_exemptions', 'tax_notes', 'terms', 'text_snippets', 'ticket_categories', 'ticket_stages', 'ticket_team_members', 'ticket_teams', 'tickets', 'uoms', 'user_companies',

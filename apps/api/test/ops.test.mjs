@@ -48,7 +48,7 @@ describe('Betrieb: Sicherung und Wiederherstellung', () => {
   });
 
   test('Sicherung legt Dump, Prüfsummen und Protokoll an', async () => {
-    const r = run('backup.sh', [], { KRAKEN_SKIP_NODERED: '1' });
+    const r = run('backup.sh', []);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const [b] = backups();
     assert.ok(b);
@@ -64,7 +64,7 @@ describe('Betrieb: Sicherung und Wiederherstellung', () => {
     const [b] = backups();
     await q(`UPDATE thing SET v = 'nachher'`);
     assert.equal(await value(), 'nachher');
-    const r = run('restore.sh', [path.join(dir, b), '--yes'], { KRAKEN_SKIP_NODERED: '1' });
+    const r = run('restore.sh', [path.join(dir, b), '--yes']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(await value(), 'vorher');
     assert.equal(backups().length, 2, 'Sicherung des Stands vor der Wiederherstellung');
@@ -88,7 +88,7 @@ describe('Betrieb: Sicherung und Wiederherstellung', () => {
     mkdirSync(broken);
     writeFileSync(path.join(broken, 'db.dump'), readFileSync(path.join(dir, b, 'db.dump')));
     writeFileSync(path.join(broken, 'SHA256SUMS'), '0'.repeat(64) + '  db.dump\n');
-    let r = run('restore.sh', [broken, '--yes'], { KRAKEN_SKIP_NODERED: '1' });
+    let r = run('restore.sh', [broken, '--yes']);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /Prüfsummen/);
     assert.equal(await value(), 'lebt');
@@ -98,7 +98,7 @@ describe('Betrieb: Sicherung und Wiederherstellung', () => {
     writeFileSync(path.join(junk, 'db.dump'), 'kein dump');
     const sum = spawnSync('sha256sum', ['db.dump'], { cwd: junk, encoding: 'utf8' }).stdout;
     writeFileSync(path.join(junk, 'SHA256SUMS'), sum);
-    r = run('restore.sh', [junk, '--yes'], { KRAKEN_SKIP_NODERED: '1' });
+    r = run('restore.sh', [junk, '--yes']);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /unverändert/);
     assert.equal(await value(), 'lebt');
@@ -109,13 +109,13 @@ describe('Betrieb: Sicherung und Wiederherstellung', () => {
 
   test('Aufbewahrung entfernt alte Sicherungen, die neuesten bleiben; ein fehlgeschlagener Zweitkopie-Befehl gibt Exit 2', async () => {
     for (const d of ['2020-01-01_000000', '2020-01-02_000000', '2020-01-03_000000', '2020-01-04_000000']) mkdirSync(path.join(dir, d));
-    const r = run('backup.sh', [], { KRAKEN_SKIP_NODERED: '1', BACKUP_KEEP_DAYS: '14', BACKUP_KEEP_MIN: '3' });
+    const r = run('backup.sh', [], { BACKUP_KEEP_DAYS: '14', BACKUP_KEEP_MIN: '3' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const left = backups();
     assert.equal(left.filter((n) => n.startsWith('2020')).length, 0, 'alte Sicherungen entfernt');
     assert.ok(left.length >= 3);
     const before = backups().length;
-    const r2 = run('backup.sh', [], { KRAKEN_SKIP_NODERED: '1', BACKUP_AFTER_CMD: 'false' });
+    const r2 = run('backup.sh', [], { BACKUP_AFTER_CMD: 'false' });
     assert.equal(r2.status, 2, r2.stdout + r2.stderr);
     assert.equal(backups().length, before + 1, 'Sicherung bleibt liegen');
     const log = await q(`SELECT ok, note FROM backup_log ORDER BY id DESC LIMIT 1`);
@@ -126,7 +126,7 @@ describe('Betrieb: Sicherung und Wiederherstellung', () => {
   test('Schlägt die Sicherung fehl (Datenbank nicht erreichbar), bleibt kein Rest liegen und der Exit-Code ist 1', () => {
     const before = backups().length;
     const r = spawnSync('bash', [path.join(ROOT, 'scripts', 'backup.sh')], {
-      env: { ...process.env, KRAKEN_DIRECT_DB: BASE.replace(/\/[^/]*$/, '/gibt_es_nicht'), BACKUP_DIR: dir, KRAKEN_SKIP_NODERED: '1' },
+      env: { ...process.env, KRAKEN_DIRECT_DB: BASE.replace(/\/[^/]*$/, '/gibt_es_nicht'), BACKUP_DIR: dir },
       encoding: 'utf8',
     });
     assert.equal(r.status, 1, r.stdout + r.stderr);
@@ -136,8 +136,8 @@ describe('Betrieb: Sicherung und Wiederherstellung', () => {
 
   test('Zwei Sicherungen in derselben Sekunde überschreiben sich nicht', () => {
     const before = backups().length;
-    const a = run('backup.sh', [], { KRAKEN_SKIP_NODERED: '1' });
-    const b = run('backup.sh', [], { KRAKEN_SKIP_NODERED: '1' });
+    const a = run('backup.sh', []);
+    const b = run('backup.sh', []);
     assert.equal(a.status, 0, a.stderr);
     assert.equal(b.status, 0, b.stderr);
     assert.equal(backups().length, before + 2);

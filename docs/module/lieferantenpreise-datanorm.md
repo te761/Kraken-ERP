@@ -115,6 +115,6 @@ Was beim Einlesen geschieht:
   - Sperre eingelesener Importe;
   - `products.cost_price` mit 4 Nachkommastellen.
 - Rollen: **Einkauf** und **Stammdatenpflege** pflegen Lieferantenpreise und lesen Datanorm ein. **Lager**,
-  **Disposition**, **Faktura** und Node-RED lesen die Lieferantenpreise.
+  **Disposition**, **Faktura** und der Dienstzugang (API) lesen die Lieferantenpreise.
 - Neu im Rahmen: Aktionen für **mehrere ausgewählte Datensätze** in der Liste (`bulk: true` an der Aktion). Jeder
   Datensatz läuft für sich; was scheitert, meldet die Liste.

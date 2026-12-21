@@ -41,6 +41,8 @@ import { PrivacyController } from './privacy/privacy.controller';
 import { CalendarController } from './calendar/calendar.controller';
 import { EquipmentController } from './equipment/equipment.controller';
 import { LvController } from './billing/lv.controller';
+import { AutomationController } from './automation/automation.controller';
+import { AutomationService } from './automation/engine';
 
 @Controller('health')
 class HealthController {
@@ -53,10 +55,11 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, CalculationController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController, PrivacyController, CalendarController, EquipmentController],
+  controllers: [HealthController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, CalculationController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController, PrivacyController, CalendarController, EquipmentController, AutomationController],
   providers: [
     RecordsService,
     EventsService,
+    AutomationService,
     SearchService,
     ReaderService,
     DashboardsService,

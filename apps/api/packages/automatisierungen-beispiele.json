@@ -1,0 +1,753 @@
+{
+  "code": "automatisierungen-beispiele",
+  "name": "Automatisierungen: Beispiele",
+  "version": 1,
+  "description": "Beispielregeln für typische Abläufe: Bestellungen an Lieferanten, Erinnerungen, Freigaben, Website-Anfragen und Service-Formulare, Hinweise an Disposition, Vertrieb und Arbeitssicherheit, Wochenplan, Vertragsrechnungen und Zahlungserinnerungen. Alle Regeln kommen ausgeschaltet an – unter Einstellungen › Automatisierungen prüfen, Empfänger und Texte anpassen und einzeln einschalten.",
+  "automations": [
+    {
+      "name": "Bestellung bestellt – E-Mail mit PDF an den Lieferanten",
+      "description": "Sobald eine Bestellung als bestellt markiert ist, geht sie als PDF an die E-Mail-Adresse des Lieferanten. Antworten landen beim Unternehmen. Hat der Lieferant keine E-Mail-Adresse, steht der Fehler im Protokoll. Text im Schritt anpassen.",
+      "trigger": "state",
+      "model": "purchase_order",
+      "sequence": 10,
+      "spec": {
+        "stateTo": [
+          "sent"
+        ],
+        "actions": [
+          {
+            "type": "mail",
+            "target": "",
+            "toContact": true,
+            "subject": "Bestellung {{number}}",
+            "text": "Sehr geehrte Damen und Herren,\n\nanbei erhalten Sie unsere Bestellung {{number}}. Bitte bestätigen Sie uns Liefertermin und Preise kurz per Antwort auf diese E-Mail.\n\nMit freundlichen Grüßen\n{{companyId}}",
+            "pdf": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Liefertermin in 2 Tagen – Erinnerung an den Lieferanten",
+      "description": "Werktags um 8 Uhr: Bestellungen, die übermorgen geliefert werden sollen, gehen als Erinnerung an den Lieferanten. Vorlauf in der Bedingung ändern ({{heute+2}} = übermorgen).",
+      "trigger": "schedule",
+      "model": "purchase_order",
+      "sequence": 10,
+      "spec": {
+        "schedule": {
+          "every": "workday",
+          "time": "08:00"
+        },
+        "mode": "each",
+        "conditions": [
+          {
+            "field": "state",
+            "op": "eq",
+            "value": "sent"
+          },
+          {
+            "field": "expectedDate",
+            "op": "eq",
+            "value": "{{heute+2}}"
+          }
+        ],
+        "actions": [
+          {
+            "type": "mail",
+            "target": "",
+            "toContact": true,
+            "subject": "Erinnerung: Lieferung zu Bestellung {{number}} am {{expectedDate|datum}}",
+            "text": "Sehr geehrte Damen und Herren,\n\nwir erwarten die Lieferung zu unserer Bestellung {{number}} am {{expectedDate|datum}}. Bitte geben Sie uns kurz Bescheid, falls sich der Termin verschiebt.\n\nMit freundlichen Grüßen\n{{companyId}}",
+            "pdf": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "Überfällige Lieferungen – Hinweis an den Einkauf",
+      "description": "Werktags um 9 Uhr: Bestellungen, deren Liefertermin vorbei ist und die noch nicht eingegangen sind, als eine Liste an den Einkauf.",
+      "trigger": "schedule",
+      "model": "purchase_order",
+      "sequence": 10,
+      "spec": {
+        "schedule": {
+          "every": "workday",
+          "time": "09:00"
+        },
+        "mode": "summary",
+        "sort": "expectedDate",
+        "line": "{{number}} {{partnerId}}, Liefertermin {{expectedDate|datum}}",
+        "conditions": [
+          {
+            "field": "state",
+            "op": "eq",
+            "value": "sent"
+          },
+          {
+            "field": "expectedDate",
+            "op": "lt",
+            "value": "{{heute}}"
+          }
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [
+              "Einkauf"
+            ],
+            "title": "{{anzahl}} Lieferung(en) überfällig",
+            "text": "{{liste}}",
+            "url": "/m/purchase_order?f.state=sent&view=calendar",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Freigabe nötig – Bestellung an den Einkauf",
+      "description": "Eine Bestellung wartet auf Freigabe: der Einkauf bekommt Bescheid. Wer freigeben darf, regelt Kraken (Freigabegrenze, Vier-Augen-Prinzip) – hier nur, wer benachrichtigt wird.",
+      "trigger": "state",
+      "model": "purchase_order",
+      "sequence": 10,
+      "spec": {
+        "stateTo": [
+          "to_approve"
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [
+              "Einkauf"
+            ],
+            "title": "Freigabe erforderlich: Bestellung {{number}}",
+            "text": "{{partnerId}}\nBetrag: {{amountUntaxed|betrag}} netto",
+            "url": "",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Freigabe nötig – Materialanforderung an den Einkauf",
+      "description": "Eine Materialanforderung wartet auf Freigabe: der Einkauf bekommt Bescheid.",
+      "trigger": "state",
+      "model": "material_request",
+      "sequence": 10,
+      "spec": {
+        "stateTo": [
+          "to_approve"
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [
+              "Einkauf"
+            ],
+            "title": "Freigabe erforderlich: Materialanforderung {{number}}",
+            "text": "{{name}}\nGeschätzt: {{amountEstimated|betrag}} netto",
+            "url": "",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Wareneingang – Hinweis am Projekt",
+      "description": "Ware zu einer Bestellung mit Projekt ist eingegangen: Hinweis im Verlauf des Projekts.",
+      "trigger": "updated",
+      "model": "purchase_order",
+      "sequence": 10,
+      "spec": {
+        "fields": [
+          "receiptState"
+        ],
+        "conditions": [
+          {
+            "field": "projectId",
+            "op": "set",
+            "value": ""
+          },
+          {
+            "field": "receiptState",
+            "op": "ne",
+            "value": "none"
+          }
+        ],
+        "actions": [
+          {
+            "type": "note",
+            "target": "projectId",
+            "text": "Wareneingang zu Bestellung {{number}} ({{partnerId}}): {{receiptState}}."
+          }
+        ]
+      }
+    },
+    {
+      "name": "Abholbereit – Benachrichtigung an die anfordernde Person",
+      "description": "Material ist kommissioniert: die Person, die es angefordert hat, bekommt Bescheid (App oder E-Mail, wie sie es eingestellt hat); an der Anforderung steht ein Vermerk.",
+      "trigger": "updated",
+      "model": "material_request",
+      "sequence": 10,
+      "spec": {
+        "fields": [
+          "readyForPickup"
+        ],
+        "conditions": [
+          {
+            "field": "readyForPickup",
+            "op": "eq",
+            "value": "true"
+          }
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [],
+            "title": "Material abholbereit: {{number}}",
+            "text": "Das Material für {{number}} ({{name}}) ist kommissioniert und liegt zur Abholung bereit.",
+            "url": "",
+            "deputy": true,
+            "fields": [
+              "requestedBy"
+            ]
+          },
+          {
+            "type": "note",
+            "target": "",
+            "text": "Abholbereit – die anfordernde Person wurde benachrichtigt."
+          }
+        ]
+      }
+    },
+    {
+      "name": "Website-Anfrage – als Lead anlegen",
+      "description": "Das Kontaktformular der Website schickt seine Felder an /api/hooks/anfrage. Daraus wird ein Lead mit Quelle „Website“. Formularfelder: kundenart (private oder business), name, firma, email, telefon, strasse, plz, ort, nachricht – ein Beispiel steht unter „Wann“. Das Feld „website“ bleibt unsichtbar und leer; ist es gefüllt, war es ein Roboter (keine Anlage).",
+      "trigger": "webhook",
+      "sequence": 10,
+      "spec": {
+        "honeypot": "website",
+        "actions": [
+          {
+            "type": "create",
+            "model": "lead",
+            "values": [
+              {
+                "field": "customerType",
+                "value": "{{eingang.kundenart}}"
+              },
+              {
+                "field": "contactName",
+                "value": "{{eingang.name}}"
+              },
+              {
+                "field": "companyName",
+                "value": "{{eingang.firma}}"
+              },
+              {
+                "field": "email",
+                "value": "{{eingang.email}}"
+              },
+              {
+                "field": "phone",
+                "value": "{{eingang.telefon}}"
+              },
+              {
+                "field": "street",
+                "value": "{{eingang.strasse}}"
+              },
+              {
+                "field": "zip",
+                "value": "{{eingang.plz}}"
+              },
+              {
+                "field": "city",
+                "value": "{{eingang.ort}}"
+              },
+              {
+                "field": "description",
+                "value": "{{eingang.nachricht}}"
+              },
+              {
+                "field": "sourceId",
+                "value": "Website"
+              }
+            ]
+          }
+        ]
+      },
+      "hookPath": "anfrage"
+    },
+    {
+      "name": "Neue Anfrage – Hinweis an den Vertrieb",
+      "description": "Jede neue Anfrage (Lead) – von der Website, per Telefon oder von Hand angelegt – meldet sich beim Vertrieb mit Name, Ort und Quelle.",
+      "trigger": "created",
+      "model": "lead",
+      "sequence": 10,
+      "spec": {
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [
+              "Vertrieb"
+            ],
+            "title": "Neue Anfrage {{number}}: {{name}}",
+            "text": "{{city}} · Quelle: {{sourceId}}\n{{description}}",
+            "url": "",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Vertrag endet bald – Lead für ein Verlängerungsangebot",
+      "description": "Täglich: für gekündigte Serviceverträge, die in den nächsten 60 Tagen enden, einmal einen Lead für ein Folgeangebot anlegen – mit Kunde, Geschäftsbereich, Verantwortlichen und Jahresbetrag; Wiedervorlage in 7 Tagen, Vermerk am Vertrag. Für Verträge ohne automatische Verlängerung die Bedingung „Status ist Gekündigt“ durch „Verlängerung (Monate) ist 0“ ersetzen.",
+      "trigger": "schedule",
+      "model": "service_contract",
+      "sequence": 10,
+      "spec": {
+        "schedule": {
+          "every": "day",
+          "time": "06:30"
+        },
+        "mode": "each",
+        "once": true,
+        "conditions": [
+          {
+            "field": "state",
+            "op": "eq",
+            "value": "notice"
+          },
+          {
+            "field": "endDate",
+            "op": "lte",
+            "value": "{{heute+60}}"
+          }
+        ],
+        "actions": [
+          {
+            "type": "create",
+            "model": "lead",
+            "values": [
+              {
+                "field": "customerType",
+                "value": "business"
+              },
+              {
+                "field": "name",
+                "value": "Verlängerung {{number}} {{name}}"
+              },
+              {
+                "field": "partnerId",
+                "value": "{{partnerId}}"
+              },
+              {
+                "field": "businessAreaId",
+                "value": "{{businessAreaId}}"
+              },
+              {
+                "field": "userId",
+                "value": "{{userId}}"
+              },
+              {
+                "field": "expectedRevenue",
+                "value": "{{amountPerYear}}"
+              },
+              {
+                "field": "nextActionOn",
+                "value": "{{heute+7}}"
+              },
+              {
+                "field": "nextAction",
+                "value": "Verlängerungsangebot schicken"
+              },
+              {
+                "field": "description",
+                "value": "Vertrag {{number}} endet am {{endDate|datum}}."
+              }
+            ]
+          },
+          {
+            "type": "note",
+            "target": "",
+            "text": "Lead {{neu.number}} für ein Verlängerungsangebot angelegt."
+          }
+        ]
+      }
+    },
+    {
+      "name": "Service-Formular – als Ticket anlegen",
+      "description": "Das Service-/Störungsformular der Website schickt seine Felder an /api/hooks/service. Daraus wird ein Ticket (Eingang „Webformular“). Formularfelder: name, email, telefon, betreff, nachricht, kategorie (optional, Name einer Ticketkategorie, z. B. Störung). Den Kunden ordnet der Kundendienst im Ticket zu.",
+      "trigger": "webhook",
+      "sequence": 10,
+      "spec": {
+        "honeypot": "website",
+        "actions": [
+          {
+            "type": "create",
+            "model": "ticket",
+            "values": [
+              {
+                "field": "name",
+                "value": "Service-Formular: {{eingang.betreff}}"
+              },
+              {
+                "field": "contactName",
+                "value": "{{eingang.name}}"
+              },
+              {
+                "field": "contactEmail",
+                "value": "{{eingang.email}}"
+              },
+              {
+                "field": "contactPhone",
+                "value": "{{eingang.telefon}}"
+              },
+              {
+                "field": "description",
+                "value": "{{eingang.nachricht}}"
+              },
+              {
+                "field": "channel",
+                "value": "web"
+              },
+              {
+                "field": "categoryId",
+                "value": "{{eingang.kategorie}}"
+              }
+            ]
+          }
+        ]
+      },
+      "hookPath": "service"
+    },
+    {
+      "name": "Auftrag nicht erledigt – Hinweis an die Disposition",
+      "description": "Meldet ein Monteur einen Auftrag im Projekt als „nicht erledigt“, bekommt die Disposition sofort Kennung, Adresse und Grund. Der Auftrag bleibt zugeteilt und kann umgeplant werden.",
+      "trigger": "updated",
+      "model": "work_order",
+      "sequence": 10,
+      "spec": {
+        "fields": [
+          "notDoneReason"
+        ],
+        "conditions": [
+          {
+            "field": "notDoneReason",
+            "op": "set",
+            "value": ""
+          }
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [
+              "Disposition"
+            ],
+            "title": "Nicht erledigt: {{reference}} – {{street}}, {{city}}",
+            "text": "Grund: {{notDoneReason}}\nVersuch {{attempts}}\nDer Auftrag ist wieder offen und kann neu zugeteilt werden.",
+            "url": "/auftraege?projectId={{projectId.id}}",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Offene Aufträge – wöchentliche Übersicht für die Disposition",
+      "description": "Montags um 7 Uhr: für jedes Projekt, in dem noch Aufträge offen oder zugeteilt sind, eine Nachricht mit der Zahl; der Hinweis öffnet die Aufträge des Projekts.",
+      "trigger": "schedule",
+      "model": "work_order",
+      "sequence": 10,
+      "spec": {
+        "schedule": {
+          "every": "week",
+          "time": "07:00",
+          "weekday": 1
+        },
+        "mode": "group",
+        "groupBy": "projectId",
+        "limit": 1000,
+        "conditions": [
+          {
+            "field": "state",
+            "op": "eq",
+            "value": "open,assigned"
+          }
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [
+              "Disposition"
+            ],
+            "title": "{{gruppe}}: {{anzahl}} Aufträge offen",
+            "text": "",
+            "url": "/auftraege?projectId={{gruppe.id}}",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Abwesenheit – betroffene Einsätze an die Disposition",
+      "description": "Wird eine Abwesenheit genehmigt (oder genehmigt eingetragen), bekommt die Disposition die Einsätze der Person in diesem Zeitraum zum Umplanen. Nennt keinen Grund, nur den Zeitraum.",
+      "trigger": "state",
+      "model": "leave",
+      "sequence": 10,
+      "spec": {
+        "stateTo": [
+          "approved"
+        ],
+        "actions": [
+          {
+            "type": "find",
+            "model": "assignment",
+            "sort": "start",
+            "limit": 200,
+            "stopIfNone": true,
+            "line": "{{start|datum}}–{{end|datum}} {{label}} {{projectId}}",
+            "conditions": [
+              {
+                "field": "employeeId",
+                "op": "eq",
+                "value": "{{employeeId}}"
+              },
+              {
+                "field": "end",
+                "op": "gt",
+                "value": "{{dateFrom}}"
+              },
+              {
+                "field": "start",
+                "op": "lt",
+                "value": "{{dateTo}}T23:59:59"
+              }
+            ]
+          },
+          {
+            "type": "notify",
+            "roleNames": [
+              "Disposition"
+            ],
+            "title": "{{employeeId}} fehlt {{dateFrom|datum}}–{{dateTo|datum}}: {{gefunden.anzahl}} Einsätze betroffen",
+            "text": "Bitte umplanen:\n\n{{gefunden.liste}}",
+            "url": "/m/assignment?f.employeeId={{employeeId.id}}",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Wochenplan – jede Person bekommt ihre Einsätze der nächsten Woche",
+      "description": "Freitags um 12 Uhr: die Einsätze von Montag bis Sonntag der nächsten Woche, je Mitarbeiter als eine Nachricht an sein Benutzerkonto. Mitarbeiter ohne Benutzerkonto bekommen nichts.",
+      "trigger": "schedule",
+      "model": "assignment",
+      "sequence": 10,
+      "spec": {
+        "schedule": {
+          "every": "week",
+          "time": "12:00",
+          "weekday": 5
+        },
+        "mode": "group",
+        "groupBy": "employeeId",
+        "sort": "start",
+        "limit": 1000,
+        "line": "{{start|datum}}–{{end|datum}} {{label}} {{projectId}} {{vehicleId}}",
+        "conditions": [
+          {
+            "field": "start",
+            "op": "gte",
+            "value": "{{heute+3}}"
+          },
+          {
+            "field": "start",
+            "op": "lt",
+            "value": "{{heute+10}}"
+          }
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [],
+            "title": "Dein Wochenplan ab {{heute+3|datum}} ({{anzahl}} Einsätze)",
+            "text": "{{liste}}",
+            "url": "/heute",
+            "deputy": false,
+            "group": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Aufmaß freigegeben – Hinweis am Auftrag",
+      "description": "Wird ein Aufmaß freigegeben, steht im Verlauf des Auftrags: bereit zur Rechnung.",
+      "trigger": "state",
+      "model": "measurement",
+      "sequence": 10,
+      "spec": {
+        "stateTo": [
+          "approved"
+        ],
+        "actions": [
+          {
+            "type": "note",
+            "target": "orderId",
+            "text": "Aufmaß {{number}} ist freigegeben ({{amountUntaxed|betrag}} netto) – bereit zur Rechnung."
+          }
+        ]
+      }
+    },
+    {
+      "name": "Überfällige Wartungen – tägliche Benachrichtigung",
+      "description": "Werktags um 7 Uhr: überfällige Wartungstermine der Fahrzeuge als eine Liste an die Disposition.",
+      "trigger": "schedule",
+      "model": "vehicle_maintenance",
+      "sequence": 10,
+      "spec": {
+        "schedule": {
+          "every": "workday",
+          "time": "07:00"
+        },
+        "mode": "summary",
+        "sort": "plannedDate",
+        "line": "{{plannedDate|datum}} {{name}} ({{vehicleId}})",
+        "conditions": [
+          {
+            "field": "state",
+            "op": "eq",
+            "value": "planned"
+          },
+          {
+            "field": "plannedDate",
+            "op": "lt",
+            "value": "{{heute}}"
+          }
+        ],
+        "actions": [
+          {
+            "type": "notify",
+            "roleNames": [
+              "Disposition"
+            ],
+            "title": "Überfällige Wartungstermine ({{anzahl}})",
+            "text": "Folgende Wartungstermine sind überfällig:\n\n{{liste}}\n\nBitte neu planen oder als erledigt melden.",
+            "url": "/m/vehicle_maintenance?view=calendar",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Gefährlicher Mangel – sofort melden",
+      "description": "Wird bei einer Begehung ein gefährlicher Mangel festgestellt: Vermerk an der Begehung und Nachricht an die Arbeitssicherheit. Die Regeln selbst (Abschluss nur mit Maßnahme) prüft Kraken.",
+      "trigger": "created",
+      "model": "finding",
+      "sequence": 10,
+      "spec": {
+        "conditions": [
+          {
+            "field": "rating",
+            "op": "eq",
+            "value": "danger"
+          }
+        ],
+        "actions": [
+          {
+            "type": "note",
+            "target": "inspectionId",
+            "text": "Gefährlicher Mangel gemeldet: {{name}}. Arbeiten im betroffenen Bereich sofort einstellen, bis die Maßnahme umgesetzt ist."
+          },
+          {
+            "type": "notify",
+            "roleNames": [
+              "Arbeitssicherheit"
+            ],
+            "title": "Gefährlicher Mangel bei einer Begehung: {{name}}",
+            "text": "Frist: {{deadline|datum}}\nEmpfohlene Maßnahme: {{recommendedMeasures}}",
+            "url": "",
+            "deputy": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Vertragsrechnungen automatisch buchen und versenden",
+      "description": "Rechnungsentwürfe aus Serviceverträgen werden sofort gebucht und per E-Mail an den Kunden geschickt (Empfänger und Text wie im Dialog „Per E-Mail senden“). Erst einschalten, wenn die Vertragsrechnungen eine Weile von Hand geprüft wurden.",
+      "trigger": "created",
+      "model": "invoice",
+      "sequence": 10,
+      "spec": {
+        "conditions": [
+          {
+            "field": "serviceContractId",
+            "op": "set",
+            "value": ""
+          }
+        ],
+        "actions": [
+          {
+            "type": "action",
+            "target": "",
+            "action": "post",
+            "values": []
+          },
+          {
+            "type": "action",
+            "target": "",
+            "action": "send",
+            "values": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "Rechnung überfällig – Zahlungserinnerung per E-Mail",
+      "description": "Werktags um 9 Uhr: Rechnungen, die seit mehr als 7 Tagen überfällig sind und noch nicht gemahnt wurden, bekommen die Zahlungserinnerung (Mahnstufe 1) als PDF per E-Mail – derselbe Knopf wie „Mahnen“. Erst einschalten, wenn Mahntexte und Rechnungsadressen stimmen: es gehen echte E-Mails an Kunden. Wartefrist in der Bedingung ändern ({{heute-7}}).",
+      "trigger": "schedule",
+      "model": "invoice",
+      "sequence": 10,
+      "spec": {
+        "schedule": {
+          "every": "workday",
+          "time": "09:00"
+        },
+        "mode": "each",
+        "sort": "dueDate",
+        "conditions": [
+          {
+            "field": "state",
+            "op": "eq",
+            "value": "posted"
+          },
+          {
+            "field": "kind",
+            "op": "eq",
+            "value": "invoice"
+          },
+          {
+            "field": "dunningLevel",
+            "op": "eq",
+            "value": "0"
+          },
+          {
+            "field": "dueDate",
+            "op": "lt",
+            "value": "{{heute-7}}"
+          }
+        ],
+        "actions": [
+          {
+            "type": "action",
+            "target": "",
+            "action": "dun",
+            "values": [
+              {
+                "field": "sendMail",
+                "value": "ja"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

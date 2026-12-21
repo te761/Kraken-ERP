@@ -2607,6 +2607,222 @@ button.fb-badge {
   gap: 0.35rem;
 }
 
+/* Automatisierungen: Regel-Editor (components/AutomationEditor.tsx) */
+.au {
+  display: grid;
+  gap: 1rem;
+}
+
+.au-summary {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border-left: 3px solid var(--action);
+  border-radius: 8px;
+  background: var(--info-soft);
+  color: var(--ink);
+}
+
+.au-block {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+}
+
+.au-block h3 {
+  margin: 0;
+  font-family: var(--font-cond);
+  font-size: 1.05rem;
+}
+
+.au-block > .field-help {
+  margin: 0;
+}
+
+.au-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: 0.6rem 0.8rem;
+  align-items: start;
+}
+
+.au-grid > label,
+.au-label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+
+.au-grid .au-wide,
+.au-grid > p.au-wide {
+  grid-column: 1 / -1;
+}
+
+.au-grid label.au-check,
+.au-radio {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+
+.au-mode {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.au-mode legend {
+  padding: 0 0.3rem;
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+
+.au-inline {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.au-rows {
+  display: grid;
+  gap: 0.4rem;
+  justify-items: start;
+}
+
+.au-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+}
+
+.au-row > select {
+  flex: 0 1 14rem;
+}
+
+.au-eq {
+  color: var(--ink-3);
+}
+
+.au-value,
+.au-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 1 1 18rem;
+}
+
+.au-value > input,
+.au-value > .combo,
+.au-value > select:not(.au-ph),
+.au-text > input {
+  flex: 1 1 12rem;
+}
+
+.au-text.multi {
+  display: grid;
+  justify-items: start;
+}
+
+.au-text.multi textarea {
+  width: 100%;
+}
+
+select.au-ph {
+  flex: 0 1 11rem;
+  width: auto;
+  max-width: 16rem;
+  color: var(--ink-2);
+  font-size: 0.85rem;
+}
+
+.au-radio > input,
+.au-grid label.au-check > input {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+}
+
+.au-radio {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.au-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.au-chips > select,
+.au-chips > .combo {
+  flex: 0 1 12rem;
+}
+
+.au-x {
+  margin-left: 0.25rem;
+  padding: 0 0.15rem;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.au-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.au-step {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.au-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.au-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.au-code {
+  overflow-x: auto;
+  padding: 0.6rem 0.8rem;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.8rem;
+}
+
+.au-test .banner {
+  margin: 0;
+}
+
 /* Formulare im „Mein Tag“ */
 .day-forms {
   display: flex;

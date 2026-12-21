@@ -134,19 +134,14 @@ export function Layout() {
 
 /** App-Name und ihre Menüpunkte; auf dem Handy als aufklappbare Liste, bei vielen Punkten mit „Mehr“ */
 function AppMenu({ app }: { app: AppDef }) {
-  const first = app.entries.find((e) => !e.external) ?? app.entries[0];
+  const first = app.entries[0];
   const shown = app.entries.length > VISIBLE ? app.entries.slice(0, VISIBLE - 1) : app.entries;
   const more = app.entries.length > VISIBLE ? app.entries.slice(VISIBLE - 1) : [];
-  const item = (e: AppDef['entries'][number]) =>
-    e.external ? (
-      <a key={e.to} href={e.to} target="_blank" rel="noopener">
-        {e.label}
-      </a>
-    ) : (
-      <NavLink key={e.to} to={e.to} end={["/dashboards", "/schulungen", "/qm"].includes(e.to)}>
-        {e.label}
-      </NavLink>
-    );
+  const item = (e: AppDef['entries'][number]) => (
+    <NavLink key={e.to} to={e.to} end={["/dashboards", "/schulungen", "/qm"].includes(e.to)}>
+      {e.label}
+    </NavLink>
+  );
   return (
     <>
       <Link to={first.to} className="topbar-app">

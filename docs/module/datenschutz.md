@@ -97,7 +97,7 @@ Post auf einem Datenträger. Die Auskunft ist innerhalb eines Monats fällig (Ar
 | Lead / Ticket | Kontaktdaten, Beschreibung, Notizen, Dateien |
 
 In allen Fällen bleiben im Verlauf des Datensatzes nur Zeit, Benutzer und Art der Änderung stehen, die Werte werden
-gelöscht. Ebenso die gespeicherten Ereignisse (Node-RED) und Benachrichtigungen zum Datensatz.
+gelöscht. Ebenso die gespeicherten Ereignisse (für Automatisierungen und Anbindungen) und Benachrichtigungen zum Datensatz.
 
 **Was bleibt:**
 - Rechnungen, Gutschriften, Eingangsrechnungen, Zahlungen, Kontoumsätze, Aufträge, Bestellungen und ihre Dateien bleiben

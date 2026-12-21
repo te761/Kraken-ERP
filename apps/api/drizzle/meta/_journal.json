@@ -1240,6 +1240,13 @@
       "when": 1798125668795,
       "tag": "0176_permits",
       "breakpoints": true
+    },
+    {
+      "idx": 177,
+      "version": "7",
+      "when": 1798125728795,
+      "tag": "0177_automations",
+      "breakpoints": true
     }
   ]
 }

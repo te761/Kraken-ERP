@@ -8,6 +8,7 @@ import { ActionDialog } from '../components/ActionDialog';
 import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
 import { FormDataInput, FormSchema, FormSchemaEditor } from '../components/FormBuilder';
+import { AutomationEditor, AutomationSpec } from '../components/AutomationEditor';
 import { History, One2Many } from '../components/Related';
 import { displayName, matches } from '../format';
 import { useMeta, useModel, useSession } from '../session';
@@ -297,6 +298,16 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                   />
                 ) : f.type === 'json' && f.widget === 'formschema' ? (
                   <FormSchemaEditor key={f.key} value={values[f.key] as FormSchema | undefined} readOnly={!canEdit} error={fieldErrors[f.key]} onChange={(v) => change(f.key, v)} />
+                ) : f.type === 'json' && f.widget === 'automation' ? (
+                  <AutomationEditor
+                    key={f.key}
+                    record={{ ...values, id }}
+                    value={values[f.key] as Partial<AutomationSpec> | undefined}
+                    readOnly={!canEdit}
+                    dirty={dirty}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                  />
                 ) : (
                   <FieldRow
                     key={f.key}

@@ -33,6 +33,7 @@ import { renderEInvoice } from '../inbox/einvoice-view';
 import { RecordsService } from './records.service';
 import { allModels, canSeeField, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
 import { isModelOn, isModuleOn } from './modules';
+import { mayNote, modelFor, requiresOk } from './access';
 
 @Controller()
 export class RecordsController {
@@ -185,9 +186,9 @@ export class RecordsController {
   @Post('models/:model/:id/notes')
   async note(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const { text } = z.object({ text: z.string() }).parse(body);
-    // Notizen: Bearbeiten-Recht am Modell oder Lesen + „notes.write“ (Dienstzugang Node-RED); gesperrte Datensätze nie
+    // Notizen: Bearbeiten-Recht am Modell oder Lesen + „notes.write“ (z. B. Dienstzugang); gesperrte Datensätze nie
     const def = this.model(model, user, 'read');
-    if (!hasPermission(user.permissions, def.name, 'write') && !user.permissions.has('notes.write') && !user.permissions.has('*')) {
+    if (!mayNote(user, def)) {
       throw new ForbiddenException({ message: 'Dafür fehlen Ihnen die Rechte' });
     }
     await this.records.addNote(def, user, id, text);
@@ -352,14 +353,9 @@ export class RecordsController {
   }
 
   private model(name: string, user: UserContext, action: string): ModelDef {
-    const def = getModel(name);
-    if (!def) throw new NotFoundException({ message: `Unbekanntes Modell "${name}"` });
-    if (!isModelOn(def.name)) throw new NotFoundException({ message: `${def.labelPlural}: Modul ist ausgeschaltet` });
-    if (!hasPermission(user.permissions, def.name, action)) {
-      throw new ForbiddenException({ message: 'Dafür fehlen Ihnen die Rechte' });
-    }
-    return def;
+    return modelFor(name, user, action);
   }
+
 }
 
 /** Fester Standardwert der Spalte (z. B. true, 'DE', '19') als Vorbelegung für neue Datensätze. */
@@ -399,8 +395,3 @@ function contentDisposition(name: string, type: 'attachment' | 'inline' = 'attac
 }
 
 /** Zusatzrecht einer Aktion („modell.recht“) */
-function requiresOk(user: UserContext, requires?: string) {
-  if (!requires) return true;
-  const [model, action] = requires.split('.');
-  return hasPermission(user.permissions, model, action);
-}

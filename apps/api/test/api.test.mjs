@@ -326,7 +326,7 @@ describe('Rechte und Unternehmen', () => {
 
   test('Herkunft im Verlauf (Issue #10): nur bei Dienstzugängen übernommen, lesbar gemacht', async () => {
     const bot = (await admin.post('/models/user', { name: 'Dienst Herkunft', login: 'dienst.herkunft@example.com', password: 'dienst-1234', companyId: 1 })).data;
-    await admin.patch(`/models/user/${bot.id}`, { roleIds: (await admin.get('/models/role?q=Prozesse')).data.items.map((r) => r.id) });
+    await admin.patch(`/models/user/${bot.id}`, { roleIds: (await admin.get('/models/role?q=Dienstzugang')).data.items.map((r) => r.id) });
     const key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${bot.id}/actions/apiKey`, { name: 'Test' })).data.message)[1];
     const send = (token, src, body) => fetch(`${BASE}/models/lead`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-kraken-source': src }, body: JSON.stringify(body) }).then((r) => r.json());
     const viaKey = await send(key, encodeURIComponent('Ablauf Website · Anfrage → Lead (n1)\u0007'), { name: 'Lead über Ablauf', contactName: 'Frau Web' });
@@ -1607,14 +1607,14 @@ describe('Arbeitssicherheit', () => {
   });
 });
 
-describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
+describe('Ereignisse und API-Schlüssel (Dienstzugang)', () => {
   let key, bot, cursor;
   const act = (model, id, key_, body = {}) => admin.post(`/models/${model}/${id}/actions/${key_}`, body);
   before(async () => {
-    const { data: roles } = await admin.get('/models/role?q=Node-RED');
+    const { data: roles } = await admin.get('/models/role?q=Dienstzugang');
     assert.equal(roles.total, 1);
-    const u = (await admin.post('/models/user', { name: 'Node-RED', login: 'nodered@system.local', password: 'egal-lang-1234', companyId: 1, roleIds: [roles.items[0].id] })).data;
-    const r = await act('user', u.id, 'apiKey', { name: 'Node-RED' });
+    const u = (await admin.post('/models/user', { name: 'Anbindung', login: 'anbindung@system.local', password: 'egal-lang-1234', companyId: 1, roleIds: [roles.items[0].id] })).data;
+    const r = await act('user', u.id, 'apiKey', { name: 'Anbindung' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     key = /(kr_[A-Za-z0-9_-]+)/.exec(r.data.message)[1];
     bot = as(key);
@@ -1721,7 +1721,7 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     assert.equal(adminEvents.length, 1);
     // Notiz schreiben darf der Dienst (Leserecht + „notes.write“), wer nur lesen darf, nicht
     const p = (await admin.get('/models/partner?q=Geweckt')).data.items[0];
-    assert.equal((await bot.post(`/models/partner/${p.id}/notes`, { text: 'Von Node-RED' })).status, 201);
+    assert.equal((await bot.post(`/models/partner/${p.id}/notes`, { text: 'Von der Anbindung' })).status, 201);
     const readRole = (await admin.post('/models/role', { name: 'Nur Kontakte lesen', permissions: ['partner.read'] })).data;
     assert.ok(readRole.id, JSON.stringify(readRole));
     await admin.post('/models/user', { name: 'Leser Notiz', login: 'leser.notiz@example.com', password: 'leser-notiz-1234', companyId: 1, roleIds: [readRole.id] });
@@ -1739,7 +1739,7 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     await c.end();
     assert.ok(ev.length >= 1);
     assert.ok(!('data' in ev[0].data));
-    const u = (await admin.get('/models/user?q=nodered')).data.items[0];
+    const u = (await admin.get('/models/user?q=anbindung@system')).data.items[0];
     await act('user', u.id, 'revokeKeys');
     assert.equal((await bot.get('/events')).status, 401);
   });
@@ -2663,7 +2663,7 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     await db.end();
   });
 
-  test('Über die API (z. B. Node-RED/IMAP): UBL mit § 13b, unbekannter Lieferant bis zur Freigabe nachtragen', async () => {
+  test('Über die API (z. B. Anbindung/IMAP): UBL mit § 13b, unbekannter Lieferant bis zur Freigabe nachtragen', async () => {
     const raw = mime('HB 0412', [file('xrechnung-ubl.xml', 'application/xml')]).replace(/\r?\n/g, '\r\n');
     const r = await admin.post('/inbox/messages?wait=1', { raw: Buffer.from(raw).toString('base64') });
     assert.equal(r.status, 201, JSON.stringify(r.data));
@@ -3322,7 +3322,7 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
 
 
 describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es einstellt', () => {
-  let roles, boss, staff, bossUser, staffUser, staffEmp, types, nodered;
+  let roles, boss, staff, bossUser, staffUser, staffEmp, types, service;
   const waitFor = async (fn, ms = 6000) => {
     for (let t = 0; t < ms; t += 100) {
       const v = await fn();
@@ -3473,14 +3473,14 @@ describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es 
     assert.equal((await boss.post('/notifications/read-all', {})).data.unread, 0);
   });
 
-  test('Senden über die API (Node-RED): nur mit Recht, an Rollen oder Logins, nur interne Links', async () => {
+  test('Senden über die API (Dienstzugang): nur mit Recht, an Rollen oder Logins, nur interne Links', async () => {
     assert.equal((await staff.post('/notifications', { title: 'x', logins: ['bodo@example.com'] })).status, 403);
-    const u = (await admin.post('/models/user', { name: 'Node-RED Test', login: 'nr@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Prozesse (Node-RED)').id] })).data;
-    nodered = await login('nr@example.com', 'geheim-1234');
+    const u = (await admin.post('/models/user', { name: 'Dienst Test', login: 'nr@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Dienstzugang (API)').id] })).data;
+    service = await login('nr@example.com', 'geheim-1234');
     assert.ok(u.id);
-    assert.equal((await nodered.post('/notifications', { title: 'Test', logins: ['stefan@example.com'], url: 'https://boese.example' })).status, 400);
-    assert.equal((await nodered.post('/notifications', { title: 'Ohne Empfänger' })).status, 400);
-    const r = await nodered.post('/notifications', { title: 'Wartung überfällig', body: 'Sprinter: TÜV seit 3 Tagen fällig', url: '/m/vehicle_maintenance', roles: ['Monteur'] });
+    assert.equal((await service.post('/notifications', { title: 'Test', logins: ['stefan@example.com'], url: 'https://boese.example' })).status, 400);
+    assert.equal((await service.post('/notifications', { title: 'Ohne Empfänger' })).status, 400);
+    const r = await service.post('/notifications', { title: 'Wartung überfällig', body: 'Sprinter: TÜV seit 3 Tagen fällig', url: '/m/vehicle_maintenance', roles: ['Monteur'] });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.ok(r.data.recipients >= 1);
     assert.equal((await staff.get('/notifications')).data.items[0].title, 'Wartung überfällig');
@@ -10041,7 +10041,7 @@ describe('Mitarbeiter-Privatdaten: Feldrecht employee.private (Issue #26)', () =
     assert.ok(keys((await admin.get(`/models/employee/${other.id}/history`)).data).includes('birthday'));
   });
 
-  test('Ereignisse (Node-RED): ohne Recht fehlen die Privatfelder', async () => {
+  test('Ereignisse (Dienstzugang): ohne Recht fehlen die Privatfelder', async () => {
     const start = (await spy.get('/events')).data.cursor;
     assert.equal((await admin.patch(`/models/employee/${other.id}`, { jobTitle: 'Chefin', birthday: '1985-03-04' })).status, 200);
     let ev;
@@ -11855,12 +11855,6 @@ describe('Zwei-Faktor-Anmeldung: Einrichten, Code, Wiederherstellung, Pflicht je
     assert.equal(r.data.user.login, 'anna.2fa@example.com');
     // der letzte Schritt ändert nichts an Rechten: Zwischenspeicher der Anmeldung bleibt gültig
     assert.equal(Number((await pgc.query('SELECT v FROM auth_version')).rows[0].v), before);
-    // Prozess-Editor (Node-RED): Code hinter dem Passwort, mit oder ohne Leerzeichen
-    r = await raw({ login: 'anna.2fa@example.com', password: `${PW_A} ${codeAt(secretA, step + 1)}`, codeInPassword: true });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
-    assert.ok(r.data.token);
-    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, codeInPassword: true });
-    assert.deepEqual(r.data, { twoFactor: 'code' });
     // Wiederherstellungscode: Schreibweise egal, nur einmal gültig, Hinweis mit Restzahl
     r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[0].toUpperCase().replaceAll('-', ' ') });
     assert.equal(r.status, 200, JSON.stringify(r.data));
@@ -11909,9 +11903,6 @@ describe('Zwei-Faktor-Anmeldung: Einrichten, Code, Wiederherstellung, Pflicht je
     assert.equal(r.data.setup.account, 'bernd.2fa@example.com');
     // Seite neu geladen: derselbe QR-Code gilt weiter
     assert.equal((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.setup.secret, secret);
-    // Node-RED kann nicht einrichten (ohne eingerichteten Faktor ist alles im Feld das Passwort)
-    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, codeInPassword: true });
-    assert.equal(r.status, 403);
     r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, (await stableWindow()) + 3) });
     assert.equal(r.status, 401);
     r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, stepNow()) });
@@ -12470,7 +12461,7 @@ describe('Lieferantenpreise und Datanorm: Katalog, Rabattgruppen, Einkaufspreis 
     try {
       const has = async (role, perm) => (await c.query('SELECT 1 FROM roles WHERE name = $1 AND $2 = ANY(permissions)', [role, perm])).rowCount === 1;
       for (const role of ['Einkauf', 'Stammdatenpflege']) for (const perm of ['supplier_item.create', 'supplier_discount.write', 'datanorm_import.create']) assert.ok(await has(role, perm), `${role}: ${perm}`);
-      for (const role of ['Lager', 'Disposition', 'Faktura', 'Prozesse (Node-RED)']) assert.ok(await has(role, 'supplier_item.read'), `${role}: supplier_item.read`);
+      for (const role of ['Lager', 'Disposition', 'Faktura', 'Dienstzugang (API)']) assert.ok(await has(role, 'supplier_item.read'), `${role}: supplier_item.read`);
       assert.ok(!(await has('Lager', 'supplier_item.write')), 'Lager nur lesen');
     } finally {
       await c.end();
@@ -15332,5 +15323,363 @@ describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
     // Hinweise (warning) sollen auch nicht auftreten
     const warn = report.flatMap((r) => r.errors.map((e) => `${path.basename(r.file)}: ${e.rule} ${e.text}`));
     assert.deepEqual(warn, []);
+  });
+});
+
+describe('Automatisierungen', () => {
+  const pgq = async (sql, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(sql, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  /** Läufe einer Regel (neueste zuerst), bis mindestens n da sind */
+  const runsOf = async (id, n = 1, ms = 15_000) => {
+    const until = Date.now() + ms;
+    for (;;) {
+      const items = (await admin.get(`/models/automation_run?f.automationId=${id}&limit=50`)).data.items;
+      if (items.length >= n || Date.now() > until) return items;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  };
+  /** kurz warten, bis die Schleife alles Anstehende abgearbeitet hat (Stand = letztes Ereignis) */
+  const settle = async (ms = 15_000) => {
+    const until = Date.now() + ms;
+    for (;;) {
+      const [x] = await pgq(`SELECT (SELECT max(id) FROM events) AS last, (SELECT event_id FROM automation_cursor) AS done`);
+      if (!x.last || (x.done && Number(x.done) >= Number(x.last)) || Date.now() > until) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  };
+  const rule = async (body) => {
+    const r = await admin.post('/models/automation', { enabled: true, ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const hook = (path, body, type = 'json') =>
+    fetch(`${BASE}/hooks/${path}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': type === 'json' ? 'application/json' : 'application/x-www-form-urlencoded' },
+      body: type === 'json' ? JSON.stringify(body) : new URLSearchParams(body).toString(),
+    });
+  let me, rules = [];
+
+  before(async () => {
+    me = (await admin.get('/auth/me')).data;
+  });
+  after(async () => {
+    // spätere Tests nicht beeinflussen
+    for (const id of rules) await admin.patch(`/models/automation/${id}`, { enabled: false });
+    await pgq(`UPDATE automations SET enabled = false`);
+  });
+
+  test('Speichern prüft die Regel: Platzhalter, Felder, doppelte Bedingungen, Zeitplan; Webformulare nur für Administratoren', async () => {
+    const base = { name: 'Prüfung', trigger: 'created', model: 'partner' };
+    let r = await admin.post('/models/automation', { ...base, spec: { actions: [{ type: 'note', text: 'Hallo {{gibtsnicht}}' }] } });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Platzhalter \{\{gibtsnicht\}\}/);
+    r = await admin.post('/models/automation', { ...base, spec: { conditions: [{ field: 'city', op: 'eq', value: 'A' }, { field: 'city', op: 'eq', value: 'B' }], actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /doppelt/);
+    r = await admin.post('/models/automation', { ...base, spec: { actions: [{ type: 'update', target: '', values: [{ field: 'ref', value: 'x' }] }] } });
+    assert.equal(r.status, 201, 'Kontaktnummer ist setzbar (nicht schreibgeschützt)');
+    await admin.del(`/models/automation/${r.data.id}`);
+    r = await admin.post('/models/automation', { ...base, spec: { actions: [{ type: 'update', target: '', values: [{ field: 'anonymizedAt', value: 'x' }] }] } });
+    assert.equal(r.status, 400, 'schreibgeschütztes Feld');
+    r = await admin.post('/models/automation', { ...base, trigger: 'schedule', spec: { actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Zeitplan fehlt/);
+    r = await admin.post('/models/automation', { ...base, trigger: 'schedule', spec: { schedule: { every: 'day', time: '07:00' }, mode: 'summary', actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400, 'Zusammenfassung hat keinen einzelnen Datensatz');
+    r = await admin.post('/models/automation', { ...base, trigger: 'state', spec: { stateTo: ['x'], actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400, 'Kontakte haben keinen Status');
+    r = await admin.post('/models/automation', { name: 'Formular', trigger: 'webhook', hookPath: 'Mit Leerzeichen', spec: { actions: [{ type: 'create', model: 'lead', values: [{ field: 'name', value: '{{eingang.name}}' }] }] } });
+    assert.equal(r.status, 400, 'Adresse nur aus Kleinbuchstaben, Ziffern, Bindestrich');
+  });
+
+  test('Datensatz angelegt: Bedingung, Notiz, Benachrichtigung, Felder setzen – Herkunft im Verlauf, mit den Rechten von „Ausführen als“', async () => {
+    const r = await rule({
+      name: 'Neuer Kontakt in Automstadt',
+      trigger: 'created',
+      model: 'partner',
+      spec: {
+        conditions: [{ field: 'city', op: 'eq', value: 'Automstadt' }],
+        actions: [
+          { type: 'note', text: 'Willkommen {{name}} ({{ref}})' },
+          { type: 'notify', userIds: [me.id], title: 'Neuer Kontakt {{name}}', text: 'aus {{city}}' },
+          { type: 'update', values: [{ field: 'phone', value: '0800-{{id}}' }, { field: 'isCustomer', value: 'ja' }] },
+        ],
+      },
+    });
+    rules.push(r.id);
+    assert.equal(r.runAsId, me.id, 'ohne Angabe: wer die Regel anlegt');
+    const hit = (await admin.post('/models/partner', { name: 'Auto Treffer GmbH', city: 'Automstadt' })).data;
+    const miss = (await admin.post('/models/partner', { name: 'Auto Daneben GmbH', city: 'Anderswo' })).data;
+    const runs = await runsOf(r.id);
+    await settle();
+    assert.equal(runs.length, 1, JSON.stringify(runs));
+    assert.equal(runs[0].outcome, 'done', runs[0].message);
+    assert.equal(runs[0].recordId, hit.id);
+    const p = (await admin.get(`/models/partner/${hit.id}`)).data;
+    assert.equal(p.phone, `0800-${hit.id}`);
+    assert.equal(p.isCustomer, true);
+    assert.equal((await admin.get(`/models/partner/${miss.id}`)).data.phone, null, 'Bedingung nicht erfüllt: nichts geändert');
+    const notes = await pgq(`SELECT body FROM messages WHERE model = 'partner' AND record_id = $1`, [hit.id]);
+    assert.deepEqual(notes.map((n) => n.body), [`Willkommen Auto Treffer GmbH (${hit.ref})`]);
+    const sent = await pgq(`SELECT title, body FROM notifications WHERE user_id = $1 AND title = 'Neuer Kontakt Auto Treffer GmbH'`, [me.id]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].body, 'aus Automstadt');
+    const h = (await admin.get(`/models/partner/${hit.id}/history`)).data.find((e) => e.action === 'write');
+    assert.equal(h.source, 'Automatisierung „Neuer Kontakt in Automstadt“');
+    const rr = (await admin.get(`/models/automation/${r.id}`)).data;
+    assert.equal(rr.runCount, 1);
+    assert.ok(rr.lastRunAt);
+    // von Hand an einem Datensatz, der nicht passt: nichts zu tun
+    const manual = await admin.post(`/automations/${r.id}/run`, { recordId: miss.id });
+    assert.equal(manual.status, 200, JSON.stringify(manual.data));
+    assert.equal(manual.data.outcome, 'skipped');
+  });
+
+  test('Geändert: nur bei den gewählten Feldern; eine Regel löst sich nie selbst aus; Ketten enden nach drei Stufen', async () => {
+    const self = await rule({
+      name: 'Straße ergänzen',
+      trigger: 'updated',
+      model: 'partner',
+      spec: { fields: ['street'], conditions: [{ field: 'city', op: 'eq', value: 'Schleifenstadt' }], actions: [{ type: 'update', values: [{ field: 'street', value: '{{street}} (geprüft)' }] }] },
+    });
+    rules.push(self.id);
+    const p = (await admin.post('/models/partner', { name: 'Schleife GmbH', city: 'Schleifenstadt' })).data;
+    await admin.patch(`/models/partner/${p.id}`, { email: 'schleife@example.com' });
+    await settle();
+    assert.equal((await runsOf(self.id, 1, 1000)).length, 0, 'andere Felder lösen nicht aus');
+    await admin.patch(`/models/partner/${p.id}`, { street: 'Ringstraße 1' });
+    await runsOf(self.id);
+    await settle();
+    assert.equal((await admin.get(`/models/partner/${p.id}`)).data.street, 'Ringstraße 1 (geprüft)');
+    assert.equal((await runsOf(self.id)).length, 1, 'die eigene Änderung löst die Regel nicht noch einmal aus');
+
+    // Pingpong zweier Regeln: Telefon → Mobil → Telefon … endet nach MAX_DEPTH
+    const a = await rule({ name: 'Ping', trigger: 'updated', model: 'partner', spec: { fields: ['phone'], conditions: [{ field: 'city', op: 'eq', value: 'Pingpong' }], actions: [{ type: 'update', values: [{ field: 'mobile', value: '{{phone}}1' }] }] } });
+    const b = await rule({ name: 'Pong', trigger: 'updated', model: 'partner', spec: { fields: ['mobile'], conditions: [{ field: 'city', op: 'eq', value: 'Pingpong' }], actions: [{ type: 'update', values: [{ field: 'phone', value: '{{mobile}}2' }] }] } });
+    rules.push(a.id, b.id);
+    const q = (await admin.post('/models/partner', { name: 'Pingpong KG', city: 'Pingpong' })).data;
+    await admin.patch(`/models/partner/${q.id}`, { phone: '5' });
+    const until = Date.now() + 15_000;
+    let all = [];
+    while (Date.now() < until) {
+      all = [...(await runsOf(a.id, 0, 0)), ...(await runsOf(b.id, 0, 0))];
+      if (all.some((x) => x.outcome === 'skipped')) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    await settle();
+    const skipped = all.filter((x) => x.outcome === 'skipped');
+    assert.equal(skipped.length, 1, JSON.stringify(all));
+    assert.match(skipped[0].message, /Kette aus 3 Automatisierungen/);
+    const after = (await admin.get(`/models/partner/${q.id}`)).data;
+    assert.deepEqual([after.phone, after.mobile], ['512', '5121']);
+  });
+
+  test('Zeitplan: nächster Lauf, Zusammenfassung mit {{anzahl}}/{{liste}}, gruppiert, je Datensatz „nur einmal“', async () => {
+    for (const n of ['Zeit Eins', 'Zeit Zwei', 'Zeit Drei']) await admin.post('/models/partner', { name: n, city: 'Zeitstadt', isCustomer: n !== 'Zeit Drei' });
+    const sum = await rule({
+      name: 'Liste Zeitstadt',
+      trigger: 'schedule',
+      model: 'partner',
+      spec: {
+        schedule: { every: 'workday', time: '07:00' },
+        mode: 'summary',
+        sort: 'name',
+        line: '{{name}} ({{city}})',
+        conditions: [{ field: 'city', op: 'eq', value: 'Zeitstadt' }],
+        actions: [{ type: 'notify', userIds: [me.id], title: '{{anzahl}} in Zeitstadt', text: '{{liste}}' }],
+      },
+    });
+    rules.push(sum.id);
+    const next = new Date(sum.nextRunAt);
+    assert.ok(next > new Date());
+    const local = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(next);
+    assert.match(local, /^(Mo|Di|Mi|Do|Fr)\.?, 07:00$/, local);
+    let r = await admin.post(`/automations/${sum.id}/run`, {});
+    assert.equal(r.data.outcome, 'done', r.data.message);
+    const [n] = await pgq(`SELECT body FROM notifications WHERE user_id = $1 AND title = '3 in Zeitstadt'`, [me.id]);
+    assert.equal(n.body, '- Zeit Drei (Zeitstadt)\n- Zeit Eins (Zeitstadt)\n- Zeit Zwei (Zeitstadt)');
+
+    const grp = await rule({
+      name: 'Gruppen Zeitstadt',
+      trigger: 'schedule',
+      model: 'partner',
+      spec: {
+        schedule: { every: 'week', weekday: 5, time: '12:00' },
+        mode: 'group',
+        groupBy: 'countryCode',
+        conditions: [{ field: 'city', op: 'eq', value: 'Zeitstadt' }],
+        actions: [{ type: 'notify', userIds: [me.id], title: 'Gruppe {{gruppe}} ({{gruppe.id}}): {{anzahl}}', url: '/m/partner?f.countryCode={{gruppe.id}}' }],
+      },
+    });
+    rules.push(grp.id);
+    r = await admin.post(`/automations/${grp.id}/run`, {});
+    assert.equal(r.data.outcome, 'done', r.data.message);
+    const g = await pgq(`SELECT title, url FROM notifications WHERE user_id = $1 AND title LIKE 'Gruppe %'`, [me.id]);
+    assert.deepEqual(g, [{ title: 'Gruppe Deutschland (DE): 3', url: '/m/partner?f.countryCode=DE' }]);
+
+    const each = await rule({
+      name: 'Kunden in Zeitstadt einmal',
+      trigger: 'schedule',
+      model: 'partner',
+      spec: {
+        schedule: { every: 'day', time: '06:30' },
+        mode: 'each',
+        once: true,
+        conditions: [{ field: 'city', op: 'eq', value: 'Zeitstadt' }, { field: 'isCustomer', op: 'eq', value: 'true' }],
+        actions: [{ type: 'note', text: 'Jahresgespräch planen' }],
+      },
+    });
+    rules.push(each.id);
+    r = await admin.post(`/automations/${each.id}/run`, {});
+    assert.equal(r.data.outcome, 'done', r.data.message);
+    r = await admin.post(`/automations/${each.id}/run`, {});
+    assert.equal(r.data.outcome, 'skipped', 'nur einmal je Datensatz');
+    const notes = await pgq(`SELECT p.name FROM messages m JOIN partners p ON p.id = m.record_id WHERE m.model = 'partner' AND m.body = 'Jahresgespräch planen' ORDER BY p.name`);
+    assert.deepEqual(notes.map((x) => x.name), ['Zeit Eins', 'Zeit Zwei']);
+  });
+
+  test('Knopf ausführen: leere Eingaben wie im Dialog vorbelegt; Datensätze suchen und anlegen mit Verweis per Name', async () => {
+    const src = (await admin.get('/models/lead_source?limit=1')).data.items[0];
+    const r = await rule({
+      name: 'Lead nachfassen',
+      trigger: 'created',
+      model: 'lead',
+      spec: {
+        conditions: [{ field: 'city', op: 'eq', value: 'Knopfstadt' }],
+        actions: [
+          { type: 'action', target: '', action: 'followup', values: [{ field: 'nextAction', value: 'Nachfassen bei {{contactName}}' }] },
+          { type: 'find', model: 'lead_source', conditions: [{ field: 'name', op: 'eq', value: src.name }], limit: 1 },
+          { type: 'update', values: [{ field: 'sourceId', value: '{{gefunden.id}}' }, { field: 'businessAreaId', value: 'Gibt es nicht' }] },
+        ],
+      },
+    });
+    rules.push(r.id);
+    const lead = (await admin.post('/models/lead', { customerType: 'private', contactName: 'Frau Knopf', city: 'Knopfstadt' })).data;
+    const [run] = await runsOf(r.id);
+    assert.equal(run.outcome, 'done', run.message);
+    assert.match(run.message, /Gibt es nicht/, 'unbekannter Name: Feld bleibt leer, Hinweis im Protokoll');
+    const l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.equal(l.nextAction, 'Nachfassen bei Frau Knopf');
+    assert.equal(l.nextActionOn, new Date(Date.now() + 7 * 86_400_000).toLocaleDateString('sv-SE'), 'Datum aus der Vorbelegung');
+    assert.equal(l.sourceId, src.id);
+    assert.equal(l.businessAreaId, null);
+  });
+
+  test('Rechte: Prozessverantwortliche handeln mit eigenen Rechten, keine Webformulare; fehlende Rechte beim Speichern', async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const role = roles.find((x) => x.name === 'Prozessverantwortliche');
+    const sales = roles.find((x) => x.name === 'Vertrieb');
+    const u = (await admin.post('/models/user', { name: 'Regel Bauer', login: 'regel.bauer@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role.id, sales.id] })).data;
+    const pv = await login('regel.bauer@example.com', 'geheim-1234');
+    let r = await pv.post('/models/automation', { name: 'Fremd', trigger: 'created', model: 'lead', runAsId: me.id, spec: { actions: [{ type: 'note', text: 'Neu' }] } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.runAsId, u.id, 'wer ändert, wird selbst „Ausführen als“');
+    rules.push(r.data.id);
+    r = await pv.post('/models/automation', { name: 'Rechnungen ändern', trigger: 'created', model: 'lead', spec: { actions: [{ type: 'create', model: 'invoice', values: [{ field: 'partnerId', value: '1' }] }] } });
+    assert.equal(r.status, 403, JSON.stringify(r.data));
+    assert.match(r.data.message, /Rechnungen: Anlegen/);
+    r = await pv.post('/models/automation', { name: 'Formular', trigger: 'webhook', hookPath: 'pv-formular', spec: { actions: [{ type: 'create', model: 'lead', values: [{ field: 'contactName', value: '{{eingang.name}}' }] }] } });
+    assert.ok([400, 403].includes(r.status), JSON.stringify(r.data));
+    // Administrator ändert nur den Namen: „Ausführen als“ bleibt
+    const id = rules.at(-1);
+    await admin.patch(`/models/automation/${id}`, { name: 'Fremd (umbenannt)' });
+    assert.equal((await admin.get(`/models/automation/${id}`)).data.runAsId, u.id);
+  });
+
+  test('Webformular: Lead anlegen, Notiz am neuen Datensatz, Roboterschutz, Fehler, Weiterleitung, Begrenzung', async () => {
+    const r = await rule({
+      name: 'Testformular',
+      trigger: 'webhook',
+      hookPath: 'test-anfrage',
+      spec: {
+        actions: [
+          { type: 'create', model: 'lead', values: [{ field: 'customerType', value: '{{eingang.kundenart}}' }, { field: 'contactName', value: '{{eingang.name}}' }, { field: 'email', value: '{{eingang.email}}' }, { field: 'sourceId', value: 'Website' }] },
+          { type: 'note', target: '@neu', text: 'Über das Formular: {{eingang.nachricht}}' },
+        ],
+      },
+    });
+    rules.push(r.id);
+    assert.equal((await fetch(`${BASE}/hooks/test-anfrage`, { method: 'OPTIONS' })).headers.get('access-control-allow-origin'), '*');
+    let res = await hook('test-anfrage', { kundenart: 'Privatkunde', name: 'Erika Web', email: 'erika@web.example', nachricht: 'Bitte zurückrufen' });
+    let body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.ok, true);
+    const lead = (await admin.get(`/models/lead?q=${encodeURIComponent(body.nummer)}`)).data.items[0];
+    assert.equal(lead.contactName, 'Erika Web');
+    assert.equal(lead.customerType, 'private', 'Auswahl auch über die Bezeichnung');
+    const notes = await pgq(`SELECT body FROM messages WHERE model = 'lead' AND record_id = $1`, [lead.id]);
+    assert.deepEqual(notes.map((n) => n.body), ['Über das Formular: Bitte zurückrufen']);
+    // Formular (urlencoded), ungültige E-Mail: 400 mit lesbarem Grund
+    res = await hook('test-anfrage', { kundenart: 'private', name: 'Max', email: 'keine-mail' }, 'form');
+    body = await res.json();
+    assert.equal(res.status, 400);
+    assert.deepEqual(Object.keys(body), ['ok', 'fehler']);
+    assert.match(body.fehler, /E-Mail/);
+    // Roboter: freundlich, aber ohne Lead
+    const before = (await admin.get('/models/lead?limit=1')).data.total;
+    res = await hook('test-anfrage', { kundenart: 'private', name: 'Bot', website: 'http://spam.example' });
+    assert.deepEqual(await res.json(), { ok: true });
+    assert.equal((await admin.get('/models/lead?limit=1')).data.total, before);
+    assert.equal((await hook('gibt-es-nicht', { a: 1 })).status, 404);
+    // ausgeschaltet = unbekannt
+    await admin.patch(`/models/automation/${r.id}`, { enabled: false });
+    assert.equal((await hook('test-anfrage', { name: 'Aus' })).status, 404);
+    await admin.patch(`/models/automation/${r.id}`, { enabled: true, spec: { ...r.spec, redirect: 'https://www.example.com/danke' } });
+    res = await hook('test-anfrage', { kundenart: 'private', name: 'Weiter' }, 'form');
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get('location'), 'https://www.example.com/danke');
+    res = await hook('test-anfrage', { name: 'Ohne Art' }, 'form');
+    assert.equal(res.status, 303);
+    assert.match(res.headers.get('location'), /^https:\/\/www\.example\.com\/danke\?fehler=.*Kundenart/);
+    const log = await runsOf(r.id, 5);
+    assert.deepEqual(log.map((x) => x.outcome).sort(), ['done', 'done', 'failed', 'failed', 'skipped']);
+    // Fehler ohne Zuschauer: „Ausführen als“ erfährt es – einmal, nicht bei jedem Fehler
+    const told = await pgq(`SELECT body, url FROM notifications WHERE user_id = $1 AND title = 'Automatisierung fehlgeschlagen: Testformular'`, [me.id]);
+    assert.equal(told.length, 1);
+    assert.match(told[0].body, /E-Mail/);
+    assert.equal(told[0].url, `/m/automation/${r.id}`);
+    // Begrenzung je Absender (10 je Minute): spätestens die elfte Einsendung wird abgelehnt
+    let limited = false;
+    for (let i = 0; i < 12 && !limited; i++) limited = (await hook('test-anfrage', { website: 'x' })).status === 429;
+    assert.ok(limited, 'Begrenzung greift');
+  });
+
+  test('Vorlagenpaket „Automatisierungen: Beispiele“: alle Regeln gültig und ausgeschaltet; Export mit Rollennamen; fehlende Rolle nur als Hinweis', async () => {
+    const known = new Set((await admin.get('/models/automation?limit=200')).data.items.map((x) => x.id));
+    let r = await admin.post('/packages/automatisierungen-beispiele/install');
+    assert.ok([200, 201].includes(r.status), JSON.stringify(r.data));
+    assert.equal(r.data.created.automations, 20);
+    const all = (await admin.get('/models/automation?limit=200')).data.items;
+    const ex = all.filter((x) => !known.has(x.id));
+    assert.equal(ex.length, 20, JSON.stringify(all.map((x) => x.name)));
+    assert.ok(ex.every((x) => x.enabled === false), 'kommen ausgeschaltet an');
+    const service = ex.find((x) => x.hookPath === 'service');
+    assert.equal(service.name, 'Service-Formular – als Ticket anlegen');
+    const out = (await admin.get('/packages/export?code=test-export')).data;
+    const einkauf = out.automations.find((a) => a.name === 'Überfällige Lieferungen – Hinweis an den Einkauf');
+    assert.deepEqual(einkauf.spec.actions[0].roleNames, ['Einkauf']);
+    assert.equal(einkauf.spec.actions[0].roleIds, undefined);
+    r = await admin.post('/packages/upload', {
+      code: 'test-rolle-fehlt',
+      name: 'Test: Rolle fehlt',
+      version: 1,
+      automations: [{ name: 'Hinweis an eine Rolle, die es nicht gibt', trigger: 'created', model: 'partner', spec: { actions: [{ type: 'notify', roleNames: ['Gibt es nicht'], title: 'Neu: {{name}}' }] } }],
+    });
+    assert.ok([200, 201].includes(r.status), JSON.stringify(r.data));
+    const [x] = (await admin.get(`/models/automation?q=${encodeURIComponent('Rolle, die es nicht gibt')}`)).data.items;
+    const full = (await admin.get(`/models/automation/${x.id}`)).data;
+    assert.equal(full.enabled, false);
+    assert.deepEqual(full.spec.actions[0].userIds, [me.id], 'Empfänger: wer installiert');
+    assert.match(full.description, /Rolle „Gibt es nicht“ gab es beim Einspielen nicht/);
   });
 });

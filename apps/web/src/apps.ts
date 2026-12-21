@@ -14,8 +14,6 @@ export interface AppEntry {
   label: string;
   icon: string;
   model?: string;
-  /** öffnet in neuem Fenster (z. B. Node-RED) */
-  external?: boolean;
 }
 export interface AppDef {
   name: string;
@@ -112,7 +110,6 @@ export function useApps(): AppDef[] {
       app('Einstellungen').entries.push({ to: '/einstellungen/module', label: 'Module', icon: 'columns' });
       app('Einstellungen').entries.push({ to: '/einstellungen/system', label: 'System', icon: 'settings' });
       app('Einstellungen').entries.push({ to: '/einstellungen/pakete', label: 'Vorlagenpakete', icon: 'box' });
-      app('Einstellungen').entries.push({ to: '/prozesse/', label: 'Prozesse (Node-RED)', icon: 'flow', external: true });
     }
     // Übersicht (Dashboard) als erster Menüpunkt jeder App, die eine hat
     for (const d of dashboards?.items ?? []) {
@@ -138,10 +135,10 @@ export function appOfPath(apps: AppDef[], pathname: string): AppDef | undefined 
   const m = /^\/m\/([^/?]+)/.exec(pathname);
   if (m) return apps.find((a) => a.models.some((x) => x.name === m[1])) ?? undefined;
   const decoded = decodeURIComponent(pathname);
-  const exact = apps.find((a) => a.entries.some((e) => !e.external && decodeURIComponent(e.to) === decoded));
+  const exact = apps.find((a) => a.entries.some((e) => decodeURIComponent(e.to) === decoded));
   if (exact) return exact;
   // App-Übersichten gehören zur App, nicht zu „Dashboards“
   const appDash = /^\/dashboards\/app\/([^/]+)/.exec(decoded);
   if (appDash) return apps.find((a) => a.name === appDash[1]);
-  return apps.find((a) => a.entries.some((e) => !e.external && e.to !== '/' && (pathname === e.to || pathname.startsWith(`${e.to}/`))));
+  return apps.find((a) => a.entries.some((e) => e.to !== '/' && (pathname === e.to || pathname.startsWith(`${e.to}/`))));
 }

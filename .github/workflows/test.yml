@@ -36,9 +36,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            apps/api/package-lock.json
-            apps/nodered/package-lock.json
+          cache-dependency-path: apps/api/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -61,7 +59,6 @@ jobs:
         continue-on-error: true
         run: |
           (cd apps/api && npm audit --omit=dev) || true
-          (cd apps/nodered && npm audit --omit=dev) || true
 
   web:
     name: Web (Typprüfung und Build)

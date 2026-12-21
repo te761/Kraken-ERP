@@ -9,5 +9,5 @@
 - **Auftrag erhalten**: angenommenes Angebot wählen, optional Projekt mit Vorlage der Sparte (Schritte und Fristen), Beginn und Leitung. Das Angebot wird beauftragt, der Lead gewonnen. Ist es eine Variante, werden die anderen Varianten storniert – jede mit einem Vermerk im Verlauf, welche Variante beauftragt wurde; eigene Leistungen bleiben offen und lassen sich später ebenfalls beauftragen. Die Meldung und der Verlauf nennen, was storniert wurde und was offen bleibt. „Beauftragen“ direkt am Angebot wirkt genauso.
 - **Wiedervorlage** mit Datum und „was ist zu tun“: am Tag eine Benachrichtigung an die/den Verantwortliche/n, im Hauptmenü unter „Zu erledigen“.
 - **Auswertung** (Vertrieb › Auswertung): je Geschäftsbereich und je Quelle Leads, offen, gewonnen, verloren, Abschlussquote, gewonnener Auftragswert, gewichtete offene Summe, Tage bis zum Auftrag. Dazu die Verlustgründe.
-- Rolle **Vertrieb**; Leads lösen Ereignisse für Node-RED aus (z. B. Anfragen aus dem Website-Formular anlegen).
+- Rolle **Vertrieb**; Leads lösen Ereignisse für Automatisierungen aus; Anfragen aus dem Website-Formular legt die Automatisierung „Website-Anfrage – als Lead anlegen“ an.
 

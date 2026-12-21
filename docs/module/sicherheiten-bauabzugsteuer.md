@@ -156,7 +156,7 @@ keines eingetragen, fehlt die Buchung und der Export nennt den Betrag.
 |---|---|
 | **Faktura** | Bürgschaften, Freistellungsbescheinigungen, Anmeldungen bearbeiten |
 | **Einkauf** | Freistellungsbescheinigungen pflegen; Bürgschaften und Anmeldungen lesen |
-| **Prozesse (Node-RED)** | alles lesen |
+| **Dienstzugang (API)** | alles lesen |
 
 Das Modul **Sicherheiten und Bauabzugsteuer** lässt sich unter Einstellungen › Module abschalten. Dann:
 

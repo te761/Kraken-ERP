@@ -106,4 +106,4 @@ Einmal täglich rechnet Kraken alle Meldebestände neu, falls sich etwas ohne La
 - **Seite:** `apps/web/src/pages/Replenish.tsx` (`/lager/nachbestellen`).
 - **Rollen:**
   - **Einkauf** und **Lager** pflegen Meldebestände.
-  - **Disposition** und Node-RED lesen sie.
+  - **Disposition** und der Dienstzugang (API) lesen sie.

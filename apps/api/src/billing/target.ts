@@ -1,7 +1,7 @@
 /**
  * TARGET2-Kalender (Bankarbeitstage für SEPA): kein Samstag/Sonntag, nicht Neujahr, Karfreitag, Ostermontag, 1. Mai,
  * 25. und 26. Dezember. Basislastschriften (CORE) müssen spätestens einen Bankarbeitstag vor dem Einzugstag bei der Bank sein.
- * Dieselben Regeln stehen in der Datenbank (kraken_target_day), damit auch Node-RED und SQL nichts anderes erlauben.
+ * Dieselben Regeln stehen in der Datenbank (kraken_target_day), damit auch Anbindungen, Automatisierungen und SQL nichts anderes erlauben.
  */
 
 /** Ostersonntag (gregorianisch, Algorithmus nach Meeus/Jones/Butcher) als YYYY-MM-DD */

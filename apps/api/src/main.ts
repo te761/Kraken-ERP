@@ -19,6 +19,7 @@ import { startAttendanceJobs } from './attendance/jobs';
 import { startMailer } from './notify/mailer';
 import { resumeSheets } from './billing/sheets';
 import { errText } from './core/logsafe';
+import { AutomationService } from './automation/engine';
 
 async function bootstrap() {
   const log = new Logger('Kraken');
@@ -47,6 +48,8 @@ async function bootstrap() {
   app.setGlobalPrefix('api');
   app.enableShutdownHooks();
   if (!config.isProduction) app.enableCors();
+  // Automatisierungen (Regeln „wenn … dann …“ unter Einstellungen): Lesestand vor dem ersten Aufruf festhalten
+  if (process.env.DISABLE_AUTOMATIONS !== '1') await app.get(AutomationService).start();
   await app.listen(config.port);
   log.log(`API läuft auf Port ${config.port}`);
   if (process.env.DISABLE_JOBS !== '1') startAttendanceJobs();

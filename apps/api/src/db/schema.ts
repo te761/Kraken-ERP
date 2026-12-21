@@ -611,7 +611,7 @@ export const auditLog = pgTable(
     action: varchar('action', { length: 20 }).notNull(),
     changes: jsonb('changes'),
     userId: integer('user_id'),
-    /** bei Dienstzugängen: welcher Ablauf/Baustein die Änderung ausgelöst hat (Node-RED) */
+    /** Herkunft: Automatisierung, die die Änderung ausgelöst hat, bzw. Angabe eines Dienstzugangs (Kopf „X-Kraken-Source“) */
     source: varchar('source', { length: 120 }),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1925,7 +1925,7 @@ export const textSnippets = pgTable(
   (t) => [index('text_snippets_company_idx').on(t.companyId)],
 );
 
-/* ───────────── Ereignisse und Dienstzugänge (Node-RED und andere Anbindungen) ───────────── */
+/* ───────────── Ereignisse und Dienstzugänge (Automatisierungen und Anbindungen über die API) ───────────── */
 
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => 'xid8' });
 
@@ -1948,12 +1948,15 @@ export const events = pgTable(
     data: jsonb('data'),
     companyId: integer('company_id'),
     userId: integer('user_id'),
+    /** Änderung durch eine Automatisierung: deren Nummer – die Regel löst sich damit nicht selbst wieder aus */
+    automationId: integer('automation_id'),
+    /** Tiefe der Kette (Regel löst Regel aus …); ab einer Grenze läuft keine weitere Regel */
+    automationDepth: smallint('automation_depth'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('events_cursor_idx').on(t.xactId, t.id), index('events_created_idx').on(t.createdAt)],
 );
 
-/** Zugangsschlüssel für Dienste (z. B. Node-RED); gespeichert wird nur der SHA-256-Wert. */
 /** Kalender-Abos (ICS): geheime Adresse je Abo; Nachschlagen über den SHA-256-Wert, die Adresse selbst verschlüsselt für den Besitzer */
 export const calendarFeeds = pgTable(
   'calendar_feeds',
@@ -1980,6 +1983,7 @@ export const calendarFeeds = pgTable(
   (t) => [index('calendar_feeds_user_idx').on(t.userId)],
 );
 
+/** Zugangsschlüssel für Dienste und Anbindungen über die API; gespeichert wird nur der SHA-256-Wert. */
 export const apiKeys = pgTable(
   'api_keys',
   {
@@ -1998,6 +2002,88 @@ export const apiKeys = pgTable(
     index('api_keys_user_idx').on(t.userId),
   ],
 );
+
+/* ───────────── Automatisierungen (wie in Odoo Studio, ohne Programmierung) ───────────── */
+
+/**
+ * Regel: Auslöser (Datensatz angelegt/geändert, Status wechselt, Zeitplan, Webformular), Bedingungen und Aktionen.
+ * Auslöser-Einstellungen, Bedingungen und Aktionen stehen in `spec` (geprüft beim Speichern, siehe automation/spec.ts).
+ * Die Regel handelt mit den Rechten von `run_as_id` – der Person, die zuletzt geändert hat, was die Regel tut.
+ */
+export const automations = pgTable(
+  'automations',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    description: text('description'),
+    /** Regel läuft (aus = gespeichert, aber ohne Wirkung) */
+    enabled: boolean('enabled').notNull().default(false),
+    /** created | updated | state | schedule | webhook */
+    trigger: varchar('trigger', { length: 10 }).notNull(),
+    /** Bereich (Modell) des Auslösers; beim Webformular leer */
+    model: varchar('model', { length: 50 }),
+    spec: jsonb('spec').notNull().default({}),
+    runAsId: integer('run_as_id')
+      .notNull()
+      .references(() => users.id),
+    /** Webformular: Adresse /api/hooks/<pfad> */
+    hookPath: varchar('hook_path', { length: 60 }).unique(),
+    /** Zeitplan: nächster Lauf */
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }),
+    lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    runCount: integer('run_count').notNull().default(0),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [index('automations_model_idx').on(t.model, t.trigger), index('automations_next_idx').on(t.nextRunAt)],
+);
+
+/** Protokoll: je Ausführung einer Regel eine Zeile (wird nach 90 Tagen gelöscht) */
+export const automationRuns = pgTable(
+  'automation_runs',
+  {
+    id: serial('id').primaryKey(),
+    automationId: integer('automation_id')
+      .notNull()
+      .references(() => automations.id, { onDelete: 'cascade' }),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    /** event | schedule | webhook | manual */
+    cause: varchar('cause', { length: 10 }).notNull(),
+    model: varchar('model', { length: 50 }),
+    recordId: integer('record_id'),
+    /** Anzeigename des Datensatzes (bleibt lesbar, auch wenn er gelöscht wird) */
+    recordName: varchar('record_name', { length: 200 }),
+    ok: boolean('ok').notNull(),
+    /** done = ausgeführt, skipped = Bedingung nicht erfüllt bzw. nichts zu tun, failed = Fehler */
+    outcome: varchar('outcome', { length: 10 }).notNull().default('done'),
+    message: text('message'),
+    ms: integer('ms'),
+  },
+  (t) => [index('automation_runs_rule_idx').on(t.automationId, t.at), index('automation_runs_at_idx').on(t.at)],
+);
+
+/** Zeitplan mit „nur einmal je Datensatz“: welche Datensätze eine Regel schon bearbeitet hat */
+export const automationDone = pgTable(
+  'automation_done',
+  {
+    automationId: integer('automation_id')
+      .notNull()
+      .references(() => automations.id, { onDelete: 'cascade' }),
+    recordId: integer('record_id').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.automationId, t.recordId] })],
+);
+
+/** Lesestand der Automatisierungen im Ereignis-Ausgang (eine Zeile) */
+export const automationCursor = pgTable('automation_cursor', {
+  id: smallint('id').primaryKey(),
+  xactId: xid8('xact_id').notNull(),
+  eventId: bigint('event_id', { mode: 'number' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 /* ───────────── Lager (Stufe 6) ───────────── */
 
@@ -4954,8 +5040,6 @@ export const qmProcesses = pgTable(
     inputs: text('inputs'),
     outputs: text('outputs'),
     kpis: text('kpis'),
-    /** Ablauf in Node-RED (Name oder Adresse), z. B. die automatisierten Schritte des Prozesses */
-    flowRef: varchar('flow_ref', { length: 300 }),
     /** Ablaufdiagramm in BPMN 2.0 (XML mit Diagramm-Daten); nur über /api/qm/processes/:id/bpmn */
     bpmn: text('bpmn'),
     /** QM-Dokument, über das Prüfung und Freigabe laufen (Dokumentart „Prozessbeschreibung“) */
@@ -5024,6 +5108,23 @@ export const qmProcessCourses = pgTable(
   (t) => [
     primaryKey({ columns: [t.processId, t.courseId] }),
     index('qm_process_courses_course_idx').on(t.courseId),
+  ],
+);
+
+/** Automatisierungen, die Schritte des Prozesses erledigen (Prozesslandkarte) */
+export const qmProcessAutomations = pgTable(
+  'qm_process_automations',
+  {
+    processId: integer('process_id')
+      .notNull()
+      .references(() => qmProcesses.id, { onDelete: 'cascade' }),
+    automationId: integer('automation_id')
+      .notNull()
+      .references(() => automations.id, { onDelete: 'cascade' }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.processId, t.automationId] }),
+    index('qm_process_automations_automation_idx').on(t.automationId),
   ],
 );
 

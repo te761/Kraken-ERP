@@ -1,17 +1,19 @@
 /**
  * Vorlagenpakete: Inhalte für eine Branche oder Arbeitsweise (Geschäftsbereiche, Projektvorlagen mit Schritten,
- * Formularvorlagen, eigene Felder, Geräte-Arten, Steuerhinweise) als JSON-Datei in apps/api/packages.
+ * Formularvorlagen, eigene Felder, Geräte-Arten, Steuerhinweise, Automatisierungen) als JSON-Datei in apps/api/packages.
+ * Automatisierungen kommen immer ausgeschaltet und laufen als die Person, die installiert – einschalten erst nach dem Prüfen.
  * Kraken selbst bleibt branchenneutral; installiert wird nur, was ein Betrieb braucht.
  * Installieren ist wiederholbar: Vorhandenes (gleiches Kürzel bzw. gleicher Name) bleibt unverändert – außer bei einer
  * neueren Paketversion: dann werden Formularvorlagen, eigene Felder, Bezeichnungen, Steuerhinweise, Kategorien und
  * Vorlagen aus dem Paket auf den Stand des Pakets gebracht (Schritte nur ergänzt, nie gelöscht).
  */
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, Tx } from '../db/client';
 import {
+  automations,
   businessAreas,
   customFields,
   deviceKinds,
@@ -19,15 +21,20 @@ import {
   installedPackages,
   projectTemplates,
   projectTemplateSteps,
+  roles,
   taxNotes,
   terms,
   ticketCategories,
+  userRoles,
+  users,
 } from '../db/schema';
 import { loadTerms } from '../core/terms';
 import { UserError } from '../core/errors';
 import { getModel, supportsCustomFields, tableOf } from '../core/registry';
 import { loadCustomFields } from '../core/customFields';
 import { formSchemaDef } from '../forms/schema';
+import { checkSpec, type Trigger } from '../automation/spec';
+import { hasEvents } from '../automation/eventModels';
 
 export interface PackageFile {
   code: string;
@@ -66,6 +73,11 @@ export interface PackageFile {
   /** eigene Bezeichnungen (Bereich oder Feld umbenannt) */
   terms?: { model: string; field?: string | null; label: string; labelPlural?: string | null }[];
   ticketCategories?: { name: string; responseHours?: number | null; resolveHours?: number | null; sequence?: number }[];
+  /**
+   * Automatisierungen (Regel wie unter Einstellungen); Rollen in „Benachrichtigen“ mit Namen (`roleNames`) statt Nummern,
+   * Benutzer gibt es im Paket nicht. Installiert ausgeschaltet.
+   */
+  automations?: { name: string; description?: string; trigger: string; model?: string | null; hookPath?: string | null; sequence?: number; spec: Record<string, unknown> }[];
 }
 
 /** Prüfung einer hochgeladenen Paketdatei – mit verständlicher Meldung, wo etwas fehlt */
@@ -111,6 +123,14 @@ const packageSchema = z.object({
   ticketCategories: z
     .array(z.object({ name, responseHours: z.number().int().nullish(), resolveHours: z.number().int().nullish(), sequence: z.number().int().optional() }))
     .optional(),
+  automations: z
+    .array(
+      z.object({
+        name, description: z.string().max(5000).optional(), trigger: z.enum(['created', 'updated', 'state', 'schedule', 'webhook']), model: z.string().nullish(),
+        hookPath: z.string().nullish(), sequence: z.number().int().optional(), spec: z.record(z.string(), z.unknown()),
+      }),
+    )
+    .optional(),
 });
 
 /** Paketdatei prüfen; Fehler nennt die Stelle (z. B. „projectTemplates › 2 › steps › 1 › kind“) */
@@ -155,6 +175,7 @@ export async function listPackages() {
       taxNotes: p.taxNotes?.length ?? 0,
       terms: p.terms?.length ?? 0,
       ticketCategories: p.ticketCategories?.length ?? 0,
+      automations: p.automations?.length ?? 0,
     },
   }));
 }
@@ -250,7 +271,24 @@ export async function exportPackage(meta: { code: string; name: string; descript
       }),
     ),
     ticketCategories: (await db.select().from(ticketCategories).where(eq(ticketCategories.active, true))).map((c) => clean({ name: c.name, responseHours: c.responseHours, resolveHours: c.resolveHours, sequence: c.sequence })),
+    automations: await exportAutomations(clean),
   };
+}
+
+/** Automatisierungen für ein Paket: Rollen mit Namen, ohne Benutzer (die gibt es im anderen Kraken nicht) */
+async function exportAutomations(clean: (o: Record<string, unknown>) => never): Promise<NonNullable<PackageFile['automations']>> {
+  const rules = await db.select().from(automations).where(eq(automations.active, true)).orderBy(asc(automations.sequence), asc(automations.id));
+  const roleName = new Map((await db.select({ id: roles.id, name: roles.name }).from(roles)).map((r) => [r.id, r.name]));
+  return rules.map((r) => {
+    const spec = structuredClone(r.spec) as { actions?: Record<string, unknown>[] };
+    for (const a of spec.actions ?? []) {
+      if (a.type !== 'notify') continue;
+      a.roleNames = ((a.roleIds as number[] | undefined) ?? []).map((id) => roleName.get(id)).filter(Boolean);
+      delete a.roleIds;
+      delete a.userIds;
+    }
+    return clean({ name: r.name, description: r.description, trigger: r.trigger, model: r.model, hookPath: r.hookPath, sequence: r.sequence, spec });
+  });
 }
 
 async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count: (k: string, n?: number) => void, upgrade: ((k: string) => void) | null) {
@@ -418,6 +456,76 @@ async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count
     }
     if (hit) upgrade!('projectTemplates');
     else count('projectTemplates');
+  }
+
+  if (p.automations?.length) await applyAutomations(tx, p, userId, count, upgrade);
+}
+
+/**
+ * Automatisierungen aus dem Paket: gleicher Name = vorhanden (bei neuerer Paketversion Regel nachziehen, Ein/Aus und Benutzer
+ * bleiben). Neue Regeln sind ausgeschaltet und laufen als die installierende Person (ohne: der erste Administrator).
+ */
+async function applyAutomations(tx: Tx, p: PackageFile, userId: number | null, count: (k: string, n?: number) => void, upgrade: ((k: string) => void) | null) {
+  let runAs = userId;
+  if (!runAs) {
+    const [admin] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(userRoles, eq(userRoles.userId, users.id))
+      .innerJoin(roles, eq(roles.id, userRoles.roleId))
+      .where(and(eq(users.active, true), sql`'*' = ANY(${roles.permissions})`))
+      .orderBy(asc(users.id))
+      .limit(1);
+    if (!admin) throw new UserError(`${p.name}: Automatisierungen brauchen einen Administrator, mit dessen Rechten sie laufen – bitte zuerst einen anlegen`, 400);
+    runAs = admin.id;
+  }
+  const names = [...new Set((p.automations ?? []).flatMap((a) => ((a.spec.actions as Record<string, unknown>[] | undefined) ?? []).flatMap((x) => (x.roleNames as string[] | undefined) ?? [])))];
+  const roleIds = new Map(names.length ? (await tx.select({ id: roles.id, name: roles.name }).from(roles).where(inArray(roles.name, names))).map((r) => [r.name, r.id]) : []);
+  for (const a of p.automations ?? []) {
+    const where = `${p.name}: Automatisierung „${a.name}“`;
+    const raw = structuredClone(a.spec) as { actions?: Record<string, unknown>[] };
+    const hints: string[] = [];
+    for (const x of raw.actions ?? []) {
+      if (x.type !== 'notify') continue;
+      const want = (x.roleNames as string[] | undefined) ?? [];
+      // Rollen mit anderem Namen: die Regel kommt trotzdem (ausgeschaltet) an – Empfänger notfalls der ausführende Benutzer, mit Hinweis
+      const missing = want.filter((n) => !roleIds.has(n));
+      x.roleIds = [...new Set([...((x.roleIds as number[] | undefined) ?? []), ...want.filter((n) => roleIds.has(n)).map((n) => roleIds.get(n)!)])];
+      delete x.roleNames;
+      if (!missing.length) continue;
+      const none = !(x.roleIds as number[]).length && !((x.userIds as number[] | undefined) ?? []).length && !((x.fields as string[] | undefined) ?? []).length && !x.group;
+      if (none) x.userIds = [runAs];
+      hints.push(`Rolle ${missing.map((n) => `„${n}“`).join(', ')} gab es beim Einspielen nicht – Empfänger bitte prüfen.`);
+    }
+    const trigger = a.trigger as Trigger;
+    const model = trigger === 'webhook' ? null : (a.model ?? null);
+    if (trigger !== 'webhook' && (!model || !getModel(model))) throw new UserError(`${where}: Bereich „${model ?? ''}“ unbekannt`, 400);
+    if (!['schedule', 'webhook'].includes(trigger) && !hasEvents(model!)) throw new UserError(`${where}: ${getModel(model!)!.labelPlural} melden keine Änderungen`, 400);
+    let spec;
+    try {
+      spec = checkSpec(trigger, model, raw).spec;
+    } catch (e) {
+      throw new UserError(`${where}: ${(e as Error).message}`, 400);
+    }
+    const description = [a.description, ...hints].filter(Boolean).join('\n\n') || null;
+    const hookPath = trigger === 'webhook' ? (a.hookPath ?? '').trim().toLowerCase() : null;
+    if (trigger === 'webhook' && !/^[a-z0-9][a-z0-9-]{0,59}$/.test(hookPath!)) throw new UserError(`${where}: Adresse des Formulars fehlt oder ist ungültig`, 400);
+    const [hit] = await tx.select({ id: automations.id }).from(automations).where(eq(automations.name, a.name));
+    if (hit) {
+      if (!upgrade) continue;
+      await tx
+        .update(automations)
+        .set({ description, trigger, model, hookPath, spec, sequence: a.sequence ?? 10, updatedBy: userId, updatedAt: new Date() })
+        .where(eq(automations.id, hit.id));
+      upgrade('automations');
+      continue;
+    }
+    if (hookPath) {
+      const [taken] = await tx.select({ id: automations.id }).from(automations).where(eq(automations.hookPath, hookPath));
+      if (taken) throw new UserError(`${where}: Adresse „${hookPath}“ hat schon eine andere Regel`, 409);
+    }
+    await tx.insert(automations).values({ name: a.name, description, enabled: false, trigger, model, hookPath, spec, runAsId: runAs, sequence: a.sequence ?? 10, createdBy: userId, updatedBy: userId });
+    count('automations');
   }
 }
 

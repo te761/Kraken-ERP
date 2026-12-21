@@ -30,6 +30,7 @@ import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
 import { measurementSheetModel } from './sheets';
 import { customFieldModel } from './customFields';
+import { automationModel, automationRunModel } from './automation';
 import { deviceKindModel, taxNoteModel } from './lookups';
 import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
@@ -202,6 +203,8 @@ export function registerAllModels() {
     apiAccessModel,
     calendarFeedModel,
     customFieldModel,
+    automationModel,
+    automationRunModel,
     termModel,
     authProviderModel,
     authGroupRoleModel,

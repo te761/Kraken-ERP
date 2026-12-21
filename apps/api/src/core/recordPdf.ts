@@ -1,6 +1,6 @@
 /**
  * PDF eines Datensatzes: eigenes Dokument des Modells (Rechnung, Bestellung, Protokoll …) oder Stammdatenblatt nach DIN 5008.
- * Genutzt von „Drucken“ und vom E-Mail-Versand (Node-RED).
+ * Genutzt von „Drucken“ und vom E-Mail-Versand (API, Automatisierungen).
  */
 import { eq } from 'drizzle-orm';
 import { db } from '../db/client';

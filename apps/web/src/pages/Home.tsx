@@ -55,7 +55,7 @@ export function Home() {
   const company = sel === 'all' ? null : me?.companies.find((c) => c.id === sel);
   const companyLabel = company?.name ?? ((me?.companies.length ?? 0) > 1 ? 'Alle Unternehmen' : me?.companies.find((c) => c.id === me.companyId)?.name);
   const dock = DOCK.map((n) => visible.find((m) => m.name === n)).filter((m): m is ModelMeta => !!m);
-  const open = (e: AppEntry) => (e.external ? window.open(e.to, '_blank', 'noopener') : navigate(e.to));
+  const open = (e: AppEntry) => navigate(e.to);
   const appTodo = (a: AppDef) => a.models.reduce((n, m) => n + (TODO[m.name] ? todoOf(m.name) : 0), 0);
   const tasks = todo.map((m) => ({ m, n: todoOf(m.name) })).filter((x) => x.n > 0);
 
@@ -103,7 +103,7 @@ export function Home() {
             <ul className="launcher-apps" aria-label="Apps">
               {apps.map((a) => {
                 const n = appTodo(a);
-                const first = a.entries.find((e) => !e.external) ?? a.entries[0];
+                const first = a.entries[0];
                 return (
                   <li key={a.name}>
                     <Link className="launcher-tile" to={first.to}>

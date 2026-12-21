@@ -80,7 +80,7 @@ Unternehmen:
 | Rolle | Genehmigungen |
 | --- | --- |
 | Disposition (Projektleitung) | lesen, anlegen, ändern, löschen |
-| Monteur, Faktura, Prozesse (Node-RED) | lesen |
+| Monteur, Faktura, Dienstzugang (API) | lesen |
 
 Monteure sehen die Genehmigungen samt Dateien (z. B. die Leitungsauskunft mit Plänen) und den Hinweis am Einsatz.
 

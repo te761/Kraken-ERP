@@ -33,12 +33,11 @@ test('Weboberfläche: Orte mit eigenem add_header wiederholen die Sicherheitskö
     const need = l.name.startsWith('/api/lms/run') ? ['strict-transport-security'] : must;
     for (const h of need) assert.ok(own.includes(h), `location ${l.name}: ${h} fehlt (add_header erbt nicht!)`);
   }
-  // Rahmen-Schutz überall außer dem SCORM-Rahmen (dort schottet die API per CSP sandbox ab) – Node-RED darf sich selbst einrahmen
+  // Rahmen-Schutz überall außer dem SCORM-Rahmen (dort schottet die API per CSP sandbox ab)
   for (const l of locations) {
     if (l.name.startsWith('/api/lms/run') || !names(l.body).length) continue;
     assert.ok(names(l.body).includes('x-frame-options'), `location ${l.name}: X-Frame-Options fehlt`);
   }
-  assert.match(locations.find((l) => l.name === '/prozesse/').body, /X-Frame-Options SAMEORIGIN/);
   assert.match(serverBody, /X-Frame-Options DENY/);
 });
 
@@ -58,55 +57,43 @@ test('Weboberfläche: strenge Content-Security-Policy für die App – ohne unsa
   assert.ok(dir['frame-src'].includes('blob:'), 'PDF-Vorschau');
 });
 
-test('Weboberfläche: die Content-Security-Policy gilt nur für die App, nicht für API, SCORM-Rahmen und Node-RED', () => {
+test('Weboberfläche: die Content-Security-Policy gilt nur für die App, nicht für API und SCORM-Rahmen', () => {
   for (const l of locations) {
     if (l.name === '/') continue;
     assert.ok(!names(l.body).includes('content-security-policy'), `location ${l.name} darf keine eigene CSP der App erhalten`);
   }
-  assert.ok(!names(serverBody).includes('content-security-policy'), 'im server-Block würde sie an API und Node-RED vererbt');
+  assert.ok(!names(serverBody).includes('content-security-policy'), 'im server-Block würde sie an die API vererbt');
 });
 
-test('Weboberfläche: öffentliche Formular-Hooks und Editor-Anmeldung sind begrenzt (Rate und Größe)', () => {
-  const hooks = locations.find((l) => l.name === '/prozesse/hook/');
-  const login = locations.find((l) => l.name === '= /prozesse/auth/token');
-  assert.ok(hooks && login, 'eigene Orte für /prozesse/hook/ und /prozesse/auth/token');
-  for (const l of [hooks, login]) {
-    assert.match(l.body, /limit_req zone=\w+ burst=\d+/, `${l.name}: limit_req fehlt`);
+test('Weboberfläche: öffentliche Webformulare der Automatisierungen sind begrenzt (Rate und Größe), auch unter der alten Adresse', () => {
+  const hooks = locations.find((l) => l.name === '^~ /api/hooks/');
+  const legacy = locations.find((l) => l.name === '^~ /prozesse/hook/');
+  assert.ok(hooks && legacy, 'eigene Orte für /api/hooks/ und die frühere Adresse /prozesse/hook/');
+  for (const l of [hooks, legacy]) {
+    assert.match(l.body, /limit_req zone=kraken_hooks burst=\d+/, `${l.name}: limit_req fehlt`);
     assert.match(l.body, /limit_req_status 429/);
-    assert.match(l.body, /proxy_pass \$nodered/, `${l.name}: leitet an Node-RED weiter`);
+    assert.match(l.body, /client_max_body_size 64k/);
+    assert.match(l.body, /proxy_pass http:\/\/api:3000;/, `${l.name}: leitet an die API weiter`);
   }
-  assert.match(hooks.body, /client_max_body_size 1m/);
-  assert.match(login.body, /client_max_body_size 4k/);
-  // die Zonen sind angelegt; Schlüssel ist die Client-Adresse (nach realip, siehe kraken-network.conf)
+  // frühere Adresse landet beim Webformular mit demselben Namen
+  assert.match(legacy.body, /rewrite \^\/prozesse\/hook\/\(\.\*\)\$ \/api\/hooks\/\$1 break;/);
   assert.match(conf, /limit_req_zone \$binary_remote_addr zone=kraken_hooks:\w+ rate=\d+r\/m/);
-  assert.match(conf, /limit_req_zone \$binary_remote_addr zone=kraken_editor_login:\w+ rate=\d+r\/m/);
-  // der Rest von /prozesse/ (Editor, WebSocket) bleibt ohne Begrenzung der Anfragen je Minute
-  assert.ok(!/limit_req /.test(locations.find((l) => l.name === '/prozesse/').body));
+  // kein Prozess-Editor mehr hinter dem Web-Container
+  assert.ok(!locations.some((l) => /^(= )?\/prozesse\/(auth|$)/.test(l.name)), 'keine Orte des früheren Editors');
+  assert.doesNotMatch(conf, /nodered|kraken_editor/i);
 });
 
 const network = readFileSync(path.join(import.meta.dirname, '..', '..', 'web', 'kraken-network.conf'), 'utf8').replace(/^\s*#.*$/gm, '');
 
-test('Prozess-Editor und seine Anmeldung nur aus dem Firmennetz; die öffentlichen Formular-Hooks bleiben offen', () => {
+test('Netz-Datei: Client-Adresse nur von privaten Proxys', () => {
   assert.match(conf, /include \/etc\/nginx\/kraken\/network\.conf;/);
-  for (const name of ['/prozesse/', '= /prozesse/auth/token']) {
-    const l = locations.find((x) => x.name === name);
-    assert.match(l.body, /if \(\$kraken_editor_net = 0\) \{\s*return 403 /, `${name}: nur aus dem Firmennetz`);
-  }
-  assert.ok(!/kraken_editor_net/.test(locations.find((x) => x.name === '/prozesse/hook/').body), 'Formular-Hooks sind öffentlich gedacht');
-  assert.ok(!/kraken_editor_net/.test(locations.find((x) => x.name === '/').body), 'die App selbst ist nicht betroffen');
-});
-
-test('Netz-Datei: Client-Adresse nur von privaten Proxys, Editor-Netz standardmäßig geschlossen, nur private Netze offen', () => {
   const trusted = [...network.matchAll(/set_real_ip_from\s+([^;\s]+);/g)].map((m) => m[1]);
   assert.ok(trusted.length >= 4);
   const isPrivate = (c) => /^(127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|::1|fc00:)/.test(c);
   assert.ok(trusted.every(isPrivate), `vertraute Proxys nur private Adressen: ${trusted}`);
   assert.match(network, /real_ip_header X-Forwarded-For;/);
   assert.match(network, /real_ip_recursive on;/);
-  const geo = /geo \$kraken_editor_net \{([^}]*)\}/.exec(network)[1];
-  assert.match(geo, /default 0;/, 'ohne Treffer: gesperrt');
-  const open = [...geo.matchAll(/([0-9a-f:.]+\/\d+)\s+1;/gi)].map((m) => m[1]);
-  assert.ok(open.length >= 4 && open.every(isPrivate), `nur private Netze erlaubt: ${open}`);
+  assert.doesNotMatch(network, /kraken_editor_net/, 'das Editor-Netz gibt es nicht mehr');
 });
 
 test('Start der Anmeldung über einen Verzeichnisdienst (öffentlich) ist je Adresse begrenzt, Rückkehr und Anbieterliste nicht', () => {

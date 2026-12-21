@@ -11,7 +11,7 @@ Report them privately through GitHub: **Security › Report a vulnerability** in
 
 Please include:
 
-- the affected component (API, web app, Node-RED nodes, importer, Docker setup) and version or commit,
+- the affected component (API, web app, automations, importer, Docker setup) and version or commit,
 - steps to reproduce or a proof of concept,
 - the impact you expect (e.g. data of another company or user readable, privilege escalation),
 - whether the issue is already public.

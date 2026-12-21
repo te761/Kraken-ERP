@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gemeinsame Funktionen für backup.sh, restore.sh und update.sh.
 #
-# Normalfall: Kraken läuft mit docker compose (Dienste db, api, web, nodered), Skripte im Verzeichnis des Projekts ausführen.
+# Normalfall: Kraken läuft mit docker compose (Dienste db, api, web, gotenberg), Skripte im Verzeichnis des Projekts ausführen.
 # Mit KRAKEN_DIRECT_DB=postgres://benutzer:passwort@host:5432/datenbank arbeiten die Skripte direkt gegen eine Datenbank
 # (verwaltete oder externe Datenbank, ohne den db-Container; pg_dump, pg_restore und psql müssen installiert sein).
 set -Eeuo pipefail
@@ -50,10 +50,6 @@ db_admin() {
 # Dump (stdin) in eine bestehende, leere Datenbank zurückspielen; bei einem Fehler Abbruch
 db_restore_into() {
   if [ -n "$DIRECT" ]; then pg_restore --no-owner --no-acl --exit-on-error -d "$DBBASE/$1"; else $DC exec -T db pg_restore -U erp --no-owner --no-acl --exit-on-error -d "$1"; fi
-}
-
-have_nodered() {
-  [ "${KRAKEN_SKIP_NODERED:-}" != 1 ] && [ -z "$DIRECT" ] && [ -n "$($DC ps -q nodered 2>/dev/null || true)" ]
 }
 
 # Eintrag im Betriebsprotokoll (Einstellungen › System); Fehler dabei sind nicht kritisch

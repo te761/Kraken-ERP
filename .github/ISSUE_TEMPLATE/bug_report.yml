@@ -37,7 +37,7 @@ body:
       options:
         - Web app
         - API
-        - Node-RED / automation
+        - Automations / Automatisierungen
         - Odoo import
         - Installation / Docker / update
         - Other / Sonstiges
