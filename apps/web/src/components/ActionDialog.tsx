@@ -20,6 +20,8 @@ export function ActionDialog(props: {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  // erst bestätigen, wenn die Vorbelegung da ist – sonst liefe die Aktion ohne die vorgeschlagenen Werte
+  const [loading, setLoading] = useState(!!props.action.hasDefaults && !!props.defaultsUrl);
 
   useEffect(() => {
     ref.current?.showModal();
@@ -31,7 +33,8 @@ export function ActionDialog(props: {
           setValues((v) => ({ ...d, ...v }));
           if (_display) setShownNames((s) => ({ ...(_display as Record<string, unknown>), ...s }));
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => setLoading(false));
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -45,7 +48,7 @@ export function ActionDialog(props: {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || loading) return;
     setBusy(true);
     setMessage('');
     try {
@@ -89,7 +92,7 @@ export function ActionDialog(props: {
           <button type="button" className="btn" onClick={() => ref.current?.close()}>
             Abbrechen
           </button>
-          <button className="btn primary" disabled={busy}>
+          <button className="btn primary" disabled={busy || loading}>
             {busy ? 'Bitte warten …' : props.action.label}
           </button>
         </div>

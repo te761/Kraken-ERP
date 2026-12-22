@@ -153,6 +153,11 @@ test('Bestellen → Wareneingang: Einkauf und Lager', async ({ browser }) => {
   await page.getByRole('button', { name: 'Bestellen', exact: true }).click();
   await page.getByRole('button', { name: 'Als bestellt markieren' }).click();
   await page.locator('dialog.dlg .btn.primary').click();
+  // langsame Verbindung: Bestätigen wartet auf die Vorbelegung, sonst fehlte „Alles Offene“
+  await page.route('**/actions/receive/defaults', async (route) => {
+    await new Promise((r) => setTimeout(r, 1000));
+    await route.continue();
+  });
   await page.getByRole('button', { name: 'Wareneingang buchen' }).click();
   await page.locator('dialog.dlg .btn.primary').click();
   await expect(page.getByRole('status').first()).toContainText('vollständig geliefert');
