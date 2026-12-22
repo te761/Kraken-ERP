@@ -165,7 +165,9 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     e?.preventDefault();
     if (!dirty || save.isPending) return;
     const body: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(draft)) if (isNew || !sameValue(v, record?.[k])) body[k] = v;
+    // Nur lesbare Felder (z. B. Status „Entwurf“) stehen beim Anlegen als Vorgabe im Formular; der Server setzt sie selbst und nimmt sie nicht an
+    const fixed = new Set(def.fields.filter((f) => f.readonly).map((f) => f.key));
+    for (const [k, v] of Object.entries(draft)) if (isNew ? !fixed.has(k) : !sameValue(v, record?.[k])) body[k] = v;
     save.mutate(body);
   }
 
