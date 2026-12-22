@@ -10,8 +10,6 @@
 
 ## Einblicke
 
-![Plantafel: Einsätze der Kolonnen je Tag, Konflikte werden gemeldet](docs/bilder/plantafel.png)
-
 | Startseite | Dashboard „Geschäftsführung“ |
 | --- | --- |
 | ![Startseite mit allen Apps und offenen Aufgaben](docs/bilder/startseite.png) | ![Dashboard mit Umsatz, Auftragsbestand und Pipeline](docs/bilder/dashboard.png) |
