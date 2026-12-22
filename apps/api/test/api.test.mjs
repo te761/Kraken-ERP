@@ -16430,3 +16430,134 @@ describe('Freigaberegeln', () => {
     assert.equal((await admin.del(`/models/approval_rule/${spare.id}`)).status, 204);
   });
 });
+
+describe('Druckvorlagen', () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  let token, orderId, layout, fields;
+  const pdf = async (model, id) => {
+    const r = await fetch(`${BASE}/models/${model}/${id}/pdf`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(r.status, 200);
+    return pdfText(Buffer.from(await r.arrayBuffer()));
+  };
+  const preview = (document, spec) => admin.post('/print-layouts/preview', { document, spec });
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    fields = [
+      (await admin.post('/models/custom_field', { model: 'sale_order_line', label: 'Kabeltyp', code: 'dv_kabeltyp', type: 'char' })).data,
+      (await admin.post('/models/custom_field', { model: 'sale_order', label: 'Baustellen-Nr.', code: 'dv_baustelle', type: 'char' })).data,
+    ];
+    const partner = (await admin.post('/models/partner', { name: 'Şahin & Zieliński GmbH', isCompany: true, isCustomer: true, street: 'Weg 1', zip: '12345', city: 'Musterstadt' })).data;
+    const o = await admin.post('/models/sale_order', { partnerId: partner.id, name: 'Druckprobe', x_dv_baustelle: 'BST-77' });
+    assert.equal(o.status, 201, JSON.stringify(o.data));
+    orderId = o.data.id;
+    const l = await admin.post('/models/sale_order_line', { orderId, description: 'Kabel ziehen', quantity: '10', unitPrice: '20', discount: '10', taxRate: '19', x_dv_kabeltyp: 'NYY-J 5x16' });
+    assert.equal(l.status, 201, JSON.stringify(l.data));
+  });
+
+  after(async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query('DELETE FROM print_layouts');
+    await c.end();
+    for (const f of fields) await admin.del(`/models/custom_field/${f.id}`);
+  });
+
+  test('ohne Vorlage: bisheriger Aufbau; Namen mit ł und ş vollständig', async () => {
+    const t = await pdf('sale_order', orderId);
+    assert.match(t, /Pos\. Beschreibung Menge Einheit Einzelpreis Betrag/);
+    assert.match(t, /abzüglich 10 % Rabatt/);
+    assert.match(t, /Şahin & Zieliński/);
+    assert.doesNotMatch(t, /Kabeltyp|BST-77|Auftrag erteilt/);
+  });
+
+  test('Prüfung: Pflichtangaben, Farben, Spaltenbreite, Logo; Rechte', async () => {
+    const save = (spec) => admin.post('/models/print_layout', { name: 'Falsch', spec });
+    for (const [spec, msg] of [
+      [{ documents: { invoice: { columns: [{ key: 'subtotal', hidden: true }] } } }, /Betrag.*nicht ausblenden/],
+      [{ documents: { invoice: { info: [{ key: 'period', hidden: true }] } } }, /Leistungszeitraum.*nicht ausblenden/],
+      [{ documents: { invoice: { blocks: [{ key: 'notes', hidden: true }] } } }, /nicht ausblenden/],
+      [{ documents: { quote: { columns: ['code', 'discount', 'taxRate', 'x_dv_kabeltyp'].map((key) => ({ key })) } } }, /zu viele Spalten/],
+      [{ design: { accent: 'rot' } }, /#RRGGBB/],
+      [{ design: { logo: 999999 } }, /Logo/],
+      [{ design: { script: 'x' } }, /script/],
+    ]) {
+      const r = await save(spec);
+      assert.equal(r.status, 400, JSON.stringify(spec));
+      assert.match(r.data.message, msg);
+      assert.ok(r.data.fields?.spec);
+    }
+    for (const data of ['YWJj', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64'), PNG.slice(0, 60)]) assert.equal((await admin.post('/print-layouts/logo', { data })).status, 400);
+    const lisa = await login('lisa@example.com', 'leser1234');
+    assert.equal((await lisa.get('/print-layouts/catalog')).status, 403);
+    assert.equal((await lisa.post('/print-layouts/preview', { document: 'quote', spec: {} })).status, 403);
+    assert.equal((await lisa.post('/print-layouts/logo', { data: PNG })).status, 403);
+  });
+
+  test('Vorlage: Spalten, eigene Felder, Angaben, Bausteine und Briefbogen; je Unternehmen eine', async () => {
+    const logo = await admin.post('/print-layouts/logo', { data: PNG });
+    assert.equal(logo.status, 200);
+    assert.equal((await admin.post('/print-layouts/logo', { data: PNG })).data.id, logo.data.id, 'gleiches Bild nur einmal');
+    const spec = {
+      design: { logo: logo.data.id, accent: '#7a2fd0', font: 'PTSerif', headerText: 'Meisterbetrieb seit 1987', footerText: 'Zertifiziert GW 301', footerBank: false },
+      documents: {
+        quote: {
+          columns: [{ key: 'x_dv_kabeltyp' }, { key: 'description', label: 'Leistung' }, { key: 'quantity' }, { key: 'uom', hidden: true }, { key: 'unitPrice' }, { key: 'discount' }],
+          info: [{ key: 'x_dv_baustelle' }, { key: 'number' }],
+          blocks: [{ key: 'salutation', hidden: true }, { key: 'signature' }],
+        },
+      },
+    };
+    const r = await admin.post('/models/print_layout', { name: 'Haus', spec });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    layout = r.data;
+    assert.equal(layout.companyId, null);
+    const t = await pdf('sale_order', orderId);
+    assert.match(t, /Pos\. Kabeltyp Leistung Menge/);
+    assert.match(t, /NYY-J 5x16 Kabel ziehen/);
+    assert.match(t, /10 %/);
+    assert.doesNotMatch(t, /abzüglich|Einheit\b|Sehr geehrte/);
+    assert.match(t, /Baustellen-Nr\. BST-77/);
+    assert.match(t, /Auftrag erteilt gemäß diesem Angebot/);
+    assert.match(t, /Meisterbetrieb seit 1987/);
+    assert.match(t, /Zertifiziert GW 301/);
+    const twice = await admin.post('/models/print_layout', { name: 'Noch eine', spec: {} });
+    assert.equal(twice.status, 409, JSON.stringify(twice.data));
+    assert.match(twice.data.message, /schon eine Druckvorlage/);
+    // eigene Vorlage des Unternehmens geht vor
+    const own = await admin.post('/models/print_layout', { name: 'Eigene', companyId: 1, spec: { design: { headerText: 'Nur Testfirma' } } });
+    assert.equal(own.status, 201);
+    assert.match(await pdf('sale_order', orderId), /Nur Testfirma/);
+    assert.equal((await admin.del(`/models/print_layout/${own.data.id}`)).status, 204);
+  });
+
+  test('Vorschau: alle Belege als Bild mit Beispieldaten', async () => {
+    for (const d of ['quote', 'order', 'invoice', 'purchase']) {
+      const r = await preview(d, layout.spec);
+      assert.equal(r.status, 200, JSON.stringify(r.data).slice(0, 300));
+      assert.match(r.data.pages[0], /^data:image\/png;base64,/);
+    }
+    assert.equal((await preview('quote', { design: { accent: 'x' } })).status, 400);
+  });
+
+  test('Rechnung: gebucht bleibt sie, wie sie ist; bei § 13b steht kein Steuersatz in der Spalte', async () => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    const { rows } = await c.query("SELECT record_id AS id FROM attachments WHERE model = 'invoice' AND purpose = 'invoice_pdf' LIMIT 1");
+    await c.end();
+    const old = await pdf('invoice', rows[0].id);
+    const spec = { ...layout.spec, documents: { ...layout.spec.documents, invoice: { columns: [{ key: 'taxRate' }] } } };
+    assert.equal((await admin.patch(`/models/print_layout/${layout.id}`, { spec })).status, 200);
+    assert.equal(await pdf('invoice', rows[0].id), old);
+    const partner = (await admin.get('/models/partner?q=Zieliński')).data.items[0];
+    for (const [reverseCharge, want] of [[false, /19 % 50,00/], [true, /Stück|Prüfung/]]) {
+      const inv = (await admin.post('/models/invoice', { partnerId: partner.id, reverseCharge })).data;
+      await admin.post('/models/invoice_line', { invoiceId: inv.id, description: 'Prüfung', quantity: '1', unitPrice: '50', taxRate: '19' });
+      const t = await pdf('invoice', inv.id);
+      assert.match(t, want);
+      if (reverseCharge) assert.doesNotMatch(t, /19 %/);
+      assert.match(t, /Meisterbetrieb seit 1987/);
+      await admin.del(`/models/invoice/${inv.id}`);
+    }
+  });
+});

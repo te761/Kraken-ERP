@@ -17,6 +17,8 @@ export const HIDDEN_TABLES = [
   'automations', 'automation_runs', 'automation_done', 'automation_cursor',
   // Angebotskalkulation: Einzelkosten und Zuschläge (Feldrecht „sale_order.costing“)
   'calc_schemes', 'calc_items',
+  // Druckvorlagen: Bilddateien
+  'print_logos',
 ];
 
 /** Spalten, die fehlen (Rest der Tabelle lesbar): Kennwörter, private Anschrift, Bankverbindungen, Kartennummern, Freitexte zu Abwesenheiten, Kostensätze */
@@ -61,7 +63,7 @@ export const READABLE_TABLES = [
   'leave_sick_cuts', 'leave_types', 'leaves', 'lms_assignments', 'lms_attempts', 'lms_completions', 'lms_courses', 'lms_lessons', 'lms_questions',
   'lms_requirement_departments', 'lms_requirement_employees', 'lms_requirement_functions', 'lms_requirements', 'lms_scorm_packages',
   'lms_session_participants', 'lms_sessions', 'maintenance_tags', 'material_request_lines', 'material_requests', 'measurement_lines',
-  'measurement_sheets', 'measurements', 'modules', 'overtime_payouts', 'partners', 'payment_run_lines', 'payment_runs', 'payroll_surcharges', 'permits', 'price_list_items', 'price_lists', 'product_categories', 'products',
+  'measurement_sheets', 'measurements', 'modules', 'overtime_payouts', 'partners', 'payment_run_lines', 'payment_runs', 'payroll_surcharges', 'permits', 'print_layouts', 'price_list_items', 'price_lists', 'product_categories', 'products',
   'project_template_steps', 'project_templates', 'projects', 'purchase_order_lines', 'purchase_orders', 'qm_assessments', 'qm_chapters',
   'qm_doc_types', 'qm_doc_versions', 'qm_document_chapters', 'qm_document_departments', 'qm_document_roles', 'qm_documents', 'qm_hazards',
   'qm_measures', 'qm_process_automations', 'qm_process_courses', 'qm_process_documents', 'qm_process_snapshots', 'qm_processes', 'qm_read_receipts', 'roles',

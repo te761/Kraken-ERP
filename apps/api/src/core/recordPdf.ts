@@ -7,6 +7,7 @@ import { db } from '../db/client';
 import { companies } from '../db/schema';
 import type { ModelDef, UserContext } from './model';
 import { renderLetter, recordSheet } from './pdf';
+import { loadLayout } from './printLayout';
 import type { RecordsService } from './records.service';
 import { getModel, hasPermission } from './registry';
 import { laidOut } from './views';
@@ -17,7 +18,7 @@ export async function renderRecordPdf(records: RecordsService, def: ModelDef, us
     const doc = await def.pdfDocument(row, { tx: db, user });
     const companyIdDoc = typeof row.companyId === 'number' ? row.companyId : user.companyId;
     const [comp] = await db.select().from(companies).where(eq(companies.id, companyIdDoc));
-    const buf = doc.archived ?? (await renderLetter({ company: comp, recipient: doc.recipient, info: doc.info, subject: doc.subject, body: doc.body }));
+    const buf = doc.archived ?? (await renderLetter({ design: (await loadLayout(db, companyIdDoc)).design, company: comp, recipient: doc.recipient, info: doc.info, subject: doc.subject, body: doc.body }));
     return { buf: Buffer.from(buf), fileName: doc.fileName };
   }
   // Stammdatenblatt wie das (angepasste) Formular
@@ -41,6 +42,7 @@ export async function renderRecordPdf(records: RecordsService, def: ModelDef, us
     ['Erstellt von', user.name],
   ];
   const buf = await renderLetter({
+    design: (await loadLayout(db, company?.id)).design,
     company,
     recipient: (def.pdfAddress?.(row) ?? []).filter((l): l is string => !!l && l.trim() !== ''),
     info,

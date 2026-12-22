@@ -14,11 +14,17 @@ import pdfmake = require('pdfmake');
 
 // Barlow (OFL) wie in der Oberfläche, eingebettet – Pflicht für PDF/A (ZUGFeRD) und einheitliches Schriftbild
 const FONT_DIR = path.join(__dirname, '..', '..', 'assets', 'fonts');
-const BARLOW = { normal: 'Barlow-Regular.woff', bold: 'Barlow-SemiBold.woff', italics: 'Barlow-Italic.woff', bolditalics: 'Barlow-SemiBoldItalic.woff' };
+const BARLOW = { normal: 'Barlow-Regular.ttf', bold: 'Barlow-SemiBold.ttf', italics: 'Barlow-Italic.ttf', bolditalics: 'Barlow-SemiBoldItalic.ttf' };
 const vfs = (pdfmake as unknown as { virtualfs: { writeFileSync(name: string, data: Buffer): void } }).virtualfs;
-for (const file of Object.values(BARLOW)) vfs.writeFileSync(file, fs.readFileSync(path.join(FONT_DIR, file)));
+/** Schriften der Druckvorlagen: vollständige Dateien (auch ł, ş, č …), alle OFL */
+export const FONTS: Record<string, { label: string; files: typeof BARLOW }> = {
+  Barlow: { label: 'Barlow (Standard)', files: BARLOW },
+  Lato: { label: 'Lato', files: { normal: 'Lato-Regular.ttf', bold: 'Lato-Bold.ttf', italics: 'Lato-Italic.ttf', bolditalics: 'Lato-BoldItalic.ttf' } },
+  PTSerif: { label: 'PT Serif (mit Serifen)', files: { normal: 'PTSerif-Regular.ttf', bold: 'PTSerif-Bold.ttf', italics: 'PTSerif-Italic.ttf', bolditalics: 'PTSerif-BoldItalic.ttf' } },
+};
+for (const file of Object.values(FONTS).flatMap((f) => Object.values(f.files))) vfs.writeFileSync(file, fs.readFileSync(path.join(FONT_DIR, file)));
 pdfmake.setFonts({
-  Barlow: BARLOW,
+  ...Object.fromEntries(Object.entries(FONTS).map(([k, f]) => [k, f.files])),
   Helvetica: { normal: 'Helvetica', bold: 'Helvetica-Bold', italics: 'Helvetica-Oblique', bolditalics: 'Helvetica-BoldOblique' },
 });
 // Keine externen Dateien oder URLs nachladen – Belege enthalten nur, was wir hineingeben.
@@ -51,7 +57,44 @@ export interface Company {
   bankName: string | null;
 }
 
+/** Briefbogen (Druckvorlage, core/printLayout.ts) */
+export interface Design {
+  /** Bild als Daten-URL */
+  logo: string | null;
+  logoPosition: 'left' | 'right';
+  /** gewünschte Höhe in mm; begrenzt durch den Platz im Briefkopf */
+  logoHeight: number;
+  /** Farbe für Firmenname, Überschriften und Summen */
+  accent: string;
+  /** Balken am oberen Rand der ersten Seite, null = keiner */
+  bar: string | null;
+  font: string;
+  showName: boolean;
+  showAddress: boolean;
+  headerText: string;
+  footerText: string;
+  footerContact: boolean;
+  footerBank: boolean;
+  foldMarks: boolean;
+}
+export const STANDARD_DESIGN: Design = {
+  logo: null,
+  logoPosition: 'right',
+  logoHeight: 20,
+  accent: BRAND,
+  bar: '#6dc4c4',
+  font: 'Barlow',
+  showName: true,
+  showAddress: true,
+  headerText: '',
+  footerText: '',
+  footerContact: true,
+  footerBank: true,
+  foldMarks: true,
+};
+
 export interface Letter {
+  design?: Design;
   company: Company;
   /** Zeilen im Anschriftfeld (leer = kein Empfänger). */
   recipient: string[];
@@ -114,14 +157,15 @@ export function textValue(f: FieldDef, key: string, row: Row): string {
 
 const join = (parts: (string | null | undefined)[], sep = ' ') => parts.filter(Boolean).join(sep);
 
-function footer(c: Company): Content {
+/** Name, Anschrift, Register, Geschäftsführung und Steuernummer stehen immer da (Pflichtangaben, § 35a GmbHG, § 14 UStG) */
+function footer(c: Company, d: Design): Content {
   const col = (lines: (string | null | undefined)[]) => ({ stack: lines.filter(Boolean) as string[], width: '*' as const });
   return {
     margin: [mm(25), 0, mm(20), 0] as [number, number, number, number],
     columns: [
       col([c.name, c.street, join([c.zip, c.city])]),
-      col([c.phone && `Tel. ${c.phone}`, c.email, c.website]),
-      col([c.bankName, c.iban && `IBAN ${formatIban(c.iban)}`, c.bic && `BIC ${c.bic}`]),
+      ...(d.footerContact ? [col([c.phone && `Tel. ${c.phone}`, c.email, c.website])] : []),
+      ...(d.footerBank ? [col([c.bankName, c.iban && `IBAN ${formatIban(c.iban)}`, c.bic && `BIC ${c.bic}`])] : []),
       col([
         c.city && `Sitz ${c.city}`,
         join([c.registerCourt, c.registerNumber], ', '),
@@ -136,8 +180,43 @@ function footer(c: Company): Content {
   };
 }
 
+/** Hausfarbe im fertig gebauten Inhalt durch die der Vorlage ersetzen – so gilt sie für jedes Schreiben, egal welcher Bereich es baut */
+function recolor(node: unknown, accent: string): void {
+  if (Array.isArray(node)) return node.forEach((n) => recolor(n, accent));
+  if (!node || typeof node !== 'object' || Buffer.isBuffer(node)) return;
+  const o = node as Record<string, unknown>;
+  for (const [k, v] of Object.entries(o)) {
+    if (v === BRAND) o[k] = accent;
+    else if (k === 'hLineColor' && typeof v === 'function') {
+      o[k] = (...args: unknown[]) => {
+        const r = (v as (...a: unknown[]) => unknown)(...args);
+        return r === BRAND ? accent : r;
+      };
+    } else recolor(v, accent);
+  }
+}
+
+/** Kopf der ersten Seite: Logo, Firmenname, Anschrift, eigene Zeile. Bis 48 mm – darunter beginnt der Informationsblock. */
+function letterhead(c: Company, d: Design): Content[] {
+  const out: Content[] = [];
+  if (d.bar) out.push({ canvas: [{ type: 'rect', x: 0, y: 0, w: mm(210), h: mm(3), color: d.bar }], absolutePosition: { x: 0, y: 0 } });
+  if (d.logo) {
+    const right = d.logoPosition === 'right';
+    // rechts teilt sich das Logo den Platz mit Name und Anschrift
+    const room = !right ? 35 : d.showName ? 13 : d.showAddress || d.headerText ? 20 : 35;
+    const top = right ? 6 : 8;
+    out.push({ image: d.logo, fit: [mm(right ? 65 : 90), mm(Math.min(d.logoHeight, room))], absolutePosition: { x: mm(right ? 125 : 25), y: mm(top) } });
+  }
+  if (d.showName) out.push({ text: c.name, fontSize: 16, bold: true, color: d.accent, absolutePosition: { x: mm(125), y: mm(20) } });
+  const lines = [...(d.showAddress ? [c.street, join([c.zip, c.city])] : []), d.headerText].filter(Boolean);
+  if (lines.length) out.push({ text: lines.join('\n'), fontSize: 8.5, color: GREY, absolutePosition: { x: mm(125), y: mm(28) } });
+  return out;
+}
+
 export async function renderLetter(l: Letter): Promise<Buffer> {
   const c = l.company;
+  const d = l.design ?? STANDARD_DESIGN;
+  if (d.accent !== BRAND) recolor(l.body, d.accent);
   const senderLine = join([c.name, c.street, join([c.zip, c.city])], ', ');
 
   const doc: TDocumentDefinitions = {
@@ -145,7 +224,7 @@ export async function renderLetter(l: Letter): Promise<Buffer> {
     // Folgeseiten: Text ab 27 mm; Seite 1 schiebt den Text per Abstand auf 98,46 mm.
     pageMargins: [mm(25), mm(27), mm(20), mm(30)],
     info: { title: l.subject, author: c.name, creator: 'Kraken' },
-    defaultStyle: { font: 'Barlow', fontSize: 10, lineHeight: 1.2, color: '#1b2a2c' },
+    defaultStyle: { font: d.font, fontSize: 10, lineHeight: 1.2, color: '#1b2a2c' },
     background: (page) => {
       const marks = [
         // Falzmarken und Lochmarke
@@ -153,17 +232,10 @@ export async function renderLetter(l: Letter): Promise<Buffer> {
         { type: 'line' as const, x1: mm(4), y1: mm(148.5), x2: mm(11), y2: mm(148.5), lineWidth: 0.4, lineColor: GREY },
         { type: 'line' as const, x1: mm(4), y1: mm(210), x2: mm(9), y2: mm(210), lineWidth: 0.4, lineColor: GREY },
       ];
-      const items: Content[] = [{ canvas: marks, absolutePosition: { x: 0, y: 0 } }];
+      const items: Content[] = d.foldMarks ? [{ canvas: marks, absolutePosition: { x: 0, y: 0 } }] : [];
       if (page === 1) {
         items.push(
-          { canvas: [{ type: 'rect', x: 0, y: 0, w: mm(210), h: mm(3), color: '#6dc4c4' }], absolutePosition: { x: 0, y: 0 } },
-          { text: c.name, fontSize: 16, bold: true, color: BRAND, absolutePosition: { x: mm(125), y: mm(20) } },
-          {
-            text: join([c.street, join([c.zip, c.city])], '\n'),
-            fontSize: 8.5,
-            color: GREY,
-            absolutePosition: { x: mm(125), y: mm(28) },
-          },
+          ...letterhead(c, d),
           // Rücksendeangabe in der Zusatz- und Vermerkzone
           { text: senderLine, fontSize: 7, color: GREY, decoration: 'underline', absolutePosition: { x: mm(25), y: mm(57.5) } },
           { text: l.recipient.join('\n'), fontSize: 10, absolutePosition: { x: mm(25), y: mm(62.7) } },
@@ -183,13 +255,14 @@ export async function renderLetter(l: Letter): Promise<Buffer> {
     footer: (page, pages): Content => ({
       stack: [
         { text: `Seite ${page} von ${pages}`, alignment: 'right', fontSize: 7, color: GREY, margin: [0, 0, mm(20), mm(2)] },
-        footer(c),
+        footer(c, d),
+        ...(d.footerText ? [{ text: d.footerText, fontSize: 6.5, color: GREY, margin: [mm(25), mm(1.5), mm(20), 0] as [number, number, number, number] }] : []),
       ],
-      margin: [0, mm(8), 0, 0],
+      margin: [0, mm(d.footerText ? 5 : 8), 0, 0],
     }),
     content: [{ text: '', margin: [0, mm(98.46 - 27), 0, 0] }, { text: l.subject, bold: true, fontSize: 11, margin: [0, 0, 0, mm(6)] }, ...l.body],
     styles: {
-      section: { bold: true, fontSize: 10, color: BRAND, margin: [0, mm(4), 0, mm(1.5)] },
+      section: { bold: true, fontSize: 10, color: d.accent, margin: [0, mm(4), 0, mm(1.5)] },
     },
   };
   if (!l.einvoice) return pdfmake.createPdf(doc).getBuffer();

@@ -52,6 +52,7 @@ node scripts/licenses.js apps/web
 | barcode-detector 3.2.3 | Barcode-/QR-Leser der Kamera, wo der Browser keinen eigenen hat (iPhone, Firefox, Linux); wird erst beim Einschalten der Kamera geladen | MIT |
 | zxing-wasm 3.1.6 | ZXing-C++ als WebAssembly (bringt barcode-detector mit); die .wasm-Datei liefern wir selbst aus | MIT (ZXing-C++: Apache-2.0) |
 | qrcode-generator 2.0.4 (Kazuhiko Arase) | QR-Code zum Einrichten der Authenticator-App (Zwei-Faktor-Anmeldung); ohne Abhängigkeiten, gezeichnet als SVG-Pfad | MIT |
+| Barlow, Lato, PT Serif (`apps/api/assets/fonts`, unveränderte Dateien aus google/fonts) | Schriften in PDFs, eingebettet | OFL-1.1 |
 | @fontsource/barlow, barlow-semi-condensed | Schrift, selbst gehostet (kein Google-Abruf, DSGVO) | OFL-1.1 |
 
 ## Indirekte Abhängigkeiten (Stand der Prüfung)

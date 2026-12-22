@@ -10,6 +10,7 @@ import { FieldRow } from '../components/Fields';
 import { FormDataInput, FormSchema, FormSchemaEditor } from '../components/FormBuilder';
 import { AutomationEditor, AutomationSpec } from '../components/AutomationEditor';
 import { ApprovalPanel, ApprovalRuleEditor, ApprovalSpec } from '../components/Approvals';
+import { PrintLayoutEditor, type PrintSpec } from '../components/PrintLayoutEditor';
 import { FormLayout, FormLayoutEditor, ListLayout, ListLayoutEditor } from '../components/ViewEditor';
 import { History, One2Many } from '../components/Related';
 import { displayName, matches, relativeDay } from '../format';
@@ -211,7 +212,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
   const title = isNew ? `${def.label} anlegen` : displayName(record, def.displayField);
   // Editor für Formulare und Listen braucht die volle Breite (Verlauf darunter)
-  const wide = def.fields.some((f) => f.widget === 'formlayout');
+  const wide = def.fields.some((f) => f.widget === 'formlayout' || f.widget === 'printlayout');
 
   return (
     <div className="page form-page">
@@ -349,6 +350,15 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                     key={f.key}
                     model={values.model as string | undefined}
                     value={values[f.key] as ListLayout | null | undefined}
+                    readOnly={!canEdit}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                  />
+                ) : f.type === 'json' && f.widget === 'printlayout' ? (
+                  <PrintLayoutEditor
+                    key={f.key}
+                    value={values[f.key] as PrintSpec | null | undefined}
+                    companyId={(values.companyId as number | null | undefined) ?? null}
                     readOnly={!canEdit}
                     error={fieldErrors[f.key]}
                     onChange={(v) => change(f.key, v)}

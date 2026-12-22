@@ -7205,7 +7205,7 @@ select.au-ph {
   justify-content: space-between;
   align-items: flex-start;
   padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line);
 }
 .exp-trip-head > div:first-child {
   display: grid;
@@ -8278,6 +8278,121 @@ button.vl-section-head:hover {
     grid-template-columns: 1fr;
   }
   .vl-inspector {
+    position: static;
+  }
+}
+
+/* ───────────── Druckvorlagen ───────────── */
+.pl {
+  display: grid;
+  grid-template-columns: minmax(320px, 460px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.pl-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.pl-set .au-block {
+  margin-bottom: 12px;
+}
+.pl-set {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.pl-set h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.pl-grid {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+}
+.pl-wide {
+  grid-column: 1 / -1;
+}
+.pl-set input[type='color'] {
+  width: 56px;
+  height: 34px;
+  padding: 2px;
+}
+.pl-set input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.pl-check,
+.pl-inline,
+.pl-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pl-check {
+  padding: 4px 0;
+}
+.pl-range input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+.pl-logo {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin-bottom: 10px;
+}
+.pl-logo img {
+  max-width: 220px;
+  max-height: 80px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px;
+}
+.pl-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pl-items li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+}
+.pl-items li.off > span {
+  opacity: 0.6;
+}
+.pl-preview {
+  position: sticky;
+  top: 72px;
+}
+.pl-preview img {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.12);
+  margin-bottom: 16px;
+}
+.pl-preview img.busy {
+  opacity: 0.6;
+}
+@media (max-width: 900px) {
+  .pl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pl-preview {
     position: static;
   }
 }

@@ -20,7 +20,7 @@ const GLOBAL = new Set([
   // Vorlagen
   'project_template', 'project_template_step', 'form_template',
   // Verwaltung (nur Administratoren)
-  'role', 'sequence', 'api_key', 'calendar_feed', 'custom_field', 'auth_provider', 'auth_group_role', 'view_setting', 'custom_area', 'approval_rule',
+  'role', 'sequence', 'api_key', 'calendar_feed', 'custom_field', 'auth_provider', 'auth_group_role', 'view_setting', 'custom_area', 'approval_rule', 'print_layout',
   // Automatisierungen: Regeln für die ganze Installation; was eine Regel sieht und tut, begrenzen die Rechte von „Ausführen als“
   'automation', 'automation_run',
 ]);

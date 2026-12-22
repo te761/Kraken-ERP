@@ -46,7 +46,7 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 **Entwicklung**
 - [Mitmachen](CONTRIBUTING.md) · [Verhaltenskodex](CODE_OF_CONDUCT.md)
 - [Entwickeln, Aufbau, Modelle beschreiben](docs/entwicklung.md) · [Bibliotheken und Lizenzen](BIBLIOTHEKEN.md)
-- [Branchenneutral: eigene Felder und Bereiche, Formulare und Listen anpassen, Freigaberegeln, Vorlagenpakete, Module](docs/module/branchenneutral.md) · [Automatisierungen ohne Programmierung](docs/module/automatisierungen.md)
+- [Branchenneutral: eigene Felder und Bereiche, Formulare und Listen anpassen, Freigaberegeln, Druckvorlagen, Vorlagenpakete, Module](docs/module/branchenneutral.md) · [Automatisierungen ohne Programmierung](docs/module/automatisierungen.md)
 
 **Funktionen je Bereich**
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Abnahme und Mängel (Gewährleistung)](docs/module/abnahme-maengel.md) · [Genehmigungen und Auskünfte](docs/module/genehmigungen.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
@@ -114,6 +114,8 @@ interface and the documentation are **in German**, and several features are buil
   approval by a role or person first; conditions as in automation rules, four-eyes principle, notifications, an
   approval bar on the record (request, approve, reject, withdraw) and an approvals inbox. Applies to bulk actions and
   automation rules too; an approval is used up when the button runs and lapses when the record changes
+- Print layouts without code: logo, colours, font, header and footer for all letters; columns, details and blocks of quotes,
+  order confirmations, invoices and purchase orders incl. custom fields, with live preview; legally required details stay locked
 - Native Android and iOS apps (to be published separately)
 
 **Stack:** NestJS (Node.js) and PostgreSQL 16 with Drizzle ORM, React web app with offline support, all in Docker
