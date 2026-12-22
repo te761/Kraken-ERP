@@ -331,6 +331,11 @@ function ClockCard() {
           />
         )}
         {error && <p className="clock-error" role="alert">{error.message}</p>}
+        {toggle.data?.status === 'ignored' && (
+          <p className="clock-error" role="alert">
+            Nicht gebucht – die letzte Buchung ist noch keine Minute her. Sie sind weiter {open ? 'angemeldet' : 'abgemeldet'}. Bitte in einer Minute noch einmal tippen.
+          </p>
+        )}
         {toggle.data?.status === 'in' && toggle.data.autoClosedAt && (
           <p className="clock-error" role="alert">
             Sie wurden heute um {timeFmt.format(new Date(toggle.data.autoClosedAt))} automatisch abgemeldet – das war deshalb ein neues Kommen. Wollten Sie gehen? Dann gleich noch einmal „Gehen“ und den Tag prüfen lassen.

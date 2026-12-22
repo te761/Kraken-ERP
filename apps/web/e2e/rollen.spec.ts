@@ -1,0 +1,128 @@
+import type { Page } from '@playwright/test';
+import { api, expect, models, test } from './helpers';
+import { as, ROLES, type Role } from './rollen';
+
+/*
+ * Jede Rolle geht alles durch, was ihr angeboten wird: alle Menüpunkte und alle Formulare hinter „Neu“. Nichts davon darf der
+ * Server ablehnen – ein Menüpunkt, eine Karte oder eine Auswahl, für die die Rechte fehlen, gehört nicht auf den Bildschirm.
+ */
+
+/** abgelehnte Anfragen der Seite sammeln */
+function refused(page: Page) {
+  const list = new Set<string>();
+  page.on('response', (r) => {
+    if (r.status() >= 400) list.add(`${new URL(page.url()).pathname}: ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
+  });
+  return list;
+}
+
+/** ragt auf dem Handy etwas über den Bildschirm hinaus? (innerWidth wächst mit, deshalb die Breite des Geräts) */
+const tooWide = (page: Page) =>
+  page.evaluate(() => {
+    const w = screen.width;
+    if (document.documentElement.scrollWidth <= w) return '';
+    const out = [...document.querySelectorAll('main *')].filter((e) => e.getBoundingClientRect().right > w + 1).pop();
+    return `${location.pathname}: ${document.documentElement.scrollWidth} statt ${w} px (${out?.tagName}.${out?.className} „${out?.textContent?.slice(0, 40)}“)`;
+  });
+
+/**
+ * Seite öffnen und warten, bis 350 ms lang nichts mehr lädt. Kürzer geht nicht: React zeigt nachgeladene Seiten bis zu 300 ms verzögert,
+ * erst dann holen sie ihre Daten. Gezählt wird in der Seite selbst – von außen bleiben Anfragen der vorigen Seite manchmal ohne Ende stehen.
+ */
+async function visitor(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { loading: { open: number; last: number } };
+    w.loading = { open: 0, last: 0 };
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      w.loading.open++;
+      try {
+        return await original(...args);
+      } finally {
+        w.loading.open--;
+        w.loading.last = performance.now();
+      }
+    };
+  });
+  return async (path: string) => {
+    await page.goto(path);
+    await page.waitForFunction(
+      () => {
+        const { open, last } = (window as unknown as { loading: { open: number; last: number } }).loading;
+        const files = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).map((r) => r.responseEnd);
+        return open === 0 && last > 0 && performance.now() - Math.max(last, ...files) > 350;
+      },
+      undefined,
+      { polling: 50, timeout: 10_000 },
+    );
+  };
+}
+
+for (const role of Object.keys(ROLES) as Role[]) {
+  test.describe(role, () => {
+    test.use(as(role));
+
+    test(`${role}: alle Menüpunkte`, async ({ page }) => {
+      test.setTimeout(180_000);
+      const problems = refused(page);
+      const visit = await visitor(page);
+      const wide: string[] = [];
+      const seen = new Set(['/']);
+      const queue = ['/'];
+      while (queue.length) {
+        await visit(queue.shift()!);
+        if (ROLES[role].phone) wide.push(await tooWide(page));
+        const links = await page.locator('header a, main a').evaluateAll((all) => all.map((a) => a.getAttribute('href') ?? ''));
+        for (const l of links) {
+          const path = l.replace(/[?#].*/, '');
+          // einzelne Datensätze und Formulare nicht, nur die Seiten
+          if (!path.startsWith('/') || /\/\d+|\/new$/.test(path) || seen.has(path)) continue;
+          seen.add(path);
+          queue.push(path);
+        }
+      }
+      expect(seen.size).toBeGreaterThan(20);
+      expect.soft([...problems], 'vom Server abgelehnt').toEqual([]);
+      expect.soft(wide.filter(Boolean), 'breiter als das Handy').toEqual([]);
+    });
+
+    test(`${role}: alle Formulare hinter „Neu“`, async ({ page }) => {
+      test.setTimeout(180_000);
+      const all = await models(page);
+      const names = new Set(all.map((m) => m.name));
+      const problems = refused(page);
+      const visit = await visitor(page);
+      const wide: string[] = [];
+      for (const m of all.filter((x) => x.access.create)) {
+        const closed = m.fields.filter((f) => f.required && !f.readonly && f.type === 'many2one' && !names.has(f.relation!));
+        expect.soft(closed.map((f) => f.key), `${m.name}: Pflichtfelder ohne Leserecht auf die Auswahl`).toEqual([]);
+        await visit(`/m/${m.name}/new`);
+        await expect(page.locator('#record-form [data-field]').first()).toBeVisible();
+        if (ROLES[role].phone) wide.push(await tooWide(page));
+      }
+      expect.soft([...problems], 'vom Server abgelehnt').toEqual([]);
+      expect.soft(wide.filter(Boolean), 'breiter als das Handy').toEqual([]);
+    });
+  });
+}
+
+test.describe('Grenzen', () => {
+  test.use(as('monteur'));
+
+  test('Monteur: keine Faktura, kein Ändern fremder Stammdaten, auch nicht über die Adresse', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('link', { name: /Außendienst/ }).first()).toBeVisible();
+    for (const app of ['Faktura', 'Vertrieb', 'Verträge']) await expect(page.locator('main').getByRole('link', { name: app, exact: true })).toHaveCount(0);
+
+    for (const m of ['invoice', 'user', 'lead', 'payroll_export']) expect((await api(page, 'GET', `/models/${m}`)).status, m).toBe(403);
+    await page.goto('/m/invoice');
+    await expect(page.locator('tbody tr')).toHaveCount(0);
+
+    // Kontakt: ansehen ja, ändern nein
+    const { data } = await api(page, 'GET', '/models/partner?limit=1');
+    await page.goto(`/m/partner/${data.items[0].id}`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(data.items[0].name);
+    for (const b of ['Speichern', 'Löschen', 'Archivieren', 'Anpassen']) await expect(page.getByText(b, { exact: true })).toHaveCount(0);
+    expect((await api(page, 'PATCH', `/models/partner/${data.items[0].id}`, { name: 'x' })).status).toBe(403);
+  });
+});

@@ -80,9 +80,11 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
     setParams(next, { replace: true });
   }
 
+  const mayDepartments = !!useModel('department');
   const departments = useQuery({
     queryKey: ['list', 'department', 'planning'],
     queryFn: () => api<ListResult>('/models/department?limit=500'),
+    enabled: mayDepartments,
   });
   const employees = useQuery({
     queryKey: ['list', 'employee', 'planning', dept],
@@ -376,12 +378,14 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
             <option value="twoweeks">2 Wochen</option>
             <option value="month">4 Wochen</option>
           </select>
-          <select aria-label="Abteilung" value={dept} onChange={(e) => update({ dept: e.target.value || null })}>
-            <option value="">Alle Abteilungen</option>
-            {departments.data?.items.map((d) => (
-              <option key={d.id} value={d.id}>{String(d.name)}</option>
-            ))}
-          </select>
+          {mayDepartments && (
+            <select aria-label="Abteilung" value={dept} onChange={(e) => update({ dept: e.target.value || null })}>
+              <option value="">Alle Abteilungen</option>
+              {departments.data?.items.map((d) => (
+                <option key={d.id} value={d.id}>{String(d.name)}</option>
+              ))}
+            </select>
+          )}
           <label className="check-label">
             <input type="checkbox" checked={onlyPlanned} onChange={(e) => update({ nur: e.target.checked ? '1' : null })} />
             Nur Eingeplante

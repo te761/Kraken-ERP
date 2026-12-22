@@ -2384,6 +2384,13 @@ input[type='checkbox'] {
   color: var(--ink-2);
 }
 
+/* lange Formularnamen brechen um, statt die Seite auf dem Handy zu verbreitern */
+.day-forms .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
 .day-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3459,6 +3466,7 @@ select.au-ph {
   margin: 0.35rem 0 0;
   color: var(--danger);
 }
+.clock-card .clock-toggle { justify-content: center; }
 .clock-main {
   min-width: 0;
 }
@@ -4081,8 +4089,10 @@ select.au-ph {
     flex-direction: column;
   }
   .leave-item-side {
-    flex-direction: row;
+    flex-flow: row wrap;
     align-items: center;
+    flex-shrink: 1;
+    max-width: 100%;
   }
 }
 :root:not([data-theme='light']) {
@@ -7043,6 +7053,16 @@ select.au-ph {
 .lms-table th, .lms-table td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--line); }
 .lms-table .right { text-align: right; }
 .lms-expired { color: var(--bad, #dc2626); }
+/* Handy: Schulung über die ganze Breite, darunter Daten und Bescheinigung */
+@media (max-width: 640px) {
+  .lms-my .lms-table, .lms-my .lms-table tbody { display: block; }
+  .lms-my .lms-table thead { display: none; }
+  .lms-my .lms-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.9rem; padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
+  .lms-my .lms-table td { padding: 0; border: 0; }
+  .lms-my .lms-table td:first-child { flex: 1 0 100%; font-weight: 600; }
+  .lms-my .lms-table td:nth-child(2)::before { content: 'am '; color: var(--ink-2); }
+  .lms-my .lms-table td:nth-child(3)::before { content: 'gültig: '; color: var(--ink-2); }
+}
 .lms-grid { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 1rem; align-items: start; }
 .lms-steps ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.2rem; }
 .lms-steps button { display: flex; gap: 0.5rem; align-items: center; width: 100%; text-align: left; padding: 0.5rem 0.6rem; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }

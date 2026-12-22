@@ -71,6 +71,8 @@ export interface Dashboard {
   roleIds: number[];
   timeRange: Range;
   panels: Panel[];
+  /** Panels, die wegen fehlender Leserechte weggelassen sind */
+  hiddenPanels?: number;
   canEdit: boolean;
   mine: boolean;
 }

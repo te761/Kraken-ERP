@@ -198,7 +198,7 @@ export function DashboardView() {
       )}
       {!d.panels.length && (
         <div className="dash-blank">
-          <p>Noch keine Panels.</p>
+          <p>{d.hiddenPanels ? 'Für die Kennzahlen dieser Übersicht fehlen Ihnen die Leserechte.' : 'Noch keine Panels.'}</p>
           {!editing && q.data!.canEdit && (
             <button type="button" className="btn primary" onClick={startEdit}>
               Bearbeiten und Panels hinzufügen

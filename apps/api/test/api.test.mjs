@@ -5710,6 +5710,33 @@ describe('Dashboards: Übersicht je App, eigene und geteilte, ohne Code und mit 
     assert.equal(r.status, 400);
   });
 
+  test('Panels ohne Leserecht fehlen beim Ansehen; Übersichten ohne lesbares Panel stehen nicht im Menü; wer ändern darf, bekommt alle', async () => {
+    const stat = (id, model) => panel({ id, x: id === 'offen' ? 0 : 3, model });
+    const offen = stat('offen', { model: 'partner', measure: 'count' });
+    const bereich = stat('bereich', { model: 'invoice', measure: 'count' });
+    const feld = stat('feld', { model: 'employee', measure: 'sum', field: 'overtimeMinutes' });
+    assert.equal((await lesend.get('/models/employee?limit=1')).status, 200, 'Mitarbeiter lesbar, nur das Feld ist geschützt');
+    const mixed = (await admin.post('/dashboards', { name: 'Gemischt', visibility: 'all', panels: [offen, bereich, feld] })).data;
+    const closed = (await admin.post('/dashboards', { name: 'Verschlossen', visibility: 'all', panels: [bereich, feld] })).data;
+    const empty = (await admin.post('/dashboards', { name: 'Noch leer', visibility: 'all', panels: [] })).data;
+    const list = (await lesend.get('/dashboards')).data.items;
+    assert.equal(list.find((d) => d.id === mixed.id)?.panels, 1);
+    assert.ok(!list.some((d) => d.id === closed.id), 'nichts lesbar → nicht im Menü');
+    assert.ok(list.some((d) => d.id === empty.id), 'leer angelegt ist etwas anderes');
+    const seen = (await lesend.get(`/dashboards/${mixed.id}`)).data;
+    assert.deepEqual(seen.panels.map((x) => x.id), ['offen']);
+    assert.equal(seen.hiddenPanels, 2);
+    // jedes gezeigte Panel lässt sich auch abfragen, die fehlenden weiter nicht
+    assert.equal((await q(lesend, { dashboardId: mixed.id, panelId: 'offen', range: '30d' })).status, 200);
+    for (const id of ['bereich', 'feld']) assert.equal((await q(lesend, { dashboardId: mixed.id, panelId: id, range: '30d' })).status, 403, id);
+    assert.equal((await admin.get(`/dashboards/${mixed.id}`)).data.panels.length, 3);
+    // Kopie einer Person ohne die Rechte: nur, was sie auch gesehen hat
+    const copy = (await gestalter.post(`/dashboards/${mixed.id}/copy`)).data;
+    assert.deepEqual((await gestalter.get(`/dashboards/${copy.id}`)).data.panels.map((x) => x.id), ['offen']);
+    for (const d of [mixed, closed, empty]) assert.equal((await admin.del(`/dashboards/${d.id}`)).status, 200);
+    assert.equal((await gestalter.del(`/dashboards/${copy.id}`)).status, 200);
+  });
+
   test('Eigene Dashboards: privat, mit Rollen geteilt, kopieren; nur Besitzer ändern; App-Übersicht nicht löschbar', async () => {
     const r = await gestalter.post('/dashboards', { name: 'Mein Blick', visibility: 'private', timeRange: '30d', panels: [panel()] });
     assert.equal(r.status, 201, JSON.stringify(r.data));
