@@ -28,6 +28,10 @@ const known_ = (code?: string) => !!code && code in PG_MESSAGES;
 
 /** Genauere Meldung für bestimmte Bedingungen (Name der Bedingung in der Datenbank) */
 const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
+  qm_doc_types_prefix_chk: ['Das Kürzel besteht aus 1 bis 10 Großbuchstaben und Ziffern, ohne Leer- und Sonderzeichen', 'prefix'],
+  qm_doc_types_review_chk: ['Bitte 1 bis 120 Monate angeben', 'reviewMonths'],
+  stock_moves_locations_ck: ['Von und nach dürfen nicht derselbe Lagerplatz sein', 'toLocationId'],
+  leave_adjustments_ck: ['Bitte ein Jahr ab 2000 und zwischen −365 und 365 Tage (nicht 0) angeben'],
   leaves_no_overlap: ['In diesem Zeitraum ist schon eine Abwesenheit beantragt oder genehmigt', 'dateFrom'],
   attendances_no_overlap: ['Die Zeiten überschneiden sich mit einer anderen Anwesenheit', 'checkIn'],
   employees_deputy_not_self_ck: ['Niemand kann sich selbst vertreten', 'deputyId'],

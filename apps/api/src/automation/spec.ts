@@ -123,7 +123,7 @@ export const specSchema = z.object({
   /** Webformular: nach dem Absenden zu dieser Seite weiterleiten (sonst Antwort als JSON) */
   redirect: z.string().max(500).default(''),
   conditions: z.array(condition).max(30).default([]),
-  actions: z.array(actionSchema).min(1, 'Mindestens eine Aktion').max(20),
+  actions: z.array(actionSchema, 'Bitte mindestens einen Schritt hinzufügen').min(1, 'Bitte mindestens einen Schritt hinzufügen').max(20),
 });
 export type Spec = z.infer<typeof specSchema>;
 

@@ -315,6 +315,7 @@ async function returnPayments(tx: Tx, r: Record<string, unknown>) {
 
 export const constructionTaxReturnModel = defineModel({
   name: 'construction_tax_return',
+  madeByFlow: true,
   label: 'Anmeldung Bauabzugsteuer',
   labelPlural: 'Anmeldungen Bauabzugsteuer',
   app: 'Einkauf',

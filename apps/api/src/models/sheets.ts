@@ -17,6 +17,7 @@ export const SHEET_STATES: Options = [
 
 export const measurementSheetModel = defineModel({
   name: 'measurement_sheet',
+  madeByFlow: true,
   label: 'Aufmaßblatt',
   labelPlural: 'Aufmaßblätter',
   app: 'Faktura',

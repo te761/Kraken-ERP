@@ -95,7 +95,7 @@ export class RecordsController {
         listColumns: cols,
         defaultSort: listSort(m),
         access: {
-          ...Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a)])),
+          ...Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a) && (a !== 'create' || creatable(m))])),
           note: hasPermission(user.permissions, m.name, 'write') || user.permissions.has('notes.write'),
         },
         // Verweise auf ausgeschaltete Module ausblenden
@@ -377,10 +377,21 @@ export class RecordsController {
 }
 
 /** Fester Standardwert der Spalte (z. B. true, 'DE', '19') als Vorbelegung für neue Datensätze. */
+/**
+ * Lässt sich der Bereich im Formular anlegen? Nicht, wenn es dort nichts einzugeben gibt oder ein Pflichtfeld nur lesbar ist
+ * (Kontoauszüge, Postausgang, Protokolle … füllt der Ablauf) – dann bietet die Oberfläche kein „Neu“ an.
+ */
+function creatable(m: ModelDef): boolean {
+  if (m.madeByFlow) return false;
+  const fields = Object.entries(m.fields).filter(([, f]) => f.type !== 'one2many');
+  return fields.some(([, f]) => !f.readonly) && !fields.some(([k, f]) => f.required && f.readonly && !columns(m)[k]?.hasDefault);
+}
+
 function staticDefault(m: ModelDef, key: string): unknown {
   const col = columns(m)[key];
   if (!col?.hasDefault || col.default === undefined || is(col.default, SQL)) return undefined;
-  return col.default;
+  // Auswahl über einer Zahlenspalte (z. B. Abrechnung alle 12 Monate): Die Werte einer Auswahl sind Text
+  return m.fields[key]?.type === 'selection' && typeof col.default === 'number' ? String(col.default) : col.default;
 }
 
 const EXPORT_LIMIT = 20_000;
