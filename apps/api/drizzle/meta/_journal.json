@@ -1303,6 +1303,13 @@
       "when": 1798644188795,
       "tag": "0185_request_results",
       "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "7",
+      "when": 1798644248795,
+      "tag": "0186_attendance_offline",
+      "breakpoints": true
     }
   ]
 }

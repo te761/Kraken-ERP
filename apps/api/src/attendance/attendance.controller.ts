@@ -6,6 +6,8 @@
  *    Terminals mit eigenem Speicher schicken die Uhrzeit mit („at“, höchstens 7 Tage zurück, in zeitlicher Reihenfolge).
  *  - App: GET/POST /api/attendance/self – Recht „attendance.self“, bucht für den eigenen Mitarbeiter.
  *    Projektzeit: POST /self { projectId } beim Kommen, POST /self/project { projectId } wechselt während der Arbeit,
+ *    Ohne Netz gestempelt (nur wenn am Unternehmen eingeschaltet): POST /self { action, at } mit der Uhrzeit des Handys, dazu dessen Uhr
+ *    beim Senden (x-kraken-sent-at) – geht sie falsch, wird die Zeit um die Abweichung berichtigt. Der Tag steht danach zur Prüfung.
  *    GET /self/projects?q= sucht laufende Projekte. Ohne Projekt verteilt sich die Zeit nach dem Einsatzplan.
  * Die Regeln (Kommen/Gehen, doppelt gehalten, Reihenfolge) stecken in der Datenbankfunktion attendance_toggle().
  */
@@ -31,6 +33,11 @@ const BADGE = z.object({
 
 /** Projekt beim Kommen oder Wechseln; null = ohne Projekt (nach Einsatzplan) */
 const PROJECT = z.object({ projectId: z.number().int().positive().nullable().optional() });
+
+/** ohne Netz gestempelt: Zeitpunkt nach der Uhr des Handys und was gemeint war */
+const OFFLINE = z.object({ at: z.iso.datetime({ offset: true }), action: z.enum(['in', 'out']) });
+/** bis hierhin gilt die Uhr des Handys als richtig */
+const CLOCK_TOLERANCE_MS = 60_000;
 
 const kiosk = new KioskLimiter();
 const kioskLog = new Logger('Kiosk');
@@ -161,7 +168,7 @@ export class AttendanceController {
                   'firstIn', first_in, 'lastOut', last_out, 'flags', flags) ORDER BY day DESC), '[]')
            FROM (SELECT * FROM attendance_days WHERE employee_id = ${emp.id} ORDER BY day DESC LIMIT 14) x) AS days
       FROM t`);
-    return { employeeId: emp.id, name: emp.fullName, ...(res.rows[0] as object), projects: await this.suggestions(emp.id) };
+    return { employeeId: emp.id, name: emp.fullName, ...(res.rows[0] as object), offlineClock: await this.offlineAllowed(emp.id), projects: await this.suggestions(emp.id) };
   }
 
   /** Projekte zum Auswählen: die der heutigen Einsätze (nach Beginn), dann die zuletzt gebuchten */
@@ -208,12 +215,43 @@ export class AttendanceController {
   @ModuleOn('attendance')
   @Post('self')
   @HttpCode(200)
-  async toggle(@CurrentUser() user: UserContext, @Body() body: unknown) {
+  async toggle(@CurrentUser() user: UserContext, @Body() body: unknown, @Req() req: Request) {
     need(user, 'attendance.self');
     const emp = await this.employeeOf(user);
+    if ((body as { at?: unknown } | null)?.at !== undefined) return this.offline(user, emp.id, body, req.headers['x-kraken-sent-at']);
     const project = await projectOf(user, body);
     const res = await db.execute(sql`SELECT attendance_toggle(${emp.id}, now(), 'app', 'App', ${user.id}, ${project}::int) AS r`);
     return withAutoClosed((res.rows[0] as { r: Toggled }).r);
+  }
+
+  /** Am Handy ohne Netz gestempelt und jetzt nachgesendet */
+  private async offline(user: UserContext, employeeId: number, body: unknown, sentAt: unknown) {
+    const r = OFFLINE.safeParse(body);
+    if (!r.success) throw new UserError('Ungültige Uhrzeit', 400);
+    const now = Date.now();
+    const clock = (at: number) => new Date(at).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const missed = `${r.data.action === 'in' ? 'Kommen' : 'Gehen'} ${clock(Date.parse(r.data.at))} – bitte im Büro nachtragen lassen`;
+    if (!(await this.offlineAllowed(employeeId))) throw new UserError(`Stempeln ohne Netz ist nicht eingeschaltet: ${missed}`, 400);
+    const sent = typeof sentAt === 'string' ? Date.parse(sentAt) : NaN;
+    const off = Number.isNaN(sent) || Math.abs(sent - now) <= CLOCK_TOLERANCE_MS ? 0 : sent - now;
+    const at = Date.parse(r.data.at) - off;
+    if (at > now + CLOCK_TOLERANCE_MS) throw new UserError(`Die Uhrzeit liegt in der Zukunft: ${missed}`, 400);
+    const hours = backdateHours();
+    if (at < now - hours * 3_600_000) throw new UserError(`Älter als ${hours} Stunden: ${missed}`, 400);
+    const minutes = Math.max(1, Math.round(Math.abs(off) / 60_000));
+    const note = `${r.data.action === 'in' ? 'Kommen' : 'Gehen'} ohne Netz gestempelt, gesendet ${clock(now)}${off ? ` (Uhr des Handys ging ${minutes} Min. ${off > 0 ? 'vor' : 'nach'}, berichtigt)` : ''}`;
+    const project = r.data.action === 'in' ? await projectOf(user, body) : null;
+    const res = await db.execute(
+      sql`SELECT attendance_offline(${employeeId}, ${new Date(Math.min(at, now)).toISOString()}::timestamptz, ${r.data.action}, ${user.id}, ${project}::int, ${note}) AS r`,
+    );
+    return (res.rows[0] as { r: Toggled }).r;
+  }
+
+  private async offlineAllowed(employeeId: number) {
+    const res = await db.execute(
+      sql`SELECT c.attendance_offline AS on FROM employees e JOIN companies c ON c.id = coalesce(e.company_id, (SELECT min(id) FROM companies)) WHERE e.id = ${employeeId}`,
+    );
+    return !!(res.rows[0] as { on: boolean } | undefined)?.on;
   }
 
   /** Projekt wechseln, ohne zu gehen: der laufende Abschnitt endet jetzt, ein neuer beginnt auf dem gewählten Projekt */

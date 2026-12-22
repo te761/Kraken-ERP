@@ -382,8 +382,8 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const cert = [...new Set(myAbs.filter((a) => a.cert_missing).map((a) => String(a.leave)))];
     for (const c of cert) warnings.push(`${e.name}: ${c} – AU noch nicht eingegangen.`);
 
-    const unchecked = myDays.filter((d) => !d.reviewed && (d.flags as string[]).some((f) => ['open', 'auto', 'missing'].includes(f))).length;
-    if (unchecked) warnings.push(`${e.name}: ${unchecked} ${unchecked === 1 ? 'Tag' : 'Tage'} mit offenen Hinweisen (nicht abgemeldet, automatisch beendet oder keine Anwesenheit) – bitte in der Tagesübersicht prüfen.`);
+    const unchecked = myDays.filter((d) => !d.reviewed && (d.flags as string[]).some((f) => ['open', 'auto', 'offline', 'missing'].includes(f))).length;
+    if (unchecked) warnings.push(`${e.name}: ${unchecked} ${unchecked === 1 ? 'Tag' : 'Tage'} mit offenen Hinweisen (nicht abgemeldet, automatisch beendet, ohne Netz gestempelt oder keine Anwesenheit) – bitte in der Tagesübersicht prüfen.`);
 
     if (lines.length) {
       body.push(...lines);

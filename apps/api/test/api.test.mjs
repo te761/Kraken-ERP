@@ -35,6 +35,7 @@ async function call(token, method, url, body) {
   return { status: res.status, data };
 }
 const as = (token) => ({
+  token,
   get: (u) => call(token, 'GET', u),
   post: (u, b) => call(token, 'POST', u, b),
   patch: (u, b) => call(token, 'PATCH', u, b),
@@ -2990,6 +2991,80 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
     assert.equal(a.source, 'app');
     // Monteure ändern keine Zeiten
     assert.equal((await monteur.patch(`/models/attendance/${a.id}`, { checkIn: '2026-10-20T07:00:00+02:00', note: 'x' })).status, 403);
+  });
+
+  test('Handy ohne Netz: nur eingeschaltet, Zeit nachgesendet und zur Prüfung markiert, falsche Uhr berichtigt', async () => {
+    const id = monteurEmp.id;
+    const clear = () => pgc.query(`DELETE FROM attendances WHERE employee_id = $1`, [id]);
+    const rows = async () => (await pgc.query(`SELECT * FROM attendances WHERE employee_id = $1 ORDER BY check_in`, [id])).rows;
+    const days = async () => (await admin.get(`/models/attendance_day?f.employeeId=${id}&limit=50`)).data.items.filter((d) => d.flags.includes('offline'));
+    const MIN = 60_000;
+    const ago = (min) => new Date(Date.now() - min * MIN).toISOString();
+    const send = async (action, at, sentAt = new Date().toISOString(), extra = {}) => {
+      const r = await fetch(BASE + '/attendance/self', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${monteur.token}`, 'content-type': 'application/json', 'x-kraken-sent-at': sentAt },
+        body: JSON.stringify({ action, at, ...extra }),
+      });
+      return { status: r.status, data: await r.json() };
+    };
+    const near = (a, b) => assert.ok(Math.abs(new Date(a) - new Date(b)) < 5000, `${a} statt ${b}`);
+    await clear();
+    // Standard: aus
+    assert.equal((await monteur.get('/attendance/self')).data.offlineClock, false);
+    let r = await send('in', ago(120));
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /nicht eingeschaltet.*nachtragen/);
+    assert.equal((await rows()).length, 0);
+    await admin.patch('/models/company/1', { attendanceOffline: true });
+    try {
+      assert.equal((await monteur.get('/attendance/self')).data.offlineClock, true);
+      const start = ago(120);
+      r = await send('in', start);
+      assert.deepEqual([r.status, r.data.status], [200, 'in'], JSON.stringify(r.data));
+      let a = (await rows())[0];
+      near(a.check_in, start);
+      assert.equal(a.source, 'offline');
+      assert.match(a.note, /Kommen ohne Netz gestempelt, gesendet/);
+      // zweites Kommen wird kein Gehen
+      r = await send('in', ago(100));
+      assert.equal(r.status, 409);
+      assert.match(r.data.message, /Schon angemeldet/);
+      // schon geprüft → durch die nächste nachgesendete Zeit wieder offen
+      const [day] = await days();
+      assert.ok(day, 'Hinweis fehlt');
+      assert.equal((await admin.patch(`/models/attendance_day/${day.id}`, { reviewed: true })).data.reviewed, true);
+      // Uhr des Handys geht 30 Minuten vor
+      r = await send('out', ago(60 - 30), ago(-30));
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      [a] = await rows();
+      near(a.check_out, ago(60));
+      assert.equal(a.check_out_source, 'offline');
+      assert.match(a.note, /Uhr des Handys ging 30 Min\. vor, berichtigt/);
+      assert.equal((await admin.get(`/models/attendance_day/${day.id}`)).data.reviewed, false);
+      // verspätetes Gehen ohne Kommen wird kein Kommen
+      assert.equal((await send('out', ago(30))).status, 409);
+      assert.equal((await rows()).length, 1);
+      // Zukunft, zu alt, vor der letzten Buchung, Unsinn
+      assert.equal((await send('in', ago(-10))).status, 400);
+      assert.equal((await send('in', ago(73 * 60))).status, 400);
+      assert.equal((await send('in', ago(90))).status, 409);
+      assert.equal((await send('hin', ago(10))).status, 400);
+      // inzwischen automatisch abgemeldet: das wirkliche Gehen ersetzt die angenommene Zeit, auch wenn es früher war
+      await clear();
+      await pgc.query(
+        `INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source, auto_closed) VALUES ($1, now() - interval '14 hours', now() - interval '5 hours', 'app', 'auto', true)`,
+        [id],
+      );
+      r = await send('out', ago(6 * 60));
+      assert.deepEqual([r.status, r.data.status], [200, 'out'], JSON.stringify(r.data));
+      [a] = await rows();
+      near(a.check_out, ago(6 * 60));
+      assert.deepEqual([a.auto_closed, a.check_out_source], [false, 'offline']);
+    } finally {
+      await admin.patch('/models/company/1', { attendanceOffline: false });
+      await clear();
+    }
   });
 
   test('Nach automatischer Abmeldung am selben Tag: Kommen mit deutlichem Hinweis; freier Tag ohne angenommene 8 Stunden', async () => {
@@ -11132,6 +11207,9 @@ describe('Kleinere Punkte (Issue #7): Kreise in Hierarchien, Versionsprüfung, V
     assert.deepEqual((await sql(`SELECT result FROM request_results WHERE request_id = $1`, [id]))[0].result, { id: a.data.id });
     await admin.patch(`/models/partner/${a.data.id}`, { city: 'Soest' });
     assert.equal((await send('POST', '/models/partner', { name: 'Funkloch GmbH', isCompany: true }, id)).data.city, 'Soest');
+    // Nachfragen, ob eine Anfrage ankam – nur für die eigenen
+    assert.equal((await admin.get(`/requests/${id}`)).data.state, 'done');
+    assert.equal((await admin.get(`/requests/${randomUUID()}`)).data.state, 'unknown');
     // Ändern: die Wiederholung mit dem alten Stand ist kein Konflikt
     const cur = (await admin.get(`/models/partner/${a.data.id}`)).data;
     const pid = randomUUID();

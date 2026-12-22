@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useState } from 'react';
-import { Banknote, Briefcase, Camera, Car, Receipt, Utensils, Wrench } from 'lucide-react';
+import { Banknote, Briefcase, Car, Receipt, Utensils, Wrench } from 'lucide-react';
 import { api, ApiError, fileToUpload, fileUrl, openPdf } from '../api';
+import { FilePick, RestoredNote, useKeptForm, type Picked } from '../components/KeptForm';
 import { PageHead } from '../components/PageHead';
 
 /**
@@ -132,7 +133,7 @@ interface Form {
   receiptAmount: string;
   countryId: string;
   tripId?: number;
-  files: File[];
+  files: Picked[];
   existingFiles: number;
 }
 interface AdvanceForm {
@@ -172,7 +173,7 @@ interface TripForm {
   amount: string;
   hotel: string;
   breakfastIncluded: boolean;
-  files: File[];
+  files: Picked[];
 }
 
 const TRIPS: [Trip, string, string][] = [
@@ -354,9 +355,12 @@ export function MyExpenses() {
     retry: false,
     staleTime: 5 * 60_000,
   });
-  const [form, setForm] = useState<Form | null>(null);
-  const [tripForm, setTripForm] = useState<TripForm | null>(null);
-  const [advForm, setAdvForm] = useState<AdvanceForm | null>(null);
+  const entry = useKeptForm<Form>('expenses/entry');
+  const trip = useKeptForm<TripForm>('expenses/trip');
+  const advance = useKeptForm<AdvanceForm>('expenses/advance');
+  const { form, setForm } = entry;
+  const { form: tripForm, setForm: setTripForm } = trip;
+  const { form: advForm, setForm: setAdvForm } = advance;
   const advApprovals = useQuery({ queryKey: ['expense-advance-approvals'], queryFn: () => api<AdvanceApproval[]>('/expenses/advance-approvals'), retry: false });
   const [message, setMessage] = useState<{
     kind: 'ok' | 'error';
@@ -372,7 +376,7 @@ export function MyExpenses() {
 
   const save = useMutation({
     mutationFn: async ({ f, submit }: { f: Form; submit: boolean }) => {
-      const files = await Promise.all(f.files.map((x) => fileToUpload(x)));
+      const files = await Promise.all(f.files.map((x) => fileToUpload(x.file)));
       const q = num(f.quantity);
       const body = {
         kind: f.kind,
@@ -412,28 +416,28 @@ export function MyExpenses() {
             }
           : {}),
       };
-      if (f.id) {
-        // vorhandenen Entwurf ändern, Belege nachreichen, dann ggf. einreichen
-        if (f.kind !== 'lodging') await api(`/expenses/self/${f.id}`, { method: 'POST', body });
-        for (const file of files)
-          await api(`/expenses/self/${f.id}/attachments`, {
-            method: 'POST',
-            body: file,
-          });
-        if (submit)
-          return api<{ message: string }>(`/expenses/self/${f.id}/submit`, {
-            method: 'POST',
-            body: {},
-          });
-        return { message: 'Entwurf gespeichert' };
-      }
-      return api<{ message: string }>('/expenses/self', {
-        method: 'POST',
-        body: { ...body, files, submit },
+      return entry.send(submit ? 'einreichen' : 'speichern', async (requestId) => {
+        if (f.id) {
+          // vorhandenen Entwurf ändern, Belege nachreichen, dann ggf. einreichen
+          if (f.kind !== 'lodging') await api(`/expenses/self/${f.id}`, { method: 'POST', body });
+          for (const [i, file] of files.entries()) await api(`/expenses/self/${f.id}/attachments`, { method: 'POST', body: file, requestId: f.files[i].id });
+          if (submit)
+            return api<{ message: string }>(`/expenses/self/${f.id}/submit`, {
+              method: 'POST',
+              body: {},
+              requestId,
+            });
+          return { message: 'Entwurf gespeichert' };
+        }
+        return api<{ message: string }>('/expenses/self', {
+          method: 'POST',
+          body: { ...body, files, submit },
+          requestId,
+        });
       });
     },
     onSuccess: (r) => {
-      setForm(null);
+      entry.close();
       setMessage({ kind: 'ok', text: r.message });
       refresh();
     },
@@ -446,8 +450,9 @@ export function MyExpenses() {
   });
   const saveAdvance = useMutation({
     mutationFn: (a: AdvanceForm) =>
-      api<{ message: string }>('/expenses/advances', {
+      advance.send('beantragen', (requestId) => api('/expenses/advances', {
         method: 'POST',
+        requestId,
         body: {
           name: a.name.trim(),
           destination: a.destination.trim() || null,
@@ -458,9 +463,9 @@ export function MyExpenses() {
           amount: num(a.amount),
           reason: a.reason.trim() || null,
         },
-      }),
+      })),
     onSuccess: (r) => {
-      setAdvForm(null);
+      advance.close();
       setMessage({ kind: 'ok', text: r.message });
       refresh();
     },
@@ -473,11 +478,12 @@ export function MyExpenses() {
   });
   const saveTrip = useMutation({
     mutationFn: async (t: TripForm) => {
-      const files = await Promise.all(t.files.map((x) => fileToUpload(x)));
+      const files = await Promise.all(t.files.map((x) => fileToUpload(x.file)));
       const one = t.startDay === t.endDay;
       const amount = num(t.amount);
-      return api<{ message: string }>('/expenses/trips', {
+      return trip.send('anlegen', (requestId) => api('/expenses/trips', {
         method: 'POST',
+        requestId,
         body: {
           ...(t.tripId ? { tripId: t.tripId } : {}),
           name: t.name.trim(),
@@ -497,10 +503,10 @@ export function MyExpenses() {
               },
           files,
         },
-      });
+      }));
     },
     onSuccess: (r) => {
-      setTripForm(null);
+      trip.close();
       setMessage({ kind: 'ok', text: r.message });
       refresh();
     },
@@ -570,7 +576,7 @@ export function MyExpenses() {
               Einreichen
             </button>
             {(e.kind !== 'lodging' && e.kind !== 'lodging_flat') || e.files === 0 ? (
-              <button type="button" className="btn small" onClick={() => (setMessage(null), setForm(fromEntry(e)), window.scrollTo({ top: 0, behavior: 'smooth' }))}>
+              <button type="button" className="btn small" onClick={() => (setMessage(null), entry.open(fromEntry(e)), window.scrollTo({ top: 0, behavior: 'smooth' }))}>
                 {e.kind === 'lodging' ? 'Beleg ergänzen' : 'Ändern'}
               </button>
             ) : null}
@@ -617,27 +623,27 @@ export function MyExpenses() {
 
       {data && !form && !tripForm && !advForm && (
         <div className="exp-kinds">
-          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setAdvForm(blankAdvance()))}>
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), advance.open(blankAdvance()))}>
             <Banknote size={22} aria-hidden />
             <strong>Vorschuss</strong>
             <span>für eine geplante Dienstreise</span>
           </button>
-          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setTripForm(blankTrip()))}>
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), trip.open(blankTrip()))}>
             <Briefcase size={22} aria-hidden />
             <strong>Dienstreise</strong>
             <span>Verpflegung, Hotel, Fahrkarten</span>
           </button>
-          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank('meal')))}>
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), entry.open(blank('meal')))}>
             <Utensils size={22} aria-hidden />
             <strong>Verpflegung</strong>
             <span>Pauschale für Tage unterwegs</span>
           </button>
-          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank('receipt')))}>
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), entry.open(blank('receipt')))}>
             <Receipt size={22} aria-hidden />
             <strong>Beleg / Einkauf</strong>
             <span>Tanken, Material, Einkäufe</span>
           </button>
-          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank('mileage')))}>
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), entry.open(blank('mileage')))}>
             <Car size={22} aria-hidden />
             <strong>Fahrt mit Privat-Pkw</strong>
             <span>
@@ -648,7 +654,7 @@ export function MyExpenses() {
             </span>
           </button>
           {data.tariffs.length > 0 && (
-            <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank('tariff')))}>
+            <button type="button" className="exp-kind" onClick={() => (setMessage(null), entry.open(blank('tariff')))}>
               <Wrench size={22} aria-hidden />
               <strong>Auslöse</strong>
               <span>nach Tarif</span>
@@ -656,6 +662,8 @@ export function MyExpenses() {
           )}
         </div>
       )}
+
+      {data && <RestoredNote at={entry.restored ?? trip.restored ?? advance.restored} onDiscard={() => (setMessage(null), entry.close(), trip.close(), advance.close())} />}
 
       {advForm && data && (
         <form
@@ -744,7 +752,7 @@ export function MyExpenses() {
             <button type="submit" className="btn primary" disabled={saveAdvance.isPending}>
               Vorschuss beantragen
             </button>
-            <button type="button" className="btn" onClick={() => setAdvForm(null)}>
+            <button type="button" className="btn" onClick={advance.close}>
               Abbrechen
             </button>
           </div>
@@ -883,23 +891,7 @@ export function MyExpenses() {
                     Frühstück ist im Hotelpreis enthalten (kürzt die Verpflegung ab dem zweiten Tag)
                   </label>
                   {tripForm.mode === 'receipt' && (
-                    <label className="exp-photo">
-                      <span>
-                        <Camera size={18} aria-hidden /> Foto der Hotelrechnung
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*,application/pdf"
-                        multiple
-                        onChange={(e) =>
-                          setTripForm({
-                            ...tripForm,
-                            files: Array.from(e.target.files ?? []),
-                          })
-                        }
-                      />
-                      {tripForm.files.length > 0 && <span className="muted">{tripForm.files.map((x) => x.name).join(', ')}</span>}
-                    </label>
+                    <FilePick label="Foto der Hotelrechnung" files={tripForm.files} onChange={(files) => setTripForm({ ...tripForm, files })} />
                   )}
                 </>
               )}
@@ -909,7 +901,7 @@ export function MyExpenses() {
             <button type="submit" className="btn primary" disabled={saveTrip.isPending}>
               Reise anlegen
             </button>
-            <button type="button" className="btn" onClick={() => setTripForm(null)}>
+            <button type="button" className="btn" onClick={trip.close}>
               Abbrechen
             </button>
           </div>
@@ -1080,13 +1072,12 @@ export function MyExpenses() {
           )}
 
           {(form.kind === 'receipt' || form.kind === 'lodging') && (
-            <label className="exp-photo">
-              <span>
-                <Camera size={18} aria-hidden /> Foto vom Beleg {form.existingFiles > 0 && <span className="muted">({form.existingFiles} schon angehängt)</span>}
-              </span>
-              <input type="file" accept="image/*,application/pdf" multiple onChange={(e) => setForm({ ...form, files: Array.from(e.target.files ?? []) })} />
-              {form.files.length > 0 && <span className="muted">{form.files.map((x) => x.name).join(', ')}</span>}
-            </label>
+            <FilePick
+              label="Foto vom Beleg"
+              note={form.existingFiles > 0 ? `${form.existingFiles} schon angehängt` : undefined}
+              files={form.files}
+              onChange={(files) => setForm({ ...form, files })}
+            />
           )}
 
           {form.kind !== 'lodging' && form.kind !== 'lodging_flat' && (
@@ -1127,7 +1118,7 @@ export function MyExpenses() {
             <button type="button" className="btn" disabled={save.isPending} onClick={() => save.mutate({ f: form, submit: false })}>
               Als Entwurf speichern
             </button>
-            <button type="button" className="btn" onClick={() => setForm(null)}>
+            <button type="button" className="btn" onClick={entry.close}>
               Abbrechen
             </button>
           </div>
@@ -1188,7 +1179,7 @@ export function MyExpenses() {
                             title={t.advanceState === 'requested' ? 'Der Vorschuss ist noch nicht entschieden' : undefined}
                             onClick={() => (
                               setMessage(null),
-                              setTripForm({
+                              trip.open({
                                 ...blankTrip(),
                                 tripId: t.id,
                                 name: t.name,
@@ -1220,7 +1211,7 @@ export function MyExpenses() {
                             className="btn small"
                             onClick={() => (
                               setMessage(null),
-                              setForm({
+                              entry.open({
                                 ...blank('receipt'),
                                 tripId: t.id,
                                 day: t.endDay.slice(0, 10),

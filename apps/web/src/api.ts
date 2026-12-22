@@ -152,7 +152,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     return res;
   }
   try {
-    const timeout = queue ? (method === 'POST' ? SLOW_UPLOAD_MS : SLOW_WRITE_MS) : path.startsWith('/attendance/self') ? SLOW_WRITE_MS : undefined;
+    const timeout = queue ? (method === 'POST' ? SLOW_UPLOAD_MS : SLOW_WRITE_MS) : path.startsWith('/attendance/self') ? SLOW_WRITE_MS : /^\/(leave|expenses)\//.test(path) ? SLOW_UPLOAD_MS : undefined;
     const data = await apiDirect<T>(path, { method, body: opts.body, headers: { 'x-kraken-request-id': requestId }, timeout });
     if (queue && method === 'PATCH') void cachePut(key, data);
     return data;
@@ -167,8 +167,8 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 
 const noConnection = () => new ApiError('Keine Verbindung – das geht erst wieder mit Netz', 0);
 
-/** Vorgemerktes jetzt übertragen; Ergebnis: Anzahl */
-export const transferNow = () => flushQueue((method, path, body, headers) => apiDirect(path, { method, body, headers, timeout: SLOW_UPLOAD_MS }));
+/** Vorgemerktes jetzt übertragen; Ergebnis: Anzahl. sent-at: Der Server erkennt daran, ob die Uhr des Handys falsch geht (Stempeln) */
+export const transferNow = () => flushQueue((method, path, body, headers) => apiDirect(path, { method, body, headers: { ...headers, 'x-kraken-sent-at': new Date().toISOString() }, timeout: SLOW_UPLOAD_MS }));
 
 /** Vor Unterschreiben, Abschließen usw.: erst alles Vorgemerkte zu diesem Datensatz übertragen – danach ist er gesperrt */
 export async function transferBefore(record: string) {

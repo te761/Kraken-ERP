@@ -1,9 +1,10 @@
 import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatMinutes } from '../format';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, ApiError, newRequestId, ListResult, openPdf, Rec } from '../api';
+import { api, ApiError, newRequestId, ListResult, openPdf, Rec, transferNow } from '../api';
+import { enqueue, isUnreachable, waitingFor } from '../offline';
 import { useModel, useSession } from '../session';
 
 /**
@@ -222,8 +223,17 @@ interface SelfStatus {
   todayMinutes: number;
   todayNetMinutes: number;
   balanceMinutes: number;
+  /** Unternehmen erlaubt Stempeln ohne Netz (Zeit vom Handy, wird nachgesendet und geprüft) */
+  offlineClock?: boolean;
   projects: ProjectChoice[];
 }
+const CLOCK = '/attendance/self';
+interface WaitingClock {
+  action: 'in' | 'out';
+  at: string;
+  projectId?: number;
+}
+const waitingClocks = async () => (await waitingFor(CLOCK)).map((c) => c.body as WaitingClock);
 const projectLabel = (p: ProjectChoice) => (p.code ? `${p.code} – ${p.name}` : p.name);
 /** Auswahl im Feld: '' = ohne Projekt (nach Einsatzplan), sonst die Projekt-ID */
 const SEARCH = 'search';
@@ -232,6 +242,7 @@ const SEARCH = 'search';
  * Kommen/Gehen in der App (z. B. direkt auf der Baustelle) – dieselben Regeln wie am Kiosk.
  * Projektzeit: beim Kommen ein Projekt wählen und unterwegs wechseln. Ohne Auswahl verteilt sich die Zeit wie bisher nach
  * dem Einsatzplan (Lohnexport je Kostenstelle, Nachkalkulation).
+ * Ohne Netz: nur wenn am Unternehmen eingeschaltet, merkt sich das Handy Kommen/Gehen mit Uhrzeit und sendet es nach.
  */
 function ClockCard() {
   const qc = useQueryClient();
@@ -245,6 +256,27 @@ function ClockCard() {
   /** gewählt, aber noch nicht gebucht; null = unverändert (beim Gehen: laufendes Projekt) */
   const [choice, setChoice] = useState<string | null>(null);
   const [found, setFound] = useState<ProjectChoice[]>([]);
+  /** ohne Netz gestempelt, noch nicht gesendet (älteste zuerst) */
+  const [waiting, setWaiting] = useState<WaitingClock[]>([]);
+  const waitingCount = useRef(0);
+  const readWaiting = async () => {
+    let list = await waitingClocks();
+    if (list.length < waitingCount.current) {
+      // gesendet: erst den neuen Stand holen, sonst stünde dazwischen kurz der alte da
+      await qc.invalidateQueries({ queryKey: ['attendance-self'] });
+      list = await waitingClocks();
+    }
+    waitingCount.current = list.length;
+    setWaiting(list);
+  };
+  useEffect(() => {
+    const read = () => void readWaiting();
+    read();
+    window.addEventListener('kraken:queue', read);
+    return () => window.removeEventListener('kraken:queue', read);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const last = waiting[waiting.length - 1];
+  const openSince = last ? (last.action === 'in' ? last.at : null) : (status.data?.openSince ?? null);
   const done = () => {
     setChoice(null);
     return qc.invalidateQueries({ queryKey: ['attendance-self'] });
@@ -252,14 +284,37 @@ function ClockCard() {
   // Kam auf „Kommen“ keine Antwort, trägt das nächste „Kommen“ dieselbe Nummer: gebucht wird nur einmal. „Gehen“ ist etwas Neues.
   const attempt = useRef<{ going: boolean; id: string; at: number } | null>(null);
   const toggle = useMutation({
-    mutationFn: async (projectId: number | null) => {
-      const going = !!status.data?.openSince;
-      const last = attempt.current;
-      const id = last && last.going === going && Date.now() - last.at < 2 * 60_000 ? last.id : newRequestId();
-      attempt.current = { going, id, at: Date.now() };
-      const res = await api<{ status: string; autoClosedAt?: string }>('/attendance/self', { method: 'POST', body: projectId ? { projectId } : {}, requestId: id });
-      attempt.current = null;
-      return res;
+    mutationFn: async (projectId: number | null): Promise<{ status: string; autoClosedAt?: string }> => {
+      const going = !!openSince;
+      const at = Date.now();
+      const before = attempt.current;
+      const id = before && before.going === going && at - before.at < 2 * 60_000 ? before.id : newRequestId();
+      const later = async () => {
+        // wie am Server: zweimal in einer Minute ist ein Versehen
+        if (at - Date.parse(last?.at ?? openSince ?? '') < 60_000) return { status: 'ignored' };
+        const body: WaitingClock = { action: going ? 'out' : 'in', at: new Date(at).toISOString(), ...(projectId && !going ? { projectId } : {}) };
+        await enqueue('POST', CLOCK, body, CLOCK, id);
+        attempt.current = null;
+        await readWaiting();
+        return { status: 'waiting' };
+      };
+      // früher Gestempeltes wartet noch: hinten anstellen, sonst überholt diese Buchung sie
+      if (last) {
+        const res = await later();
+        void transferNow();
+        return res;
+      }
+      attempt.current = { going, id, at };
+      try {
+        const res = await api<{ status: string; autoClosedAt?: string }>(CLOCK, { method: 'POST', body: projectId ? { projectId } : {}, requestId: id });
+        attempt.current = null;
+        return res;
+      } catch (err) {
+        if (!status.data?.offlineClock || !isUnreachable(err)) throw err;
+        return later().catch(() => {
+          throw err; // Gerät kann nichts ablegen (privates Fenster): nicht gebucht
+        });
+      }
     },
     onSuccess: done,
     onError: done,
@@ -270,22 +325,23 @@ function ClockCard() {
   });
   if (!status.data) return null;
   const s = status.data;
-  const open = s.openSince ? new Date(s.openSince) : null;
-  const current = s.openProject ? String(s.openProject.id) : '';
-  const value = choice ?? (open ? current : '');
-  const picked = value && value !== SEARCH ? Number(value) : null;
+  const open = openSince ? new Date(openSince) : null;
   const options = [...s.projects, ...found.filter((f) => !s.projects.some((p) => p.id === f.id))];
   if (s.openProject && !options.some((p) => p.id === s.openProject!.id)) options.unshift(s.openProject);
+  const openProject = last ? (options.find((p) => p.id === last.projectId) ?? null) : s.openProject;
+  const current = openProject ? String(openProject.id) : '';
+  const value = choice ?? (open ? current : '');
+  const picked = value && value !== SEARCH ? Number(value) : null;
   const today = options.filter((p) => p.today);
   const other = options.filter((p) => !p.today);
-  const switching = !!open && value !== SEARCH && value !== current;
+  const switching = !!open && !last && value !== SEARCH && value !== current;
   const busy = toggle.isPending || change.isPending;
   const error = (toggle.error ?? change.error) as Error | null;
   return (
     <section className={`clock-card${open ? ' is-in' : ''}`} aria-label="Kommen und Gehen">
       <div className="clock-main">
         <p className="clock-state">{open ? `Angemeldet seit ${timeFmt.format(open)}` : 'Nicht angemeldet'}</p>
-        {open && <p className="clock-project">{s.openProject ? `Auf ${projectLabel(s.openProject)}` : 'Ohne Projekt – nach Einsatzplan'}</p>}
+        {open && <p className="clock-project">{openProject ? `Auf ${projectLabel(openProject)}` : 'Ohne Projekt – nach Einsatzplan'}</p>}
         <p className="clock-facts">
           <span>Heute <b className="num">{formatMinutes(s.todayNetMinutes)} h</b></span>
           <span>Zeitkonto <b className="num">{formatMinutes(s.balanceMinutes, true)} h</b></span>
@@ -303,7 +359,7 @@ function ClockCard() {
         <div className="clock-pick">
           <label htmlFor="clock-project">{open ? 'Projekt wechseln' : 'Projekt'}</label>
           <div className="clock-pick-row">
-            <select id="clock-project" value={value} disabled={busy} onChange={(e) => setChoice(e.target.value)}>
+            <select id="clock-project" value={value} disabled={busy || (!!open && !!last)} onChange={(e) => setChoice(e.target.value)}>
               <option value="">Ohne Projekt – nach Einsatzplan</option>
               {today.length > 0 && (
                 <optgroup label="Heute eingeplant">
@@ -339,6 +395,11 @@ function ClockCard() {
               setChoice(String(p.id));
             }}
           />
+        )}
+        {last && (
+          <p className="clock-wait" role="status">
+            Ohne Netz gestempelt: {waiting.map((w) => `${w.action === 'in' ? 'Kommen' : 'Gehen'} ${timeFmt.format(new Date(w.at))}`).join(', ')}. Wird gesendet, sobald wieder Netz da ist, und danach geprüft.
+          </p>
         )}
         {error && (
           <p className="clock-error" role="alert">

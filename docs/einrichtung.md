@@ -15,6 +15,8 @@ Kraken nimmt nur Mails an die eingetragenen Adressen an und nur von erlaubten Re
 
 **Terminals mit eigenem Speicher** (z. B. an der Baustelle) buchen über `POST /api/attendance/badge` mit `{"badge":"…","at":"2026-11-05T06:58:00+01:00","device":"Tor 2"}` und demselben API-Schlüssel – höchstens 7 Tage zurück und in zeitlicher Reihenfolge. Der Kiosk macht das ohne Netz genauso: Buchungen werden im Gerät mit Uhrzeit gemerkt und übertragen, sobald das Netz wieder da ist.
 
+Das eigene Handy stempelt nur mit Netz, außer unter Unternehmen ist „Stempeln am Handy auch ohne Netz“ eingeschaltet (Standard aus, Tage werden zur Prüfung markiert).
+
 Kiosk und Terminal buchen ohne Projekt; die Zeit verteilt sich dann nach dem Einsatzplan. Wer seine Zeit einem Projekt zuordnen soll, stempelt in der App unter „Mein Tag“ und wählt dort das Projekt ([Projektzeit](module/nachkalkulation.md#projektzeit-stempelzeit-auf-ein-projekt-buchen)).
 
 # Benachrichtigungen per E-Mail einrichten

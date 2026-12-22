@@ -3,7 +3,13 @@ import { useEffect, useState } from 'react';
 import { transferNow } from '../api';
 import { dropFailed, QueuedChange, queueList, retryFailed } from '../offline';
 
-const what = (c: QueuedChange) =>
+const clockFmt = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+const what = (c: QueuedChange) => {
+  if (c.path !== '/attendance/self') return name(c);
+  const { action, at } = c.body as { action: string; at: string };
+  return `${action === 'in' ? 'Kommen' : 'Gehen'} ${clockFmt.format(new Date(at))}`;
+};
+const name = (c: QueuedChange) =>
   c.method === 'POST' ? `Datei „${(c.body as { name?: string }).name ?? ''}“` : c.path.replace('/models/', '').replace('/', ' #');
 
 /** Hinweis oben: ohne Netz / Änderungen warten auf Übertragung / vom Server abgelehnt */

@@ -124,7 +124,7 @@ test('Beleg mit Foto einreichen → Vorgesetzte Person genehmigt', async ({ brow
   await phone.getByRole('button', { name: /Beleg \/ Einkauf/ }).click();
   await phone.getByLabel(/Betrag laut Beleg/).fill('23,97');
   await phone.getByLabel(/Gekauft bei/).fill(shop);
-  await phone.locator('.exp-photo input[type=file]').setInputFiles(photo('beleg.png'));
+  await phone.locator('.file-pick input[type=file]').setInputFiles(photo('beleg.png'));
   await phone.locator('form').getByRole('button', { name: 'Einreichen', exact: true }).click();
   await expect(phone.getByRole('region', { name: 'Meine Spesen' }).locator('li').filter({ hasText: '23,97 €' })).toContainText('Zur Prüfung');
 

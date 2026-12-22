@@ -8,9 +8,10 @@
  * Gemerkt wird nur, was in `kindOf` steht: von Datensätzen allein die Nummer (gelesen wird mit den aktuellen Rechten neu), sonst die
  * kurze Antwort. Antworten mit Zugangsdaten (Anmeldung, API-Schlüssel) gehören nicht dazu. Nach KEEP_DAYS räumt ein Job auf.
  */
-import { CallHandler, ExecutionContext, HttpException, Injectable, NestInterceptor } from '@nestjs/common';
+import { CallHandler, Controller, ExecutionContext, Get, HttpException, Injectable, NestInterceptor, Param } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { firstValueFrom, from, type Observable } from 'rxjs';
+import { CurrentUser } from '../auth/auth';
 import { db, type Tx } from '../db/client';
 import { modelFor } from './access';
 import { UserError } from './errors';
@@ -96,3 +97,14 @@ export class RequestOnceInterceptor implements NestInterceptor {
 }
 
 export const cleanRequestResults = (tx: Tx) => tx.execute(sql`DELETE FROM request_results WHERE created_at < now() - make_interval(days => ${KEEP_DAYS})`);
+
+/** Kam eine frühere Anfrage an? Für Formulare, die nach verlorener Antwort weiter ausgefüllt wurden: nicht mit neuem Inhalt doppelt senden */
+@Controller('requests')
+export class RequestsController {
+  @Get(':id')
+  async one(@CurrentUser() user: UserContext, @Param('id') id: string) {
+    if (!REQUEST_ID.test(id)) throw new UserError('Ungültige Anfragenummer', 400);
+    const [e] = (await db.execute(sql`SELECT done, result->>'message' AS message FROM request_results WHERE user_id = ${user.id} AND request_id = ${id}`)).rows as { done: boolean; message: string | null }[];
+    return { state: e ? (e.done ? 'done' : 'running') : 'unknown', message: e?.message ?? null };
+  }
+}

@@ -18,12 +18,14 @@ export const SOURCES: Options = [
   ['app', 'App'],
   ['manual', 'Von Hand'],
   ['auto', 'Automatisch'],
+  ['offline', 'App ohne Netz (nachgesendet)'],
 ];
 
 export const DAY_FLAGS: Options = [
   ['early', 'vor Arbeitsbeginn angemeldet'],
   ['open', 'nicht abgemeldet'],
   ['auto', 'automatisch beendet – prüfen'],
+  ['offline', 'ohne Netz gestempelt – prüfen'],
   ['break_deducted', 'Pause nach ArbZG abgezogen'],
   ['over10h', 'mehr als 10 Stunden'],
   ['rest', 'Ruhezeit unter 11 Stunden'],
@@ -33,7 +35,7 @@ export const DAY_FLAGS: Options = [
 ];
 
 /** Hinweise, die jemand ansehen sollte (die Pause nach ArbZG ist nur zur Information) */
-export const REVIEW_FLAGS = ['early', 'open', 'auto', 'over10h', 'rest', 'sunday_holiday', 'missing', 'leave_work'];
+export const REVIEW_FLAGS = ['early', 'open', 'auto', 'offline', 'over10h', 'rest', 'sunday_holiday', 'missing', 'leave_work'];
 
 export const attendanceModel = defineModel({
   name: 'attendance',

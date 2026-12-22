@@ -3473,6 +3473,10 @@ select.au-ph {
   font-weight: 600;
   color: var(--ink);
 }
+.clock-wait {
+  margin: 0.35rem 0 0;
+  color: var(--ink-2);
+}
 .clock-error {
   margin: 0.35rem 0 0;
   color: var(--danger);
@@ -7303,6 +7307,46 @@ select.au-ph {
 }
 .exp-photo input {
   padding: 0.5rem 0;
+}
+.file-pick {
+  display: grid;
+  gap: 0.4rem;
+  justify-items: start;
+}
+.file-pick label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.file-pick label input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.file-pick label:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.file-pick ul {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.file-pick li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.file-pick li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .exp-preview {
   padding: 0.6rem 0.8rem;

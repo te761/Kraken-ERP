@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
+import { RestoredNote, useKeptForm } from '../components/KeptForm';
 import { PageHead } from '../components/PageHead';
 
 /**
@@ -72,7 +73,8 @@ export function MyLeave() {
   const [params, setParams] = useSearchParams();
   const self = useQuery({ queryKey: ['leave-self'], queryFn: () => api<SelfData>('/leave/self'), retry: false });
   const approvals = useQuery({ queryKey: ['leave-approvals'], queryFn: () => api<Approval[]>('/leave/approvals'), retry: false });
-  const [form, setForm] = useState<{ typeId: number; dateFrom: string; dateTo: string; dayPart: string; note: string } | null>(null);
+  const kept = useKeptForm<{ typeId: number; dateFrom: string; dateTo: string; dayPart: string; note: string }>('leave/self');
+  const { form, setForm } = kept;
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string; fields?: Record<string, string> } | null>(null);
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['leave-self'] });
@@ -83,26 +85,27 @@ export function MyLeave() {
   // Aufruf mit ?neu=vacation|sick (z. B. aus „Mein Tag“) öffnet gleich das passende Formular
   const want = params.get('neu');
   useEffect(() => {
-    if (!want || !self.data) return;
+    if (!want || !self.data || !kept.loaded) return;
     const type = self.data.types.find((t) => t.kind === want) ?? self.data.types[0];
-    if (type) open(type);
+    // dieselbe Art schon angefangen: weiter ausfüllen
+    if (type && form?.typeId !== type.id) open(type);
     const next = new URLSearchParams(params);
     next.delete('neu');
     setParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [want, self.data]);
+  }, [want, self.data, kept.loaded]);
 
   function open(type: LeaveType) {
     const sick = !type.needsApproval;
     setMessage(null);
-    setForm({ typeId: type.id, dateFrom: sick ? todayIso() : '', dateTo: sick ? todayIso() : '', dayPart: 'full', note: '' });
+    kept.open({ typeId: type.id, dateFrom: sick ? todayIso() : '', dateTo: sick ? todayIso() : '', dayPart: 'full', note: '' });
   }
 
   const submit = useMutation({
     mutationFn: (f: NonNullable<typeof form>) =>
-      api<{ message: string }>('/leave/self', { method: 'POST', body: { ...f, typeId: Number(f.typeId), note: f.note || undefined } }),
+      kept.send('senden', (requestId) => api('/leave/self', { method: 'POST', body: { ...f, typeId: Number(f.typeId), note: f.note || undefined }, requestId })),
     onSuccess: (r) => {
-      setForm(null);
+      kept.close();
       setMessage({ kind: 'ok', text: r.message });
       refresh();
     },
@@ -177,6 +180,7 @@ export function MyLeave() {
         </div>
       )}
 
+      {form && type && <RestoredNote at={kept.restored} onDiscard={() => (setMessage(null), kept.close())} />}
       {form && type && (
         <form
           className="leave-form card"
@@ -229,7 +233,7 @@ export function MyLeave() {
             <button type="submit" className="btn primary" disabled={submit.isPending}>
               {sick ? 'Krankmeldung senden' : 'Antrag senden'}
             </button>
-            <button type="button" className="btn" onClick={() => setForm(null)}>
+            <button type="button" className="btn" onClick={kept.close}>
               Abbrechen
             </button>
           </div>

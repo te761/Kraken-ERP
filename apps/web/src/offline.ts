@@ -4,6 +4,7 @@
  *  - Schreiben: Änderungen an Formularen und Bautagesberichten gehen ohne Netz in eine Warteschlange und werden
  *    der Reihe nach übertragen, sobald wieder Netz da ist, ebenso Fotos und Dateien an jedem Datensatz. Abschließen und
  *    Unterschreiben brauchen Netz (Sperre im Server).
+ *  - Kommen/Gehen: nur, wenn das Unternehmen es eingeschaltet hat, mit der Uhrzeit des Handys (pages/MyDay.tsx).
  *  - Entwürfe: noch nicht gespeicherte Eingaben eines Formulars bleiben auf dem Gerät, bis sie gespeichert oder verworfen sind.
  *  - Jede Vormerkung trägt eine Anfragenummer: Kam sie schon an und ging nur die Antwort verloren, führt der Server sie nicht
  *    noch einmal aus (apps/api/src/core/requestOnce.ts).
@@ -195,8 +196,8 @@ export function isNetworkError(err: unknown) {
 /** Der Server ist nicht erreichbar oder startet gerade neu, oder die Anmeldung ist abgelaufen: später noch einmal, nicht aufgeben */
 const RETRY_LATER = new Set([401, 408, 429, 502, 503, 504]);
 const statusOf = (err: unknown) => (err as { status?: number } | null)?.status;
-/** kein Server erreichbar: kein Netz, oder der Webserver davor meldet, dass die API gerade nicht antwortet */
-export const isUnreachable = (err: unknown) => isNetworkError(err) || [502, 503, 504].includes(statusOf(err) ?? 0);
+/** kein Server erreichbar: kein Netz (auch als ApiError mit Status 0), oder der Webserver davor meldet, dass die API gerade nicht antwortet */
+export const isUnreachable = (err: unknown) => isNetworkError(err) || [0, 502, 503, 504].includes(statusOf(err) ?? -1);
 
 /** wartende Vormerkungen zu einem Datensatz (/models/work_report/5), samt Fotos */
 export const waitingFor = async (record: string) => (await queueList()).filter((c) => !c.error && (c.path === record || c.path.startsWith(`${record}/`)));

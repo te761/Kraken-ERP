@@ -158,16 +158,6 @@ test('Unterschrift: ohne Netz bleibt sie im Dialog, Antwort verloren → trotzde
   expect(files.filter((a: { purpose: string }) => a.purpose === 'signature')).toHaveLength(1);
 });
 
-test('Stempeln ohne Netz: es steht da, dass nicht gebucht wurde', async ({ page, context }) => {
-  await page.goto('/heute');
-  const card = page.getByRole('region', { name: 'Kommen und Gehen' });
-  const state = await card.locator('.clock-state').innerText();
-  await context.setOffline(true);
-  await card.locator('.clock-toggle').click();
-  await expect(card.getByRole('alert')).toContainText('Nicht gebucht');
-  await expect(card.locator('.clock-state')).toHaveText(state);
-});
-
 test('Bericht geändert, Seite neu geladen → Eingaben sind noch da, Verwerfen stellt den alten Stand her', async ({ page }) => {
   const text = unique();
   await newReport(page, text);
@@ -210,4 +200,112 @@ test('Ein Balken Empfang: ohne Antwort geht es mit den zuletzt geladenen Daten w
   await page.reload();
   await expect(field(page, 'activities')).toHaveValue(text, { timeout: 20_000 });
   await expect(page.locator('.offline-bar')).toContainText('Schlechte Verbindung');
+});
+
+test('Urlaubsantrag: übersteht Funkloch und Neuladen, nach verlorener Antwort nur einmal beantragt', async ({ page, context }) => {
+  const text = unique();
+  await page.goto('/urlaub');
+  await page.getByRole('button', { name: 'Urlaub beantragen' }).click();
+  await page.getByLabel('Von', { exact: true }).fill('2027-03-10');
+  await page.getByLabel(/Bemerkung/).fill(text);
+  const send = page.getByRole('button', { name: 'Antrag senden' });
+  await context.setOffline(true);
+  await send.click();
+  await expect(page.getByRole('alert')).toContainText('bleiben auf diesem Gerät');
+  await context.setOffline(false);
+  await page.reload();
+  await expect(page.getByText(/wiederhergestellt/)).toBeVisible();
+  await expect(page.getByLabel(/Bemerkung/)).toHaveValue(text);
+  await loseAnswer(page, '**/api/leave/self', 'POST');
+  await send.click();
+  await expect(page.getByRole('alert')).toContainText('Keine Verbindung');
+  await page.reload();
+  await send.click();
+  await expect(page.locator('.banner.ok')).toBeVisible();
+  await expect(page.locator('.leave-form')).toHaveCount(0);
+  const { data } = await api(page, 'GET', '/leave/self');
+  expect(data.leaves.filter((l: { dateFrom: string }) => l.dateFrom.startsWith('2027-03-10'))).toHaveLength(1);
+  // gesendet → nichts mehr da; nur geöffnet und nichts eingetragen → auch nicht
+  await page.getByRole('button', { name: 'Krank melden' }).click();
+  await page.waitForTimeout(600); // abgelegt wird kurz nach der letzten Eingabe
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Krank melden' })).toBeVisible();
+  await expect(page.locator('.leave-form')).toHaveCount(0);
+});
+
+test('Beleg: Fotos überstehen Neuladen; Antwort verloren und danach geändert → nur ein Eintrag, mit Hinweis', async ({ page }) => {
+  const shop = unique();
+  await page.goto('/spesen');
+  await page.getByRole('button', { name: /Beleg \/ Einkauf/ }).click();
+  const form = page.locator('.exp-form');
+  await form.getByLabel(/Gekauft bei/).fill(shop);
+  await form.getByLabel(/Betrag laut Beleg/).fill('12,50');
+  // zweites Foto kommt dazu, statt das erste zu ersetzen
+  await form.locator('input[type=file]').setInputFiles(photo('bon-1.png'));
+  await form.locator('input[type=file]').setInputFiles(photo('bon-2.png'));
+  await expect(form.locator('.file-pick li')).toHaveCount(2);
+  await page.waitForTimeout(600);
+  await page.reload();
+  await expect(form.locator('.file-pick li')).toHaveText(['bon-1.png', 'bon-2.png']);
+  await loseAnswer(page, '**/api/expenses/self', 'POST');
+  const send = form.getByRole('button', { name: 'Einreichen' });
+  await send.click();
+  await expect(page.getByRole('alert')).toContainText('bleiben auf diesem Gerät');
+  await page.reload();
+  await form.getByLabel(/Betrag laut Beleg/).fill('99,00');
+  await send.click();
+  await expect(page.locator('.banner.ok')).toContainText('angekommen ist Ihr erster Versuch');
+  const { data } = await api(page, 'GET', '/expenses/self');
+  const mine = data.entries.filter((e: { merchant: string }) => e.merchant === shop);
+  expect(mine.map((e: { files: number; receiptAmount: string }) => [e.files, Number(e.receiptAmount)])).toEqual([[2, 12.5]]);
+});
+
+test.describe('Stempeln ohne Netz', () => {
+  test.use(as('kolonnenfuehrung'));
+
+  test('Standard: nicht gebucht; eingeschaltet: gemerkt, nachgesendet, zur Prüfung', async ({ page, context, browser }) => {
+    const office = await (await browser.newContext({ storageState: 'e2e/.auth/admin.json' })).newPage();
+    const allow = async (on: boolean) => expect((await api(office, 'PATCH', '/models/company/1', { attendanceOffline: on })).status).toBe(200);
+    await page.goto('/heute');
+    const card = page.getByRole('region', { name: 'Kommen und Gehen' });
+    const state = card.locator('.clock-state');
+    // heutige Stempelungen aus den Demo-Daten entfernen, damit es zu jeder Uhrzeit gleich abläuft
+    const { employeeId } = (await api(page, 'GET', '/attendance/self')).data;
+    const day = (at: string | Date) => new Date(at).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    for (const a of (await api(office, 'GET', `/models/attendance?f.employeeId=${employeeId}&limit=5&sort=-checkIn`)).data.items)
+      if (day(a.checkIn) === day(new Date())) expect((await api(office, 'DELETE', `/models/attendance/${a.id}`)).status).toBeLessThan(300);
+    await page.reload();
+    await expect(state).toHaveText('Nicht angemeldet');
+    const button = card.locator('.clock-toggle');
+    await context.setOffline(true);
+    await button.click();
+    await expect(card.getByRole('alert')).toContainText('Nicht gebucht');
+    await expect(state).toHaveText('Nicht angemeldet');
+    await context.setOffline(false);
+
+    await allow(true);
+    try {
+      await Promise.all([page.waitForResponse(/api\/attendance\/self$/), page.reload()]);
+      await expect(state).toHaveText('Nicht angemeldet');
+      await context.setOffline(true);
+      await button.click();
+      await expect(state).toContainText('Angemeldet seit');
+      await expect(card.locator('.clock-wait')).toContainText('Kommen');
+      await expect(page.locator('.offline-bar')).toContainText('1 Änderung wartet');
+      // versehentlich noch einmal getippt
+      await button.click();
+      await expect(card.getByRole('alert')).toContainText('noch keine Minute');
+      await expect(page.locator('.offline-bar')).toContainText('1 Änderung wartet');
+      const [r] = await Promise.all([page.waitForResponse((x) => x.url().endsWith('/api/attendance/self') && x.request().method() === 'POST'), context.setOffline(false)]);
+      expect(r.status(), await r.text()).toBe(200);
+      await expect(page.locator('.offline-bar')).toHaveCount(0);
+      await expect(card.locator('.clock-wait')).toHaveCount(0);
+      await expect(state).toContainText('Angemeldet seit');
+      const { data } = await api(page, 'GET', '/attendance/self');
+      expect(data.openSince).toBeTruthy();
+      expect(data.days[0].flags).toContain('offline');
+    } finally {
+      await allow(false);
+    }
+  });
 });
