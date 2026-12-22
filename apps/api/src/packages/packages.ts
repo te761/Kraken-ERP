@@ -14,6 +14,7 @@ import path from 'node:path';
 import { db, Tx } from '../db/client';
 import {
   automations,
+  printDocuments,
   businessAreas,
   customAreas,
   customFields,
@@ -31,6 +32,8 @@ import {
   viewSettings,
 } from '../db/schema';
 import { loadTerms } from '../core/terms';
+import { documentsFor, loadDocuments } from '../core/documentCache';
+import { checkDocument } from '../core/printDocument';
 import { UserError } from '../core/errors';
 import { getModel, supportsCustomFields, tableOf } from '../core/registry';
 import { loadCustomFields, loadCustomizing } from '../core/customFields';
@@ -95,6 +98,8 @@ export interface PackageFile {
    * Benutzer gibt es im Paket nicht. Installiert ausgeschaltet.
    */
   automations?: { name: string; description?: string; trigger: string; model?: string | null; hookPath?: string | null; sequence?: number; spec: Record<string, unknown> }[];
+  /** Dokumentvorlagen; Automatisierungen verweisen im Schritt „E-Mail“ mit `documentName` darauf */
+  documents?: { name: string; model: string; sequence?: number; spec: Record<string, unknown> }[];
   /** angepasste Formulare und Listen je Bereich; Vorbelegung eines Verweises als { name } */
   views?: { model: string; form?: Record<string, unknown> | null; list?: Record<string, unknown> | null }[];
 }
@@ -159,6 +164,7 @@ const packageSchema = z.object({
       }),
     )
     .optional(),
+  documents: z.array(z.object({ name: z.string().trim().min(1).max(100), model: z.string(), sequence: z.number().int().optional(), spec: z.record(z.string(), z.unknown()) })).optional(),
   views: z.array(z.object({ model: z.string(), form: z.record(z.string(), z.unknown()).nullish(), list: z.record(z.string(), z.unknown()).nullish() })).optional(),
 });
 
@@ -206,6 +212,7 @@ export async function listPackages() {
       terms: p.terms?.length ?? 0,
       ticketCategories: p.ticketCategories?.length ?? 0,
       automations: p.automations?.length ?? 0,
+      documents: p.documents?.length ?? 0,
       views: p.views?.length ?? 0,
     },
   }));
@@ -309,6 +316,9 @@ export async function exportPackage(meta: { code: string; name: string; descript
     ),
     ticketCategories: (await db.select().from(ticketCategories).where(eq(ticketCategories.active, true))).map((c) => clean({ name: c.name, responseHours: c.responseHours, resolveHours: c.resolveHours, sequence: c.sequence })),
     automations: await exportAutomations(clean),
+    documents: (await db.select().from(printDocuments).where(eq(printDocuments.active, true)).orderBy(asc(printDocuments.model), asc(printDocuments.sequence), asc(printDocuments.id)))
+      .filter((d) => getModel(d.model))
+      .map((d) => ({ name: d.name, model: d.model, sequence: d.sequence, spec: d.spec })),
     views: await exportViews(clean),
   };
 }
@@ -328,9 +338,12 @@ async function exportViews(clean: (o: Record<string, unknown>) => never): Promis
 async function exportAutomations(clean: (o: Record<string, unknown>) => never): Promise<NonNullable<PackageFile['automations']>> {
   const rules = await db.select().from(automations).where(eq(automations.active, true)).orderBy(asc(automations.sequence), asc(automations.id));
   const roleName = new Map((await db.select({ id: roles.id, name: roles.name }).from(roles)).map((r) => [r.id, r.name]));
+  const documentName = new Map((await db.select({ id: printDocuments.id, name: printDocuments.name }).from(printDocuments)).map((d) => [d.id, d.name]));
   return rules.map((r) => {
     const spec = structuredClone(r.spec) as { actions?: Record<string, unknown>[] };
     for (const a of spec.actions ?? []) {
+      if (a.type === 'mail' && a.document) a.documentName = documentName.get(a.document as number);
+      if (a.type === 'mail') delete a.document;
       if (a.type !== 'notify') continue;
       a.roleNames = ((a.roleIds as number[] | undefined) ?? []).map((id) => roleName.get(id)).filter(Boolean);
       delete a.roleIds;
@@ -534,6 +547,31 @@ async function applyPackage(tx: Tx, p: PackageFile, userId: number | null, count
     else count('projectTemplates');
   }
 
+  if (p.documents?.length) {
+    // Felder aus diesem Paket müssen bekannt sein, bevor der Aufbau geprüft wird
+    await loadCustomFields(tx);
+    for (const d of p.documents) {
+      const def = getModel(d.model);
+      if (!def) throw new UserError(`${p.name}: Dokument „${d.name}“: Bereich „${d.model}“ unbekannt`, 400);
+      const [had] = await tx.select({ id: printDocuments.id }).from(printDocuments).where(and(eq(printDocuments.model, d.model), eq(printDocuments.active, true), sql`lower(${printDocuments.name}) = lower(${d.name})`));
+      if (had && !upgrade) continue;
+      let spec;
+      try {
+        spec = checkDocument(def, d.spec);
+      } catch (e) {
+        throw new UserError(`${p.name}: Dokument „${d.name}“: ${(e as Error).message}`, 400);
+      }
+      if (had) {
+        await tx.update(printDocuments).set({ spec, updatedBy: userId, updatedAt: new Date() }).where(eq(printDocuments.id, had.id));
+        upgrade!('documents');
+      } else {
+        await tx.insert(printDocuments).values({ name: d.name, model: d.model, sequence: d.sequence ?? 10, spec, ...by });
+        count('documents');
+      }
+    }
+    await loadDocuments(tx);
+  }
+
   if (p.automations?.length) await applyAutomations(tx, p, userId, count, upgrade);
 
   if (p.views?.length) {
@@ -583,6 +621,18 @@ async function applyAutomations(tx: Tx, p: PackageFile, userId: number | null, c
     const raw = structuredClone(a.spec) as { actions?: Record<string, unknown>[] };
     const hints: string[] = [];
     for (const x of raw.actions ?? []) {
+      if (x.type === 'mail') {
+        // Nummern gelten nur im anderen Kraken; der Bereich des Dokuments entscheidet bei gleichem Namen
+        delete x.document;
+        const wanted = x.documentName as string | undefined;
+        delete x.documentName;
+        if (!wanted) continue;
+        const target = mailModel(raw.actions!, x, a.trigger === 'webhook' ? null : (a.model ?? null));
+        const hit = target ? documentsFor(target).find((d) => d.name.toLowerCase() === wanted.toLowerCase()) : undefined;
+        if (hit) x.document = hit.id;
+        else hints.push(`Dokumentvorlage „${wanted}“ gab es beim Einspielen nicht – angehängt wird das Standard-PDF.`);
+        continue;
+      }
       if (x.type !== 'notify') continue;
       const want = (x.roleNames as string[] | undefined) ?? [];
       // Rollen mit anderem Namen: die Regel kommt trotzdem (ausgeschaltet) an – Empfänger notfalls der ausführende Benutzer, mit Hinweis
@@ -624,6 +674,13 @@ async function applyAutomations(tx: Tx, p: PackageFile, userId: number | null, c
     await tx.insert(automations).values({ name: a.name, description, enabled: false, trigger, model, hookPath, spec, runAsId: runAs, sequence: a.sequence ?? 10, createdBy: userId, updatedBy: userId });
     count('automations');
   }
+}
+
+/** Bereich, zu dem der Schritt „E-Mail“ gehört: der Regel, eines Verweises oder des zuletzt angelegten Datensatzes */
+function mailModel(actions: Record<string, unknown>[], mail: Record<string, unknown>, model: string | null): string | null {
+  const target = (mail.target as string | undefined) ?? '';
+  if (target === '@neu') return (actions.slice(0, actions.indexOf(mail)).filter((x) => x.type === 'create').at(-1)?.model as string | undefined) ?? null;
+  return target ? ((model && getModel(model)?.fields[target]?.relation) || null) : model;
 }
 
 export async function isInstalled(code: string) {

@@ -18,6 +18,7 @@ import type { FieldDef, ModelDef, UserContext } from '../core/model';
 import { resolveOptions } from '../core/model';
 import { getModel, hasPermission } from '../core/registry';
 import { requiresOk } from '../core/access';
+import { documentsFor } from '../core/documentCache';
 import { placeholders } from './template';
 
 export const TRIGGERS: [string, string][] = [
@@ -74,6 +75,8 @@ const actionSchema = z.discriminatedUnion('type', [
     subject: z.string().trim().min(1, 'Betreff fehlt').max(300),
     text: z.string().trim().min(1, 'Text fehlt').max(20000),
     pdf: z.boolean().default(false),
+    /** statt des Standard-PDFs: Dokumentvorlage des Bereichs (nur mit `pdf`) */
+    document: z.number().int().positive().nullable().default(null),
   }),
   z.object({ type: z.literal('update'), target, values: z.array(fieldValue).min(1, 'Welche Felder?').max(50) }),
   z.object({ type: z.literal('create'), model: z.string().min(1).max(50), values: z.array(fieldValue).min(1, 'Welche Felder?').max(80) }),
@@ -234,6 +237,8 @@ export function checkSpec(trigger: Trigger, modelName: string | null, raw: unkno
         needs.add(`${t.name}.read`);
         needs.add('mail.send');
         if (!a.toContact && !a.to.trim()) throw bad(`${step}an wen? Adresse eintragen oder „an den Kontakt“ wählen`);
+        if (!a.pdf) a.document = null;
+        if (a.document && !documentsFor(t.name).some((d) => d.id === a.document)) throw bad(`${step}diese Dokumentvorlage gibt es für ${t.labelPlural} nicht`);
         texts.push(a.to, a.subject, a.text);
         break;
       }
@@ -401,7 +406,7 @@ export function checkConditions(def: ModelDef | undefined, conds: Condition[], w
 }
 
 /** Platzhalter eines Textes prüfen: nur bekannte Namen, damit Tippfehler beim Speichern auffallen */
-function checkText(text: string, scope: Scope, step: string) {
+export function checkText(text: string, scope: Scope, step: string) {
   for (const p of placeholders(text)) {
     const [head, ...rest] = p.path.split('.');
     const fail = (why: string) => {

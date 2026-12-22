@@ -24,7 +24,7 @@ interface FV {
 type Act =
   | { type: 'notify'; roleIds: number[]; userIds: number[]; fields: string[]; group: boolean; deputy: boolean; title: string; text: string; url: string }
   | { type: 'note'; target: string; text: string }
-  | { type: 'mail'; target: string; toContact: boolean; to: string; subject: string; text: string; pdf: boolean }
+  | { type: 'mail'; target: string; toContact: boolean; to: string; subject: string; text: string; pdf: boolean; document?: number | null }
   | { type: 'update'; target: string; values: FV[] }
   | { type: 'create'; model: string; values: FV[] }
   | { type: 'action'; target: string; action: string; values: FV[] }
@@ -615,7 +615,7 @@ function StepBody({ ctx, index, action: a, patch, groups }: { ctx: Ctx; index: n
     case 'mail':
       return (
         <div className="au-grid">
-          <Target ctx={ctx} index={index} value={a.target} onChange={(target) => patch({ target })} />
+          <Target ctx={ctx} index={index} value={a.target} onChange={(target) => patch({ target, document: null })} />
           <label className="au-check">
             <input type="checkbox" checked={a.toContact} onChange={(e) => patch({ toContact: e.target.checked })} />
             an den Kontakt des Datensatzes
@@ -628,6 +628,7 @@ function StepBody({ ctx, index, action: a, patch, groups }: { ctx: Ctx; index: n
             <input type="checkbox" checked={a.pdf} onChange={(e) => patch({ pdf: e.target.checked })} />
             PDF des Datensatzes anhängen
           </label>
+          <MailDocument documents={targetModel(ctx, index, a.target)?.documents ?? []} mail={a} onChange={(document) => patch({ document })} />
           <label className="au-wide">
             Betreff
             <TextWithPlaceholders value={a.subject} onChange={(subject) => patch({ subject })} groups={groups} />
@@ -836,12 +837,31 @@ function Values(props: { ctx: Ctx; index: number; fields: FieldMeta[]; values: F
   );
 }
 
+/** Welches PDF: Standard oder eine Dokumentvorlage des Bereichs */
+function MailDocument({ documents, mail, onChange }: { documents: { id: number; name: string }[]; mail: Extract<Act, { type: 'mail' }>; onChange: (id: number | null) => void }) {
+  if (!mail.pdf || (!documents.length && !mail.document)) return null;
+  return (
+    <label>
+      Dokument
+      <select value={mail.document ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
+        <option value="">Standard</option>
+        {documents.map((d) => (
+          <option key={d.id} value={d.id}>
+            {d.name}
+          </option>
+        ))}
+        {mail.document && !documents.some((d) => d.id === mail.document) && <option value={mail.document}>(nicht mehr vorhanden)</option>}
+      </select>
+    </label>
+  );
+}
+
 /* ───────────── Platzhalter ───────────── */
 
-type Group = { label: string; items: [string, string][] };
+export type Group = { label: string; items: [string, string][] };
 
 /** Felder eines Bereichs als Platzhalter (optional mit Feldern der Verweise eine Ebene tiefer) */
-function recordGroups(models: ModelMeta[], m: ModelMeta, deep: boolean, prefix = '', title?: string, types?: string[]): Group[] {
+export function recordGroups(models: ModelMeta[], m: ModelMeta, deep: boolean, prefix = '', title?: string, types?: string[]): Group[] {
   const fits = (f: FieldMeta) => !types || types.includes(f.type);
   const own = m.fields.filter((f) => !f.hidden && !['one2many', 'password', 'secret', 'signature', 'json'].includes(f.type));
   const out: Group[] = [
@@ -862,7 +882,7 @@ function recordGroups(models: ModelMeta[], m: ModelMeta, deep: boolean, prefix =
   return out.filter((g) => g.items.length);
 }
 
-const DATES: Group = {
+export const DATES: Group = {
   label: 'Datum',
   items: [
     ['{{heute}}', 'heute'],
@@ -964,7 +984,7 @@ function PlaceholderSelect(props: { groups: Group[]; label: string; onPick: (p: 
 }
 
 /** Text mit „Platzhalter einfügen“ (wird am Ende angehängt) */
-function TextWithPlaceholders(props: { value: string; onChange: (v: string) => void; groups: Group[]; multiline?: boolean; placeholder?: string }) {
+export function TextWithPlaceholders(props: { value: string; onChange: (v: string) => void; groups: Group[]; multiline?: boolean; placeholder?: string }) {
   const add = (p: string) => props.onChange(props.value + (props.value && !/[\s(„"]$/.test(props.value) ? ' ' : '') + p);
   return (
     <span className={`au-text${props.multiline ? ' multi' : ''}`}>

@@ -98,6 +98,8 @@ export interface Letter {
   company: Company;
   /** Zeilen im Anschriftfeld (leer = kein Empfänger). */
   recipient: string[];
+  /** ohne Anschriftfeld: der Inhalt beginnt gleich unter dem Briefkopf, die Angaben stehen unter dem Titel */
+  compact?: boolean;
   /** Informationsblock rechts: [Beschriftung, Wert]. */
   info: [string, string][];
   subject: string;
@@ -234,8 +236,9 @@ export async function renderLetter(l: Letter): Promise<Buffer> {
       ];
       const items: Content[] = d.foldMarks ? [{ canvas: marks, absolutePosition: { x: 0, y: 0 } }] : [];
       if (page === 1) {
+        items.push(...letterhead(c, d));
+        if (l.compact) return items;
         items.push(
-          ...letterhead(c, d),
           // Rücksendeangabe in der Zusatz- und Vermerkzone
           { text: senderLine, fontSize: 7, color: GREY, decoration: 'underline', absolutePosition: { x: mm(25), y: mm(57.5) } },
           { text: l.recipient.join('\n'), fontSize: 10, absolutePosition: { x: mm(25), y: mm(62.7) } },
@@ -260,7 +263,14 @@ export async function renderLetter(l: Letter): Promise<Buffer> {
       ],
       margin: [0, mm(d.footerText ? 5 : 8), 0, 0],
     }),
-    content: [{ text: '', margin: [0, mm(98.46 - 27), 0, 0] }, { text: l.subject, bold: true, fontSize: 11, margin: [0, 0, 0, mm(6)] }, ...l.body],
+    content: [
+      { text: '', margin: [0, mm((l.compact ? 50 : 98.46) - 27), 0, 0] },
+      { text: l.subject, bold: true, fontSize: l.compact ? 14 : 11, margin: [0, 0, 0, mm(l.compact ? 3 : 6)] },
+      ...(l.compact && l.info.length
+        ? [{ table: { widths: [mm(35), '*'], body: l.info.map(([k, v]) => [{ text: k, color: GREY }, { text: v }]) }, layout: 'noBorders', fontSize: 9, margin: [0, 0, 0, mm(4)] } as Content]
+        : []),
+      ...l.body,
+    ],
     styles: {
       section: { bold: true, fontSize: 10, color: d.accent, margin: [0, mm(4), 0, mm(1.5)] },
     },

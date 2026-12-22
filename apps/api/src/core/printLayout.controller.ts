@@ -15,6 +15,7 @@ import { companies, printLogos } from '../db/schema';
 import { renderPdfPages } from '../inbox/reader';
 import { isRenderableImage } from '../models/fieldservice';
 import { UserError } from './errors';
+import { tooManyPixels } from './files';
 import type { UserContext } from './model';
 import { renderLetter } from './pdf';
 import { catalogForEditor, checkSpec, DOC_KINDS, type DocKind, layoutOf } from './printLayout';
@@ -22,21 +23,11 @@ import { hasPermission } from './registry';
 
 const previewBody = z.object({ spec: z.unknown(), companyId: z.number().int().nullable().optional(), document: z.enum(DOC_KINDS as [DocKind, ...DocKind[]]) });
 const logoBody = z.object({ data: z.string().max(2_800_000, 'Das Logo ist zu groß (höchstens 2 MB)') });
-const MAX_PIXELS = 4000 * 4000;
 
 function may(user: UserContext, write = false) {
   if (!(write ? ['create', 'write'] : ['read']).some((a) => hasPermission(user.permissions, 'print_layout', a))) {
     throw new ForbiddenException({ message: 'Dafür fehlt das Recht „Druckvorlagen“' });
   }
-}
-
-/** Bildgröße aus dem Kopf der Datei – ein winziges Bild mit riesigen Maßen würde beim Drucken den Speicher füllen */
-function tooManyPixels(buf: Buffer, png: boolean) {
-  if (png) return buf.readUInt32BE(16) * buf.readUInt32BE(20) > MAX_PIXELS;
-  for (let i = 2; i + 9 < buf.length && buf[i] === 0xff; i += 2 + buf.readUInt16BE(i + 2)) {
-    if (buf[i + 1] >= 0xc0 && buf[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(buf[i + 1])) return buf.readUInt16BE(i + 5) * buf.readUInt16BE(i + 7) > MAX_PIXELS;
-  }
-  return true;
 }
 
 @Controller('print-layouts')

@@ -36,6 +36,7 @@ import { isModelOn, isModuleOn } from './modules';
 import { mayNote, modelFor, requiresOk } from './access';
 import { arrange, listColumns, listSort, tweakOf } from './views';
 import { rulesFor } from './approvals';
+import { documentsFor } from './documentCache';
 
 @Controller()
 export class RecordsController {
@@ -60,6 +61,8 @@ export class RecordsController {
         attachAccept: m.attachAccept === undefined ? undefined : (m.attachAccept ?? ''),
         duplicateCheck: hasDuplicateCheck(m.name) || undefined,
         readonlyIf: m.readonlyIf,
+        // Dokumentvorlagen: Auswahl am Knopf „Drucken“
+        documents: documentsFor(m.name),
         actions: (m.actions ?? [])
           .filter((a) => hasPermission(user.permissions, m.name, a.permission ?? 'write') && requiresOk(user, a.requires) && (!a.module || isModuleOn(a.module)))
           .map((a) => ({
@@ -320,16 +323,17 @@ export class RecordsController {
     return this.records.runAction(this.model(model, user, action?.permission ?? 'write'), user, id, key, body);
   }
 
-  /** Stammdatenblatt als PDF nach DIN 5008. */
+  /** PDF des Datensatzes (Beleg oder Stammdatenblatt); ?document=<Nummer> = Dokumentvorlage des Bereichs */
   @Get('models/:model/:id/pdf')
   async pdf(
     @CurrentUser() user: UserContext,
     @Param('model') model: string,
     @Param('id', ParseIntPipe) id: number,
+    @Query('document', new ParseIntPipe({ optional: true })) document: number | undefined,
     @Res() res: Response,
   ) {
     const def = this.model(model, user, 'read');
-    const { buf, fileName } = await renderRecordPdf(this.records, def, user, id);
+    const { buf, fileName } = await renderRecordPdf(this.records, def, user, id, document);
     res.status(200).set({ 'content-type': 'application/pdf', 'content-disposition': contentDisposition(fileName, 'inline') }).send(buf);
   }
 

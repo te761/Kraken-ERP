@@ -28,6 +28,7 @@ const PARTS: [string, string, string][] = [
   ['taxNotes', 'Steuerhinweis', 'Steuerhinweise'],
   ['terms', 'eigene Bezeichnung', 'eigene Bezeichnungen'],
   ['ticketCategories', 'Ticketkategorie', 'Ticketkategorien'],
+  ['documents', 'Dokumentvorlage', 'Dokumentvorlagen'],
   ['automations', 'Automatisierung (ausgeschaltet)', 'Automatisierungen (ausgeschaltet)'],
   ['views', 'angepasster Bereich (Formular, Liste)', 'angepasste Bereiche (Formular, Liste)'],
 ];
