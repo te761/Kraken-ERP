@@ -14,6 +14,7 @@
  */
 import type { FieldDef, ModelDef } from '../core/model';
 import { resolveOptions } from '../core/model';
+import { htmlToText } from '../core/html';
 
 type Row = Record<string, unknown>;
 
@@ -102,14 +103,8 @@ export function readable(f: FieldDef | undefined, value: unknown, display?: unkn
     case 'many2many':
       return Array.isArray(display) ? display.map((d) => (d as { name: string }).name).join(', ') : '';
     case 'html':
-      return String(value)
-        .replace(/<\/(p|li|h\d)>|<br\s*\/?>/gi, '\n')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .trim();
+      // zerlegt statt per Suchmuster: keine Tag-Reste, Zeichenreferenzen genau einmal aufgelöst
+      return htmlToText(String(value));
     case 'json':
     case 'password':
     case 'secret':
