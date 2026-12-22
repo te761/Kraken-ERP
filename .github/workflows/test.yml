@@ -82,6 +82,47 @@ jobs:
         run: npm audit --omit=dev || true
         working-directory: apps/web
 
+  e2e:
+    name: Browser (Anlegen, Rechnung, Editoren)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp
+          POSTGRES_DB: erp_e2e
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U erp"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/api/package-lock.json
+            apps/web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/api
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/web
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: scripts/e2e.sh
+      - name: Bilder der fehlgeschlagenen Tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-tests
+          path: apps/web/e2e/results
+          retention-days: 7
+
   smoke:
     name: Container-Stapel (docker compose)
     runs-on: ubuntu-latest

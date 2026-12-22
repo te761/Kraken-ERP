@@ -94,6 +94,7 @@ export const bankStatementModel = defineModel({
 
 export const bankStatementLineModel = defineModel({
   name: 'bank_statement_line',
+  madeByFlow: true,
   label: 'Kontoumsatz',
   labelPlural: 'Kontoumsätze',
   app: APP,

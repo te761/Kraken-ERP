@@ -28,6 +28,7 @@ cd apps/web && npm install && npm run dev     # Oberfläche auf http://localhost
 ```bash
 scripts/test.sh          # alles wie in der CI (braucht eine leere Datenbank erp_test)
 scripts/test.sh api      # nur die API-Tests
+scripts/e2e.sh           # Browser-Tests (braucht eine Datenbank erp_e2e, siehe docs/entwicklung.md)
 cd apps/web && npm run build   # Typprüfung und Build der Oberfläche
 ```
 
@@ -79,7 +80,7 @@ Thanks for helping! Issues and pull requests are welcome in **English or German*
 - **Bigger changes** (new module, new dependency, data model changes): please discuss them in an issue first.
 - **No real data:** no customer data, names, credentials or company internals in code, tests, screenshots or issues.
 - **Setup:** Node.js 22 and PostgreSQL 16, see [docs/entwicklung.md](docs/entwicklung.md).
-- **Tests:** `scripts/test.sh` runs everything like the CI (needs an empty database `erp_test`); the web app is checked
+- **Tests:** `scripts/test.sh` runs everything like the CI (needs an empty database `erp_test`), `scripts/e2e.sh` the browser tests (database `erp_e2e`); the web app is checked
   with `cd apps/web && npm run build`. All CI checks must pass before a pull request is merged.
 - **Code:** comments, user interface and docs are **German** – please keep new user-facing text in German. Industry-specific
   terms belong in template packages, not in the code (a test enforces this). Schema changes go through

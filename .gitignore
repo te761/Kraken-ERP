@@ -4,3 +4,5 @@ dist
 *.log
 *.tsbuildinfo
 backups/
+apps/web/e2e/results/
+apps/web/e2e/.auth/

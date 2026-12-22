@@ -212,6 +212,8 @@ export interface ModelDef {
   groups?: { key: string; label: string }[];
   /** Nicht im Menü zeigen (z. B. Bankkonten, nur über Kontakt erreichbar). */
   hideInMenu?: boolean;
+  /** Datensätze entstehen nur durch einen Ablauf (Upload, Abruf, Berechnung) – die Oberfläche bietet kein „Neu“ an */
+  madeByFlow?: boolean;
   /** Dateiauswahl unter „Fotos und Dateien“ (accept-Attribut); null = jede Datei (z. B. DATANORM.001). Standard: Bilder, PDF, XML, GAEB */
   attachAccept?: string | null;
   actions?: ActionDef[];

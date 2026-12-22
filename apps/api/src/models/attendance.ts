@@ -80,6 +80,7 @@ export const attendanceModel = defineModel({
 
 export const attendanceDayModel = defineModel({
   name: 'attendance_day',
+  madeByFlow: true,
   label: 'Arbeitstag',
   labelPlural: 'Tagesübersicht',
   app: APP,
