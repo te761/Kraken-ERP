@@ -275,9 +275,10 @@ async function checkDefault(def: ModelDef, k: string, v: unknown, tx: Tx): Promi
 const forms = new Map<string, FormLayout>();
 const lists = new Map<string, ListLayout>();
 
+export const readViews = (tx: Tx = db) => tx.select({ model: viewSettings.model, form: viewSettings.form, list: viewSettings.list }).from(viewSettings);
+
 export async function loadViews(tx: Tx = db) {
-  const rows = await tx.select({ model: viewSettings.model, form: viewSettings.form, list: viewSettings.list }).from(viewSettings);
-  applyViews(rows);
+  applyViews(await readViews(tx));
 }
 
 export function applyViews(rows: { model: string; form: unknown; list: unknown }[]) {

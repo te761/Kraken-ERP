@@ -39,8 +39,14 @@ export type FilterSql = (def: ModelDef, filters: Record<string, string>) => SQL[
 
 let byAction = new Map<string, ApprovalRule[]>();
 
+export const readApprovals = (tx: Tx = db) =>
+  tx.select().from(approvalRules).where(eq(approvalRules.active, true)).orderBy(asc(approvalRules.sequence), asc(approvalRules.id));
+
 export async function loadApprovals(tx: Tx = db) {
-  const rows = await tx.select().from(approvalRules).where(eq(approvalRules.active, true)).orderBy(asc(approvalRules.sequence), asc(approvalRules.id));
+  applyApprovals(await readApprovals(tx));
+}
+
+export function applyApprovals(rows: Awaited<ReturnType<typeof readApprovals>>) {
   const next = new Map<string, ApprovalRule[]>();
   for (const r of rows) {
     const key = `${r.model}:${r.action}`;

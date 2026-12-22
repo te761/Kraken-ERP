@@ -127,8 +127,9 @@ export function areaModel(a: AreaRow): ModelDef {
 }
 
 /** Bereiche aus der Datenbank als Modelle registrieren; danach eigene Felder, Bezeichnungen und Ansichten neu anwenden */
-export async function loadAreas(tx: Tx = db) {
-  const rows = (await tx.select().from(customAreas).orderBy(asc(customAreas.id))) as AreaRow[];
+export const readAreas = async (tx: Tx = db) => (await tx.select().from(customAreas).orderBy(asc(customAreas.id))) as AreaRow[];
+
+export function applyAreas(rows: AreaRow[]) {
   // gemerkte Standardbezeichnungen gehören zum alten Modellobjekt
   forgetTerms((key) => key.startsWith('x_'));
   setAreaModels(rows.map(areaModel));

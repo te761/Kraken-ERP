@@ -9,9 +9,10 @@ import { allModels, getModel } from './registry';
 
 const originals = new Map<string, { label: string; labelPlural?: string }>();
 
+export const readTerms = (tx: Tx = db) => tx.select().from(terms);
+
 export async function loadTerms(tx: Tx = db) {
-  const rows = await tx.select().from(terms);
-  applyTerms(rows);
+  applyTerms(await readTerms(tx));
 }
 
 export function applyTerms(rows: { model: string; field: string | null; label: string; labelPlural: string | null }[]) {
