@@ -16561,3 +16561,193 @@ describe('Druckvorlagen', () => {
     }
   });
 });
+
+describe('Dokumentvorlagen', () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const DOC = 'x_dv_bericht';
+  const ITEM = 'x_dv_punkt';
+  let token, areaId, itemAreaId, partnerId, recordId, list, doc, rule;
+  const save = (spec, more = {}) => admin.post('/models/print_document', { name: 'Probe', model: DOC, spec, ...more });
+  const raw = (id, d, tok = token) => fetch(`${BASE}/models/${DOC}/${id}/pdf${d ? `?document=${d}` : ''}`, { headers: { authorization: `Bearer ${tok}` } });
+  const pdf = async (id, d, tok) => {
+    const r = await raw(id, d, tok);
+    assert.equal(r.status, 200);
+    return pdfText(Buffer.from(await r.arrayBuffer()));
+  };
+
+  before(async () => {
+    token = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const ok = (r) => (assert.ok(r.status < 300, JSON.stringify(r.data)), r.data);
+    areaId = ok(await admin.post('/models/custom_area', { label: 'DV-Bericht', labelPlural: 'DV-Berichte', app: 'DV', code: 'dv_bericht', numberPrefix: 'DVB-' })).id;
+    itemAreaId = ok(await admin.post('/models/custom_area', { label: 'DV-Punkt', labelPlural: 'DV-Punkte', app: 'DV', code: 'dv_punkt' })).id;
+    for (const f of [
+      { model: DOC, label: 'Kunde', code: 'kunde', type: 'many2one', relation: 'partner' },
+      { model: DOC, label: 'Bemerkung', code: 'bemerkung', type: 'text' },
+      { model: ITEM, label: 'Bericht', code: 'bericht', type: 'many2one', relation: DOC, showOnTarget: true },
+      { model: ITEM, label: 'Messwert', code: 'messwert', type: 'decimal', inList: true },
+      { model: ITEM, label: 'In Ordnung', code: 'ok', type: 'bool', inList: true },
+    ]) ok(await admin.post('/models/custom_field', f));
+    partnerId = ok(await admin.post('/models/partner', { name: 'Prüfkunde Łódź GmbH', isCompany: true, isCustomer: true, street: 'Ringstr. 9', zip: '54321', city: 'Beispielort', phone: '0555 123', email: 'pruefkunde@empfaenger.example' })).id;
+    recordId = ok(await admin.post(`/models/${DOC}`, { name: 'Halle Nord', x_kunde: partnerId, x_bemerkung: 'Text mit **Sternen** und {{name}}' })).id;
+    for (const [name, x_messwert, x_ok] of [['Zuerst', '1.25', true], ['Danach', '0.4', false], ['Zuletzt', null, true]]) ok(await admin.post(`/models/${ITEM}`, { name, x_bericht: recordId, x_messwert, x_ok }));
+    list = (await admin.get('/meta')).data.find((m) => m.name === DOC).fields.find((f) => f.type === 'one2many' && f.relation === ITEM).key;
+  });
+
+  test('Vorschlag aus dem Formular: Titel, Anschrift, Felder, Liste; Auswahl am Knopf „Drucken“', async () => {
+    const r = await admin.post('/models/print_document', { name: 'Vorschlag', model: DOC });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.spec.recipient, 'x_kunde');
+    assert.ok(r.data.spec.blocks.some((b) => b.type === 'table' && b.field === list && b.sort === 'id'));
+    assert.deepEqual((await admin.get('/meta')).data.find((m) => m.name === DOC).documents, [{ id: r.data.id, name: 'Vorschlag' }]);
+    const t = await pdf(recordId, r.data.id);
+    assert.match(t, /DV-Bericht DVB-\S+ – Halle Nord/);
+    assert.match(t, /Prüfkunde Łódź GmbH Ringstr\. 9 54321 Beispielort/);
+    assert.match(t, /Zuerst 1,25 Ja Danach 0,4 Nein Zuletzt/);
+    // eingesetzte Werte wirken nicht als Vorlage
+    assert.match(t, /Text mit \*\*Sternen\*\* und \{\{name\}\}/);
+    assert.match(await pdf(recordId), /Stammdatenblatt/);
+    assert.equal((await admin.post('/models/print_document', { name: 'vorschlag', model: DOC })).status, 409);
+    assert.equal((await admin.del(`/models/print_document/${r.data.id}`)).status, 204);
+    assert.equal((await raw(recordId, r.data.id)).status, 404);
+  });
+
+  test('Prüfung beim Speichern nennt Baustein und Fehler', async () => {
+    const with_ = (b, x = {}) => ({ title: 'T', blocks: [b], ...x });
+    const text = { type: 'text', text: 'x' };
+    for (const [spec, msg] of [
+      [{ title: 'T', blocks: [] }, /mindestens einen Baustein/],
+      [{ blocks: [text] }, /./],
+      [with_(text, { title: '{{gibtsnicht}}' }), /Titel.*gibtsnicht/],
+      [with_(text, { recipient: 'name' }), /kein Kontakt/],
+      [with_({ type: 'text', text: '{{anzahl}}' }), /Baustein 1 \(Text\)/],
+      [with_({ type: 'fields', fields: [{ field: list }] }), /lässt sich nicht drucken/],
+      [with_({ type: 'fields', fields: [{ field: 'x_kunde.gibtsnicht' }] }), /Baustein 1 \(Felder\)/],
+      [with_({ type: 'table', field: 'name', columns: [{ field: 'name' }] }), /Liste wählen/],
+      [with_({ type: 'table', field: list, columns: [{ field: 'name', sum: true }] }), /zusammenzählen/],
+      [with_({ type: 'table', field: list, columns: [{ field: 'name' }], sort: 'x_bericht' }), /sortieren/],
+      [with_({ type: 'text', text: 'x', when: [{ field: 'gibtsnicht', op: 'set' }] }), /Bedingung/],
+      [with_({ type: 'skript', text: 'x' }), /Baustein 1/],
+    ]) {
+      const r = await save(spec);
+      assert.equal(r.status, 400, JSON.stringify([spec, r.data]));
+      assert.match(r.data.message, msg);
+      assert.ok(r.data.fields?.spec);
+    }
+    assert.equal((await save({ title: 'T', blocks: [{ type: 'fields', fields: [{ field: 'passwordHash' }] }] }, { model: 'user' })).status, 400);
+  });
+
+  test('Bausteine: Bedingung, Filter, Summe, Verweisfelder, fett und Aufzählung, Fotos, Unterschrift; Dateiname', async () => {
+    const r = await save({
+      title: 'Prüfbericht {{name}}',
+      fileName: 'PB/{{name}}',
+      info: [{ label: 'Leer', value: '{{x_kunde.mobile}}' }, { label: 'Ort', value: '{{x_kunde.city}}' }],
+      blocks: [
+        { type: 'heading', text: 'Mängel' },
+        { type: 'table', field: list, columns: [{ field: 'name', label: 'Punkt' }], conditions: [{ field: 'x_ok', op: 'eq', value: 'false' }] },
+        { type: 'heading', text: 'Alle' },
+        { type: 'table', field: list, columns: [{ field: 'name' }, { field: 'x_messwert', sum: true }], sort: '-name' },
+        { type: 'fields', columns: 2, fields: [{ field: 'x_kunde.phone', label: 'Rufnummer' }, { field: 'name' }] },
+        { type: 'text', text: '**Fazit:** geprüft\n- Punkt A {{x_kunde.zip}}', when: [{ field: 'name', op: 'like', value: 'Halle' }] },
+        { type: 'text', text: 'nur Süd', when: [{ field: 'name', op: 'like', value: 'Süd' }] },
+        { type: 'heading', text: 'Bilder' },
+        { type: 'photos', perRow: 2, names: true },
+        { type: 'pagebreak' },
+        { type: 'signature', lines: ['Ort, Datum', 'Für {{x_kunde}}'], captured: true },
+      ],
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    doc = r.data;
+    let t = await pdf(recordId, doc.id);
+    assert.match(t, /Prüfbericht Halle Nord/);
+    assert.match(t, /Ort Beispielort/);
+    assert.doesNotMatch(t, /Leer|nur Süd|Bilder|\*\*/);
+    assert.match(t, /Mängel Punkt Danach Alle/);
+    assert.match(t, /Zuletzt Zuerst 1,25 Danach 0,4 Summe 1,65/);
+    assert.match(t, /Rufnummer 0555 123/);
+    assert.match(t, /Fazit: geprüft.*Punkt A 54321/);
+    assert.match(t, /Für Prüfkunde Łódź GmbH/);
+    assert.match(t, /Seite 2 von 2/);
+    assert.match((await raw(recordId, doc.id)).headers.get('content-disposition'), /PB_Halle Nord\.pdf/);
+    assert.equal((await admin.post(`/models/${DOC}/${recordId}/attachments`, { name: 'foto-1.png', mimeType: 'image/png', data: PNG })).status, 201);
+    t = await pdf(recordId, doc.id);
+    assert.match(t, /Bilder foto-1\.png/);
+    // Dokument eines anderen Bereichs
+    const other = await fetch(`${BASE}/models/partner/${partnerId}/pdf?document=${doc.id}`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(other.status, 404);
+  });
+
+  test('gedruckt wird mit den eigenen Rechten: ohne Recht keine Kontaktdaten und keine Positionen', async () => {
+    const role = (await admin.post('/models/role', { name: 'Nur DV-Berichte', permissions: [`${DOC}.read`] })).data;
+    const user = await admin.post('/models/user', { name: 'Dora Druck', login: 'dora.druck@example.com', password: 'drucken1234', companyId: 1, roleIds: [role.id] });
+    assert.equal(user.status, 201, JSON.stringify(user.data));
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'dora.druck@example.com', password: 'drucken1234' })).data.token;
+    assert.ok(tok);
+    const t = await pdf(recordId, doc.id, tok);
+    assert.match(t, /Prüfbericht Halle Nord/);
+    assert.doesNotMatch(t, /Beispielort|0555|Zuerst|Mängel/);
+    const dora = as(tok);
+    assert.equal((await dora.post('/print-documents/preview', { model: DOC, spec: doc.spec })).status, 403);
+    assert.equal((await dora.get(`/print-documents/suggest/${DOC}`)).status, 403);
+    assert.equal((await dora.get('/models/print_document')).status, 403);
+  });
+
+  test('Vorschau mit echtem Datensatz', async () => {
+    const r = await admin.post('/print-documents/preview', { model: DOC, spec: doc.spec });
+    assert.equal(r.status, 200, JSON.stringify(r.data).slice(0, 300));
+    assert.equal(r.data.record.name, 'Halle Nord');
+    assert.equal(r.data.pages.length, 2);
+    assert.match(r.data.pages[0], /^data:image\/png;base64,/);
+    assert.equal((await admin.post('/print-documents/preview', { model: DOC, spec: { title: 'x', blocks: [] } })).status, 400);
+  });
+
+  test('Automatisierung verschickt das Dokument; es lässt sich dann nicht löschen; Paket nennt es mit Namen', async () => {
+    const mail = { type: 'mail', toContact: false, to: '{{x_kunde.email}}', subject: 'Ihr {{name}}', text: 'Anbei', pdf: true, document: doc.id };
+    const me = (await admin.get('/auth/me')).data.id;
+    const body = { name: 'DV Versand', trigger: 'updated', model: DOC, enabled: false, runAsId: me, spec: { fields: ['x_bemerkung'], actions: [mail] } };
+    const wrong = await admin.post('/models/automation', { ...body, spec: { ...body.spec, actions: [{ ...mail, document: 999999 }] } });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.data.message, /Dokumentvorlage/);
+    const a = await admin.post('/models/automation', body);
+    assert.equal(a.status, 201, JSON.stringify(a.data));
+    rule = a.data;
+    const run = await admin.post(`/automations/${rule.id}/run`, { recordId });
+    assert.equal(run.data.outcome, 'done', JSON.stringify(run.data));
+    const files = (await admin.get(`/models/${DOC}/${recordId}/attachments`)).data;
+    const sent = files.find((f) => f.purpose === 'mail');
+    assert.equal(sent?.name, 'PB_Halle Nord.pdf');
+    for (const r of [await admin.del(`/models/print_document/${doc.id}`), await admin.patch(`/models/print_document/${doc.id}`, { active: false })]) {
+      assert.equal(r.status, 409);
+      assert.match(r.data.message, /DV Versand/);
+    }
+    const pkg = (await admin.get('/packages/export?code=dv-test&name=DV-Test')).data;
+    assert.ok(pkg.documents.some((d) => d.name === 'Probe' && d.model === DOC));
+    const step = pkg.automations.find((x) => x.name === 'DV Versand').spec.actions[0];
+    assert.equal(step.documentName, 'Probe');
+    assert.equal('document' in step, false);
+    // zurück einspielen: Dokument neu, die Regel findet es über den Namen
+    assert.equal((await admin.del(`/models/automation/${rule.id}`)).status, 204);
+    assert.equal((await admin.del(`/models/print_document/${doc.id}`)).status, 204);
+    const only = { code: 'dv-test', name: 'DV-Test', version: 1, description: '', documents: pkg.documents, automations: pkg.automations.filter((x) => x.name === 'DV Versand') };
+    const up = await admin.post('/packages/upload', only);
+    assert.ok(up.status < 300, JSON.stringify(up.data));
+    const again = (await admin.get(`/models/print_document?f.model=${DOC}`)).data.items;
+    assert.equal(again.length, 1);
+    const back = (await admin.get('/models/automation?q=DV Versand')).data.items[0];
+    assert.equal((await admin.get(`/models/automation/${back.id}`)).data.spec.actions[0].document, again[0].id);
+    assert.equal((await admin.del(`/models/automation/${back.id}`)).status, 204);
+  });
+
+  test('gelöschtes Feld: das Dokument druckt weiter; mit dem Bereich verschwindet es', async () => {
+    const [d] = (await admin.get(`/models/print_document?f.model=${DOC}`)).data.items;
+    const field = (await admin.get(`/models/custom_field?f.model=${ITEM}&f.code=messwert`)).data.items[0];
+    assert.equal((await admin.del(`/models/custom_field/${field.id}`)).status, 204);
+    assert.match(await pdf(recordId, d.id), /Zuletzt Zuerst Danach/);
+    for (const x of (await admin.get(`/models/${ITEM}`)).data.items) await admin.del(`/models/${ITEM}/${x.id}`);
+    assert.equal((await admin.del(`/models/custom_area/${itemAreaId}`)).status, 204);
+    assert.match(await pdf(recordId, d.id), /Prüfbericht Halle Nord/);
+    assert.equal((await admin.del(`/models/${DOC}/${recordId}`)).status, 204);
+    const gone = await admin.del(`/models/custom_area/${areaId}`);
+    assert.equal(gone.status, 204, JSON.stringify(gone.data));
+    assert.equal((await admin.get('/models/print_document')).data.items.some((x) => x.model === DOC), false);
+  });
+});

@@ -186,6 +186,8 @@ export interface ModelMeta {
     muted?: { field: string; values?: string[] };
     holidays?: boolean;
   };
+  /** Dokumentvorlagen des Bereichs (Knopf „Drucken“) */
+  documents?: { id: number; name: string }[];
   actions: ActionMeta[];
   listActions: ActionMeta[];
   readonlyIf?: Record<string, unknown>;

@@ -1,5 +1,6 @@
 /**
  * PDF eines Datensatzes: eigenes Dokument des Modells (Rechnung, Bestellung, Protokoll …) oder Stammdatenblatt nach DIN 5008.
+ * Mit `documentId` eine Dokumentvorlage des Bereichs (printDocument.ts).
  * Genutzt von „Drucken“ und vom E-Mail-Versand (API, Automatisierungen).
  */
 import { eq } from 'drizzle-orm';
@@ -8,11 +9,13 @@ import { companies } from '../db/schema';
 import type { ModelDef, UserContext } from './model';
 import { renderLetter, recordSheet } from './pdf';
 import { loadLayout } from './printLayout';
+import { renderDocument } from './printDocument';
 import type { RecordsService } from './records.service';
 import { getModel, hasPermission } from './registry';
 import { laidOut } from './views';
 
-export async function renderRecordPdf(records: RecordsService, def: ModelDef, user: UserContext, id: number): Promise<{ buf: Buffer; fileName: string }> {
+export async function renderRecordPdf(records: RecordsService, def: ModelDef, user: UserContext, id: number, documentId?: number): Promise<{ buf: Buffer; fileName: string }> {
+  if (documentId) return renderDocument(records, def, user, id, documentId);
   const row = await records.read(def, user, id);
   if (def.pdfDocument) {
     const doc = await def.pdfDocument(row, { tx: db, user });

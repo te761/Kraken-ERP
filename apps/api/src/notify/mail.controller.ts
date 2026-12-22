@@ -28,6 +28,8 @@ const SEND = z.object({
   subject: z.string().trim().min(1, 'Betreff fehlt').max(300),
   message: z.string().trim().min(1, 'Text fehlt').max(20000),
   attachPdf: z.boolean().optional(),
+  /** mit attachPdf: Dokumentvorlage statt des Standard-PDFs */
+  documentId: z.number().int().positive().optional(),
 });
 
 export type RecordMail = z.infer<typeof SEND>;
@@ -60,7 +62,7 @@ export async function sendRecordMail(records: RecordsService, user: UserContext,
     await checkKnownRecipients(tx, user, checkRecipients([...new Set(to)].join(', ')));
     const ids: number[] = [];
     if (p.attachPdf) {
-      const { buf, fileName } = await renderRecordPdf(records, def, user, p.recordId);
+      const { buf, fileName } = await renderRecordPdf(records, def, user, p.recordId, p.documentId);
       const [a] = await tx
         .insert(attachments)
         .values({ model: def.name, recordId: p.recordId, name: fileName, mimeType: 'application/pdf', size: buf.length, purpose: 'mail', data: buf, createdBy: user.id })

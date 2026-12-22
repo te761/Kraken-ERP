@@ -165,7 +165,7 @@ function AppMenu({ app }: { app: AppDef }) {
 }
 
 /** Aufklappmenü: schließt bei Klick daneben, Escape und Seitenwechsel */
-function Dropdown(props: { className?: string; label: React.ReactNode; title?: string; children: React.ReactNode }) {
+export function Dropdown(props: { className?: string; disabled?: boolean; /** nach einer Auswahl schließen */ closeOnPick?: boolean; label: React.ReactNode; title?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const location = useLocation();
@@ -184,13 +184,13 @@ function Dropdown(props: { className?: string; label: React.ReactNode; title?: s
   }, [open]);
   return (
     <div className={`dropdown ${props.className ?? ''}${open ? ' is-open' : ''}`} ref={ref}>
-      <button type="button" className="dropdown-btn" aria-expanded={open} aria-haspopup="menu" title={props.title} onClick={() => setOpen(!open)}>
+      <button type="button" className="dropdown-btn" disabled={props.disabled} aria-expanded={open} aria-haspopup="menu" title={props.title} onClick={() => setOpen(!open)}>
         {props.label}
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
       </button>
-      {open && <div className="dropdown-panel">{props.children}</div>}
+      {open && <div className="dropdown-panel" onClick={props.closeOnPick ? () => setOpen(false) : undefined}>{props.children}</div>}
     </div>
   );
 }

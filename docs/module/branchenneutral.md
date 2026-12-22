@@ -1,4 +1,4 @@
-## Branchenneutral: eigene Felder und Bereiche, Freigaberegeln, Druckvorlagen, Vorlagenpakete, Module
+## Branchenneutral: eigene Felder und Bereiche, Freigaberegeln, Druckvorlagen, Dokumentvorlagen, Vorlagenpakete, Module
 
 Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt als Daten dazu:
 - **Eigene Felder** (Einstellungen › Eigene Felder, wie Odoo Studio): Feld an einem Bereich anlegen (Text, Zahl, Betrag, Datum, Ja/Nein, Auswahl, Verweis …), mit Abschnitt im Formular, Liste, Suche und Pflicht.
@@ -40,8 +40,14 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - **Pflichtangaben** (Schloss) lassen sich nicht ausblenden: auf der Rechnung u. a. Nummer, Datum, Leistungszeitraum, Menge, Preise, Umsatzsteuer und Steuerhinweise; Name, Anschrift, Register und Steuernummer stehen immer im Fuß.
   - Je Unternehmen eine Vorlage, dazu eine ohne Unternehmen für alle übrigen. Gebuchte Rechnungen sind archiviert und ändern sich nicht; die E-Rechnungsdaten (XRechnung) sind unabhängig von der Vorlage.
   - Technik: `core/printLayout.ts` (Prüfung, Reihenfolge), `core/pdf.ts` (`renderLetter`), Tabellen `print_layouts` und `print_logos` (Migration 0182).
+- **Dokumentvorlagen** (Einstellungen › Dokumentvorlagen; nur Administratoren): eigene PDF-Dokumente für jeden Bereich, auch für eigene Bereiche, z. B. ein Prüfbericht. Ein neues Dokument startet mit einem Vorschlag aus dem Formular; die Vorschau zeigt einen echten Datensatz.
+  - **Bausteine:** Überschrift, Text, Felder (auch von Verweisen, z. B. Telefon des Kontakts), Tabelle (Liste des Datensatzes mit Spalten, Filter, Reihenfolge und Summe; höchstens 7 Spalten und 2000 Zeilen), Fotos (höchstens 24), Unterschrift, Abstand, Seitenumbruch. Jeder Baustein kann eine Bedingung haben („nur drucken, wenn …“).
+  - **Texte** kennen die Platzhalter der Automatisierungen (`{{feld}}`, `{{verweis.feld}}`, `{{heute}}`), dazu `**fett**` und Aufzählungen mit „- “. Mit einem Kontakt im Anschriftfeld passt das Schreiben in den Fensterumschlag, ohne beginnt der Inhalt oben.
+  - **Drucken:** Der Knopf „Drucken“ fragt, welches Dokument (Standard bleibt). In Automatisierungen im Schritt „E-Mail“ als Anhang wählbar, über die API mit `GET /models/<bereich>/<id>/pdf?document=<nr>` und `documentId` bei `POST /mail`.
+  - Gedruckt wird mit den Rechten der druckenden Person (bei Automatisierungen „Ausführen als“): Was sie nicht lesen darf, fehlt. Logo, Farben und Schrift kommen aus der Druckvorlage. Solange eine Automatisierung ein Dokument verschickt, lässt es sich nicht löschen. Ein eigenes Dokument ersetzt keine Rechnung: Pflichtangaben und XRechnung gibt es nur beim Standard.
+  - Technik: `core/printDocument.ts` (Prüfung, Druck), `core/documentCache.ts`, Tabelle `print_documents` (Migration 0183).
 - **Eigene Bezeichnungen** (Einstellungen › Eigene Bezeichnungen): Bereiche und Felder umbenennen, z. B. „Aufmaß“ → „Leistungsnachweis“ oder das Feld „Frist“ der Aufgaben → „Fertig bis“. Gilt in Menü, Listen, Formularen, Export und Automatisierungen; Löschen stellt den Standard wieder her.
-- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): eigene Bereiche (ohne Rollen), Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, angepasste Formulare und Listen (Vorbelegung eines Verweises mit Namen; was es im Ziel nicht gibt, entfällt), Geräte-Arten, Steuerhinweise, Ticketkategorien und Automatisierungen.
+- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): eigene Bereiche (ohne Rollen), Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, Dokumentvorlagen, angepasste Formulare und Listen (Vorbelegung eines Verweises mit Namen; was es im Ziel nicht gibt, entfällt), Geräte-Arten, Steuerhinweise, Ticketkategorien und Automatisierungen.
   - **Eigene Einrichtung exportieren** lädt das alles als Paketdatei herunter; „Paketdatei installieren …“ spielt sie in einem anderen Kraken ein (z. B. vom Test- ins Livesystem). Geschäftsdaten sind nicht enthalten.
   - Installieren legt nur Fehlendes an und lässt sich wiederholen; Voraussetzungen werden mit installiert.
   - Mitgeliefert: „Außendienst: Grundformulare“ und „Energie & Netzbau“.

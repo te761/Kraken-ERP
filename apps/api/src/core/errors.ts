@@ -32,6 +32,7 @@ const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
   attendances_no_overlap: ['Die Zeiten überschneiden sich mit einer anderen Anwesenheit', 'checkIn'],
   employees_deputy_not_self_ck: ['Niemand kann sich selbst vertreten', 'deputyId'],
   approval_requests_rule_id_fkey: ['Zu dieser Regel gibt es schon Freigaben – bitte ausschalten statt löschen', 'active'],
+  print_documents_name_uq: ['Ein Dokument mit diesem Namen gibt es in diesem Bereich schon', 'name'],
   print_layouts_company_uq: ['Für dieses Unternehmen gibt es schon eine Druckvorlage – bitte die vorhandene ändern (oder archivieren)', 'companyId'],
   driver_licenses_employee_uq: ['Für diesen Mitarbeiter ist schon ein Führerschein erfasst – bitte den vorhandenen ändern (oder archivieren)', 'employeeId'],
 };
