@@ -1,8 +1,26 @@
-# Kraken
+<p align="center">
+  <img src="apps/web/public/favicon.svg" alt="Kraken-Logo: lila Krake" width="140">
+</p>
+
+<h1 align="center">Kraken</h1>
 
 **Kraken** ist ein ERP für Handwerks- und Netzbaubetriebe – viele Arme, ein Kopf: Stammdaten, Projekte, Einsatzplanung, Außendienst und Faktura in einem System. Daten aus Odoo lassen sich übernehmen. Abläufe automatisieren Administratoren und Prozessverantwortliche ohne Programmierung mit **Automatisierungen** (Auslöser, Bedingungen, Aktionen – direkt in Kraken).
 
 *English: see [About Kraken (English)](#about-kraken-english) below.*
+
+## Einblicke
+
+![Plantafel: Einsätze der Kolonnen je Tag, Konflikte werden gemeldet](docs/bilder/plantafel.png)
+
+| Startseite | Dashboard „Geschäftsführung“ |
+| --- | --- |
+| ![Startseite mit allen Apps und offenen Aufgaben](docs/bilder/startseite.png) | ![Dashboard mit Umsatz, Auftragsbestand und Pipeline](docs/bilder/dashboard.png) |
+
+| Automatisierung ohne Programmierung | „Mein Tag“ auf dem Handy |
+| --- | --- |
+| ![Regel: Bestellung bestellt – E-Mail mit PDF an den Lieferanten](docs/bilder/automatisierung.png) | <img src="docs/bilder/mein-tag.png" alt="Mein Tag: Stempeln und Einsätze des Tages auf dem Handy" width="260"> |
+
+Alle Bilder zeigen die erfundenen [Demodaten](docs/demodaten.md).
 
 ## Starten mit Docker
 
