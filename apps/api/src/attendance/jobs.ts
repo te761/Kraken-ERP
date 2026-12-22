@@ -19,6 +19,7 @@ import { db, pool, type Tx } from '../db/client';
 import { errText } from '../core/logsafe';
 import { missingDays } from './jobdays';
 import { privacyRemind } from '../privacy/privacy';
+import { cleanRequestResults } from '../core/requestOnce';
 
 const log = new Logger('Zeiterfassung');
 const LOCK = 7_310_001;
@@ -68,6 +69,8 @@ async function runAll() {
     ).result;
   }
   if (isModuleOn('leave')) await runJob('leave_refresh_all', 'daily', (tx) => tx.execute(sql`SELECT leave_refresh_all()`));
+  // Antworten auf wiederholte Anfragen nur so lange behalten, wie ein Handy sie noch schicken könnte
+  await runJob('request_results_clean', 'daily', cleanRequestResults);
   // Kundendienst: überschrittene Reaktions-/Lösungsfristen rund um die Uhr melden (je Frist einmal)
   if (isModuleOn('helpdesk')) await runJob('ticket_sla_reminders', 'always', (tx) => tx.execute(sql`SELECT ticket_sla_reminders()`));
   // Erinnerungen ab 6 Uhr (die Funktionen melden jede Stufe nur einmal)

@@ -3,7 +3,8 @@ import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ActionMeta, api, ApiError, download, FieldMeta, ListResult, ModelMeta, openPdf, Rec } from '../api';
+import { ActionMeta, api, ApiError, download, FieldMeta, ListResult, ModelMeta, newRequestId, openPdf, Rec, transferBefore } from '../api';
+import { draftDelete, draftGet, draftPut, type FormDraft } from '../offline';
 import { ActionDialog } from '../components/ActionDialog';
 import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
@@ -26,6 +27,10 @@ export function FormView() {
   // key: beim Wechsel des Datensatzes Formularzustand zurücksetzen
   return <Form key={`${model}/${idParam}`} def={def} idParam={idParam} />;
 }
+
+/** nie auf dem Gerät ablegen */
+const NOT_KEPT = new Set(['password', 'secret', 'signature']);
+const restoredFmt = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const { me } = useSession();
@@ -101,10 +106,86 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const unsaved = isNew ? Object.keys(draft).some((k) => !sameValue(draft[k], initialDraft[k])) : dirty;
   // nach dem Speichern bzw. Löschen geht es ohne Nachfrage weiter
   const leaving = useRef(false);
+  /*
+   * Entwurf auf dem Gerät: Nicht gespeicherte Eingaben überstehen Neuladen, Absturz und leeren Akku. Kennwörter und
+   * Unterschriften werden dabei nie abgelegt. Gelöscht wird er beim Speichern, Verwerfen und bewussten Verlassen.
+   */
+  const draftKey = useMemo(() => {
+    const preset = [...params].filter(([k]) => k.startsWith('default.')).map(([k, v]) => `${k}=${v}`).sort().join('&');
+    return `/models/${def.name}/${idParam}${isNew && preset ? `?${preset}` : ''}`;
+  }, [def.name, idParam, isNew, params]);
+  const [restored, setRestored] = useState<{ at: string; outdated: boolean } | null>(null);
+  const [draftReady, setDraftReady] = useState(false);
+  /** Anlegen schon geschickt, aber keine Antwort: Nummer und Inhalt des ersten Versuchs */
+  const attempt = useRef<FormDraft['attempt']>(undefined);
+  const loaded = isNew || !!record;
+  useEffect(() => {
+    if (!loaded) return;
+    let gone = false;
+    void draftGet(draftKey).then((d) => {
+      if (gone) return;
+      const known = new Set(def.fields.filter((f) => !f.readonly && !NOT_KEPT.has(f.type)).map((f) => f.key));
+      const kept = Object.entries(d?.draft ?? {}).filter(([k, v]) => known.has(k) && !sameValue(v, isNew ? initialDraft[k] : record?.[k]));
+      if (d && kept.length && canEdit) {
+        // schon Eingetipptes geht vor
+        setDraft((cur) => ({ ...cur, ...Object.fromEntries(kept.filter(([k]) => !(k in cur) || sameValue(cur[k], initialDraft[k]))) }));
+        setDraftDisplay((cur) => ({ ...d.display, ...cur }));
+        attempt.current = d.attempt;
+        setRestored({ at: d.at, outdated: !isNew && !!d.updatedAt && d.updatedAt !== record?.updatedAt });
+      }
+      setDraftReady(true);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [draftKey, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const keepDraft = () => {
+    const keep = Object.fromEntries(Object.entries(draftRef.current).filter(([k]) => !NOT_KEPT.has(def.fields.find((f) => f.key === k)?.type ?? '')));
+    return draftPut(draftKey, { draft: keep, display: draftDisplay, at: new Date().toISOString(), updatedAt: record?.updatedAt as string | undefined, attempt: attempt.current });
+  };
+  useEffect(() => {
+    if (!draftReady || leaving.current) return;
+    if (!unsaved) {
+      setRestored(null);
+      void draftDelete(draftKey);
+      return;
+    }
+    const t = window.setTimeout(() => !leaving.current && void keepDraft(), 400);
+    return () => window.clearTimeout(t);
+  }, [draftReady, unsaved, draft, draftDisplay, draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** angelegt, gelöscht oder bewusst verlassen: den Entwurf nicht behalten */
+  const leave = () => {
+    leaving.current = true;
+    void draftDelete(draftKey);
+  };
+
+  /** Anlegen; nach einer verlorenen Antwort mit derselben Nummer – inzwischen Geändertes kommt dann als Änderung hinterher */
+  async function create(body: Record<string, unknown>): Promise<Rec> {
+    const first = attempt.current;
+    attempt.current = first ?? { id: newRequestId(), body };
+    await keepDraft();
+    let rec: Rec;
+    try {
+      rec = await api<Rec>(`/models/${def.name}`, { method: 'POST', body, requestId: attempt.current.id });
+    } catch (err) {
+      // abgelehnt: es gibt nichts, was der Server schon hätte
+      if ((err as ApiError).status >= 400 && (err as ApiError).status < 500) attempt.current = undefined;
+      throw err;
+    }
+    const later = first ? [...new Set([...Object.keys(first.body), ...Object.keys(body)])].filter((k) => !sameValue(first.body[k], body[k])) : [];
+    if (!later.length) return rec;
+    return api<Rec>(`/models/${def.name}/${rec.id}`, { method: 'PATCH', body: Object.fromEntries(later.map((k) => [k, body[k] ?? null])) });
+  }
+
   const blocker = useBlocker(({ currentLocation, nextLocation }) => unsaved && !leaving.current && currentLocation.pathname !== nextLocation.pathname);
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
-    if (window.confirm('Die Eingaben sind noch nicht gespeichert. Seite trotzdem verlassen?')) blocker.proceed();
+    if (window.confirm('Die Eingaben sind noch nicht gespeichert. Seite trotzdem verlassen?')) {
+      leave();
+      blocker.proceed();
+    }
     else blocker.reset();
   }, [blocker]);
 
@@ -118,7 +199,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       isNew
-        ? api<Rec>(`/models/${def.name}`, { method: 'POST', body })
+        ? create(body)
         : api<Rec>(`/models/${def.name}/${id}`, { method: 'PATCH', body }),
     onSuccess: (rec, body) => {
       qc.setQueryData(['record', def.name, rec.id], rec);
@@ -135,7 +216,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       setDraftDisplay((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k in draftRef.current && !(k in body && sameValue(draftRef.current[k], body[k])))));
       setFieldErrors({});
       if (isNew) {
-        leaving.current = true;
+        leave();
         navigate(`/m/${def.name}/${rec.id}`, { replace: true, state: { flash: `${def.label} angelegt` } });
       }
       else if ('active' in body && Object.keys(body).length === 1) setMessage({ kind: 'ok', text: body.active ? 'Wiederhergestellt' : 'Archiviert' });
@@ -145,6 +226,10 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     onError: (err) => {
       setFieldErrors((err as ApiError).fields ?? {});
       setMessage({ kind: 'error', text: (err as Error).message });
+      if ((err as ApiError).status !== 0) return;
+      void keepDraft().then((kept) => {
+        if (kept) setMessage({ kind: 'error', text: 'Keine Verbindung – noch nicht gespeichert. Ihre Eingaben bleiben auf diesem Gerät; bitte noch einmal speichern, sobald wieder Netz da ist.' });
+      });
     },
   });
 
@@ -154,13 +239,14 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       qc.invalidateQueries({ queryKey: ['list'] });
       qc.invalidateQueries({ queryKey: ['count'] });
       if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['meta'] });
-      leaving.current = true;
+      leave();
       navigate(`/m/${def.name}`, { replace: true });
     },
     onError: (err) => setMessage({ kind: 'error', text: (err as Error).message }),
   });
 
   async function runAction(a: ActionMeta, input: Record<string, unknown>) {
+    await transferBefore(`/models/${def.name}/${id}`);
     const res = await api<{ message: string; record: Rec; open?: { model: string; id: number }; download?: number; url?: string }>(`/models/${def.name}/${id}/actions/${a.key}`, { method: 'POST', body: input });
     qc.setQueryData(['record', def.name, id], res.record);
     qc.invalidateQueries({ queryKey: ['history', def.name, id] });
@@ -335,6 +421,26 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       {message && (
         <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
           {message.text}
+        </p>
+      )}
+
+      {restored && unsaved && (
+        <p className="banner ok" role="status">
+          Nicht gespeicherte Eingaben vom {restoredFmt.format(new Date(restored.at))} wiederhergestellt.
+          {restored.outdated && ' Der Datensatz wurde inzwischen geändert – bitte vor dem Speichern vergleichen.'}{' '}
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              attempt.current = undefined;
+              setDraft(initialDraft);
+              setDraftDisplay({});
+              setFieldErrors({});
+              setMessage(null);
+            }}
+          >
+            Verwerfen
+          </button>
         </p>
       )}
 

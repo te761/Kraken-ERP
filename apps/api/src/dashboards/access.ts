@@ -17,6 +17,8 @@ export const HIDDEN_TABLES = [
   'automations', 'automation_runs', 'automation_done', 'automation_cursor',
   // Angebotskalkulation: Einzelkosten und Zuschläge (Feldrecht „sale_order.costing“)
   'calc_schemes', 'calc_items',
+  // Antworten auf Anfragen einzelner Personen (Wiederholung nach Funkloch)
+  'request_results',
   // Druckvorlagen: Bilddateien
   'print_logos',
 ];

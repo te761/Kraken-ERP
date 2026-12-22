@@ -3,6 +3,7 @@
  * Setzt die Datenbank TEST_DATABASE_URL zurück, startet die gebaute API und prüft die Kernfunktionen.
  * Aufruf: npm test (baut vorher)
  */
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11112,6 +11113,51 @@ describe('Kleinere Punkte (Issue #7): Kreise in Hierarchien, Versionsprüfung, V
     assert.equal((await admin.get(`/models/partner/${p.id}`)).data.city, 'Gerät A', 'nicht überschrieben');
     r = await patch({ city: 'Gerät B' }, a.updatedAt);
     assert.equal(r.status, 200);
+  });
+
+  test('Dieselbe Anfrage zweimal (Antwort im Funkloch verloren): nur einmal ausgeführt, erstes Ergebnis', async () => {
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const send = async (method, url, body, id, extra = {}, token = tok) => {
+      const r = await fetch(BASE + url, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-kraken-request-id': id, ...extra }, body: JSON.stringify(body) });
+      return { status: r.status, data: await r.json() };
+    };
+    const count = async (name) => (await sql(`SELECT count(*)::int AS n FROM partners WHERE name = $1`, [name]))[0].n;
+    // Anlegen, auch gleichzeitig
+    const id = randomUUID();
+    const [a, b] = await Promise.all([0, 1].map(() => send('POST', '/models/partner', { name: 'Funkloch GmbH', isCompany: true }, id)));
+    assert.deepEqual([a.status, b.status], [201, 201], JSON.stringify([a.data, b.data]));
+    assert.equal(a.data.id, b.data.id);
+    assert.equal(await count('Funkloch GmbH'), 1);
+    // von Datensätzen wird nur die Nummer gemerkt, geliefert wird der Stand von jetzt
+    assert.deepEqual((await sql(`SELECT result FROM request_results WHERE request_id = $1`, [id]))[0].result, { id: a.data.id });
+    await admin.patch(`/models/partner/${a.data.id}`, { city: 'Soest' });
+    assert.equal((await send('POST', '/models/partner', { name: 'Funkloch GmbH', isCompany: true }, id)).data.city, 'Soest');
+    // Ändern: die Wiederholung mit dem alten Stand ist kein Konflikt
+    const cur = (await admin.get(`/models/partner/${a.data.id}`)).data;
+    const pid = randomUUID();
+    const base = { 'x-kraken-base-updated-at': cur.updatedAt };
+    for (let i = 0; i < 2; i++) assert.equal((await send('PATCH', `/models/partner/${cur.id}`, { city: 'Unna' }, pid, base)).status, 200);
+    assert.equal((await send('PATCH', `/models/partner/${cur.id}`, { city: 'Werl' }, randomUUID(), base)).status, 409, 'eine andere Änderung schon');
+    // Anhang
+    const fid = randomUUID();
+    const file = { name: 'foto.txt', mimeType: 'text/plain', data: Buffer.from('x').toString('base64') };
+    const f1 = await send('POST', `/models/partner/${cur.id}/attachments`, file, fid);
+    assert.deepEqual((await send('POST', `/models/partner/${cur.id}/attachments`, file, fid)).data, f1.data);
+    assert.equal((await admin.get(`/models/partner/${cur.id}/attachments`)).data.length, 1);
+    // abgelehnt → Nummer wieder frei
+    const eid = randomUUID();
+    assert.equal((await send('POST', '/models/partner', {}, eid)).status, 400);
+    assert.equal((await send('POST', '/models/partner', { name: 'Funkloch Zwei', isCompany: true }, eid)).status, 201);
+    // Nummer gehört zu Person und Anfrage
+    assert.equal((await send('POST', '/models/task', { name: 'x' }, eid)).status, 400);
+    assert.equal((await send('POST', '/models/partner', { name: 'x' }, 'kaputt')).status, 400);
+    await admin.post('/models/user', { name: 'Funk Fremd', login: 'funk.fremd@example.com', password: 'funkloch-1234', companyId: 1, roleIds: [] });
+    const other = (await call(null, 'POST', '/auth/login', { login: 'funk.fremd@example.com', password: 'funkloch-1234' })).data.token;
+    assert.equal((await send('POST', '/models/partner', { name: 'Funkloch GmbH', isCompany: true }, id, {}, other)).status, 403, 'fremde Nummer hilft nicht');
+    // Absturz mittendrin: nach zwei Minuten darf die Anfrage neu laufen
+    const cid = randomUUID();
+    await sql(`INSERT INTO request_results (user_id, request_id, path, created_at) SELECT id, $1, 'POST /models/partner', now() - interval '3 minutes' FROM users WHERE login = 'admin@example.com'`, [cid]);
+    assert.equal((await send('POST', '/models/partner', { name: 'Funkloch Drei', isCompany: true }, cid)).status, 201);
   });
 
   test('Vorlagenpaket: Prüfung mit Fundstelle; neuere Version bringt Vorhandenes auf den neuen Stand', async () => {

@@ -20,6 +20,7 @@ Alles auf einmal wie in der CI (API mit Datenbank, Automatisierungen, Import, Be
 (Gesundheit, Startseite mit CSP, WebAssembly des Barcode-Scanners komprimiert, Webformulare der Automatisierungen kommen bei der API an), danach wieder entfernen: `scripts/smoke.sh` (braucht Docker).
 Browser-Tests (Anmelden, Anlegen in jedem Bereich, Auftrag bis Rechnung, Editoren, dazu fünf Rollen mit ihren echten Rechten – Baustelle am Handy, Büro am Rechner): `scripts/e2e.sh` – braucht eine Datenbank `erp_e2e`,
 die bei jedem Lauf geleert und mit den Demodaten gefüllt wird, und einmalig `npx playwright install chromium` in `apps/web`.
+`e2e/funkloch.spec.ts` prüft schlechte Verbindung: ohne Netz, Antwort verloren, Server startet neu, Seite neu geladen.
 Neue Bereiche sind beim Anlegen automatisch dabei, neue Menüpunkte bei den Rollen (`e2e/rollen.spec.ts`: nichts Angebotenes darf der
 Server ablehnen, am Handy ragt nichts über den Rand); einzelne Tests mit `scripts/e2e.sh rechnung`.
 Alles läuft bei jedem Push auf `main` und bei Pull Requests (`.github/workflows/test.yml`); `npm audit` ist dort nur ein Hinweis.

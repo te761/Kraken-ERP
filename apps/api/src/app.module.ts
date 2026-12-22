@@ -1,5 +1,5 @@
 import { Controller, Get, Module } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { sql } from 'drizzle-orm';
 import { AuthController, AuthGuard, Public } from './auth/auth';
 import { ErrorFilter } from './core/errors';
@@ -9,6 +9,7 @@ import { ApprovalsController } from './core/approvals.controller';
 import { PrintLayoutController } from './core/printLayout.controller';
 import { PrintDocumentController } from './core/printDocument.controller';
 import { RecordsService } from './core/records.service';
+import { RequestOnceInterceptor } from './core/requestOnce';
 import { db } from './db/client';
 import { FormsController } from './forms/forms.controller';
 import { EventsController, EventsService } from './events/events';
@@ -68,6 +69,7 @@ class HealthController {
     ReaderService,
     DashboardsService,
     { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_INTERCEPTOR, useClass: RequestOnceInterceptor },
     { provide: APP_FILTER, useClass: ErrorFilter },
   ],
 })

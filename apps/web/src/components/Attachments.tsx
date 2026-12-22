@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, AttachmentMeta, fileToUpload, fileUrl } from '../api';
+import { dropFailed, QueuedChange, queueList } from '../offline';
 
 /** Fotos und Dateien am Datensatz. Fotos werden vor dem Hochladen verkleinert. */
 const DEFAULT_ACCEPT = 'image/*,application/pdf,.xml,application/xml,text/xml,.x81,.x82,.x83,.x84,.x85,.x86';
@@ -13,6 +14,15 @@ export function Attachments({ model, id, canWrite, accept }: { model: string; id
   const [error, setError] = useState('');
   const key = ['attachments', model, id];
   const { data = [], isPending } = useQuery({ queryKey: key, queryFn: () => api<AttachmentMeta[]>(`/models/${model}/${id}/attachments`) });
+
+  // ohne Netz aufgenommen: schon zeigen, wird übertragen, sobald wieder Netz da ist
+  const [waiting, setWaiting] = useState<QueuedChange[]>([]);
+  useEffect(() => {
+    const read = () => void queueList().then((q) => setWaiting(q.filter((c) => !c.error && c.path === `/models/${model}/${id}/attachments`)));
+    read();
+    window.addEventListener('kraken:queue', read);
+    return () => window.removeEventListener('kraken:queue', read);
+  }, [model, id]);
 
   async function upload(files: FileList | null) {
     if (!files?.length) return;
@@ -65,7 +75,7 @@ export function Attachments({ model, id, canWrite, accept }: { model: string; id
         )}
       </div>
       {error && <p className="field-error" role="alert">{error}</p>}
-      {isPending ? <p className="muted">Lädt …</p> : !data.length && <p className="muted">Noch keine Fotos oder Dateien.</p>}
+      {isPending ? <p className="muted">Lädt …</p> : !data.length && !waiting.length && <p className="muted">Noch keine Fotos oder Dateien.</p>}
       <ul className="files-grid">
         {data.map((a) => (
           <li key={a.id}>
@@ -77,6 +87,21 @@ export function Attachments({ model, id, canWrite, accept }: { model: string; id
             )}
           </li>
         ))}
+        {waiting.map((c) => {
+          const f = c.body as { name: string; mimeType: string; data: string };
+          return (
+            <li key={`w${c.id}`}>
+              <div className="file-tile is-waiting">
+                {f.mimeType.startsWith('image/') ? <img src={`data:${f.mimeType};base64,${f.data}`} alt={f.name} /> : <span className="file-ext">{f.name.split('.').pop()?.toUpperCase()}</span>}
+                <span className="file-name">{f.name}</span>
+                <span className="file-wait">wartet auf Netz</span>
+              </div>
+              <button type="button" className="files-del" aria-label={`${f.name} löschen`} onClick={() => confirm(`„${f.name}“ löschen?`) && void dropFailed(c.id!)}>
+                ×
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

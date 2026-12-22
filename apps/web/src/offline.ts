@@ -2,7 +2,11 @@
  * Offline-Betrieb für den Außendienst (Keller, Funkloch):
  *  - Lesen: jede erfolgreiche GET-Antwort landet im Zwischenspeicher (IndexedDB); ohne Netz wird sie von dort geliefert.
  *  - Schreiben: Änderungen an Formularen und Bautagesberichten gehen ohne Netz in eine Warteschlange und werden
- *    der Reihe nach übertragen, sobald wieder Netz da ist. Abschließen und Unterschreiben brauchen Netz (Sperre im Server).
+ *    der Reihe nach übertragen, sobald wieder Netz da ist, ebenso Fotos und Dateien an jedem Datensatz. Abschließen und
+ *    Unterschreiben brauchen Netz (Sperre im Server).
+ *  - Entwürfe: noch nicht gespeicherte Eingaben eines Formulars bleiben auf dem Gerät, bis sie gespeichert oder verworfen sind.
+ *  - Jede Vormerkung trägt eine Anfragenummer: Kam sie schon an und ging nur die Antwort verloren, führt der Server sie nicht
+ *    noch einmal aus (apps/api/src/core/requestOnce.ts).
  *  - Beides gehört der angemeldeten Person (Benutzer-ID im Schlüssel bzw. im Eintrag): Nach einem Wechsel der Person auf
  *    demselben Gerät liest niemand die Daten der Person davor, und vorgemerkte Änderungen gehen nur unter der Anmeldung
  *    hinaus, unter der sie entstanden sind. Abmelden löscht den Zwischenspeicher (siehe clearOffline).
@@ -12,13 +16,15 @@
 const DB = 'kraken-offline';
 const STORE_CACHE = 'cache';
 const STORE_QUEUE = 'queue';
+const STORE_DRAFTS = 'drafts';
 
 /** Diese Änderungen dürfen offline vorgemerkt werden */
 const QUEUEABLE = /^\/models\/(form_entry|work_report|work_report_line)\/\d+$/;
+const UPLOAD = /^\/models\/\w+\/\d+\/attachments$/;
 
 export interface QueuedChange {
   id?: number;
-  method: 'PATCH';
+  method: 'PATCH' | 'POST';
   path: string;
   body: unknown;
   at: string;
@@ -29,6 +35,8 @@ export interface QueuedChange {
   cacheKey?: string;
   /** Stand des Datensatzes (updatedAt), auf dem die Änderung beruht – der Server lehnt ab, wenn er inzwischen anders ist */
   baseUpdatedAt?: string;
+  /** Anfragenummer des ersten Versuchs */
+  requestId?: string;
 }
 
 /** Kein Server erreichbar (fetch selbst ist gescheitert) – im Unterschied zu Programmfehlern und Serverantworten */
@@ -79,8 +87,10 @@ function open(): Promise<IDBDatabase> {
 
 function connect(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 2);
+    const req = indexedDB.open(DB, 3);
     req.onupgradeneeded = (ev) => {
+      req.result.createObjectStore(STORE_DRAFTS);
+      if (ev.oldVersion === 2) return;
       if (ev.oldVersion < 1) {
         req.result.createObjectStore(STORE_CACHE);
         req.result.createObjectStore(STORE_QUEUE, { keyPath: 'id', autoIncrement: true });
@@ -155,12 +165,14 @@ export const pendingCount = async () => (await queueList()).filter((c) => !c.err
 
 /**
  * Beim Abmelden: Zwischenspeicher immer leeren (er enthält die gelesenen Daten). Mit keepQueue (Sitzung nur abgelaufen)
- * bleiben die eigenen Vormerkungen, damit nach erneuter Anmeldung nichts verloren geht; sonst werden auch sie gelöscht.
+ * bleiben die eigenen Vormerkungen und Entwürfe, damit nach erneuter Anmeldung nichts verloren geht; sonst werden auch sie gelöscht.
  */
 export async function clearOffline(opts: { keepQueue?: boolean } = {}) {
   await safe(() => tx(STORE_CACHE, 'readwrite', (s) => s.clear()).then(() => undefined), undefined);
   if (!opts.keepQueue && owner) {
     for (const c of await queueList()) if (c.id !== undefined) await safe(() => queueDelete(c.id!), undefined);
+    const mine = IDBKeyRange.bound(`u${owner}:`, `u${owner}:\uffff`);
+    await safe(() => tx(STORE_DRAFTS, 'readwrite', (st) => st.delete(mine)).then(() => undefined), undefined);
   }
   notify();
 }
@@ -169,7 +181,7 @@ const queueDelete = (id: number) => tx(STORE_QUEUE, 'readwrite', (s) => s.delete
 const queuePut = (c: QueuedChange) => tx(STORE_QUEUE, 'readwrite', (s) => s.put(c));
 
 export function canQueue(method: string, path: string) {
-  return method === 'PATCH' && QUEUEABLE.test(path);
+  return (method === 'PATCH' && QUEUEABLE.test(path)) || (method === 'POST' && UPLOAD.test(path));
 }
 
 /**
@@ -180,57 +192,119 @@ export function isNetworkError(err: unknown) {
   return err instanceof NetworkError;
 }
 
+/** Der Server ist nicht erreichbar oder startet gerade neu, oder die Anmeldung ist abgelaufen: später noch einmal, nicht aufgeben */
+const RETRY_LATER = new Set([401, 408, 429, 502, 503, 504]);
+const statusOf = (err: unknown) => (err as { status?: number } | null)?.status;
+/** kein Server erreichbar: kein Netz, oder der Webserver davor meldet, dass die API gerade nicht antwortet */
+export const isUnreachable = (err: unknown) => isNetworkError(err) || [502, 503, 504].includes(statusOf(err) ?? 0);
+
+/** wartende Vormerkungen zu einem Datensatz (/models/work_report/5), samt Fotos */
+export const waitingFor = async (record: string) => (await queueList()).filter((c) => !c.error && (c.path === record || c.path.startsWith(`${record}/`)));
+
 /**
  * Änderung vormerken und eine vorläufige Antwort aus dem Zwischenspeicher bauen. key = Schlüssel, unter dem der Datensatz
  * gelesen wird (mit Unternehmensauswahl) – sonst sähe man offline die eigene Änderung nicht.
  */
-export async function enqueue(path: string, body: unknown, key: string = path): Promise<Record<string, unknown>> {
+export async function enqueue(method: 'PATCH' | 'POST', path: string, body: unknown, key: string, requestId: string): Promise<Record<string, unknown>> {
   if (!owner) throw new NetworkError('offline ohne Anmeldung');
+  const at = new Date().toISOString();
+  if (method === 'POST') {
+    await queueAdd({ method, path, body, at, owner, requestId });
+    notify();
+    return { _offline: true };
+  }
   const cached = ((await cacheGet<Record<string, unknown>>(key)) ?? {}) as Record<string, unknown>;
   // Stand, auf dem die Änderung beruht: der zuletzt vom Server gelesene (eine frühere Vormerkung ändert ihn nicht)
   const earlier = (await queueList()).find((c) => !c.error && c.path === path);
   const base = earlier ? earlier.baseUpdatedAt : typeof cached.updatedAt === 'string' ? cached.updatedAt : undefined;
-  await queueAdd({ method: 'PATCH', path, body, at: new Date().toISOString(), owner, cacheKey: key, baseUpdatedAt: base });
+  await queueAdd({ method, path, body, at, owner, cacheKey: key, baseUpdatedAt: base, requestId });
   const merged = { ...cached, ...(body as Record<string, unknown>), _offline: true };
   await cachePut(key, merged);
   notify();
   return merged;
 }
 
-/** Warteschlange der Reihe nach übertragen; send = der eigentliche Netzaufruf */
-let running = false;
-/** Vorgemerkte Änderungen senden; Ergebnis: wie viele übertragen wurden (0 = nichts zu tun) */
-export async function flushQueue(
-  send: (method: string, path: string, body: unknown, headers: Record<string, string>) => Promise<unknown>,
-): Promise<number> {
-  if (running || !navigator.onLine) return 0;
-  running = true;
+type Send = (method: string, path: string, body: unknown, headers: Record<string, string>) => Promise<unknown>;
+let running: Promise<number> | null = null;
+
+/**
+ * Warteschlange der Reihe nach übertragen; send = der eigentliche Netzaufruf. Ergebnis: wie viele übertragen wurden (0 = nichts zu
+ * tun). Läuft schon eine Übertragung, wird auf sie gewartet.
+ */
+export function flushQueue(send: Send): Promise<number> {
+  if (running) return running;
+  if (!navigator.onLine) return Promise.resolve(0);
+  running = transfer(send).finally(() => {
+    running = null;
+    notify();
+  });
+  return running;
+}
+
+async function transfer(send: Send): Promise<number> {
   let sent = 0;
   /** nach einer übertragenen Vormerkung: neuer Stand des Datensatzes für die nächsten zum selben Pfad */
   const after = new Map<string, string>();
-  try {
-    for (const c of await queueList()) {
-      if (c.error || c.owner !== owner) continue;
-      try {
-        const base = after.get(c.path) ?? c.baseUpdatedAt;
-        const res = await send(c.method, c.path, c.body, base ? { 'x-kraken-base-updated-at': base } : {});
-        const now = (res as { updatedAt?: unknown } | null)?.updatedAt;
-        if (typeof now === 'string') after.set(c.path, now);
-        await cachePut(c.cacheKey ?? c.path, res);
-        await queueDelete(c.id!);
-        sent++;
-      } catch (err) {
-        if (isNetworkError(err)) break; // wieder offline – später weiter
-        // 409 = inzwischen anderswo geändert: wie jede Ablehnung zeigen, die Person entscheidet
-        await queuePut({ ...c, error: (err as Error).message }); // vom Server abgelehnt: zeigen, nicht endlos wiederholen
-      }
-      notify();
+  for (const c of await queueList()) {
+    if (c.error || c.owner !== owner) continue;
+    try {
+      const base = after.get(c.path) ?? c.baseUpdatedAt;
+      const res = await send(c.method, c.path, c.body, {
+        ...(base ? { 'x-kraken-base-updated-at': base } : {}),
+        ...(c.requestId ? { 'x-kraken-request-id': c.requestId } : {}),
+      });
+      const now = (res as { updatedAt?: unknown } | null)?.updatedAt;
+      if (typeof now === 'string') after.set(c.path, now);
+      if (c.method === 'PATCH') await cachePut(c.cacheKey ?? c.path, res);
+      await queueDelete(c.id!);
+      sent++;
+    } catch (err) {
+      if (isNetworkError(err) || RETRY_LATER.has(statusOf(err) ?? 0)) break; // später weiter, Reihenfolge bleibt
+      // 409 = inzwischen anderswo geändert: wie jede Ablehnung zeigen, die Person entscheidet
+      await queuePut({ ...c, error: (err as Error).message }); // vom Server abgelehnt: zeigen, nicht endlos wiederholen
     }
-  } finally {
-    running = false;
     notify();
   }
   return sent;
+}
+
+/* ───────────── Entwürfe: Eingaben, die noch nicht gespeichert sind ───────────── */
+
+export interface FormDraft {
+  draft: Record<string, unknown>;
+  display: Record<string, unknown>;
+  at: string;
+  /** Stand des Datensatzes, zu dem die Eingaben gehören */
+  updatedAt?: string;
+  /** Anlegen schon versucht, Ausgang unbekannt: Anfragenummer und was geschickt wurde */
+  attempt?: { id: string; body: Record<string, unknown> };
+}
+const DRAFT_DAYS = 14;
+
+/** false = ließ sich nicht ablegen (privates Fenster, Speicher voll) */
+export const draftPut = (key: string, d: FormDraft): Promise<boolean> => {
+  const k = ownKey(key);
+  return k ? safe(() => tx(STORE_DRAFTS, 'readwrite', (s) => s.put(d, k)).then(() => true), false) : Promise.resolve(false);
+};
+export const draftDelete = (key: string): Promise<void> => {
+  const k = ownKey(key);
+  return k ? safe(() => tx(STORE_DRAFTS, 'readwrite', (s) => s.delete(k)).then(() => undefined), undefined) : Promise.resolve();
+};
+export async function draftGet(key: string): Promise<FormDraft | undefined> {
+  const k = ownKey(key);
+  const d = k ? await safe(() => tx<FormDraft | undefined>(STORE_DRAFTS, 'readonly', (s) => s.get(k) as IDBRequest<FormDraft | undefined>), undefined) : undefined;
+  if (d && Date.now() - Date.parse(d.at) > DRAFT_DAYS * 86_400_000) {
+    await draftDelete(key);
+    return undefined;
+  }
+  return d;
+}
+
+/** abgelehnte Vormerkung noch einmal versuchen */
+export async function retryFailed(id: number) {
+  const c = (await queueList()).find((x) => x.id === id);
+  if (c) await safe(() => queuePut({ ...c, error: undefined }), undefined);
+  notify();
 }
 
 export async function dropFailed(id: number) {
