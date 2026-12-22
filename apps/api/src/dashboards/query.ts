@@ -149,6 +149,15 @@ export function areaPathOf(def: ModelDef): 'self' | string | null {
   return links[0]?.[0] ?? null;
 }
 
+/** Darf die Person alles lesen, was das Panel auswertet? (gleiche Prüfung wie in runModelQuery; SQL-Panels sehen alle, die das Dashboard sehen) */
+export function canSeePanel(user: UserContext, p: Panel): boolean {
+  if (p.source === 'sql' || !p.model) return true;
+  const def = getModel(p.model.model);
+  if (!def || !isModelOn(def.name) || !hasPermission(user.permissions, def.name, 'read')) return false;
+  const used = [p.model.measure === 'count' ? undefined : p.model.field, p.model.dateField, p.model.groupBy];
+  return used.every((k) => !k || !def.fields[k]?.restricted || canSeeField(user, def.fields[k]));
+}
+
 export async function runModelQuery(
   records: RecordsService,
   user: UserContext,

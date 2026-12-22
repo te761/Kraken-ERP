@@ -19,7 +19,7 @@ import { allModels, getModel, hasPermission, tableOf } from '../core/registry';
 import { db } from '../db/client';
 import { dashboards, roles, userRoles, users } from '../db/schema';
 import { DEFAULT_DASHBOARDS } from './defaults';
-import { areaPathOf, panelSchema, RANGES, runModelQuery, runSql, type Panel, type QueryResult, type Range } from './query';
+import { areaPathOf, panelSchema, RANGES, canSeePanel, runModelQuery, runSql, type Panel, type QueryResult, type Range } from './query';
 import { HIDDEN_COLUMNS, HIDDEN_TABLES, isReadableTable } from './access';
 import { ReaderService } from './reader';
 import { multiCompany, unscopedTables } from './company-scope';
@@ -89,6 +89,12 @@ export class DashboardsService implements OnModuleInit {
     return !d.appDefault && d.ownerId === user.id && has(user, 'dashboard.create');
   }
 
+  /** Panels, die die Person lesen darf; wer das Dashboard ändern darf, bekommt alle (sonst gingen sie beim Speichern verloren) */
+  panelsFor(user: UserContext, d: Dashboard): Panel[] {
+    const all = d.panels as Panel[];
+    return this.canEdit(user, d) ? all : all.filter((p) => canSeePanel(user, p));
+  }
+
   async load(user: UserContext, id: number) {
     const [d] = await db.select().from(dashboards).where(eq(dashboards.id, id));
     if (!d || !(await this.visible(user, d, await this.roleIdsOf(user)))) throw new NotFoundException({ message: 'Dashboard nicht gefunden' });
@@ -119,6 +125,10 @@ export class DashboardsController {
     for (const { d, owner } of rows) {
       if (!(await this.service.visible(user, d, myRoles))) continue;
       if (d.app && !apps.has(d.app)) continue;
+      const canEdit = this.service.canEdit(user, d);
+      const panels = this.service.panelsFor(user, d);
+      // eine Übersicht, in der die Person nichts lesen darf, gehört nicht ins Menü
+      if (!canEdit && !panels.length && (d.panels as Panel[]).length) continue;
       out.push({
         id: d.id,
         name: d.name,
@@ -128,8 +138,8 @@ export class DashboardsController {
         visibility: d.visibility,
         owner: owner ?? null,
         mine: d.ownerId === user.id,
-        canEdit: this.service.canEdit(user, d),
-        panels: (d.panels as unknown[]).length,
+        canEdit,
+        panels: panels.length,
       });
     }
     return {
@@ -204,7 +214,8 @@ export class DashboardsController {
   @Get(':id')
   async read(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
     const d = await this.service.load(user, id);
-    return { ...d, canEdit: this.service.canEdit(user, d), mine: d.ownerId === user.id };
+    const panels = this.service.panelsFor(user, d);
+    return { ...d, panels, hiddenPanels: (d.panels as Panel[]).length - panels.length, canEdit: this.service.canEdit(user, d), mine: d.ownerId === user.id };
   }
 
   @Post()
@@ -257,7 +268,7 @@ export class DashboardsController {
         description: d.description,
         visibility: 'private',
         timeRange: d.timeRange,
-        panels: d.panels,
+        panels: this.service.panelsFor(user, d),
         ownerId: user.id,
         sequence: 500,
         createdBy: user.id,
