@@ -417,7 +417,11 @@ export function Combobox(props: {
         autoComplete="off"
         placeholder={props.placeholder ?? 'Suchen …'}
         value={term ?? props.text}
-        onFocus={() => setTerm('')}
+        onFocus={() => {
+          // gleich wieder im Feld: Das Schließen vom Verlassen gilt nicht mehr
+          clearTimeout(blurTimer.current);
+          setTerm('');
+        }}
         onChange={(e) => setTerm(e.target.value)}
         onKeyDown={onKey}
         onBlur={() => (blurTimer.current = window.setTimeout(() => setTerm(null), 150))}

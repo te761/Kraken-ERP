@@ -30,6 +30,9 @@ async function create(page: Parameters<typeof save>[0], m: ModelMeta) {
     for (const f of m.fields) if (!f.readonly && ['char', 'text', 'date', 'int'].includes(f.type) && (await button.isDisabled())) await fillField(page, f);
   }
   let r = await save(page, m.name);
+  // Ein Wert, der schon vorbelegt im Formular steht, muss auch gelten – sonst sieht man ein ausgefülltes Feld und liest „Pflichtfeld“
+  const preset = m.fields.filter((f) => f.type !== 'json' && f.default !== undefined && f.default !== null && r.data?.fields?.[f.key]).map((f) => `${f.key}: ${r.data.fields[f.key]}`);
+  expect.soft(preset, `${m.name}: Der Server lehnt die eigene Vorbelegung ab`).toEqual([]);
   // Was der Server am Feld bemängelt, nachtragen und noch einmal speichern
   if (r.status === 400 && r.data.fields) {
     await fill(Object.keys(r.data.fields).filter((k) => r.data.fields[k] !== 'Feld ist nicht bekannt oder nicht schreibbar'));
