@@ -14,7 +14,7 @@ import { userTransaction } from './userTransaction';
 import { isModuleOn } from './modules';
 import { actionSchema, createSchema, updateSchema } from './validation';
 import { checkRequired, withDefaults } from './views';
-import { docExpression, searchTerms, termsCondition } from '../search/search';
+import { customPrefilter, docExpression, searchTerms, termsCondition } from '../search/search';
 import { namesFor, relatedIds } from './history';
 import { checkApprovals, consumeApprovals, type FilterSql } from './approvals';
 
@@ -57,7 +57,7 @@ export class RecordsService {
       const doc = docExpression(def);
       const custom = Object.entries(def.fields).filter(([k, f]) => f.search && f.custom && cols[k] && !f.restricted);
       const customHit = (t: { like: string }) =>
-        custom.length ? or(...custom.map(([k]) => ilike(sql`(${cols[k]})::text`, `%${t.like}%`))) : undefined;
+        custom.length ? and(customPrefilter(cols.custom, t.like), or(...custom.map(([k]) => ilike(sql`(${cols[k]})::text`, `%${t.like}%`)))) : undefined;
       if (doc) where.push(termsCondition(doc, searchTerms(p.q), customHit));
       else {
         const term = `%${p.q.trim().replace(/[\\%_]/g, (c) => '\\' + c)}%`;
