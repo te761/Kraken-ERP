@@ -12,6 +12,7 @@ import { applyTerms, readTerms } from './terms';
 import { applyViews, readViews } from './views';
 import { applyAreas, readAreas } from './areas';
 import { applyApprovals, readApprovals } from './approvals';
+import { applyDocuments, readDocuments } from './documentCache';
 import { errText } from './logsafe';
 
 const readCustomFields = async (tx: Tx = db) => (await tx.select().from(customFields).orderBy(asc(customFields.sequence), asc(customFields.id))) as CustomFieldRow[];
@@ -26,7 +27,7 @@ let applied = 0;
 
 /**
  * Alles, was Administratoren ohne Programmierung einrichten, neu laden – in dieser Reihenfolge: eigene Bereiche (neue
- * Modellobjekte), eigene Felder daran, eigene Bezeichnungen, angepasste Formulare und Listen, Freigaberegeln.
+ * Modellobjekte), eigene Felder daran, eigene Bezeichnungen, angepasste Formulare und Listen, Freigaberegeln, Dokumentvorlagen.
  */
 export async function loadCustomizing(tx: Tx = db) {
   const mine = ++started;
@@ -37,6 +38,7 @@ export async function loadCustomizing(tx: Tx = db) {
   const termRows = await readTerms(tx);
   const views = await readViews(tx);
   const approvals = await readApprovals(tx);
+  const documents = await readDocuments(tx);
   if (mine < applied) return;
   applied = mine;
   applyAreas(areas);
@@ -44,6 +46,7 @@ export async function loadCustomizing(tx: Tx = db) {
   applyTerms(termRows);
   applyViews(views);
   applyApprovals(approvals);
+  applyDocuments(documents);
 }
 
 let listener: PoolClient | null = null;

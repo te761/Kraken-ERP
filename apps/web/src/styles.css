@@ -8472,6 +8472,15 @@ button.vl-section-head:hover {
   gap: 6px;
   margin-bottom: 12px;
 }
+/* Auswahllisten mit langen Einträgen dürfen die Spalte nicht verbreitern */
+.pl-set .au-block,
+.pl-set .au-block > .au-label {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pl-set select,
+.pl-set input {
+  min-width: 0;
+}
 .pl-set .au-block {
   margin-bottom: 12px;
 }
@@ -8572,4 +8581,67 @@ button.vl-section-head:hover {
   .pl-preview {
     position: static;
   }
+}
+
+/* Dokumentvorlagen (components/PrintDocumentEditor.tsx) */
+.pd-blocks,
+.pd-cols {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pd-tools {
+  display: inline-flex;
+}
+.pd-start {
+  justify-self: start;
+}
+.pd-info,
+.pd-line,
+.pd-cols li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pd-cols li {
+  padding: 3px 0;
+}
+.pd-info > input,
+.pd-line > input,
+.pd-cols li > input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.pd-info .au-text {
+  flex: 2 1 0;
+  min-width: 0;
+}
+.pd-info .au-ph {
+  flex: 1 1 100%;
+  max-width: none;
+}
+.pd-pick {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 22rem);
+  justify-content: start;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.pl-set summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 0.85rem;
+}
+.print-menu .dropdown-btn {
+  min-height: 2.15rem;
+  padding: 0.3rem 0.95rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-weight: 500;
+}
+.print-menu .dropdown-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }

@@ -39,6 +39,7 @@ import { constructionTaxReturnModel, guaranteeModel, taxExemptionModel } from '.
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
 import { viewSettingModel } from './viewSettings';
+import { printDocumentModel } from './printDocuments';
 import { printLayoutModel } from './printLayouts';
 import { customAreaModel } from './customAreas';
 import { approvalRequestModel, approvalRuleModel } from './approvals';
@@ -212,6 +213,7 @@ export function registerAllModels() {
     termModel,
     viewSettingModel,
     printLayoutModel,
+    printDocumentModel,
     customAreaModel,
     approvalRuleModel,
     approvalRequestModel,

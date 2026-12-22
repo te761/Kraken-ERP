@@ -10,6 +10,8 @@ import { FieldRow } from '../components/Fields';
 import { FormDataInput, FormSchema, FormSchemaEditor } from '../components/FormBuilder';
 import { AutomationEditor, AutomationSpec } from '../components/AutomationEditor';
 import { ApprovalPanel, ApprovalRuleEditor, ApprovalSpec } from '../components/Approvals';
+import { Dropdown } from '../components/Layout';
+import { type DocumentSpec, PrintDocumentEditor } from '../components/PrintDocumentEditor';
 import { PrintLayoutEditor, type PrintSpec } from '../components/PrintLayoutEditor';
 import { FormLayout, FormLayoutEditor, ListLayout, ListLayoutEditor } from '../components/ViewEditor';
 import { History, One2Many } from '../components/Related';
@@ -197,7 +199,9 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     e?.preventDefault();
     if (!dirty || save.isPending) return;
     const body: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(draft)) if (isNew || !sameValue(v, record?.[k])) body[k] = v;
+    // Nur lesbare Felder (z. B. Status „Entwurf“) stehen beim Anlegen als Vorgabe im Formular; der Server setzt sie selbst und nimmt sie nicht an
+    const fixed = new Set(def.fields.filter((f) => f.readonly).map((f) => f.key));
+    for (const [k, v] of Object.entries(draft)) if (isNew ? !fixed.has(k) : !sameValue(v, record?.[k])) body[k] = v;
     save.mutate(body);
   }
 
@@ -244,7 +248,11 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
   const title = isNew ? `${def.label} anlegen` : displayName(record, def.displayField);
   // Editor für Formulare und Listen braucht die volle Breite (Verlauf darunter)
-  const wide = def.fields.some((f) => f.widget === 'formlayout' || f.widget === 'printlayout');
+  const wide = def.fields.some((f) => f.widget === 'formlayout' || f.widget === 'printlayout' || f.widget === 'printdocument');
+
+  /** 0 = Standard-PDF des Bereichs, sonst Dokumentvorlage */
+  const print = (document: number) =>
+    openPdf(`/models/${def.name}/${id}/pdf${document ? `?document=${document}` : ''}`).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }));
 
   return (
     <div className="page form-page">
@@ -288,17 +296,20 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
               )}
             </>
           )}
-          {!isNew && (
-            <button
-              type="button"
-              className="btn"
-              disabled={dirty}
-              title={dirty ? 'Erst speichern' : 'Stammdatenblatt als PDF (DIN 5008)'}
-              onClick={() => openPdf(`/models/${def.name}/${id}/pdf`).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }))}
-            >
-              Drucken
-            </button>
-          )}
+          {!isNew &&
+            (def.documents?.length ? (
+              <Dropdown className="print-menu" closeOnPick label="Drucken" disabled={dirty} title={dirty ? 'Erst speichern' : 'Welches Dokument?'}>
+                {[{ id: 0, name: 'Standard' }, ...def.documents].map((d) => (
+                  <button key={d.id} type="button" onClick={() => print(d.id)}>
+                    {d.name}
+                  </button>
+                ))}
+              </Dropdown>
+            ) : (
+              <button type="button" className="btn" disabled={dirty} title={dirty ? 'Erst speichern' : 'Als PDF (DIN 5008)'} onClick={() => print(0)}>
+                Drucken
+              </button>
+            ))}
           {!isNew && def.archivable && def.access.write && (
             <button type="button" className="btn" disabled={dirty || save.isPending} onClick={() => save.mutate({ active: record?.active === false })}>
               {record?.active === false ? 'Wiederherstellen' : 'Archivieren'}
@@ -392,6 +403,16 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                     key={f.key}
                     value={values[f.key] as PrintSpec | null | undefined}
                     companyId={(values.companyId as number | null | undefined) ?? null}
+                    readOnly={!canEdit}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                  />
+                ) : f.type === 'json' && f.widget === 'printdocument' ? (
+                  <PrintDocumentEditor
+                    key={f.key}
+                    value={values[f.key] as DocumentSpec | null | undefined}
+                    model={String(values.model ?? '')}
+                    name={String(values.name ?? '')}
                     readOnly={!canEdit}
                     error={fieldErrors[f.key]}
                     onChange={(v) => change(f.key, v)}

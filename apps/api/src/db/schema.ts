@@ -4607,6 +4607,21 @@ export const printLogos = pgTable('print_logos', {
   createdBy: integer('created_by'),
 });
 
+/** Dokumentvorlagen: eigene PDF-Dokumente je Bereich, aufgebaut aus Bausteinen (core/printDocument.ts) */
+export const printDocuments = pgTable(
+  'print_documents',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    model: varchar('model', { length: 60 }).notNull(),
+    spec: jsonb('spec').$type<Record<string, unknown>>().notNull().default({}),
+    sequence: integer('sequence').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('print_documents_name_uq').on(t.model, sql`lower(${t.name})`).where(sql`${t.active}`)],
+);
+
 /* ───────────── Freigaberegeln ───────────── */
 
 /** Ein Knopf (Modell + Aktion) braucht unter Bedingungen erst die Freigabe einer Rolle oder Person */

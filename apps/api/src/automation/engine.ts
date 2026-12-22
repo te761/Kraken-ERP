@@ -543,7 +543,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         const m = await sendRecordMail(
           this.records,
           user,
-          { model: target.def.name, recordId: target.id, to: fillText(a.to, t), toContact: a.toContact, subject: cut(fillText(a.subject, t).trim(), 300), message: fillText(a.text, t), attachPdf: a.pdf },
+          { model: target.def.name, recordId: target.id, to: fillText(a.to, t), toContact: a.toContact, subject: cut(fillText(a.subject, t).trim(), 300), message: fillText(a.text, t), attachPdf: a.pdf, documentId: a.document ?? undefined },
           'automation',
         );
         run.notes.push(`E-Mail an ${m.to}`);
