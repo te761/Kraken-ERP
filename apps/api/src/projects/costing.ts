@@ -117,15 +117,18 @@ async function labourRows(tx: Tx, p: string, c: string) {
       WHERE x.project_id = ANY(${p}::int[])
       GROUP BY 1, 2
     ), w AS (
-      -- alle Einsätze dieser Mitarbeiter an diesen Tagen (auch andere Projekte), Sekunden innerhalb des Tages
-      SELECT pd.employee_id, pd.day, a.project_id,
-             extract(epoch FROM least(a."end" AT TIME ZONE 'Europe/Berlin', pd.day + interval '1 day')
-                              - greatest(a.start AT TIME ZONE 'Europe/Berlin', pd.day::timestamp)) AS secs
-      FROM pd JOIN assignments a ON a.employee_id = pd.employee_id AND a.active AND a."end" > a.start
-       AND a.start AT TIME ZONE 'Europe/Berlin' < pd.day + interval '1 day' AND a."end" AT TIME ZONE 'Europe/Berlin' > pd.day::timestamp
+      -- Einsätze auf den Projekten je Tag, Sekunden innerhalb des Tages (über die Tage aufgefächert statt jeder Tag gegen
+      -- jeden Einsatz des Mitarbeiters – sonst wächst der Aufwand mit dem Quadrat der Einsätze)
+      SELECT x.employee_id, x.project_id, g.day,
+             extract(epoch FROM least(x.e, g.day::timestamp + interval '1 day') - greatest(x.s, g.day::timestamp)) AS secs
+      FROM (
+        SELECT a.employee_id, a.project_id, a.start AT TIME ZONE 'Europe/Berlin' AS s, a."end" AT TIME ZONE 'Europe/Berlin' AS e
+        FROM assignments a WHERE a.project_id = ANY(${p}::int[]) AND a.active AND a."end" > a.start
+      ) x
+      CROSS JOIN LATERAL (SELECT x.s::date + n AS day FROM generate_series(0, (x.e - interval '1 microsecond')::date - x.s::date) n) g
     ), planned AS (
       SELECT w.project_id, w.employee_id, w.day, sum(w.secs) / 60.0 AS minutes
-      FROM w WHERE w.project_id = ANY(${p}::int[])
+      FROM w JOIN pd ON pd.employee_id = w.employee_id AND pd.day = w.day
       GROUP BY 1, 2, 3
     ), by_day AS (
       -- geplant (alle Einsätze) und, für vergangene Tage ohne Stempelung und ohne Abwesenheit, die geplante Zeit als Ersatz
@@ -147,10 +150,10 @@ async function labourRows(tx: Tx, p: string, c: string) {
         AND wr.work_start ~ '^([01]?[0-9]|2[0-3]):[0-5][0-9]$' AND wr.work_end ~ '^(([01]?[0-9]|2[0-3]):[0-5][0-9]|24:00)$'
         AND NOT EXISTS (
           SELECT 1 FROM assignments a WHERE a.employee_id = c.employee_id AND a.active
-             AND a.start AT TIME ZONE 'Europe/Berlin' < wr.date + interval '1 day' AND a."end" AT TIME ZONE 'Europe/Berlin' > wr.date::timestamp)
+             AND a.start < (wr.date + 1)::timestamp AT TIME ZONE 'Europe/Berlin' AND a."end" > wr.date::timestamp AT TIME ZONE 'Europe/Berlin')
         AND NOT EXISTS (
           SELECT 1 FROM attendances t WHERE t.employee_id = c.employee_id AND t.active AND t.project_id IS NOT NULL
-             AND kraken_local_day(t.check_in) = wr.date)
+             AND t.check_in >= wr.date::timestamp AT TIME ZONE 'Europe/Berlin' AND t.check_in < (wr.date + 1)::timestamp AT TIME ZONE 'Europe/Berlin')
     ), sums AS (
       SELECT project_id, employee_id, sum(planned) AS planned, sum(clocked) AS clocked, sum(booked) AS booked,
              sum(unclocked) AS unclocked, sum(reported) AS reported
