@@ -37,6 +37,7 @@ const pages = {
   Notifications: () => import('./pages/Notifications'),
   Security: () => import('./pages/Security'),
   Scan: () => import('./pages/Scan'),
+  ViewAdjust: () => import('./pages/ViewAdjust'),
   BankReconcile: () => import('./pages/BankReconcile'),
   AreaReport: () => import('./pages/AreaReport'),
   ProjectCosting: () => import('./pages/ProjectCosting'),
@@ -101,6 +102,7 @@ const RiskOverview = page(pages.RiskOverview, 'RiskOverview');
 const Notifications = page(pages.Notifications, 'Notifications');
 const Security = page(pages.Security, 'Security');
 const Scan = page(pages.Scan, 'Scan');
+const ViewAdjust = page(pages.ViewAdjust, 'ViewAdjust');
 const BankReconcile = page(pages.BankReconcile, 'BankReconcile');
 const AreaReport = page(pages.AreaReport, 'AreaReport');
 const ProjectCosting = page(pages.ProjectCosting, 'ProjectCosting');
@@ -186,6 +188,7 @@ function AppRoutes() {
         <Route path="sicherheit" element={<Security />} />
         <Route path="kalender-abos" element={<CalendarFeeds />} />
         <Route path="scan" element={<Scan />} />
+        <Route path="anpassen/:model" element={<ViewAdjust />} />
         <Route path="lager/nachbestellen" element={<Replenish />} />
         <Route path="pruefungen" element={<EquipmentChecks />} />
         <Route path="pruefungen/:id" element={<EquipmentChecks />} />

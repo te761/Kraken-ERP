@@ -7,7 +7,6 @@ Prüfen jederzeit mit:
 ```bash
 node scripts/licenses.js apps/api
 node scripts/licenses.js apps/web
-node scripts/licenses.js apps/nodered
 ```
 
 ## Direkte Abhängigkeiten
@@ -34,16 +33,6 @@ node scripts/licenses.js apps/nodered
 | fast-xml-parser 5.11 | XRechnung/ZUGFeRD (CII, UBL) lesen, ohne DTD/Entitäten | MIT |
 | pngjs 7 | Seitenbilder für die Texterkennung | MIT |
 | fflate 0.8 | ZIP-Datei der Datenauskunft (Datenschutz) | MIT |
-
-### Prozess-Editor (`apps/nodered`)
-
-| Paket | Wofür | Lizenz |
-| --- | --- | --- |
-| node-red 5.0.12 | Abläufe ohne Programmierung zusammenstecken (OpenJS Foundation, breit im Einsatz) | Apache-2.0 |
-| node-red-node-email | E-Mails aus Abläufen senden | Apache-2.0 |
-| node-red-contrib-kraken | eigene Bausteine für Kraken (in diesem Repository) | Apache-2.0 |
-
-Unter den indirekten Abhängigkeiten von Node-RED stehen außerdem `npm` (Artistic-2.0, frei weitergebbar), `spdx-exceptions` (CC-BY-3.0, nur Daten), `@zone-eu/mailsplit` (wahlweise MIT) sowie `pause` und `cli-table` ohne Lizenzfeld (laut Quelle MIT). Keine davon verpflichtet, eigenen Code offenzulegen.
 
 ### Oberfläche (`apps/web`)
 

@@ -1,5 +1,5 @@
 /**
- * Ereignisse für Node-RED und andere Anbindungen.
+ * Ereignisse für Anbindungen über die API (die Automatisierungen lesen sie direkt, siehe automation/engine.ts).
  *
  * GET /api/events?after=<cursor>&wait=<s>&models=a,b&limit=n
  *  - ohne `after`: liefert nur den aktuellen Stand (cursor), damit ein neuer Abnehmer „ab jetzt“ startet
@@ -31,6 +31,8 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('Ereignisse');
   private client: Client | null = null;
   private waiters = new Set<() => void>();
+  /** zählt jede Meldung der Datenbank – wer gerade arbeitet, verpasst so keine (siehe waitFor `since`) */
+  private notified = 0;
   private timers: NodeJS.Timeout[] = [];
   private stopped = false;
 
@@ -54,7 +56,10 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
   private async listen() {
     if (this.stopped) return;
     const c = new Client({ connectionString: config.databaseUrl });
-    c.on('notification', () => this.wakeAll());
+    c.on('notification', () => {
+      this.notified++;
+      this.wakeAll();
+    });
     c.on('error', (err) => {
       this.log.warn(`Verbindung für Ereignisse unterbrochen: ${err.message}`);
       this.client = null;
@@ -75,9 +80,18 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
     this.waiters.clear();
   }
 
-  /** Wartet auf das nächste Ereignis oder höchstens ms Millisekunden. */
-  waitFor(ms: number, abort: { aborted: boolean }) {
+  /** Stand der Meldungen, für waitFor(…, since) */
+  get version() {
+    return this.notified;
+  }
+
+  /**
+   * Wartet auf das nächste Ereignis oder höchstens ms Millisekunden. Mit `since` (früherer `version`): kam seitdem schon
+   * eine Meldung (z. B. während der Aufrufer arbeitete), geht es sofort weiter.
+   */
+  waitFor(ms: number, abort: { aborted: boolean }, since?: number) {
     return new Promise<void>((resolve) => {
+      if (since !== undefined && this.notified !== since) return resolve();
       const done = () => {
         clearTimeout(t);
         this.waiters.delete(done);
@@ -114,7 +128,7 @@ export class EventsService implements OnModuleInit, OnModuleDestroy {
   /**
    * Ein Abruf in einem einzigen Snapshot: passende Ereignisse und der weiteste sicher gelesene Stand.
    * Beide Teile lesen `events` über den Index (xact_id, id) und hören nach `limit` Treffern bzw. einer Zeile auf – nicht
-   * erst den ganzen Rückstand hinter dem Cursor einsammeln (das kostete nach einem Ausfall von Node-RED jede Seite neu).
+   * erst den ganzen Rückstand hinter dem Cursor einsammeln (das kostete nach einem Ausfall eines Abnehmers jede Seite neu).
    */
   async fetch(user: UserContext, cursor: [string, number], models: string[], limit: number) {
     const after = sql`e.xact_id < (select xmin from snap) and (e.xact_id, e.id) > (${cursor[0]}::xid8, ${cursor[1]}::bigint)`;
@@ -216,7 +230,7 @@ export class EventsController {
     }
   }
 
-  /** Welche Modelle Ereignisse liefern – für die Auswahl im Node-RED-Baustein */
+  /** Welche Modelle Ereignisse liefern – für Anbindungen (Auswahl der Bereiche) */
   @Get('models')
   models(@CurrentUser() user: UserContext) {
     return allModels()

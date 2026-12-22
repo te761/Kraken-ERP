@@ -25,8 +25,11 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
   const typed = target.fields.some((f) => f.key === 'displayType');
   // Textspalten und Häkchen, die in keiner Zeile etwas enthalten (z. B. OZ ohne Leistungsverzeichnis), machen anderen Platz
   const filled = (f: FieldMeta) => !data || !['char', 'bool'].includes(f.type) || data.items.some((r) => r[f.key] !== null && r[f.key] !== undefined && r[f.key] !== '' && r[f.key] !== false);
+  // Spalten und Reihenfolge wie in der Liste des Bereichs (auch angepasst unter „Liste anpassen“)
+  const rank = (f: FieldMeta) => target.listColumns?.indexOf(f.key) ?? -1;
   const cols = target.fields
     .filter((f) => f.list && !f.hidden && f.key !== field.inverse && f.key !== 'displayType' && !['one2many', 'many2many'].includes(f.type))
+    .sort((a, b) => (rank(a) < 0 ? 999 : rank(a)) - (rank(b) < 0 ? 999 : rank(b)))
     .filter(filled)
     .slice(0, 7);
   const ozFirst = cols[0]?.key === 'positionNo';

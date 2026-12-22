@@ -1,19 +1,22 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- generischer Zugriff auf beliebige Tabellen */
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { and, arrayOverlaps, asc, desc, eq, gt, gte, ilike, inArray, is, isNull, lt, lte, or, sql, SQL } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gt, gte, ilike, inArray, is, isNotNull, isNull, lt, lte, not, notInArray, or, sql, SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db, Tx } from '../db/client';
 import { attachments, auditLog, messages, users } from '../db/schema';
 import { encryptSecret } from './secrets';
 import { hashPassword } from '../auth/password';
 import { UserError } from './errors';
-import { ActionContext, ActionDef, ActionResult, FieldDef, HookContext, isColumnField, matchesCondition, ModelDef, UserContext } from './model';
+import { ActionContext, ActionDef, ActionResult, FieldDef, HookContext, isColumnField, matchesCondition, ModelDef, TEXT_TYPES, UserContext } from './model';
 import { canSeeField, columns, getModel } from './registry';
 import { nextSequence } from './sequences';
+import { userTransaction } from './userTransaction';
 import { isModuleOn } from './modules';
 import { actionSchema, createSchema, updateSchema } from './validation';
+import { checkRequired, withDefaults } from './views';
 import { docExpression, searchTerms, termsCondition } from '../search/search';
 import { namesFor, relatedIds } from './history';
+import { checkApprovals, consumeApprovals, type FilterSql } from './approvals';
 
 export interface ListParams {
   q?: string;
@@ -66,6 +69,28 @@ export class RecordsService {
     }
 
     for (const [rawKey, raw] of Object.entries(p.filters)) {
+      // Vergleiche: f.feld__ne=… (ungleich bzw. keiner der Werte, leer zählt als ungleich), f.feld__set=true|false
+      // (gesetzt bzw. leer), f.feld__like=… (Text enthält, ohne Groß-/Kleinschreibung) – u. a. für Bedingungen der Automatisierungen
+      const cmp = /^(.+?)__(ne|set|like)$/.exec(rawKey);
+      if (cmp) {
+        const [, key, op] = cmp;
+        const col = cols[key];
+        const f = def.fields[key];
+        if (!col || (!f && key !== 'id')) throw new UserError(`Filter auf unbekanntes Feld "${key}"`);
+        if (f?.restricted && !canSeeField(user, f)) throw new UserError(`Filter auf "${key}" nicht möglich`);
+        if (op === 'set') where.push(raw === 'false' ? isNull(col) : isNotNull(col));
+        else if (op === 'like') {
+          if (!f || ![...TEXT_TYPES, 'html', 'selection'].includes(f.type)) throw new UserError(`„enthält“ geht nur bei Textfeldern ("${key}")`);
+          where.push(ilike(f.custom ? sql`(${col})::text` : col, `%${raw.replace(/[\\%_]/g, (c) => '\\' + c)}%`));
+        } else if (f?.type === 'bool') where.push(sql`${col} IS DISTINCT FROM ${raw === 'true'}`);
+        else if (key === 'id' || ['many2one', 'int'].includes(f!.type)) {
+          const ids = raw.split(',').map(Number);
+          if (ids.some((n) => !Number.isInteger(n))) throw new UserError(`Ungültiger Filterwert für "${key}"`);
+          where.push(or(isNull(col), notInArray(col, ids))!);
+        } else if (f?.type === 'multiselect') where.push(or(isNull(col), not(arrayOverlaps(col, raw.split(','))))!);
+        else where.push(or(isNull(col), notInArray(col, f?.type === 'selection' ? raw.split(',') : [raw]))!);
+        continue;
+      }
       // Bereichsfilter: f.start__lt=…, f.end__gte=… (für Datum, Zeit, Zahlen)
       const m = /^(.+?)__(lt|lte|gt|gte)$/.exec(rawKey);
       if (m) {
@@ -294,7 +319,7 @@ export class RecordsService {
     if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
     const data: Row = actionSchema(action.input).parse(input ?? {});
     let result: ActionResult | string | void = undefined;
-    await db.transaction(async (tx) => {
+    await userTransaction(user, async (tx) => {
       result = await this.runActionIn(tx, def, user, id, action, data);
     });
     const r = result as ActionResult | string | void;
@@ -332,9 +357,21 @@ export class RecordsService {
         await tx.insert(messages).values({ model: def.name, recordId: id, body: text, createdBy: user.id });
       },
     };
+    // Freigaberegeln: ohne gültige Freigabe bricht der Knopf hier ab; nach dem Ausführen ist sie verbraucht
+    const approvals = await checkApprovals(tx, def, user, row, action, this.approvalFilter(user));
     const result = await action.run(row, data, ctx);
+    await consumeApprovals(tx, user, approvals);
     await this.audit(tx, def, id, 'action', user, { action: action.label });
     return result;
+  }
+
+  /**
+   * Bedingungen einer Freigaberegel als SQL – wie ein Listenfilter, aber ohne Feldrechte: eine Regel auf „Betrag“ gilt auch
+   * für jemanden, der den Betrag nicht sehen darf. Der Datensatz selbst ist schon mit den Rechten des Benutzers gelesen.
+   */
+  approvalFilter(user: UserContext): FilterSql {
+    const all: UserContext = { ...user, permissions: new Set(['*']) };
+    return (def, filters) => this.conditions(def, all, { filters, active: 'all' });
   }
 
   /** Aktion (bulk) für mehrere Datensätze in einer Transaktion, jeder in einem Sicherungspunkt – wie bulk() */
@@ -344,7 +381,7 @@ export class RecordsService {
     const data: Row = actionSchema(action.input).parse(input ?? {});
     const failed: { id: number; error: unknown }[] = [];
     let done = 0;
-    await db.transaction(async (tx) => {
+    await userTransaction(user, async (tx) => {
       for (const id of ids) {
         try {
           await tx.transaction((sp) => this.runActionIn(sp, def, user, id, action, data).then(() => undefined));
@@ -361,7 +398,7 @@ export class RecordsService {
     const action = def.listActions?.find((a) => a.key === key);
     if (!action) throw new NotFoundException({ message: `Aktion "${key}" gibt es nicht` });
     const data: Row = actionSchema(action.input).parse(input ?? {});
-    const res = await db.transaction(async (tx) => {
+    const res = await userTransaction(user, async (tx) => {
       await this.checkReferences(tx, action.input ?? {}, data, user);
       return action.run(data, this.hookContext(tx, user));
     });
@@ -374,9 +411,10 @@ export class RecordsService {
    * @param opts.system Werte für Spalten, die nicht über die Oberfläche schreibbar sind (z. B. odooRef beim Import).
    */
   async create(def: ModelDef, user: UserContext, input: unknown, opts: WriteOptions = {}) {
-    const data: Row = createSchema(def).parse(input ?? {});
+    // Vorbelegungen aus „Formular anpassen“ für alles, was nicht mitkommt
+    const data: Row = createSchema(def).parse(withDefaults(def, input ?? {}));
     this.checkRestrictedWrite(def, user, data);
-    const id = await db.transaction(async (tx) => {
+    const id = await userTransaction(user, async (tx) => {
       const ctx = this.hookContext(tx, user);
       if (def.companyField && def.companyField !== 'id' && data[def.companyField] === undefined) {
         data[def.companyField] = user.companyId;
@@ -384,6 +422,7 @@ export class RecordsService {
       this.checkCompany(def, user, data);
       await this.checkReferences(tx, def.fields, data, user);
       await def.hooks?.beforeCreate?.(data, ctx);
+      checkRequired(def, data);
 
       const { values, m2m } = await this.split(def, data, 'create');
       Object.assign(values, opts.system);
@@ -407,7 +446,7 @@ export class RecordsService {
   async update(def: ModelDef, user: UserContext, id: number, input: unknown, opts: WriteOptions = {}) {
     const data: Row = updateSchema(def).parse(input ?? {});
     this.checkRestrictedWrite(def, user, data);
-    const changed = await db.transaction((tx) => this.updateIn(tx, def, user, id, data, opts));
+    const changed = await userTransaction(user, (tx) => this.updateIn(tx, def, user, id, data, opts));
     opts.onResult?.(changed);
     return this.read(def, user, id);
   }
@@ -424,6 +463,7 @@ export class RecordsService {
     this.checkCompany(def, user, data);
     await this.checkReferences(tx, def.fields, data, user, old);
     await def.hooks?.beforeWrite?.(data, old, this.hookContext(tx, user));
+    checkRequired(def, data, old);
 
     const changes: Record<string, [unknown, unknown]> = {};
     for (const [key, value] of Object.entries(data)) {
@@ -465,7 +505,7 @@ export class RecordsService {
   }
 
   async remove(def: ModelDef, user: UserContext, id: number) {
-    await db.transaction((tx) => this.removeIn(tx, def, user, id));
+    await userTransaction(user, (tx) => this.removeIn(tx, def, user, id));
   }
 
   private async removeIn(tx: Tx, def: ModelDef, user: UserContext, id: number) {
@@ -486,7 +526,7 @@ export class RecordsService {
     if (action !== 'delete') this.checkRestrictedWrite(def, user, data);
     const failed: { id: number; error: unknown }[] = [];
     let done = 0;
-    await db.transaction(async (tx) => {
+    await userTransaction(user, async (tx) => {
       for (const id of ids) {
         try {
           await tx.transaction((sp) => (action === 'delete' ? this.removeIn(sp, def, user, id) : this.updateIn(sp, def, user, id, data, {}).then(() => undefined)));

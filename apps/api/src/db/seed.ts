@@ -16,13 +16,13 @@ const DRIVER_LICENSE_READ = ['driver_license.read', 'driver_license_check.read']
 /** Abnahme und Mängel (auch in Migration 0173): Disposition voll, Faktura Abnahmen, Monteure die zugewiesenen Mängel */
 const ACCEPTANCE_FULL = ['acceptance', 'defect'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`]);
 const ACCEPTANCE_READ = ['acceptance.read', 'defect.read'];
-/** Nachträge (auch in Migration 0174): Faktura und Vertrieb voll, Disposition und Node-RED lesen */
+/** Nachträge (auch in Migration 0174): Faktura und Vertrieb voll, Disposition und Dienstzugang (API) lesen */
 const CHANGE_ORDER_FULL = ['change_order', 'change_order_line'].flatMap((m) => [`${m}.read`, `${m}.create`, `${m}.write`, `${m}.delete`]);
 const CHANGE_ORDER_READ = ['change_order.read', 'change_order_line.read'];
 /** Angebotskalkulation (auch in Migration 0175): Faktura pflegt die Schemata, Vertrieb kalkuliert */
 const CALC_ITEMS = ['calc_item.read', 'calc_item.create', 'calc_item.write', 'calc_item.delete', 'sale_order.costing'];
 const CALC_FULL = ['calc_scheme.read', 'calc_scheme.create', 'calc_scheme.write', 'calc_scheme.delete', ...CALC_ITEMS];
-/** Genehmigungen und Auskünfte (auch in Migration 0176): Disposition voll, Monteure, Faktura und Node-RED lesen */
+/** Genehmigungen und Auskünfte (auch in Migration 0176): Disposition voll, Monteure, Faktura und Dienstzugang (API) lesen */
 const PERMIT_FULL = ['permit.read', 'permit.create', 'permit.write', 'permit.delete'];
 const MONTEUR_SAFETY = ['vehicle_accident'];
 const SAFETY_FULL = ['inspection', 'finding', 'injury', 'health_check', 'finding_stage', 'injury_stage', 'body_part', 'equipment', 'equipment_test', 'equipment_kind'];
@@ -177,12 +177,12 @@ export async function seed() {
       },
       {
         name: 'Prozessverantwortliche',
-        description: 'Darf im Prozess-Editor (Node-RED, /prozesse/) Abläufe bearbeiten und übernehmen. Im Standard (ohne Programmierbausteine) lösen die Abläufe nur Kraken-Aktionen aus – mit dem Dienstzugang von Kraken, also mit dessen Rechten. Neue öffentliche Webhooks gibt ein Administrator frei. Mit NODERED_ALLOW_CODE=1 nur ansehen – Bearbeiten ist dann einem Serverzugang gleichzusetzen und Administratoren vorbehalten.',
-        permissions: ['prozesse.edit', 'prozesse.view'],
+        description: 'Automatisierungen anlegen und ändern (Einstellungen › Automatisierungen): Auslöser, Bedingungen und Aktionen ohne Programmierung. Eine Regel handelt mit den Rechten der Person, die zuletzt geändert hat, was sie tut – sie kann also nur, was diese Person auch darf. Webformulare richtet ein Administrator ein.',
+        permissions: ['automation.read', 'automation.create', 'automation.write', 'automation.delete', 'automation_run.read', 'notification.send', 'mail.send', 'notes.write'],
       },
       {
-        name: 'Prozesse (Node-RED)',
-        description: 'Für den Dienstzugang von Node-RED: liest Geschäftsdaten, Ereignisse und Abwesenheiten (ohne Diagnosen), schreibt Notizen, legt Leads an, versendet E-Mails zu Datensätzen. Weitere Schreibrechte nur gezielt ergänzen.',
+        name: 'Dienstzugang (API)',
+        description: 'Für Anbindungen über die API mit einem API-Schlüssel: liest Geschäftsdaten, Ereignisse und Abwesenheiten (ohne Diagnosen), schreibt Notizen, legt Leads und Tickets an, versendet E-Mails zu Datensätzen und Benachrichtigungen. Weitere Schreibrechte nur gezielt ergänzen.',
         permissions: [
           'partner', 'employee', 'department', 'product', 'project', 'task', 'task_stage', 'assignment', 'work_report', 'form_entry',
           'form_template', 'sale_order', 'measurement', 'invoice', 'vehicle', 'vehicle_maintenance', 'vehicle_accident', 'inspection',
@@ -215,7 +215,7 @@ export async function seed() {
       },
     ];
     // alle (außer Dienstzugängen) dürfen Anliegen an interne Teams melden (z. B. IT), das QM-Handbuch lesen und ihre Maßnahmen erledigen
-    for (const r of roleDefs) if (!r.permissions.includes('*') && !['Prozesse (Node-RED)', 'Zeiterfassung (Terminal)'].includes(r.name)) r.permissions.push('ticket.self', 'qm.read', 'qm_doc_version.read', 'qm_measure.read', 'qm_measure.write', 'lms.self');
+    for (const r of roleDefs) if (!r.permissions.includes('*') && !['Dienstzugang (API)', 'Zeiterfassung (Terminal)'].includes(r.name)) r.permissions.push('ticket.self', 'qm.read', 'qm_doc_version.read', 'qm_measure.read', 'qm_measure.write', 'lms.self');
     for (const r of roleDefs) await tx.insert(roles).values(r).onConflictDoNothing({ target: roles.name });
 
     const seqDefs = [

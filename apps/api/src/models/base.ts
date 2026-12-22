@@ -330,8 +330,8 @@ export const userModel = defineModel({
     {
       key: 'apiKey',
       label: 'API-Schlüssel erzeugen',
-      input: { name: { label: 'Wofür?', type: 'char', required: true, maxLength: 100, help: 'z. B. „Node-RED“' } },
-      defaults: () => ({ name: 'Node-RED' }),
+      input: { name: { label: 'Wofür?', type: 'char', required: true, maxLength: 100, help: 'z. B. „Webshop“ oder „Buchhaltung“' } },
+      defaults: () => ({ name: 'Anbindung' }),
       async run(record, input, ctx) {
         if (!ctx.user.permissions.has('*')) throw new UserError('Nur Administratoren erzeugen API-Schlüssel', 403);
         const key = API_KEY_PREFIX + randomBytes(24).toString('base64url');

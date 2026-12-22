@@ -1,10 +1,10 @@
 /**
- * QM › Prozesslandkarte (Führungs-, Kern-, Unterstützungsprozesse mit Dokumenten, Kursen, Node-RED-Ablauf)
+ * QM › Prozesslandkarte (Führungs-, Kern-, Unterstützungsprozesse mit Dokumenten, Kursen, Automatisierungen)
  * und Gefährdungsbeurteilungen / Risiken (Bewertung Wahrscheinlichkeit × Schwere, Maßnahmen nach STOP mit
  * Wirksamkeitskontrolle). Regeln, Nummern, Fristen und Erinnerungen in der Datenbank (Migration 0087).
  */
 import { sql } from 'drizzle-orm';
-import { qmAssessments, qmHazards, qmMeasures, qmProcessCourses, qmProcessDocuments, qmProcesses } from '../db/schema';
+import { qmAssessments, qmHazards, qmMeasures, qmProcessAutomations, qmProcessCourses, qmProcessDocuments, qmProcesses } from '../db/schema';
 import { defineModel, Options } from '../core/model';
 
 const APP = 'Qualität';
@@ -101,7 +101,14 @@ export const qmProcessModel = defineModel({
       group: 'links',
     },
     courseIds: { label: 'Schulungen', type: 'many2many', relation: 'lms_course', through: { table: qmProcessCourses, from: 'processId', to: 'courseId' }, group: 'links' },
-    flowRef: { label: 'Ablauf in Node-RED', type: 'char', maxLength: 300, group: 'links', help: 'Name des Ablaufs oder Adresse im Prozess-Editor, z. B. /prozesse/#flow/…' },
+    automationIds: {
+      label: 'Automatisierungen',
+      type: 'many2many',
+      relation: 'automation',
+      through: { table: qmProcessAutomations, from: 'processId', to: 'automationId' },
+      group: 'links',
+      help: 'Regeln, die Schritte dieses Prozesses erledigen (Einstellungen › Automatisierungen)',
+    },
     childIds: { label: 'Teilprozesse', type: 'one2many', relation: 'qm_process', inverse: 'parentId', group: 'links' },
     companyId: { label: 'Unternehmen', type: 'many2one', relation: 'company', group: 'main' },
   },

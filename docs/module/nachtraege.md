@@ -88,7 +88,7 @@ Unternehmen des Nachtrags, Thema Faktura:
 | Rolle | Nachträge und Positionen |
 | --- | --- |
 | Faktura, Vertrieb | lesen, anlegen, ändern, löschen |
-| Disposition (Projektleitung), Prozesse (Node-RED) | lesen |
+| Disposition (Projektleitung), Dienstzugang (API) | lesen |
 
 Die Projektleitung sieht die Nachträge am Projekt. Wer Nachträge anlegen soll, braucht auch Leserechte auf Aufträge.
 

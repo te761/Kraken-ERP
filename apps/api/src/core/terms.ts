@@ -9,9 +9,10 @@ import { allModels, getModel } from './registry';
 
 const originals = new Map<string, { label: string; labelPlural?: string }>();
 
+export const readTerms = (tx: Tx = db) => tx.select().from(terms);
+
 export async function loadTerms(tx: Tx = db) {
-  const rows = await tx.select().from(terms);
-  applyTerms(rows);
+  applyTerms(await readTerms(tx));
 }
 
 export function applyTerms(rows: { model: string; field: string | null; label: string; labelPlural: string | null }[]) {
@@ -41,6 +42,11 @@ export function applyTerms(rows: { model: string; field: string | null; label: s
     if (!originals.has(`${m.name}.${r.field}`)) originals.set(`${m.name}.${r.field}`, { label: f.label });
     f.label = r.label;
   }
+}
+
+/** Gemerkte Standardbezeichnungen vergessen (eigene Bereiche: das Modell wird beim Neuladen neu gebaut) */
+export function forgetTerms(match: (key: string) => boolean) {
+  for (const key of [...originals.keys()]) if (match(key)) originals.delete(key);
 }
 
 /** Standardbezeichnung (für die Anzeige „statt …“) */

@@ -136,7 +136,7 @@ async function notifyQuota(user: UserContext, over: { limit: number; used: numbe
 }
 
 /**
- * Freie Empfänger (Node-RED, `POST /api/mail`) einschränken: `MAIL_RECIPIENTS=known` erlaubt nur Adressen, die in Kraken
+ * Freie Empfänger (Automatisierungen, `POST /api/mail`) einschränken: `MAIL_RECIPIENTS=known` erlaubt nur Adressen, die in Kraken
  * bekannt sind – Kontakte (E-Mail, Rechnungsadresse) und Mitarbeitende (dienstlich) der eigenen Unternehmen, Benutzer –
  * sowie alle Adressen der Domains in `MAIL_ALLOWED_DOMAINS` (z. B. „firma.de, partner.de“). Standard `any`: wie bisher.
  */

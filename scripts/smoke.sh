@@ -2,7 +2,7 @@
 # Startet den ganzen Stapel (docker compose) mit Zufallsgeheimnissen und prüft das Zusammenspiel von außen:
 #   - /api/health über nginx (Web → API, Datenbank)
 #   - GET / liefert 200 und eine Content-Security-Policy; das WebAssembly des Barcode-Scanners kommt komprimiert
-#   - Prozess-Editor /prozesse/ aus einem privaten Netz erreichbar, mit X-Forwarded-For einer öffentlichen Adresse 403
+#   - Webformulare der Automatisierungen (/api/hooks/…, auch die alte Adresse /prozesse/hook/…) kommen bei der API an
 #   - Dokumentenwandlung (Gotenberg): von der API aus nutzbar (Text → PDF), aber vom Web-Container nicht erreichbar, und sie
 #     selbst erreicht weder Web noch das Internet (Netz „docconv“, intern)
 # Danach wird alles wieder entfernt (auch die Volumes). Aufruf: scripts/smoke.sh
@@ -17,7 +17,6 @@ POSTGRES_PASSWORD=$(rand)
 JWT_SECRET=$(rand)
 SECRET_KEY=$(rand)
 ADMIN_PASSWORD=$(rand)
-NODERED_CREDENTIAL_SECRET=$(rand)
 WEB_PORT=18080
 INBOX_SMTP_PUBLISH=12525
 ENV
@@ -41,8 +40,9 @@ check() { # Beschreibung, erwarteter Status, curl-Argumente …
 check "API über nginx" 200 "$BASE/api/health"
 check "Startseite" 200 "$BASE/"
 if curl -sI "$BASE/" | grep -qi '^content-security-policy:'; then echo "ok   Content-Security-Policy gesetzt"; else echo "FEHL Content-Security-Policy fehlt"; fail=1; fi
-check "Prozess-Editor aus privatem Netz" 200 "$BASE/prozesse/"
-check "Prozess-Editor von öffentlicher Adresse" 403 -H 'X-Forwarded-For: 203.0.113.9' "$BASE/prozesse/"
+# unbekanntes Formular: 404 von der API (die Startseite würde mit 200 antworten)
+check "Webformular über nginx" 404 -X POST -d 'name=Smoke' "$BASE/api/hooks/smoke-test"
+check "alte Formularadresse /prozesse/hook/" 404 -X POST -d 'name=Smoke' "$BASE/prozesse/hook/smoke-test"
 DC=(docker compose --env-file "$ENV_FILE")
 WASM=$("${DC[@]}" exec -T web sh -c 'cd /usr/share/nginx/html/assets && ls zxing_reader-*.wasm' 2>/dev/null | head -n 1 || true)
 if [ -n "$WASM" ] && curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' "$BASE/assets/$WASM" | grep -qi '^content-encoding: gzip'; then

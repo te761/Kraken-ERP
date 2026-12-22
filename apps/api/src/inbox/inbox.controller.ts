@@ -1,5 +1,5 @@
 /**
- * Mails auch ohne SMTP einliefern, z. B. aus Node-RED (Baustein „E-Mail abrufen“ per IMAP) oder einem anderen Dienst:
+ * Mails auch ohne SMTP einliefern, z. B. aus einem Dienst, der ein Postfach per IMAP abruft:
  * POST /api/inbox/messages { raw: "<.eml als Base64>", to?: [...] } – Recht „inbox_message.create“ (API-Schlüssel).
  */
 import { Body, Controller, ForbiddenException, Post, Query } from '@nestjs/common';

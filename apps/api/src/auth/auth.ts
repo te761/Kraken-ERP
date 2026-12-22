@@ -29,7 +29,7 @@ import { isModuleOn, moduleCodes } from '../core/modules';
 import type { Request, Response } from 'express';
 import { authProviders } from '../db/schema';
 import { appUrl, endSessionUrl, ldapLogin, listLoginProviders, oidcFinish, oidcStart, provisionUser, publicMessage } from './sso';
-import { checkAppCode, checkSecondFactor, clearTwoFactor, finishSetup, noteRecoveryUsed, renewRecovery, startSetup, twoFactorRequired, warnWrongCode } from './two-factor';
+import { checkSecondFactor, clearTwoFactor, finishSetup, noteRecoveryUsed, renewRecovery, startSetup, twoFactorRequired, warnWrongCode } from './two-factor';
 
 export const PUBLIC = 'isPublic';
 /** Route ohne Anmeldung erreichbar. */
@@ -140,7 +140,7 @@ export function sourceHeader(raw: unknown): string | null {
   return s ? s.slice(0, 120) : null;
 }
 
-/** Dienstzugänge (z. B. Node-RED): „Bearer kr_…“; gespeichert ist nur der SHA-256-Wert. */
+/** Dienstzugänge (Anbindungen über die API): „Bearer kr_…“; gespeichert ist nur der SHA-256-Wert. */
 export const API_KEY_PREFIX = 'kr_';
 export const hashApiKey = (key: string) => createHash('sha256').update(key).digest('hex');
 const lastUse = new Map<number, number>();
@@ -183,7 +183,7 @@ export class AuthGuard implements CanActivate {
     if (token.startsWith(API_KEY_PREFIX)) {
       const userId = await userOfApiKey(token, version);
       user = userId ? await loadUserContext(userId, undefined, version) : null;
-      // Herkunft (Node-RED-Ablauf) nur bei Dienstzugängen übernehmen – angemeldete Personen sind selbst die Herkunft
+      // Herkunft (z. B. Name der Anbindung) nur bei Dienstzugängen übernehmen – angemeldete Personen sind selbst die Herkunft
       if (user) user.source = sourceHeader(req.headers['x-kraken-source']);
     } else if (token) {
       const claims = verifyClaims(token);
@@ -235,8 +235,6 @@ const loginSchema = z.object({
   password: z.string().min(1),
   /** zweiter Faktor: Code aus der Authenticator-App oder ein Wiederherstellungscode */
   code: z.string().trim().max(40).optional(),
-  /** Prozess-Editor (Node-RED) hat nur ein Passwortfeld: wer den zweiten Faktor nutzt, hängt den Code ans Passwort an */
-  codeInPassword: z.boolean().optional(),
 });
 
 /** zweiter Faktor fehlt noch: `code` = Code eingeben, `setup` = Pflicht laut Rolle, App jetzt einrichten */
@@ -260,7 +258,7 @@ export class AuthController {
   @Post('login')
   @HttpCode(200)
   async login(@Body() body: unknown, @Req() req: Request) {
-    const { login, password: given, code: codeGiven, codeInPassword } = loginSchema.parse(body);
+    const { login, password, code: codeGiven } = loginSchema.parse(body);
     const ipKey = `ip:${req.ip ?? 'unbekannt'}`;
     prune();
     if (blocked(login, MAX_PER_LOGIN) || blocked(ipKey, MAX_PER_IP)) {
@@ -272,15 +270,7 @@ export class AuthController {
       return new UserError('Anmeldename oder Passwort falsch', 401);
     };
     const [u] = await db.select().from(users).where(and(eq(users.login, login), eq(users.active, true)));
-    let password = given;
     const code = codeGiven || null;
-    // Prozess-Editor: „Passwort123456“ oder „Passwort 123456“ – die letzten sechs Ziffern sind der Code aus der App.
-    // Eigene Variable: was aus dem Passwortfeld kommt, prüft nur checkAppCode (nie als Wiederherstellungscode)
-    let appCode: string | null = null;
-    if (codeInPassword && !code && u?.totpEnabledAt) {
-      const m = /^(.*?)\s?(\d{6})$/s.exec(given);
-      if (m?.[1]) [password, appCode] = [m[1], m[2]];
-    }
     let userId: number | null = null;
     if (u && !u.authProviderId && u.passwordHash) {
       // lokaler Benutzer mit Kraken-Passwort (z. B. Administrator als Notzugang)
@@ -310,9 +300,9 @@ export class AuthController {
       return new UserError(message, 401, { code: 'Falsch' });
     };
     if (acct.totpEnabledAt) {
-      if (!code && !appCode) return { twoFactor: 'code' } satisfies LoginStep;
+      if (!code) return { twoFactor: 'code' } satisfies LoginStep;
       if (blocked(userKey(userId), MAX_PER_USER)) throw new UserError(TOO_MANY, 429);
-      const r = code ? await checkSecondFactor(acct, code) : await checkAppCode(acct, appCode!);
+      const r = await checkSecondFactor(acct, code);
       if (!r) {
         await warnWrongCode(userId);
         throw wrongCode('Code falsch oder schon benutzt – bitte den aktuellen Code aus der App eingeben');
@@ -322,7 +312,6 @@ export class AuthController {
         extra.recoveryLeft = r.recoveryLeft;
       }
     } else if (await twoFactorRequired(userId)) {
-      if (codeInPassword) throw new UserError('Für dieses Konto ist der zweite Faktor Pflicht – bitte zuerst in Kraken anmelden und die App einrichten', 403);
       if (!code) return { twoFactor: 'setup', setup: await startSetup(acct, true) } satisfies LoginStep;
       if (blocked(userKey(userId), MAX_PER_USER)) throw new UserError(TOO_MANY, 429);
       const r = await finishSetup(acct, code);

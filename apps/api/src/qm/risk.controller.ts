@@ -27,10 +27,12 @@ import {
   qmDocuments,
   qmHazards,
   qmMeasures,
+  qmProcessAutomations,
   qmProcessCourses,
   qmProcessDocuments,
   qmProcesses,
   attachments,
+  automations,
   users,
 } from '../db/schema';
 import { FACTORS, MEASURE_STATES, STOP } from '../models/qm-risk';
@@ -87,7 +89,6 @@ export class QmRiskController {
         inputs: qmProcesses.inputs,
         outputs: qmProcesses.outputs,
         kpis: qmProcesses.kpis,
-        flowRef: qmProcesses.flowRef,
         hasDiagram: sql<boolean>`${qmProcesses.bpmn} is not null`,
         owner: users.name,
         department: departments.name,
@@ -116,6 +117,13 @@ export class QmRiskController {
       .innerJoin(lmsCourses, eq(lmsCourses.id, qmProcessCourses.courseId))
       .where(and(eq(qmProcessCourses.processId, id), eq(lmsCourses.active, true)))
       .orderBy(asc(lmsCourses.title));
+    // Automatisierungen des Prozesses: Name und ob sie laufen (Details nur mit Leserecht an den Regeln)
+    const automated = await db
+      .select({ id: automations.id, name: automations.name, enabled: automations.enabled })
+      .from(qmProcessAutomations)
+      .innerJoin(automations, eq(automations.id, qmProcessAutomations.automationId))
+      .where(and(eq(qmProcessAutomations.processId, id), eq(automations.active, true)))
+      .orderBy(asc(automations.name));
     const assessments = may(user, 'qm_assessment.read')
       ? await db
           .select({ id: qmAssessments.id, number: qmAssessments.number, title: qmAssessments.title, kind: qmAssessments.kind, maxRisk: sql<number | null>`(SELECT max(coalesce(h.residual_risk, h.risk)) FROM qm_hazards h WHERE h.assessment_id = qm_assessments.id)` })
@@ -136,6 +144,8 @@ export class QmRiskController {
       children,
       documents,
       courses,
+      automations: automated,
+      canSeeAutomations: may(user, 'automation.read'),
       assessments,
       canEdit: may(user, 'qm_process.write'),
       stand: view.effective,

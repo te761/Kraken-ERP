@@ -112,8 +112,10 @@ interface Detail {
   inputs: string | null;
   outputs: string | null;
   kpis: string | null;
-  flowRef: string | null;
   hasDiagram: boolean;
+  /** verknüpfte Automatisierungen (Feld am Prozess); nur mit Leserecht auf Automatisierungen */
+  automations: { id: number; name: string; enabled: boolean }[];
+  canSeeAutomations: boolean;
   owner: string | null;
   department: string | null;
   parent: { id: number; name: string } | null;
@@ -267,7 +269,6 @@ export function ProcessView() {
   const p = q.data;
   const bpmn = useQuery({ queryKey: ['qm-bpmn', id, p?.stand], queryFn: () => api<{ xml: string | null }>(`/qm/processes/${id}/bpmn?stand=${p?.stand}`), enabled: !!p?.hasDiagram, refetchOnWindowFocus: false });
   const [pdfErr, setPdfErr] = useState('');
-  const flowUrl = p?.flowRef && (p.flowRef.startsWith('/') || /^https?:\/\//.test(p.flowRef)) ? p.flowRef : null;
   return (
     <div className="page pm-detail">
       <PageHead
@@ -411,18 +412,19 @@ export function ProcessView() {
                 </ul>
               </section>
             )}
-            {p.flowRef && (
+            {p.automations.length > 0 && (
               <section>
                 <h3>
-                  <Workflow size={16} aria-hidden /> Automatisiert in Node-RED
+                  <Workflow size={16} aria-hidden /> Automatisiert
                 </h3>
-                {flowUrl ? (
-                  <a href={flowUrl} target="_blank" rel="noreferrer">
-                    Ablauf im Prozess-Editor öffnen
-                  </a>
-                ) : (
-                  <p>{p.flowRef}</p>
-                )}
+                <ul>
+                  {p.automations.map((a) => (
+                    <li key={a.id}>
+                      {p.canSeeAutomations ? <Link to={`/m/automation/${a.id}`}>{a.name}</Link> : a.name}
+                      {!a.enabled && <span className="muted"> (ausgeschaltet)</span>}
+                    </li>
+                  ))}
+                </ul>
               </section>
             )}
           </aside>

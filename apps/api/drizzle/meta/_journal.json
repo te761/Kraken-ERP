@@ -1247,6 +1247,34 @@
       "when": 1798125728795,
       "tag": "0177_logic_audit_3",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1798212128795,
+      "tag": "0178_automations",
+      "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1798298528795,
+      "tag": "0179_view_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 180,
+      "version": "7",
+      "when": 1798384928795,
+      "tag": "0180_custom_areas",
+      "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1798471328795,
+      "tag": "0181_approvals",
+      "breakpoints": true
     }
   ]
 }

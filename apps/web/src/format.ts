@@ -102,6 +102,15 @@ function matchesValue(v: unknown, value: unknown): boolean {
   return (value ?? false) === v;
 }
 
+/** Vorbelegung eines Datums: „heute“, „heute+7“, „heute-3“ → JJJJ-MM-TT (Ortszeit); sonst unverändert */
+export function relativeDay(v: unknown): unknown {
+  const m = typeof v === 'string' ? /^heute([+-]\d{1,4})?$/.exec(v) : null;
+  if (!m) return v;
+  const d = new Date();
+  d.setDate(d.getDate() + Number(m[1] ?? 0));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 /** Minuten als „8:09“, negativ „−1:30“ */
 export function formatMinutes(m: number, signed = false): string {
   const neg = m < 0;

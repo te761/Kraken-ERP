@@ -326,7 +326,7 @@ describe('Rechte und Unternehmen', () => {
 
   test('Herkunft im Verlauf (Issue #10): nur bei Dienstzugängen übernommen, lesbar gemacht', async () => {
     const bot = (await admin.post('/models/user', { name: 'Dienst Herkunft', login: 'dienst.herkunft@example.com', password: 'dienst-1234', companyId: 1 })).data;
-    await admin.patch(`/models/user/${bot.id}`, { roleIds: (await admin.get('/models/role?q=Prozesse')).data.items.map((r) => r.id) });
+    await admin.patch(`/models/user/${bot.id}`, { roleIds: (await admin.get('/models/role?q=Dienstzugang')).data.items.map((r) => r.id) });
     const key = /(kr_[A-Za-z0-9_-]+)/.exec((await admin.post(`/models/user/${bot.id}/actions/apiKey`, { name: 'Test' })).data.message)[1];
     const send = (token, src, body) => fetch(`${BASE}/models/lead`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-kraken-source': src }, body: JSON.stringify(body) }).then((r) => r.json());
     const viaKey = await send(key, encodeURIComponent('Ablauf Website · Anfrage → Lead (n1)\u0007'), { name: 'Lead über Ablauf', contactName: 'Frau Web' });
@@ -1636,14 +1636,14 @@ describe('Arbeitssicherheit', () => {
   });
 });
 
-describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
+describe('Ereignisse und API-Schlüssel (Dienstzugang)', () => {
   let key, bot, cursor;
   const act = (model, id, key_, body = {}) => admin.post(`/models/${model}/${id}/actions/${key_}`, body);
   before(async () => {
-    const { data: roles } = await admin.get('/models/role?q=Node-RED');
+    const { data: roles } = await admin.get('/models/role?q=Dienstzugang');
     assert.equal(roles.total, 1);
-    const u = (await admin.post('/models/user', { name: 'Node-RED', login: 'nodered@system.local', password: 'egal-lang-1234', companyId: 1, roleIds: [roles.items[0].id] })).data;
-    const r = await act('user', u.id, 'apiKey', { name: 'Node-RED' });
+    const u = (await admin.post('/models/user', { name: 'Anbindung', login: 'anbindung@system.local', password: 'egal-lang-1234', companyId: 1, roleIds: [roles.items[0].id] })).data;
+    const r = await act('user', u.id, 'apiKey', { name: 'Anbindung' });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     key = /(kr_[A-Za-z0-9_-]+)/.exec(r.data.message)[1];
     bot = as(key);
@@ -1750,7 +1750,7 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     assert.equal(adminEvents.length, 1);
     // Notiz schreiben darf der Dienst (Leserecht + „notes.write“), wer nur lesen darf, nicht
     const p = (await admin.get('/models/partner?q=Geweckt')).data.items[0];
-    assert.equal((await bot.post(`/models/partner/${p.id}/notes`, { text: 'Von Node-RED' })).status, 201);
+    assert.equal((await bot.post(`/models/partner/${p.id}/notes`, { text: 'Von der Anbindung' })).status, 201);
     const readRole = (await admin.post('/models/role', { name: 'Nur Kontakte lesen', permissions: ['partner.read'] })).data;
     assert.ok(readRole.id, JSON.stringify(readRole));
     await admin.post('/models/user', { name: 'Leser Notiz', login: 'leser.notiz@example.com', password: 'leser-notiz-1234', companyId: 1, roleIds: [readRole.id] });
@@ -1768,7 +1768,7 @@ describe('Ereignisse und API-Schlüssel (Node-RED)', () => {
     await c.end();
     assert.ok(ev.length >= 1);
     assert.ok(!('data' in ev[0].data));
-    const u = (await admin.get('/models/user?q=nodered')).data.items[0];
+    const u = (await admin.get('/models/user?q=anbindung@system')).data.items[0];
     await act('user', u.id, 'revokeKeys');
     assert.equal((await bot.get('/events')).status, 401);
   });
@@ -2692,7 +2692,7 @@ describe('Rechnungseingang per E-Mail, Einlesen und Weiterberechnung', () => {
     await db.end();
   });
 
-  test('Über die API (z. B. Node-RED/IMAP): UBL mit § 13b, unbekannter Lieferant bis zur Freigabe nachtragen', async () => {
+  test('Über die API (z. B. Anbindung/IMAP): UBL mit § 13b, unbekannter Lieferant bis zur Freigabe nachtragen', async () => {
     const raw = mime('HB 0412', [file('xrechnung-ubl.xml', 'application/xml')]).replace(/\r?\n/g, '\r\n');
     const r = await admin.post('/inbox/messages?wait=1', { raw: Buffer.from(raw).toString('base64') });
     assert.equal(r.status, 201, JSON.stringify(r.data));
@@ -3413,7 +3413,7 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
 
 
 describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es einstellt', () => {
-  let roles, boss, staff, bossUser, staffUser, staffEmp, types, nodered;
+  let roles, boss, staff, bossUser, staffUser, staffEmp, types, service;
   const waitFor = async (fn, ms = 6000) => {
     for (let t = 0; t < ms; t += 100) {
       const v = await fn();
@@ -3564,14 +3564,14 @@ describe('Benachrichtigungen: in der App oder per E-Mail, wie jeder Benutzer es 
     assert.equal((await boss.post('/notifications/read-all', {})).data.unread, 0);
   });
 
-  test('Senden über die API (Node-RED): nur mit Recht, an Rollen oder Logins, nur interne Links', async () => {
+  test('Senden über die API (Dienstzugang): nur mit Recht, an Rollen oder Logins, nur interne Links', async () => {
     assert.equal((await staff.post('/notifications', { title: 'x', logins: ['bodo@example.com'] })).status, 403);
-    const u = (await admin.post('/models/user', { name: 'Node-RED Test', login: 'nr@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Prozesse (Node-RED)').id] })).data;
-    nodered = await login('nr@example.com', 'geheim-1234');
+    const u = (await admin.post('/models/user', { name: 'Dienst Test', login: 'nr@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roles.find((r) => r.name === 'Dienstzugang (API)').id] })).data;
+    service = await login('nr@example.com', 'geheim-1234');
     assert.ok(u.id);
-    assert.equal((await nodered.post('/notifications', { title: 'Test', logins: ['stefan@example.com'], url: 'https://boese.example' })).status, 400);
-    assert.equal((await nodered.post('/notifications', { title: 'Ohne Empfänger' })).status, 400);
-    const r = await nodered.post('/notifications', { title: 'Wartung überfällig', body: 'Sprinter: TÜV seit 3 Tagen fällig', url: '/m/vehicle_maintenance', roles: ['Monteur'] });
+    assert.equal((await service.post('/notifications', { title: 'Test', logins: ['stefan@example.com'], url: 'https://boese.example' })).status, 400);
+    assert.equal((await service.post('/notifications', { title: 'Ohne Empfänger' })).status, 400);
+    const r = await service.post('/notifications', { title: 'Wartung überfällig', body: 'Sprinter: TÜV seit 3 Tagen fällig', url: '/m/vehicle_maintenance', roles: ['Monteur'] });
     assert.equal(r.status, 201, JSON.stringify(r.data));
     assert.ok(r.data.recipients >= 1);
     assert.equal((await staff.get('/notifications')).data.items[0].title, 'Wartung überfällig');
@@ -10132,7 +10132,7 @@ describe('Mitarbeiter-Privatdaten: Feldrecht employee.private (Issue #26)', () =
     assert.ok(keys((await admin.get(`/models/employee/${other.id}/history`)).data).includes('birthday'));
   });
 
-  test('Ereignisse (Node-RED): ohne Recht fehlen die Privatfelder', async () => {
+  test('Ereignisse (Dienstzugang): ohne Recht fehlen die Privatfelder', async () => {
     const start = (await spy.get('/events')).data.cursor;
     assert.equal((await admin.patch(`/models/employee/${other.id}`, { jobTitle: 'Chefin', birthday: '1985-03-04' })).status, 200);
     let ev;
@@ -11997,12 +11997,6 @@ describe('Zwei-Faktor-Anmeldung: Einrichten, Code, Wiederherstellung, Pflicht je
     assert.equal(r.data.user.login, 'anna.2fa@example.com');
     // der letzte Schritt ändert nichts an Rechten: Zwischenspeicher der Anmeldung bleibt gültig
     assert.equal(Number((await pgc.query('SELECT v FROM auth_version')).rows[0].v), before);
-    // Prozess-Editor (Node-RED): Code hinter dem Passwort, mit oder ohne Leerzeichen
-    r = await raw({ login: 'anna.2fa@example.com', password: `${PW_A} ${codeAt(secretA, step + 1)}`, codeInPassword: true });
-    assert.equal(r.status, 200, JSON.stringify(r.data));
-    assert.ok(r.data.token);
-    r = await raw({ login: 'anna.2fa@example.com', password: PW_A, codeInPassword: true });
-    assert.deepEqual(r.data, { twoFactor: 'code' });
     // Wiederherstellungscode: Schreibweise egal, nur einmal gültig, Hinweis mit Restzahl
     r = await raw({ login: 'anna.2fa@example.com', password: PW_A, code: recoveryA[0].toUpperCase().replaceAll('-', ' ') });
     assert.equal(r.status, 200, JSON.stringify(r.data));
@@ -12051,9 +12045,6 @@ describe('Zwei-Faktor-Anmeldung: Einrichten, Code, Wiederherstellung, Pflicht je
     assert.equal(r.data.setup.account, 'bernd.2fa@example.com');
     // Seite neu geladen: derselbe QR-Code gilt weiter
     assert.equal((await raw({ login: 'bernd.2fa@example.com', password: PW_B })).data.setup.secret, secret);
-    // Node-RED kann nicht einrichten (ohne eingerichteten Faktor ist alles im Feld das Passwort)
-    r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, codeInPassword: true });
-    assert.equal(r.status, 403);
     r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, (await stableWindow()) + 3) });
     assert.equal(r.status, 401);
     r = await raw({ login: 'bernd.2fa@example.com', password: PW_B, code: codeAt(secret, stepNow()) });
@@ -12612,7 +12603,7 @@ describe('Lieferantenpreise und Datanorm: Katalog, Rabattgruppen, Einkaufspreis 
     try {
       const has = async (role, perm) => (await c.query('SELECT 1 FROM roles WHERE name = $1 AND $2 = ANY(permissions)', [role, perm])).rowCount === 1;
       for (const role of ['Einkauf', 'Stammdatenpflege']) for (const perm of ['supplier_item.create', 'supplier_discount.write', 'datanorm_import.create']) assert.ok(await has(role, perm), `${role}: ${perm}`);
-      for (const role of ['Lager', 'Disposition', 'Faktura', 'Prozesse (Node-RED)']) assert.ok(await has(role, 'supplier_item.read'), `${role}: supplier_item.read`);
+      for (const role of ['Lager', 'Disposition', 'Faktura', 'Dienstzugang (API)']) assert.ok(await has(role, 'supplier_item.read'), `${role}: supplier_item.read`);
       assert.ok(!(await has('Lager', 'supplier_item.write')), 'Lager nur lesen');
     } finally {
       await c.end();
@@ -15474,5 +15465,968 @@ describe('E-Rechnungen bestehen die offiziellen Prüfregeln', () => {
     // Hinweise (warning) sollen auch nicht auftreten
     const warn = report.flatMap((r) => r.errors.map((e) => `${path.basename(r.file)}: ${e.rule} ${e.text}`));
     assert.deepEqual(warn, []);
+  });
+});
+
+describe('Automatisierungen', () => {
+  const pgq = async (sql, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(sql, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+  /** Läufe einer Regel (neueste zuerst), bis mindestens n da sind */
+  const runsOf = async (id, n = 1, ms = 15_000) => {
+    const until = Date.now() + ms;
+    for (;;) {
+      const items = (await admin.get(`/models/automation_run?f.automationId=${id}&limit=50`)).data.items;
+      if (items.length >= n || Date.now() > until) return items;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  };
+  /** kurz warten, bis die Schleife alles Anstehende abgearbeitet hat (Stand = letztes Ereignis) */
+  const settle = async (ms = 15_000) => {
+    const until = Date.now() + ms;
+    for (;;) {
+      const [x] = await pgq(`SELECT (SELECT max(id) FROM events) AS last, (SELECT event_id FROM automation_cursor) AS done`);
+      if (!x.last || (x.done && Number(x.done) >= Number(x.last)) || Date.now() > until) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  };
+  const rule = async (body) => {
+    const r = await admin.post('/models/automation', { enabled: true, ...body });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    return r.data;
+  };
+  const hook = (path, body, type = 'json') =>
+    fetch(`${BASE}/hooks/${path}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': type === 'json' ? 'application/json' : 'application/x-www-form-urlencoded' },
+      body: type === 'json' ? JSON.stringify(body) : new URLSearchParams(body).toString(),
+    });
+  let me, rules = [];
+
+  before(async () => {
+    me = (await admin.get('/auth/me')).data;
+  });
+  after(async () => {
+    // spätere Tests nicht beeinflussen
+    for (const id of rules) await admin.patch(`/models/automation/${id}`, { enabled: false });
+    await pgq(`UPDATE automations SET enabled = false`);
+  });
+
+  test('Speichern prüft die Regel: Platzhalter, Felder, doppelte Bedingungen, Zeitplan; Webformulare nur für Administratoren', async () => {
+    const base = { name: 'Prüfung', trigger: 'created', model: 'partner' };
+    let r = await admin.post('/models/automation', { ...base, spec: { actions: [{ type: 'note', text: 'Hallo {{gibtsnicht}}' }] } });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Platzhalter \{\{gibtsnicht\}\}/);
+    r = await admin.post('/models/automation', { ...base, spec: { conditions: [{ field: 'city', op: 'eq', value: 'A' }, { field: 'city', op: 'eq', value: 'B' }], actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /doppelt/);
+    r = await admin.post('/models/automation', { ...base, spec: { actions: [{ type: 'update', target: '', values: [{ field: 'ref', value: 'x' }] }] } });
+    assert.equal(r.status, 201, 'Kontaktnummer ist setzbar (nicht schreibgeschützt)');
+    await admin.del(`/models/automation/${r.data.id}`);
+    r = await admin.post('/models/automation', { ...base, spec: { actions: [{ type: 'update', target: '', values: [{ field: 'anonymizedAt', value: 'x' }] }] } });
+    assert.equal(r.status, 400, 'schreibgeschütztes Feld');
+    r = await admin.post('/models/automation', { ...base, trigger: 'schedule', spec: { actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Zeitplan fehlt/);
+    r = await admin.post('/models/automation', { ...base, trigger: 'schedule', spec: { schedule: { every: 'day', time: '07:00' }, mode: 'summary', actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400, 'Zusammenfassung hat keinen einzelnen Datensatz');
+    r = await admin.post('/models/automation', { ...base, trigger: 'state', spec: { stateTo: ['x'], actions: [{ type: 'note', text: 'x' }] } });
+    assert.equal(r.status, 400, 'Kontakte haben keinen Status');
+    r = await admin.post('/models/automation', { name: 'Formular', trigger: 'webhook', hookPath: 'Mit Leerzeichen', spec: { actions: [{ type: 'create', model: 'lead', values: [{ field: 'name', value: '{{eingang.name}}' }] }] } });
+    assert.equal(r.status, 400, 'Adresse nur aus Kleinbuchstaben, Ziffern, Bindestrich');
+  });
+
+  test('Datensatz angelegt: Bedingung, Notiz, Benachrichtigung, Felder setzen – Herkunft im Verlauf, mit den Rechten von „Ausführen als“', async () => {
+    const r = await rule({
+      name: 'Neuer Kontakt in Automstadt',
+      trigger: 'created',
+      model: 'partner',
+      spec: {
+        conditions: [{ field: 'city', op: 'eq', value: 'Automstadt' }],
+        actions: [
+          { type: 'note', text: 'Willkommen {{name}} ({{ref}})' },
+          { type: 'notify', userIds: [me.id], title: 'Neuer Kontakt {{name}}', text: 'aus {{city}}' },
+          { type: 'update', values: [{ field: 'phone', value: '0800-{{id}}' }, { field: 'isCustomer', value: 'ja' }] },
+        ],
+      },
+    });
+    rules.push(r.id);
+    assert.equal(r.runAsId, me.id, 'ohne Angabe: wer die Regel anlegt');
+    const hit = (await admin.post('/models/partner', { name: 'Auto Treffer GmbH', city: 'Automstadt' })).data;
+    const miss = (await admin.post('/models/partner', { name: 'Auto Daneben GmbH', city: 'Anderswo' })).data;
+    const runs = await runsOf(r.id);
+    await settle();
+    assert.equal(runs.length, 1, JSON.stringify(runs));
+    assert.equal(runs[0].outcome, 'done', runs[0].message);
+    assert.equal(runs[0].recordId, hit.id);
+    const p = (await admin.get(`/models/partner/${hit.id}`)).data;
+    assert.equal(p.phone, `0800-${hit.id}`);
+    assert.equal(p.isCustomer, true);
+    assert.equal((await admin.get(`/models/partner/${miss.id}`)).data.phone, null, 'Bedingung nicht erfüllt: nichts geändert');
+    const notes = await pgq(`SELECT body FROM messages WHERE model = 'partner' AND record_id = $1`, [hit.id]);
+    assert.deepEqual(notes.map((n) => n.body), [`Willkommen Auto Treffer GmbH (${hit.ref})`]);
+    const sent = await pgq(`SELECT title, body FROM notifications WHERE user_id = $1 AND title = 'Neuer Kontakt Auto Treffer GmbH'`, [me.id]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].body, 'aus Automstadt');
+    const h = (await admin.get(`/models/partner/${hit.id}/history`)).data.find((e) => e.action === 'write');
+    assert.equal(h.source, 'Automatisierung „Neuer Kontakt in Automstadt“');
+    const rr = (await admin.get(`/models/automation/${r.id}`)).data;
+    assert.equal(rr.runCount, 1);
+    assert.ok(rr.lastRunAt);
+    // von Hand an einem Datensatz, der nicht passt: nichts zu tun
+    const manual = await admin.post(`/automations/${r.id}/run`, { recordId: miss.id });
+    assert.equal(manual.status, 200, JSON.stringify(manual.data));
+    assert.equal(manual.data.outcome, 'skipped');
+  });
+
+  test('Geändert: nur bei den gewählten Feldern; eine Regel löst sich nie selbst aus; Ketten enden nach drei Stufen', async () => {
+    const self = await rule({
+      name: 'Straße ergänzen',
+      trigger: 'updated',
+      model: 'partner',
+      spec: { fields: ['street'], conditions: [{ field: 'city', op: 'eq', value: 'Schleifenstadt' }], actions: [{ type: 'update', values: [{ field: 'street', value: '{{street}} (geprüft)' }] }] },
+    });
+    rules.push(self.id);
+    const p = (await admin.post('/models/partner', { name: 'Schleife GmbH', city: 'Schleifenstadt' })).data;
+    await admin.patch(`/models/partner/${p.id}`, { email: 'schleife@example.com' });
+    await settle();
+    assert.equal((await runsOf(self.id, 1, 1000)).length, 0, 'andere Felder lösen nicht aus');
+    await admin.patch(`/models/partner/${p.id}`, { street: 'Ringstraße 1' });
+    await runsOf(self.id);
+    await settle();
+    assert.equal((await admin.get(`/models/partner/${p.id}`)).data.street, 'Ringstraße 1 (geprüft)');
+    assert.equal((await runsOf(self.id)).length, 1, 'die eigene Änderung löst die Regel nicht noch einmal aus');
+
+    // Pingpong zweier Regeln: Telefon → Mobil → Telefon … endet nach MAX_DEPTH
+    const a = await rule({ name: 'Ping', trigger: 'updated', model: 'partner', spec: { fields: ['phone'], conditions: [{ field: 'city', op: 'eq', value: 'Pingpong' }], actions: [{ type: 'update', values: [{ field: 'mobile', value: '{{phone}}1' }] }] } });
+    const b = await rule({ name: 'Pong', trigger: 'updated', model: 'partner', spec: { fields: ['mobile'], conditions: [{ field: 'city', op: 'eq', value: 'Pingpong' }], actions: [{ type: 'update', values: [{ field: 'phone', value: '{{mobile}}2' }] }] } });
+    rules.push(a.id, b.id);
+    const q = (await admin.post('/models/partner', { name: 'Pingpong KG', city: 'Pingpong' })).data;
+    await admin.patch(`/models/partner/${q.id}`, { phone: '5' });
+    const until = Date.now() + 15_000;
+    let all = [];
+    while (Date.now() < until) {
+      all = [...(await runsOf(a.id, 0, 0)), ...(await runsOf(b.id, 0, 0))];
+      if (all.some((x) => x.outcome === 'skipped')) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    await settle();
+    const skipped = all.filter((x) => x.outcome === 'skipped');
+    assert.equal(skipped.length, 1, JSON.stringify(all));
+    assert.match(skipped[0].message, /Kette aus 3 Automatisierungen/);
+    const after = (await admin.get(`/models/partner/${q.id}`)).data;
+    assert.deepEqual([after.phone, after.mobile], ['512', '5121']);
+  });
+
+  test('Zeitplan: nächster Lauf, Zusammenfassung mit {{anzahl}}/{{liste}}, gruppiert, je Datensatz „nur einmal“', async () => {
+    for (const n of ['Zeit Eins', 'Zeit Zwei', 'Zeit Drei']) await admin.post('/models/partner', { name: n, city: 'Zeitstadt', isCustomer: n !== 'Zeit Drei' });
+    const sum = await rule({
+      name: 'Liste Zeitstadt',
+      trigger: 'schedule',
+      model: 'partner',
+      spec: {
+        schedule: { every: 'workday', time: '07:00' },
+        mode: 'summary',
+        sort: 'name',
+        line: '{{name}} ({{city}})',
+        conditions: [{ field: 'city', op: 'eq', value: 'Zeitstadt' }],
+        actions: [{ type: 'notify', userIds: [me.id], title: '{{anzahl}} in Zeitstadt', text: '{{liste}}' }],
+      },
+    });
+    rules.push(sum.id);
+    const next = new Date(sum.nextRunAt);
+    assert.ok(next > new Date());
+    const local = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(next);
+    assert.match(local, /^(Mo|Di|Mi|Do|Fr)\.?, 07:00$/, local);
+    let r = await admin.post(`/automations/${sum.id}/run`, {});
+    assert.equal(r.data.outcome, 'done', r.data.message);
+    const [n] = await pgq(`SELECT body FROM notifications WHERE user_id = $1 AND title = '3 in Zeitstadt'`, [me.id]);
+    assert.equal(n.body, '- Zeit Drei (Zeitstadt)\n- Zeit Eins (Zeitstadt)\n- Zeit Zwei (Zeitstadt)');
+
+    const grp = await rule({
+      name: 'Gruppen Zeitstadt',
+      trigger: 'schedule',
+      model: 'partner',
+      spec: {
+        schedule: { every: 'week', weekday: 5, time: '12:00' },
+        mode: 'group',
+        groupBy: 'countryCode',
+        conditions: [{ field: 'city', op: 'eq', value: 'Zeitstadt' }],
+        actions: [{ type: 'notify', userIds: [me.id], title: 'Gruppe {{gruppe}} ({{gruppe.id}}): {{anzahl}}', url: '/m/partner?f.countryCode={{gruppe.id}}' }],
+      },
+    });
+    rules.push(grp.id);
+    r = await admin.post(`/automations/${grp.id}/run`, {});
+    assert.equal(r.data.outcome, 'done', r.data.message);
+    const g = await pgq(`SELECT title, url FROM notifications WHERE user_id = $1 AND title LIKE 'Gruppe %'`, [me.id]);
+    assert.deepEqual(g, [{ title: 'Gruppe Deutschland (DE): 3', url: '/m/partner?f.countryCode=DE' }]);
+
+    const each = await rule({
+      name: 'Kunden in Zeitstadt einmal',
+      trigger: 'schedule',
+      model: 'partner',
+      spec: {
+        schedule: { every: 'day', time: '06:30' },
+        mode: 'each',
+        once: true,
+        conditions: [{ field: 'city', op: 'eq', value: 'Zeitstadt' }, { field: 'isCustomer', op: 'eq', value: 'true' }],
+        actions: [{ type: 'note', text: 'Jahresgespräch planen' }],
+      },
+    });
+    rules.push(each.id);
+    r = await admin.post(`/automations/${each.id}/run`, {});
+    assert.equal(r.data.outcome, 'done', r.data.message);
+    r = await admin.post(`/automations/${each.id}/run`, {});
+    assert.equal(r.data.outcome, 'skipped', 'nur einmal je Datensatz');
+    const notes = await pgq(`SELECT p.name FROM messages m JOIN partners p ON p.id = m.record_id WHERE m.model = 'partner' AND m.body = 'Jahresgespräch planen' ORDER BY p.name`);
+    assert.deepEqual(notes.map((x) => x.name), ['Zeit Eins', 'Zeit Zwei']);
+  });
+
+  test('Knopf ausführen: leere Eingaben wie im Dialog vorbelegt; Datensätze suchen und anlegen mit Verweis per Name', async () => {
+    const src = (await admin.get('/models/lead_source?limit=1')).data.items[0];
+    const r = await rule({
+      name: 'Lead nachfassen',
+      trigger: 'created',
+      model: 'lead',
+      spec: {
+        conditions: [{ field: 'city', op: 'eq', value: 'Knopfstadt' }],
+        actions: [
+          { type: 'action', target: '', action: 'followup', values: [{ field: 'nextAction', value: 'Nachfassen bei {{contactName}}' }] },
+          { type: 'find', model: 'lead_source', conditions: [{ field: 'name', op: 'eq', value: src.name }], limit: 1 },
+          { type: 'update', values: [{ field: 'sourceId', value: '{{gefunden.id}}' }, { field: 'businessAreaId', value: 'Gibt es nicht' }] },
+        ],
+      },
+    });
+    rules.push(r.id);
+    const lead = (await admin.post('/models/lead', { customerType: 'private', contactName: 'Frau Knopf', city: 'Knopfstadt' })).data;
+    const [run] = await runsOf(r.id);
+    assert.equal(run.outcome, 'done', run.message);
+    assert.match(run.message, /Gibt es nicht/, 'unbekannter Name: Feld bleibt leer, Hinweis im Protokoll');
+    const l = (await admin.get(`/models/lead/${lead.id}`)).data;
+    assert.equal(l.nextAction, 'Nachfassen bei Frau Knopf');
+    assert.equal(l.nextActionOn, new Date(Date.now() + 7 * 86_400_000).toLocaleDateString('sv-SE'), 'Datum aus der Vorbelegung');
+    assert.equal(l.sourceId, src.id);
+    assert.equal(l.businessAreaId, null);
+  });
+
+  test('Rechte: Prozessverantwortliche handeln mit eigenen Rechten, keine Webformulare; fehlende Rechte beim Speichern', async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const role = roles.find((x) => x.name === 'Prozessverantwortliche');
+    const sales = roles.find((x) => x.name === 'Vertrieb');
+    const u = (await admin.post('/models/user', { name: 'Regel Bauer', login: 'regel.bauer@example.com', password: 'geheim-1234', companyId: 1, roleIds: [role.id, sales.id] })).data;
+    const pv = await login('regel.bauer@example.com', 'geheim-1234');
+    let r = await pv.post('/models/automation', { name: 'Fremd', trigger: 'created', model: 'lead', runAsId: me.id, spec: { actions: [{ type: 'note', text: 'Neu' }] } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.runAsId, u.id, 'wer ändert, wird selbst „Ausführen als“');
+    rules.push(r.data.id);
+    r = await pv.post('/models/automation', { name: 'Rechnungen ändern', trigger: 'created', model: 'lead', spec: { actions: [{ type: 'create', model: 'invoice', values: [{ field: 'partnerId', value: '1' }] }] } });
+    assert.equal(r.status, 403, JSON.stringify(r.data));
+    assert.match(r.data.message, /Rechnungen: Anlegen/);
+    r = await pv.post('/models/automation', { name: 'Formular', trigger: 'webhook', hookPath: 'pv-formular', spec: { actions: [{ type: 'create', model: 'lead', values: [{ field: 'contactName', value: '{{eingang.name}}' }] }] } });
+    assert.ok([400, 403].includes(r.status), JSON.stringify(r.data));
+    // Administrator ändert nur den Namen: „Ausführen als“ bleibt
+    const id = rules.at(-1);
+    await admin.patch(`/models/automation/${id}`, { name: 'Fremd (umbenannt)' });
+    assert.equal((await admin.get(`/models/automation/${id}`)).data.runAsId, u.id);
+  });
+
+  test('Webformular: Lead anlegen, Notiz am neuen Datensatz, Roboterschutz, Fehler, Weiterleitung, Begrenzung', async () => {
+    const r = await rule({
+      name: 'Testformular',
+      trigger: 'webhook',
+      hookPath: 'test-anfrage',
+      spec: {
+        actions: [
+          { type: 'create', model: 'lead', values: [{ field: 'customerType', value: '{{eingang.kundenart}}' }, { field: 'contactName', value: '{{eingang.name}}' }, { field: 'email', value: '{{eingang.email}}' }, { field: 'sourceId', value: 'Website' }] },
+          { type: 'note', target: '@neu', text: 'Über das Formular: {{eingang.nachricht}}' },
+        ],
+      },
+    });
+    rules.push(r.id);
+    assert.equal((await fetch(`${BASE}/hooks/test-anfrage`, { method: 'OPTIONS' })).headers.get('access-control-allow-origin'), '*');
+    let res = await hook('test-anfrage', { kundenart: 'Privatkunde', name: 'Erika Web', email: 'erika@web.example', nachricht: 'Bitte zurückrufen' });
+    let body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.ok, true);
+    const lead = (await admin.get(`/models/lead?q=${encodeURIComponent(body.nummer)}`)).data.items[0];
+    assert.equal(lead.contactName, 'Erika Web');
+    assert.equal(lead.customerType, 'private', 'Auswahl auch über die Bezeichnung');
+    const notes = await pgq(`SELECT body FROM messages WHERE model = 'lead' AND record_id = $1`, [lead.id]);
+    assert.deepEqual(notes.map((n) => n.body), ['Über das Formular: Bitte zurückrufen']);
+    // Formular (urlencoded), ungültige E-Mail: 400 mit lesbarem Grund
+    res = await hook('test-anfrage', { kundenart: 'private', name: 'Max', email: 'keine-mail' }, 'form');
+    body = await res.json();
+    assert.equal(res.status, 400);
+    assert.deepEqual(Object.keys(body), ['ok', 'fehler']);
+    assert.match(body.fehler, /E-Mail/);
+    // Roboter: freundlich, aber ohne Lead
+    const before = (await admin.get('/models/lead?limit=1')).data.total;
+    res = await hook('test-anfrage', { kundenart: 'private', name: 'Bot', website: 'http://spam.example' });
+    assert.deepEqual(await res.json(), { ok: true });
+    assert.equal((await admin.get('/models/lead?limit=1')).data.total, before);
+    assert.equal((await hook('gibt-es-nicht', { a: 1 })).status, 404);
+    // ausgeschaltet = unbekannt
+    await admin.patch(`/models/automation/${r.id}`, { enabled: false });
+    assert.equal((await hook('test-anfrage', { name: 'Aus' })).status, 404);
+    await admin.patch(`/models/automation/${r.id}`, { enabled: true, spec: { ...r.spec, redirect: 'https://www.example.com/danke' } });
+    res = await hook('test-anfrage', { kundenart: 'private', name: 'Weiter' }, 'form');
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.get('location'), 'https://www.example.com/danke');
+    res = await hook('test-anfrage', { name: 'Ohne Art' }, 'form');
+    assert.equal(res.status, 303);
+    assert.match(res.headers.get('location'), /^https:\/\/www\.example\.com\/danke\?fehler=.*Kundenart/);
+    const log = await runsOf(r.id, 5);
+    assert.deepEqual(log.map((x) => x.outcome).sort(), ['done', 'done', 'failed', 'failed', 'skipped']);
+    // Fehler ohne Zuschauer: „Ausführen als“ erfährt es – einmal, nicht bei jedem Fehler
+    const told = await pgq(`SELECT body, url FROM notifications WHERE user_id = $1 AND title = 'Automatisierung fehlgeschlagen: Testformular'`, [me.id]);
+    assert.equal(told.length, 1);
+    assert.match(told[0].body, /E-Mail/);
+    assert.equal(told[0].url, `/m/automation/${r.id}`);
+    // Begrenzung je Absender (10 je Minute): spätestens die elfte Einsendung wird abgelehnt
+    let limited = false;
+    for (let i = 0; i < 12 && !limited; i++) limited = (await hook('test-anfrage', { website: 'x' })).status === 429;
+    assert.ok(limited, 'Begrenzung greift');
+  });
+
+  test('Vorlagenpaket „Automatisierungen: Beispiele“: alle Regeln gültig und ausgeschaltet; Export mit Rollennamen; fehlende Rolle nur als Hinweis', async () => {
+    const known = new Set((await admin.get('/models/automation?limit=200')).data.items.map((x) => x.id));
+    let r = await admin.post('/packages/automatisierungen-beispiele/install');
+    assert.ok([200, 201].includes(r.status), JSON.stringify(r.data));
+    assert.equal(r.data.created.automations, 20);
+    const all = (await admin.get('/models/automation?limit=200')).data.items;
+    const ex = all.filter((x) => !known.has(x.id));
+    assert.equal(ex.length, 20, JSON.stringify(all.map((x) => x.name)));
+    assert.ok(ex.every((x) => x.enabled === false), 'kommen ausgeschaltet an');
+    const service = ex.find((x) => x.hookPath === 'service');
+    assert.equal(service.name, 'Service-Formular – als Ticket anlegen');
+    const out = (await admin.get('/packages/export?code=test-export')).data;
+    const einkauf = out.automations.find((a) => a.name === 'Überfällige Lieferungen – Hinweis an den Einkauf');
+    assert.deepEqual(einkauf.spec.actions[0].roleNames, ['Einkauf']);
+    assert.equal(einkauf.spec.actions[0].roleIds, undefined);
+    r = await admin.post('/packages/upload', {
+      code: 'test-rolle-fehlt',
+      name: 'Test: Rolle fehlt',
+      version: 1,
+      automations: [{ name: 'Hinweis an eine Rolle, die es nicht gibt', trigger: 'created', model: 'partner', spec: { actions: [{ type: 'notify', roleNames: ['Gibt es nicht'], title: 'Neu: {{name}}' }] } }],
+    });
+    assert.ok([200, 201].includes(r.status), JSON.stringify(r.data));
+    const [x] = (await admin.get(`/models/automation?q=${encodeURIComponent('Rolle, die es nicht gibt')}`)).data.items;
+    const full = (await admin.get(`/models/automation/${x.id}`)).data;
+    assert.equal(full.enabled, false);
+    assert.deepEqual(full.spec.actions[0].userIds, [me.id], 'Empfänger: wer installiert');
+    assert.match(full.description, /Rolle „Gibt es nicht“ gab es beim Einspielen nicht/);
+  });
+});
+
+describe('Formulare und Listen anpassen', () => {
+  const ids = [];
+  const metaOf = async (api, name) => (await api.get('/meta')).data.find((m) => m.name === name);
+  const field = (m, key) => m.fields.find((f) => f.key === key);
+  const save = async (model, form, list) => {
+    const r = await admin.post('/models/view_setting', { model, form, list });
+    if (r.status === 201) ids.push(r.data.id);
+    return r;
+  };
+  after(async () => {
+    for (const id of ids) await admin.del(`/models/view_setting/${id}`);
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query(`DELETE FROM terms WHERE model IN ('partner', 'lead')`);
+    await c.end();
+  });
+
+  test('Aufbau: Abschnitte, Reihenfolge, ausblenden, Pflicht, Bedingung, Vorbelegung, Hilfetext; Liste mit Spalten und Sortierung', async () => {
+    const base = (await admin.get('/views/partner/base')).data;
+    assert.equal(base.groups[0].key, 'main');
+    assert.ok(base.fields.find((f) => f.key === 'name').needsInput, 'Name ist Pflicht ohne Standardwert');
+    assert.ok(!base.fields.some((f) => f.key === 'custom'), 'technische Felder fehlen');
+    const r = await save(
+      'partner',
+      {
+        sections: [
+          { key: 'main', label: 'Stammdaten', fields: ['name', 'mobile', 'isCompany'] },
+          { key: 'v_intern', label: 'Intern', fields: ['ref'] },
+        ],
+        fields: {
+          website: { hidden: true },
+          phone: { required: true, help: 'Für Rückfragen' },
+          paymentTermDays: { default: 21 },
+          buyerReference: { required: true, showIf: { isCompany: true } },
+          mobile: { label: 'Handy' },
+        },
+      },
+      { columns: ['name', 'city', 'phone'], sort: '-name' },
+    );
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.name, 'Kontakte');
+    assert.equal(r.data.form.fields.mobile, undefined, 'Bezeichnung steht nicht im Aufbau');
+
+    const m = await metaOf(admin, 'partner');
+    assert.deepEqual(m.groups.slice(0, 3).map((g) => g.label), ['Stammdaten', 'Intern', 'Adresse']);
+    const main = m.fields.filter((f) => f.group === 'main').map((f) => f.key);
+    assert.deepEqual(main.slice(0, 3), ['name', 'mobile', 'isCompany']);
+    assert.ok(main.includes('parentId'), 'nicht genannte Felder bleiben in ihrem Abschnitt');
+    assert.deepEqual(m.fields.filter((f) => f.group === 'v_intern').map((f) => f.key), ['ref']);
+    assert.equal(field(m, 'website').formHidden, true);
+    assert.equal(field(m, 'website').hidden, false, 'nur im Formular aus – Liste und Filter bleiben');
+    assert.equal(field(m, 'phone').required, true);
+    assert.equal(field(m, 'phone').help, 'Für Rückfragen');
+    assert.deepEqual(field(m, 'buyerReference').viewIf, { isCompany: true });
+    assert.equal(field(m, 'paymentTermDays').default, 21);
+    assert.equal(field(m, 'mobile').label, 'Handy', 'umbenannt über eigene Bezeichnungen');
+    assert.deepEqual(m.listColumns, ['name', 'city', 'phone']);
+    assert.deepEqual(m.fields.filter((f) => f.list).map((f) => f.key).sort(), ['city', 'name', 'phone']);
+    assert.equal(m.defaultSort, '-name');
+    const terms = (await admin.get('/models/term?f.model=partner&f.field=mobile')).data.items;
+    assert.equal(terms.length, 1);
+    assert.equal(terms[0].label, 'Handy');
+
+    // Standardsortierung der Liste (ohne Angabe), Angabe in der Adresse gewinnt
+    assert.equal((await admin.post('/models/partner', { name: 'AAA Sortierprobe', phone: '1', isCompany: false })).status, 201);
+    assert.equal((await admin.post('/models/partner', { name: 'ZZZ Sortierprobe', phone: '1', isCompany: false })).status, 201);
+    const desc = (await admin.get('/models/partner?q=Sortierprobe')).data.items.map((x) => x.name);
+    assert.deepEqual(desc, ['ZZZ Sortierprobe', 'AAA Sortierprobe']);
+    const asc = (await admin.get('/models/partner?q=Sortierprobe&sort=name')).data.items.map((x) => x.name);
+    assert.deepEqual(asc, ['AAA Sortierprobe', 'ZZZ Sortierprobe']);
+
+    // Stammdatenblatt folgt dem Formular
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const pdf = await fetch(`${BASE}/models/partner/${(await admin.get('/models/partner?q=AAA')).data.items[0].id}/pdf`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(pdf.status, 200);
+
+    // Bezeichnung zurück auf den Standard: eigene Bezeichnung weg
+    const back = await admin.patch(`/models/view_setting/${r.data.id}`, { form: { ...r.data.form, fields: { ...r.data.form.fields, mobile: { label: 'Mobil' } } } });
+    assert.equal(back.status, 200, JSON.stringify(back.data));
+    assert.equal((await admin.get('/models/term?f.model=partner&f.field=mobile')).data.items.length, 0);
+    assert.equal(field(await metaOf(admin, 'partner'), 'mobile').label, 'Mobil');
+  });
+
+  test('Speichern prüft: Pflichtfelder bleiben sichtbar, nur passende Felder, Bedingungen und Spalten', async () => {
+    const vs = (await admin.get('/models/view_setting?f.model=partner')).data.items[0];
+    const bad = async (form, list, re) => {
+      const r = await admin.patch(`/models/view_setting/${vs.id}`, { ...(form !== undefined ? { form } : {}), ...(list !== undefined ? { list } : {}) });
+      assert.equal(r.status, 400, JSON.stringify(r.data));
+      assert.match(r.data.message, re);
+      assert.ok(r.data.fields.form || r.data.fields.list, JSON.stringify(r.data));
+    };
+    await bad({ fields: { name: { hidden: true } } }, undefined, /Pflichtfeld – zum Ausblenden bitte eine Vorbelegung/);
+    await bad({ fields: { name: { showIf: { isCompany: true } } } }, undefined, /muss immer zu sehen sein/);
+    await bad({ fields: { gibtsnicht: { hidden: true } } }, undefined, /kein Feld von Kontakte/);
+    await bad({ fields: { website: { hidden: true, required: true } } }, undefined, /ausgeblendet/);
+    await bad({ fields: { isCompany: { required: true } } }, undefined, /kein|nicht zum Pflichtfeld/);
+    await bad({ fields: { vatId: { showIf: { city: 'Berlin' } } } }, undefined, /nur „ist gesetzt“ oder „ist leer“/);
+    await bad({ fields: { vatId: { showIf: { vatId: null } } } }, undefined, /nicht von sich selbst/);
+    await bad({ fields: { paymentTermDays: { default: 'viele' } } }, undefined, /Vorbelegung/);
+    await bad({ fields: { parentId: { default: 999999 } } }, undefined, /Vorbelegung/);
+    await bad({ fields: { priceListId: { default: 1 } } }, undefined, /nicht vorbelegen/);
+    await bad({ sections: [{ key: 'main', label: '', fields: ['name', 'name'] }] }, undefined, /zweimal/);
+    await bad(undefined, { columns: ['name', 'childIds'] }, /keine Spalte/);
+    await bad(undefined, { sort: 'childIds' }, /sortieren/);
+    await bad(undefined, { columns: [] }, /mindestens eine Spalte/);
+    // Pflichtfeld des Bereichs mit Vorbelegung darf weg
+    const ok = await admin.patch(`/models/view_setting/${vs.id}`, { form: { ...vs.form, fields: { ...vs.form.fields, name: { hidden: true, default: 'Ohne Namen' } } } });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    const back = await admin.patch(`/models/view_setting/${vs.id}`, { form: vs.form });
+    assert.equal(back.status, 200);
+    // Bereich bleibt
+    const moved = await admin.patch(`/models/view_setting/${vs.id}`, { model: 'lead' });
+    assert.equal(moved.status, 400);
+    // je Bereich nur eine Einrichtung
+    assert.equal((await admin.post('/models/view_setting', { model: 'partner' })).status, 409);
+  });
+
+  test('Pflicht und Vorbelegung gelten beim Speichern – auch über die API; Bedingung schaltet die Pflicht', async () => {
+    let r = await admin.post('/models/partner', { name: 'Ohne Telefon', isCompany: false });
+    assert.equal(r.status, 400);
+    assert.deepEqual(r.data.fields, { phone: 'Pflichtfeld' });
+    r = await admin.post('/models/partner', { name: 'Firma ohne Leitweg', phone: '030 1', isCompany: true });
+    assert.equal(r.status, 400, 'Bedingung erfüllt: Pflicht');
+    assert.deepEqual(r.data.fields, { buyerReference: 'Pflichtfeld' });
+    r = await admin.post('/models/partner', { name: 'Privat mit Telefon', phone: '030 1', isCompany: false });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.equal(r.data.paymentTermDays, 21, 'Vorbelegung');
+    const kept = await admin.post('/models/partner', { name: 'Eigenes Ziel', phone: '030 2', isCompany: false, paymentTermDays: 7 });
+    assert.equal(kept.data.paymentTermDays, 7, 'mitgeschickter Wert gewinnt');
+    // Ändern: Pflichtfeld leeren geht nicht, anderes ändern schon (auch bei älteren Datensätzen ohne Wert)
+    const cleared = await admin.patch(`/models/partner/${r.data.id}`, { phone: '' });
+    assert.equal(cleared.status, 400);
+    assert.deepEqual(cleared.data.fields, { phone: 'Pflichtfeld' });
+    // Kontakt von vor der Einrichtung (ohne Telefon)
+    const c = new pg.Client(DB);
+    await c.connect();
+    const [old] = (await c.query(`INSERT INTO partners (name) VALUES ('Alt ohne Telefon') RETURNING id`)).rows;
+    await c.end();
+    assert.equal((await admin.patch(`/models/partner/${old.id}`, { city: 'Musterstadt' })).status, 200);
+
+    // Datum relativ: „heute+7“
+    const lead = await save('lead', { fields: { nextActionOn: { default: 'heute+7' }, sourceId: { default: (await admin.get('/models/lead_source?f.name=Website')).data.items[0].id } } });
+    assert.equal(lead.status, 201, JSON.stringify(lead.data));
+    const l = await admin.post('/models/lead', { customerType: 'private', contactName: 'Vorbelegt' });
+    assert.equal(l.status, 201, JSON.stringify(l.data));
+    const in7 = new Date(Date.now() + 7 * 86400_000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+    assert.equal(l.data.nextActionOn, in7);
+    assert.equal(l.data._display.sourceId, 'Website');
+    assert.equal(field(await metaOf(admin, 'lead'), 'nextActionOn').default, 'heute+7', 'Oberfläche rechnet selbst');
+  });
+
+  test('Rechte: einrichten nur Administratoren; die Einrichtung gilt für alle', async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const sales = roles.find((x) => x.name === 'Vertrieb');
+    await admin.post('/models/user', { name: 'Ansicht Vertrieb', login: 'ansicht.vertrieb@example.com', password: 'geheim-1234', companyId: 1, roleIds: [sales.id] });
+    const v = await login('ansicht.vertrieb@example.com', 'geheim-1234');
+    assert.equal((await v.get('/views/partner/base')).status, 403);
+    assert.equal((await v.post('/models/view_setting', { model: 'project' })).status, 403);
+    const m = await metaOf(v, 'partner');
+    assert.equal(field(m, 'website').formHidden, true);
+    assert.equal(field(m, 'phone').required, true);
+    const r = await v.post('/models/partner', { name: 'Vertrieb ohne Telefon', isCompany: false });
+    assert.equal(r.status, 400);
+    assert.ok(!(await metaOf(v, 'view_setting')), 'Bereich Formulare und Listen nicht sichtbar');
+  });
+
+  test('Vorlagenpaket: Formulare und Listen wandern mit, Verweise als Name; Unbekanntes entfällt beim Einspielen', async () => {
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const res = await fetch(`${BASE}/packages/export?code=ansichten-test&name=Ansichten`, { headers: { authorization: `Bearer ${tok}` } });
+    assert.equal(res.status, 200);
+    const pkg = await res.json();
+    const lead = pkg.views.find((x) => x.model === 'lead');
+    assert.deepEqual(lead.form.fields.sourceId.default, { name: 'Website' }, 'Verweis als Name');
+    assert.ok(pkg.views.find((x) => x.model === 'partner').list.columns.includes('phone'));
+
+    // in „ein anderes Kraken“: vorhandene Einrichtung löschen, dann einspielen – mit einem unbekannten Feld und Namen
+    const c = new pg.Client(DB);
+    await c.connect();
+    await c.query(`DELETE FROM view_settings WHERE model = 'lead'`);
+    await c.end();
+    lead.form.fields.gibtsnicht = { hidden: true };
+    lead.form.fields.lostReasonId = { default: { name: 'Gibt es nicht' } };
+    lead.list = { columns: ['name', 'gibtsnicht'] };
+    // nur die Ansichten einspielen – das Paket enthält sonst auch alles, was frühere Tests eingerichtet haben
+    const up = await admin.post('/packages/upload', { code: 'ansichten-test', name: 'Ansichten', version: pkg.version, views: [lead] });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const got = (await admin.get('/models/view_setting?f.model=lead')).data.items[0];
+    ids.push(got.id);
+    assert.equal(got.form.fields.sourceId.default, (await admin.get('/models/lead_source?f.name=Website')).data.items[0].id);
+    assert.equal(got.form.fields.gibtsnicht, undefined);
+    assert.equal(got.form.fields.lostReasonId, undefined, 'Name gibt es nicht: keine Vorbelegung');
+    assert.deepEqual(got.list.columns, ['name']);
+  });
+});
+
+describe('Eigene Bereiche', () => {
+  const metaOf = async (api, name) => (await api.get('/meta')).data.find((m) => m.name === name);
+  const field = (m, key) => m?.fields.find((f) => f.key === key);
+  const sqlPanel = (sql) => ({ panel: { id: 's', title: 's', type: 'table', x: 0, y: 0, w: 4, h: 3, source: 'sql', sql }, range: 'all' });
+  const regclass = async (name) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    const r = (await c.query('SELECT to_regclass($1) AS t', [name])).rows[0].t;
+    await c.end();
+    return r;
+  };
+  let area, roleId, project, entry;
+
+  after(async () => {
+    // was die Tests übrig lassen: Datensätze, Rückverweis-Feld am Projekt, Bereiche
+    const c = new pg.Client(DB);
+    await c.connect();
+    for (const { model } of (await c.query(`SELECT model FROM custom_areas`)).rows) await c.query(`DELETE FROM ${model}`);
+    await c.query(`DELETE FROM custom_fields WHERE model = 'project' AND relation LIKE 'x_%'`);
+    await c.query(`DELETE FROM custom_areas`);
+    await c.end();
+  });
+
+  test('Bereich anlegen: Tabelle, Menü, Board, Kalender, Nummer, Phasen, Rechte; Datensätze mit Verlauf und Suche', async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    roleId = roles.find((r) => r.name === 'Vertrieb').id;
+    const r = await admin.post('/models/custom_area', {
+      labelPlural: 'Prüfberichte',
+      label: 'Prüfbericht',
+      app: 'Arbeitssicherheit',
+      icon: 'clipboard',
+      numberPrefix: 'PB-',
+      stagesText: 'Offen\nIn Prüfung\nfertig=Erledigt',
+      withDate: true,
+      withUser: true,
+      roleIds: [roleId],
+    });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    area = r.data;
+    assert.equal(area.code, 'pruefbericht', 'Kürzel aus der Bezeichnung');
+    assert.equal(area.model, 'x_pruefbericht');
+    assert.deepEqual(area.stages, [['offen', 'Offen'], ['in_pruefung', 'In Prüfung'], ['fertig', 'Erledigt']]);
+    assert.ok(await regclass('x_pruefbericht'), 'Tabelle angelegt');
+
+    const m = await metaOf(admin, 'x_pruefbericht');
+    assert.equal(m.app, 'Arbeitssicherheit');
+    assert.equal(m.defaultView, 'kanban');
+    assert.equal(m.kanban.groupBy, 'stage');
+    assert.deepEqual(m.kanban.fields, ['number', 'date', 'userId']);
+    assert.equal(m.calendar.start, 'date');
+    assert.deepEqual(m.fields.map((f) => f.key), ['number', 'name', 'stage', 'date', 'userId', 'companyId']);
+    assert.equal(field(m, 'stage').default, 'offen', 'neue Datensätze in der ersten Phase');
+    assert.ok((await admin.get(`/models/role/${roleId}`)).data.permissions.includes('x_pruefbericht.write'));
+    assert.ok((await admin.get('/automations/info')).data.eventModels.includes('x_pruefbericht'), 'Automatisierungen: Anlegen und Ändern lösen aus');
+
+    // Datensätze
+    const e = await admin.post('/models/x_pruefbericht', { name: '  Leiterprüfung Lager  ', date: '2026-12-21' });
+    assert.equal(e.status, 201, JSON.stringify(e.data));
+    entry = e.data;
+    assert.equal(entry.number, 'PB-0001');
+    assert.equal(entry.name, 'Leiterprüfung Lager');
+    assert.equal(entry.stage, 'offen');
+    assert.equal(entry.companyId, 1);
+    assert.equal((await admin.post('/models/x_pruefbericht', { name: '' })).status, 400);
+    assert.equal((await admin.patch(`/models/x_pruefbericht/${entry.id}`, { stage: 'gibtsnicht' })).status, 400);
+    assert.equal((await admin.patch(`/models/x_pruefbericht/${entry.id}`, { stage: 'fertig' })).data.stage, 'fertig');
+    const hist = (await admin.get(`/models/x_pruefbericht/${entry.id}/history`)).data;
+    assert.ok(hist.some((h) => h.action === 'write' && h.changes.stage), 'Phasenwechsel im Verlauf');
+    const found = (await admin.get('/search?q=Leiterprüfung')).data;
+    assert.ok(found.some((g) => g.model === 'x_pruefbericht' && g.items[0].subtitle === 'PB-0001'), JSON.stringify(found));
+    // Dashboards: SQL liest die neue Tabelle (Freigabe zur Laufzeit)
+    const q = await admin.post('/dashboards/query', sqlPanel('SELECT count(*) AS n FROM x_pruefbericht'));
+    assert.equal(q.status, 200, JSON.stringify(q.data));
+    assert.equal(Number(q.data.rows[0][0]), 1);
+  });
+
+  test('Felder: eigene Felder am Bereich; Verweis erscheint beim Projekt als Liste', async () => {
+    project = (await admin.post('/models/project', { name: 'Prüfprojekt Bereiche' })).data;
+    const f = await admin.post('/models/custom_field', { model: 'x_pruefbericht', label: 'Projekt', type: 'many2one', relation: 'project', showOnTarget: true, inList: true });
+    assert.equal(f.status, 201, JSON.stringify(f.data));
+    const g = await admin.post('/models/custom_field', { model: 'x_pruefbericht', label: 'Ergebnis', type: 'selection', optionsText: 'Bestanden\nMängel', required: true });
+    assert.equal(g.status, 201, JSON.stringify(g.data));
+    const m = await metaOf(admin, 'x_pruefbericht');
+    assert.equal(field(m, 'x_projekt').group, 'main', 'ohne Abschnitt bei Name und Nummer');
+    assert.deepEqual(m.kanban.fields, ['number', 'date', 'userId', 'x_projekt'], 'Karten zeigen die Listenspalten');
+    const back = field(await metaOf(admin, 'project'), 'rel_x_pruefbericht_projekt');
+    assert.deepEqual([back.type, back.relation, back.inverse, back.label], ['one2many', 'x_pruefbericht', 'x_projekt', 'Prüfberichte']);
+
+    assert.equal((await admin.patch(`/models/x_pruefbericht/${entry.id}`, { x_projekt: project.id })).status, 400, 'Ergebnis ist Pflicht');
+    const u = await admin.patch(`/models/x_pruefbericht/${entry.id}`, { x_projekt: project.id, x_ergebnis: 'maengel' });
+    assert.equal(u.status, 200, JSON.stringify(u.data));
+    assert.equal(u.data._display.x_projekt, 'Prüfprojekt Bereiche');
+    const list = (await admin.get(`/models/x_pruefbericht?f.x_projekt=${project.id}`)).data;
+    assert.deepEqual(list.items.map((x) => x.id), [entry.id]);
+    // Pflichtfeld nur am Bereich: das Projekt bleibt ohne Prüfbericht speicherbar
+    assert.equal((await admin.patch(`/models/project/${project.id}`, { name: 'Prüfprojekt Bereiche 2' })).status, 200);
+  });
+
+  test('Rechte: Rollen mit Zugriff lesen, anlegen, bearbeiten – löschen nicht; andere sehen den Bereich nicht', async () => {
+    const support = (await admin.get('/models/role?limit=100')).data.items.find((r) => r.name !== 'Vertrieb' && r.name !== 'Administrator');
+    await admin.post('/models/user', { name: 'Bereich Vertrieb', login: 'bereich.vertrieb@example.com', password: 'geheim-1234', companyId: 1, roleIds: [roleId] });
+    await admin.post('/models/user', { name: 'Bereich Andere', login: 'bereich.andere@example.com', password: 'geheim-1234', companyId: 1, roleIds: [support.id] });
+    const v = await login('bereich.vertrieb@example.com', 'geheim-1234');
+    const o = await login('bereich.andere@example.com', 'geheim-1234');
+    assert.ok(await metaOf(v, 'x_pruefbericht'));
+    assert.ok(!(await metaOf(o, 'x_pruefbericht')), 'ohne Recht nicht im Menü');
+    assert.equal((await o.get('/models/x_pruefbericht')).status, 403);
+    const c = await v.post('/models/x_pruefbericht', { name: 'Vom Vertrieb', x_ergebnis: 'bestanden' });
+    assert.equal(c.status, 201, JSON.stringify(c.data));
+    assert.equal(c.data.number, 'PB-0002');
+    assert.equal((await v.del(`/models/x_pruefbericht/${c.data.id}`)).status, 403);
+    assert.equal((await v.post('/models/custom_area', { labelPlural: 'Nein', label: 'Nein', app: 'Nein' })).status, 403);
+    // Rolle abwählen: Rechte weg
+    assert.equal((await admin.patch(`/models/custom_area/${area.id}`, { roleIds: [] })).status, 200);
+    assert.ok(!(await admin.get(`/models/role/${roleId}`)).data.permissions.some((p) => p.startsWith('x_pruefbericht.')));
+    assert.equal((await v.get('/models/x_pruefbericht')).status, 403);
+    await admin.del(`/models/x_pruefbericht/${c.data.id}`);
+  });
+
+  test('Ändern: umbenennen, Ausstattung abwählen; benutzte Phase und Kürzel bleiben', async () => {
+    let r = await admin.patch(`/models/custom_area/${area.id}`, { stagesText: 'Offen\nIn Prüfung' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Phase „fertig“ ist noch bei einem Datensatz gesetzt/);
+    assert.equal((await admin.patch(`/models/custom_area/${area.id}`, { code: 'anders' })).status, 409);
+    r = await admin.patch(`/models/custom_area/${area.id}`, { labelPlural: 'Prüfprotokolle', withUser: false, nameLabel: 'Prüfgegenstand' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const m = await metaOf(admin, 'x_pruefbericht');
+    assert.equal(m.labelPlural, 'Prüfprotokolle');
+    assert.equal(field(m, 'name').label, 'Prüfgegenstand');
+    assert.ok(!field(m, 'userId'), 'Verantwortlich abgewählt');
+    assert.ok(field(m, 'x_ergebnis'), 'eigene Felder bleiben nach dem Neuaufbau');
+    assert.equal(field(await metaOf(admin, 'project'), 'rel_x_pruefbericht_projekt').label, 'Prüfprotokolle');
+  });
+
+  test('Vorlagenpaket: Bereich mit Feldern wandert mit und wird im anderen Kraken angelegt', async () => {
+    const tok = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const pkg = await (await fetch(`${BASE}/packages/export?code=bereiche-test&name=Bereiche`, { headers: { authorization: `Bearer ${tok}` } })).json();
+    const a = pkg.areas.find((x) => x.code === 'pruefbericht');
+    assert.equal(a.stagesText, 'Offen\nIn Prüfung\nfertig=Erledigt');
+    const fields = pkg.customFields.filter((f) => f.model === 'x_pruefbericht');
+    assert.deepEqual(fields.map((f) => f.code).sort(), ['ergebnis', 'projekt']);
+    assert.equal(fields.find((f) => f.code === 'projekt').showOnTarget, true);
+
+    // „anderes Kraken“: als neuer Bereich mit anderem Kürzel einspielen
+    const copy = { ...a, code: 'pruefbericht2', labelPlural: 'Prüfberichte 2', label: 'Prüfbericht 2' };
+    const up = await admin.post('/packages/upload', {
+      code: 'bereiche-test',
+      name: 'Bereiche',
+      areas: [copy],
+      customFields: fields.map((f) => ({ ...f, model: 'x_pruefbericht2' })),
+    });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const m = await metaOf(admin, 'x_pruefbericht2');
+    assert.ok(field(m, 'x_ergebnis') && field(m, 'x_projekt'));
+    assert.ok(field(await metaOf(admin, 'project'), 'rel_x_pruefbericht2_projekt'));
+    const e = await admin.post('/models/x_pruefbericht2', { name: 'Aus dem Paket', x_ergebnis: 'bestanden' });
+    assert.equal(e.data.number, 'PB-0001', 'eigener Nummernkreis');
+    await admin.del(`/models/x_pruefbericht2/${e.data.id}`);
+  });
+
+  test('Löschen: nur leer und ohne Verweise; danach Tabelle, Rechte und Felder weg – neu angelegt ohne alten Verlauf', async () => {
+    let r = await admin.del(`/models/custom_area/${area.id}`);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /noch einen Datensatz/);
+    await admin.del(`/models/x_pruefbericht/${entry.id}`);
+    // Feld eines anderen Bereichs verweist darauf
+    const ref = await admin.post('/models/custom_field', { model: 'project', label: 'Letzter Prüfbericht', type: 'many2one', relation: 'x_pruefbericht' });
+    assert.equal(ref.status, 201, JSON.stringify(ref.data));
+    r = await admin.del(`/models/custom_area/${area.id}`);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /Letzter Prüfbericht/);
+    await admin.del(`/models/custom_field/${ref.data.id}`);
+    assert.equal((await admin.patch(`/models/custom_area/${area.id}`, { roleIds: [roleId] })).status, 200);
+    r = await admin.del(`/models/custom_area/${area.id}`);
+    assert.equal(r.status, 204, JSON.stringify(r.data));
+    assert.equal(await regclass('x_pruefbericht'), null, 'Tabelle entfernt');
+    assert.ok(!(await metaOf(admin, 'x_pruefbericht')));
+    assert.ok(!field(await metaOf(admin, 'project'), 'rel_x_pruefbericht_projekt'), 'Liste am Projekt weg');
+    assert.ok(!(await admin.get(`/models/role/${roleId}`)).data.permissions.some((p) => p.startsWith('x_pruefbericht.')));
+    assert.equal((await admin.get('/models/custom_field?f.model=x_pruefbericht')).data.total, 0);
+
+    // gleiches Kürzel neu: Nummern laufen weiter, damit alter Verlauf nicht an neuen Datensätzen hängt
+    const again = await admin.post('/models/custom_area', { labelPlural: 'Prüfberichte', label: 'Prüfbericht', app: 'Arbeitssicherheit' });
+    assert.equal(again.status, 201, JSON.stringify(again.data));
+    const n = await admin.post('/models/x_pruefbericht', { name: 'Neu' });
+    assert.ok(n.data.id > entry.id, `${n.data.id} > ${entry.id}`);
+    assert.equal((await admin.get(`/models/x_pruefbericht/${n.data.id}/history`)).data.length, 1);
+    assert.equal((await metaOf(admin, 'x_pruefbericht')).defaultView, 'list', 'ohne Phasen: Liste');
+  });
+});
+
+describe('Freigaberegeln', () => {
+  let gf, vera, gina, otto, rule, small, big;
+  const users = {};
+  const followup = (who, id) => who.post(`/models/lead/${id}/actions/followup`, { nextActionOn: '2026-12-01' });
+  const status = async (who, id) => (await who.get(`/approvals/record/lead/${id}`)).data.actions.find((a) => a.key === 'followup');
+  const query = async (q, params = []) => {
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      return (await c.query(q, params)).rows;
+    } finally {
+      await c.end();
+    }
+  };
+
+  before(async () => {
+    const roles = (await admin.get('/models/role?limit=100')).data.items;
+    const sales = roles.find((r) => r.name === 'Vertrieb').id;
+    gf = (await admin.post('/models/role', { name: 'Geschäftsführung (Freigaben)', permissions: ['company.read'] })).data.id;
+    for (const [key, name, login, roleIds] of [
+      ['vera', 'Vera Vertrieb', 'vera.freigabe@example.com', [sales]],
+      ['gina', 'Gina Geschäftsführung', 'gina.freigabe@example.com', [gf]],
+      ['otto', 'Otto Kollege', 'otto.freigabe@example.com', [sales]],
+    ]) {
+      const r = await admin.post('/models/user', { name, login, password: 'freigabe-123', companyId: 1, roleIds });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      users[key] = r.data.id;
+    }
+    vera = await login('vera.freigabe@example.com', 'freigabe-123');
+    otto = await login('otto.freigabe@example.com', 'freigabe-123');
+    const s = await vera.post('/models/lead', { customerType: 'private', contactName: 'Frau Klein', expectedRevenue: '500' });
+    const b = await vera.post('/models/lead', { customerType: 'business', companyName: 'Großbau AG', contactName: 'Herr Groß', expectedRevenue: '25000' });
+    assert.equal(s.status, 201, JSON.stringify(s.data));
+    assert.equal(b.status, 201, JSON.stringify(b.data));
+    [small, big] = [s.data.id, b.data.id];
+  });
+
+  after(async () => {
+    await query(`DELETE FROM approval_requests`);
+    await query(`DELETE FROM approval_rules`);
+  });
+
+  test('Regel anlegen: Knopf, Bedingungen und Freigebende werden geprüft; die Rolle sieht danach die Freigaben', async () => {
+    const base = { name: 'Wiedervorlage ab 10.000 €', model: 'lead', action: 'followup', spec: { conditions: [{ field: 'expectedRevenue', op: 'gte', value: '10000' }] }, message: 'Bitte vorher mit der Geschäftsführung sprechen.' };
+    let r = await admin.post('/models/approval_rule', base);
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.roleId, JSON.stringify(r.data));
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf, action: 'gibtsnicht' });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /Welcher Knopf/);
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf, spec: { conditions: [{ field: 'gibtsnicht', op: 'eq', value: '1' }] } });
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.spec, JSON.stringify(r.data));
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf, model: 'approval_request', action: 'approve' });
+    assert.equal(r.status, 400, 'keine Regel auf die Freigaben selbst');
+    r = await admin.post('/models/approval_rule', { ...base, roleId: gf });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    rule = r.data;
+    assert.equal(rule.fourEyes, true);
+    assert.equal(rule.notify, true);
+    const role = (await admin.get(`/models/role/${gf}`)).data;
+    assert.ok(role.permissions.includes('approval_request.read'), role.permissions.join(','));
+    gina = await login('gina.freigabe@example.com', 'freigabe-123');
+    const lead = (await vera.get('/meta')).data.find((m) => m.name === 'lead');
+    assert.equal(lead.actions.find((a) => a.key === 'followup').approval, true);
+    assert.equal(lead.actions.find((a) => a.key === 'visit').approval, undefined);
+  });
+
+  test('Knopf ohne Freigabe gesperrt (nur wenn die Bedingung zutrifft); anfragen, benachrichtigen, freigeben, ausführen, verbraucht', async () => {
+    assert.equal((await followup(vera, small)).status, 200, 'kleiner Lead: keine Freigabe nötig');
+    let r = await followup(vera, big);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /„Wiedervorlage“ braucht erst eine Freigabe: Wiedervorlage ab 10\.000 €\. Bitte vorher mit der Geschäftsführung sprechen\./);
+
+    let s = await status(vera, big);
+    assert.equal(s.ready, false);
+    assert.equal(s.canRequest, true);
+    assert.equal(s.rules[0].approver, 'Rolle Geschäftsführung (Freigaben)');
+    assert.equal(s.rules[0].request, null);
+    assert.equal((await status(vera, small)), undefined, 'kleiner Lead: keine Leiste');
+
+    r = await vera.post(`/approvals/record/lead/${big}/followup/request`, { note: 'Großkunde, Termin eilt' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    r = await vera.post(`/approvals/record/lead/${big}/followup/request`, {});
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /schon angefragt/);
+    s = await status(vera, big);
+    assert.equal(s.canRequest, false);
+    assert.equal(s.rules[0].request.state, 'pending');
+    assert.equal(s.rules[0].canWithdraw, true);
+    assert.equal(s.rules[0].canDecide, false);
+
+    const note = await query(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'approval'`, [users.gina]);
+    assert.equal(note.length, 1);
+    assert.match(note[0].title, /^Freigabe erbeten: Wiedervorlage – /);
+    assert.match(note[0].url, /^\/m\/approval_request\/\d+$/);
+    assert.equal((await query(`SELECT 1 FROM notifications WHERE user_id = $1 AND topic = 'approval'`, [users.vera])).length, 0, 'nicht an sich selbst');
+
+    // sehen: wer angefragt hat und wer freigeben darf – nicht die Kollegen
+    const mine = (await vera.get('/models/approval_request')).status;
+    assert.equal(mine, 403, 'ohne Leserecht keine Liste – die Leiste am Datensatz genügt');
+    const list = (await gina.get('/models/approval_request')).data;
+    assert.equal(list.total, 1);
+    const req = list.items[0];
+    assert.equal(req.state, 'pending');
+    assert.equal(req.actionLabel, 'Wiedervorlage');
+    assert.equal(req.note, 'Großkunde, Termin eilt');
+    assert.equal((await gina.get(`/approvals/record/lead/${big}`)).status, 403, 'Gina darf Leads nicht lesen');
+
+    // nur Freigebende; Ablehnen braucht einen Grund
+    r = await vera.post(`/approvals/${req.id}/approve`, {});
+    assert.equal(r.status, 403);
+    assert.match(r.data.message, /Freigeben oder ablehnen dürfen nur Mitglieder der Rolle Geschäftsführung \(Freigaben\)/);
+    r = await otto.post(`/approvals/${req.id}/approve`, {});
+    assert.equal(r.status, 404, 'fremde Anfrage: nicht sichtbar');
+    r = await gina.post(`/models/approval_request/${req.id}/actions/reject`, { decisionNote: '  ' });
+    assert.equal(r.status, 400);
+    r = await gina.post(`/models/approval_request/${req.id}/actions/approve`, {});
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.record.state, 'approved');
+    assert.equal((await gina.post(`/approvals/${req.id}/reject`, { note: 'doch nicht' })).status, 409, 'schon entschieden');
+
+    const back = await query(`SELECT title, url FROM notifications WHERE user_id = $1 AND topic = 'approval'`, [users.vera]);
+    assert.equal(back.length, 1);
+    assert.match(back[0].title, /^Freigegeben: Wiedervorlage – /);
+    assert.equal(back[0].url, `/m/lead/${big}`);
+
+    s = await status(vera, big);
+    assert.equal(s.ready, true);
+    assert.equal(s.rules[0].valid, true);
+    r = await followup(vera, big);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const used = (await query(`SELECT state, used_at FROM approval_requests WHERE id = $1`, [req.id]))[0];
+    assert.equal(used.state, 'used');
+    assert.ok(used.used_at);
+    // verbraucht: beim nächsten Mal wieder anfragen
+    assert.equal((await followup(vera, big)).status, 409);
+
+    const notes = (await query(`SELECT body FROM messages WHERE model = 'lead' AND record_id = $1 ORDER BY id`, [big])).map((m) => m.body);
+    assert.ok(notes.some((b) => b === 'Freigabe für „Wiedervorlage“ angefragt (Wiedervorlage ab 10.000 €): Großkunde, Termin eilt'), notes.join(' | '));
+    assert.ok(notes.some((b) => b === '„Wiedervorlage“ freigegeben (Wiedervorlage ab 10.000 €)'), notes.join(' | '));
+  });
+
+  test('Änderung nach der Freigabe macht sie ungültig; zurückziehen; Ablehnung mit Grund', async () => {
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    let [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    assert.equal((await gina.post(`/approvals/${req.id}/approve`, { note: 'ok' })).status, 200);
+    assert.equal((await vera.patch(`/models/lead/${big}`, { contactName: 'Herr Größer' })).status, 200);
+    let s = await status(vera, big);
+    assert.equal(s.rules[0].valid, false);
+    assert.equal(s.rules[0].request.stale, true);
+    assert.equal(s.canRequest, true);
+    assert.equal((await followup(vera, big)).status, 409);
+
+    // zurückziehen nur, wer angefragt hat
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    assert.equal((await gina.post(`/approvals/${req.id}/withdraw`, {})).status, 403);
+    assert.equal((await vera.post(`/approvals/${req.id}/withdraw`, {})).status, 200);
+    assert.equal((await status(vera, big)).rules[0].request.state, 'withdrawn');
+
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    let r = await gina.post(`/approvals/${req.id}/reject`, {});
+    assert.equal(r.status, 400);
+    assert.ok(r.data.fields?.decisionNote);
+    assert.equal((await gina.post(`/approvals/${req.id}/reject`, { note: 'Budget ist aufgebraucht' })).status, 200);
+    s = await status(vera, big);
+    assert.equal(s.rules[0].request.state, 'rejected');
+    assert.equal(s.rules[0].request.decisionNote, 'Budget ist aufgebraucht');
+    assert.equal(s.rules[0].request.decidedBy, 'Gina Geschäftsführung');
+    assert.equal(s.canRequest, true, 'nach einer Ablehnung neu anfragen');
+    assert.match((await query(`SELECT title FROM notifications WHERE user_id = $1 AND topic = 'approval' ORDER BY id DESC LIMIT 1`, [users.vera]))[0].title, /^Abgelehnt: /);
+  });
+
+  test('Vier-Augen-Prinzip; ohne gibt frei, wer darf, gleich beim Ausführen; Regel ausschalten; Löschen nur ohne Anfragen', async () => {
+    // Vera ist jetzt auch selbst freigebende Person
+    assert.equal((await admin.patch(`/models/approval_rule/${rule.id}`, { userId: users.vera })).status, 200);
+    let s = await status(vera, big);
+    assert.equal(s.rules[0].approver, 'Rolle Geschäftsführung (Freigaben) oder Vera Vertrieb');
+    assert.equal(s.rules[0].self, false);
+    assert.equal((await vera.post(`/approvals/record/lead/${big}/followup/request`, {})).status, 200);
+    const [req] = (await gina.get('/models/approval_request?f.state=pending')).data.items;
+    let r = await vera.post(`/approvals/${req.id}/approve`, {});
+    assert.equal(r.status, 403);
+    assert.match(r.data.message, /Vier-Augen-Prinzip/);
+    assert.equal((await vera.post(`/approvals/${req.id}/withdraw`, {})).status, 200);
+
+    assert.equal((await admin.patch(`/models/approval_rule/${rule.id}`, { fourEyes: false })).status, 200);
+    s = await status(vera, big);
+    assert.equal(s.rules[0].self, true);
+    assert.equal(s.ready, true);
+    assert.equal(s.canRequest, false);
+    r = await followup(vera, big);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const self = (await query(`SELECT state, requested_by, decided_by FROM approval_requests WHERE record_id = $1 ORDER BY id DESC LIMIT 1`, [big]))[0];
+    assert.deepEqual(self, { state: 'used', requested_by: users.vera, decided_by: users.vera });
+    // Otto darf nicht freigeben: weiter gesperrt
+    assert.equal((await followup(otto, big)).status, 409);
+    // direkt in der Datenbank: freigegeben anlegen geht nur ohne Vier-Augen-Prinzip und als Freigebende
+    await assert.rejects(
+      query(`INSERT INTO approval_requests (rule_id, model, record_id, action, record_name, action_label, state, requested_by, decided_by) VALUES ($1, 'lead', $2, 'followup', 'x', 'x', 'approved', $3, $3)`, [rule.id, big, users.otto]),
+      /Eine Freigabe beginnt als Anfrage/,
+    );
+
+    // ausgeschaltet: keine Wirkung, keine Leiste
+    assert.equal((await admin.patch(`/models/approval_rule/${rule.id}`, { active: false })).status, 200);
+    assert.equal((await followup(otto, big)).status, 200);
+    assert.equal(await status(vera, big), undefined);
+    assert.equal((await vera.get('/meta')).data.find((m) => m.name === 'lead').actions.find((a) => a.key === 'followup').approval, undefined);
+
+    r = await admin.del(`/models/approval_rule/${rule.id}`);
+    assert.equal(r.status, 409);
+    assert.match(r.data.message, /ausschalten statt löschen/);
+    const spare = (await admin.post('/models/approval_rule', { name: 'Ohne Anfragen', model: 'lead', action: 'lost', userId: users.gina })).data;
+    assert.equal((await admin.del(`/models/approval_rule/${spare.id}`)).status, 204);
   });
 });

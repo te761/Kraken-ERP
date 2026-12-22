@@ -15,9 +15,9 @@ Tests (brauchen eine leere Datenbank `erp_test`, die bei jedem Lauf zurückgeset
 cd apps/api && npm test
 ```
 
-Alles auf einmal wie in der CI (API mit Datenbank, Import, Betrieb, Node-RED, E-Rechnungsprüfung mit Python): `scripts/test.sh`
+Alles auf einmal wie in der CI (API mit Datenbank, Automatisierungen, Import, Betrieb, E-Rechnungsprüfung mit Python): `scripts/test.sh`
 (`scripts/test.sh api` nur die API-Tests). Den ganzen Container-Stapel mit Zufallsgeheimnissen starten und von außen prüfen
-(Gesundheit, Startseite mit CSP, WebAssembly des Barcode-Scanners komprimiert, Prozess-Editor nur aus dem Firmennetz), danach wieder entfernen: `scripts/smoke.sh` (braucht Docker).
+(Gesundheit, Startseite mit CSP, WebAssembly des Barcode-Scanners komprimiert, Webformulare der Automatisierungen kommen bei der API an), danach wieder entfernen: `scripts/smoke.sh` (braucht Docker).
 Beides läuft bei jedem Push auf `main` und bei Pull Requests (`.github/workflows/test.yml`); `npm audit` ist dort nur ein Hinweis.
 
 # Aufbau

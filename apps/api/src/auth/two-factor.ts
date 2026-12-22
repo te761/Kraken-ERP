@@ -2,7 +2,7 @@
  * Zwei-Faktor-Anmeldung: Einrichten, Prüfen, Wiederherstellungscodes, Pflicht je Rolle.
  *
  * Gilt für die Anmeldung mit Passwort (Kraken-Passwort oder Verzeichnisdienst/LDAP). Bei Microsoft & Co. (OIDC) prüft der Anbieter
- * den zweiten Faktor – dort lässt sich hier nichts einrichten. API-Schlüssel (Node-RED-Dienst) sind nicht betroffen.
+ * den zweiten Faktor – dort lässt sich hier nichts einrichten. API-Schlüssel (Dienstzugänge) sind nicht betroffen.
  *
  * Einrichten: neues Geheimnis als „in Einrichtung“ speichern, die App liest es per QR-Code, der erste richtige Code schaltet es
  * scharf (ein bisheriges Gerät gilt bis dahin weiter) und erzeugt 10 Wiederherstellungscodes. Jeder Code gilt nur einmal
@@ -91,11 +91,8 @@ export async function checkSecondFactor(u: User, raw: string): Promise<{ kind: '
   return ok ? { kind: 'recovery', recoveryLeft: Number(ok.left) } : null;
 }
 
-/**
- * Nur der sechsstellige Code aus der App, nie ein Wiederherstellungscode – z. B. hinten am Passwort beim Prozess-Editor
- * („Passwort123456“): was aus dem Passwortfeld kommt, wird so nie wie ein Wiederherstellungscode gehasht.
- */
-export async function checkAppCode(u: User, raw: string): Promise<{ kind: 'totp'; recoveryLeft: number } | null> {
+/** Nur der sechsstellige Code aus der App, nie ein Wiederherstellungscode */
+async function checkAppCode(u: User, raw: string): Promise<{ kind: 'totp'; recoveryLeft: number } | null> {
   if (!u.totpEnabledAt) return null;
   const code = totpInput(raw);
   if (code) {

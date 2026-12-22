@@ -1,14 +1,13 @@
 # Kraken (ERP) – Start: `cp .env.example .env`, Werte anpassen, dann `docker compose up -d --build`
 # Abbilder sind auf einen festen Stand (Digest) gepinnt; Aktualisieren siehe docs/betrieb.md („Abbilder aktualisieren“).
 # Drei Netze: „back“ (intern, ohne Zugang nach außen) verbindet nur Datenbank und API, „docconv“ (intern) nur API und
-# Dokumentenwandlung. Prozess-Editor (Node-RED) und Web hängen nur an „front“ und erreichen die Datenbank nicht – wer im Editor
-# Abläufe bearbeiten darf, kann im Container Befehle ausführen (Function-Bausteine sind keine Sicherheitsgrenze).
+# Dokumentenwandlung. Web hängt nur an „front“ und erreicht die Datenbank nicht.
 networks:
   front:
   back:
     internal: true
   # Dokumentenwandlung: nur API ↔ Gotenberg, ohne Zugang nach außen – LibreOffice kann so keine in Dokumenten verlinkten
-  # (internen) Adressen abrufen und erreicht weder Web noch Prozess-Editor
+  # (internen) Adressen abrufen und erreicht das Web nicht
   docconv:
     internal: true
 
@@ -102,30 +101,6 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-  # Prozess-Editor ohne Programmierung (Node-RED), erreichbar unter http://server:8080/prozesse/
-  nodered:
-    build: ./apps/nodered
-    restart: unless-stopped
-    networks: [front]
-    # Härtung (der Editor erlaubt Befehle im Container): keine Linux-Rechte, kein Rechtegewinn, begrenzte Prozesszahl
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    pids_limit: 256
-    depends_on:
-      - api
-    environment:
-      TZ: Europe/Berlin
-      KRAKEN_URL: http://api:3000
-      # Anmeldung mit dem Kraken-Konto; optionaler Notzugang, falls Kraken nicht erreichbar ist
-      NODERED_ADMIN_USER: ${NODERED_ADMIN_USER:-}
-      NODERED_ADMIN_PASSWORD: ${NODERED_ADMIN_PASSWORD:-}
-      NODERED_CREDENTIAL_SECRET: ${NODERED_CREDENTIAL_SECRET:?NODERED_CREDENTIAL_SECRET in .env setzen}
-      ALLOW_WEAK_SECRETS: ${ALLOW_WEAK_SECRETS:-}
-      # leer = Prozess-Editor ohne Programmierbausteine (Standard); 1 = Function-, exec-, Datei- und Netzbausteine verfügbar (siehe README)
-      NODERED_ALLOW_CODE: ${NODERED_ALLOW_CODE:-}
-    volumes:
-      - nodered:/data
-
   web:
     build: ./apps/web
     restart: unless-stopped
@@ -137,4 +112,3 @@ services:
 
 volumes:
   pgdata:
-  nodered:

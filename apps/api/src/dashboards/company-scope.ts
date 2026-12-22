@@ -14,6 +14,11 @@ import { isReadableTable } from './access';
 
 let tables: Promise<string[]> | null = null;
 
+/** Nach dem Anlegen oder Löschen einer Tabelle (eigene Bereiche) neu aus dem Katalog lesen */
+export function forgetCompanyTables() {
+  tables = null;
+}
+
 /** Lesbare Tabellen mit Spalte company_id (einmal je Prozess aus dem Datenbankkatalog) */
 export function companyTables(): Promise<string[]> {
   tables ??= db

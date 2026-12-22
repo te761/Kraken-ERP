@@ -1,14 +1,41 @@
-## Branchenneutral: eigene Felder, Vorlagenpakete, Module
+## Branchenneutral: eigene Felder und Bereiche, Freigaberegeln, Vorlagenpakete, Module
 
 Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt als Daten dazu:
 - **Eigene Felder** (Einstellungen › Eigene Felder, wie Odoo Studio): Feld an einem Bereich anlegen (Text, Zahl, Betrag, Datum, Ja/Nein, Auswahl, Verweis …), mit Abschnitt im Formular, Liste, Suche und Pflicht.
   - Die Werte stehen als JSONB in der Spalte `custom` der Tabelle, mit GIN-Index.
   - Die Datenbank prüft Typ, Pflicht, Auswahlwerte und Verweise (Trigger `kraken_custom_check`) und räumt beim Löschen eines Feldes auf.
-  - In API, Export und Node-RED heißt ein Feld `x_<kürzel>`. Filtern, Sortieren und Suchen funktionieren wie bei festen Feldern.
+  - In API, Export und Automatisierungen heißt ein Feld `x_<kürzel>`. Filtern, Sortieren und Suchen funktionieren wie bei festen Feldern.
   - Ein Feld kann als „Nummer zum Zuordnen von Belegen“ markiert sein (Aufmaßblätter), und es kann ein Feld aus Odoo übernehmen („Feld beim Import“).
+  - Ein Verweisfeld kann **beim verknüpften Datensatz als Liste** erscheinen („Beim verknüpften Datensatz als Liste zeigen“), z. B. Feld „Projekt“ an Prüfberichten → am Projekt die Liste seiner Prüfberichte mit „… hinzufügen“.
+- **Eigene Bereiche** (Einstellungen › Eigene Bereiche, wie eine neue App in Odoo Studio; nur Administratoren): ganz neue Arten von Datensätzen ohne Programmierung, z. B. Prüfberichte, Bautagebücher oder Schlüsselausgaben.
+  - Anlegen mit Name im Menü (Mehrzahl), Einzahl, Menü (vorhandenes wie „Projekte“ oder ein neuer Name = neues Menü) und Symbol. Ausstattung nach Wahl: **laufende Nummer** mit Präfix (Nummernkreis `x_<kürzel>`), **Phasen** (eine Zeile je Phase → der Bereich öffnet als Board zum Verschieben, neue Datensätze starten in der ersten, die letzte gilt als erledigt), **Datum** (mit Kalender) und **verantwortliche Person**.
+  - Danach „Felder und Formular einrichten“: der Formular-Editor (siehe unten) mit „Eigenes Feld“ – alle weiteren Felder sind eigene Felder.
+  - **Rollen mit Zugriff** dürfen lesen, anlegen und bearbeiten; Löschen und Feineres unter Einstellungen › Rollen.
+  - Wie feste Bereiche: Liste, Formular, Verlauf, Notizen, Fotos und Dateien, Suche in der Menüleiste, Export, Drucken (PDF), Unternehmen, Archivieren, Dashboards (auch SQL) und Automatisierungen (Anlegen, Ändern, Zeitplan).
+  - Technisch: Modell und Tabelle heißen `x_<kürzel>`. Die Datenbank legt die Tabelle beim Anlegen an (feste Spalten Name, Nummer, Phase, Datum, Verantwortlich, Unternehmen, `custom`) und prüft je Datensatz Name und Phase (Migration 0180); die API baut daraus zur Laufzeit das Modell (`apps/api/src/core/areas.ts`).
+  - Ändern: Bezeichnungen, Menü und Ausstattung jederzeit (abgewählte Ausstattung blendet nur aus, die Werte bleiben); eine Phase lässt sich nur entfernen, wenn kein Datensatz mehr darin steht. Das Kürzel bleibt.
+  - Löschen geht nur, wenn der Bereich leer ist und kein Feld und keine Automatisierung mehr darauf verweist; dann verschwinden Tabelle, Felder, Einrichtung, Nummernkreis und Rechte. Verlauf, Notizen und Dateien bleiben (GoBD) – ein neuer Bereich mit gleichem Kürzel zählt deshalb bei den Nummern weiter.
 - **Eigene Felder an Positionen** von Aufträgen, Rechnungen, Bestellungen und Eingangsrechnungen (z. B. Kostenstelle). Gleichnamige Felder wandern von der Auftrags- in die Rechnungsposition und von der Bestell- in die Eingangsrechnungsposition (Trigger `kraken_copy_custom`).
-- **Eigene Bezeichnungen** (Einstellungen › Eigene Bezeichnungen): Bereiche und Felder umbenennen, z. B. „Aufmaß“ → „Leistungsnachweis“ oder das Feld „Frist“ der Aufgaben → „Fertig bis“. Gilt in Menü, Listen, Formularen, Export und Node-RED; Löschen stellt den Standard wieder her.
-- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, Geräte-Arten, Steuerhinweise und Ticketkategorien.
+- **Formulare und Listen anpassen** (Knopf „Anpassen“ in jeder Liste, jedem Board und jedem Formular; alle Einrichtungen unter Einstellungen › Formulare und Listen; nur Administratoren). Wie in Odoo Studio, ohne Code:
+  - **Formular:** Felder zwischen Abschnitten ziehen (oder mit „Nach oben“/„Nach unten“ und der Auswahl „Abschnitt“), Abschnitte anlegen, umbenennen und umsortieren, eigene Felder gleich an der richtigen Stelle anlegen.
+  - Je Feld: **Bezeichnung** (landet bei den eigenen Bezeichnungen bzw. am eigenen Feld – gilt also auch in Export, PDF und Automatisierungen), **Hilfetext**, **im Formular ausblenden** (Werte, Liste, Filter und Export bleiben), **Pflichtfeld**, **nur zeigen, wenn …** (Ja/Nein, Auswahlwert, „ist ausgefüllt“ oder „ist leer“ eines anderen Feldes) und **Vorbelegung beim Anlegen** (Datum auch „heute“ oder „heute+14“).
+  - Pflichtfelder und Vorbelegungen gelten auch für API, Import und Automatisierungen. Pflicht heißt: beim Anlegen, und beim Ändern, wenn das Feld mitkommt – ältere Datensätze ohne Wert bleiben bearbeitbar. Unsichtbar wegen „nur zeigen, wenn …“ = keine Pflicht.
+  - Pflichtfelder des Bereichs bleiben immer sichtbar; ausblenden geht nur mit einer Vorbelegung.
+  - **Liste:** Spalten und ihre Reihenfolge, Standardsortierung. Das ist der Standard für alle – über „Spalten“ in der Liste blendet jede Person für sich weiter ein und aus (der Browser merkt sich nur die eigenen Abweichungen, ein neuer Standard kommt also bei allen an). Die Spalten gelten auch für Positionen in anderen Formularen (z. B. Auftragspositionen).
+  - Das Stammdatenblatt („Drucken“) folgt dem angepassten Formular.
+  - Felder, die später dazukommen (neue eigene Felder, neue Felder nach einem Update), erscheinen hinten in ihrem Abschnitt. „Standard“ setzt Formular oder Liste zurück.
+  - Gespeichert in `view_settings` (je Bereich eine Zeile), Wirkung in `apps/api/src/core/views.ts`.
+- **Freigaberegeln** (Einstellungen › Freigaberegeln, wie „Approval Rules“ in Odoo Studio; nur Administratoren): ein Knopf braucht unter Bedingungen erst die Freigabe einer Rolle oder Person – z. B. „Bestellen“ bei Bestellungen ab 5.000 € durch die Geschäftsführung.
+  - Regel: Bereich, **Knopf**, **Bedingungen** wie bei den Automatisierungen (Feld, Vergleich, Wert; alle müssen zutreffen; ohne Bedingung immer), **Rolle und/oder Person**, die freigibt, ein **Hinweis** (steht in der Meldung), **Vier-Augen-Prinzip** (Standard: an) und **Benachrichtigen** (Standard: an).
+  - Ohne gültige Freigabe bricht der Knopf mit einer Meldung ab – auch für mehrere ausgewählte Datensätze und in Automatisierungen. Mehrere Regeln am selben Knopf brauchen jede ihre Freigabe.
+  - Am Datensatz zeigt eine **Freigabe-Leiste**, was fehlt, wer freigibt und wie es steht. Dort **Freigabe anfragen** (mit Begründung), **freigeben**, **ablehnen** (mit Grund) und **zurückziehen** (nur, wer angefragt hat). Alles landet als Notiz im Verlauf des Datensatzes.
+  - Freigebende werden benachrichtigt (App bzw. E-Mail, wie eingestellt) und finden die Anfragen im Menü **Freigaben** (die Rolle einer Regel bekommt dafür das Leserecht). Wer angefragt hat, erfährt die Entscheidung.
+  - Eine Freigabe gilt, bis der Knopf gedrückt wird (dann ist sie verbraucht – beim nächsten Mal wieder anfragen) oder bis jemand den Datensatz ändert (dann bitte neu anfragen).
+  - Ohne Vier-Augen-Prinzip gibt frei, wer freigeben darf, gleich beim Drücken des Knopfs (mit Eintrag unter Freigaben).
+  - Ausschalten („Aktiv“) nimmt die Regel sofort aus der Wirkung. Löschen geht nur, solange es keine Anfragen gibt.
+  - Technisch: Tabellen `approval_rules` und `approval_requests` (Migration 0181). Wer freigeben darf, das Vier-Augen-Prinzip und die erlaubten Übergänge prüft die Datenbank; die Sperre am Knopf steht in `apps/api/src/core/approvals.ts`. Vorlagenpakete enthalten keine Freigaberegeln (sie verweisen auf Rollen und Personen der Installation).
+- **Eigene Bezeichnungen** (Einstellungen › Eigene Bezeichnungen): Bereiche und Felder umbenennen, z. B. „Aufmaß“ → „Leistungsnachweis“ oder das Feld „Frist“ der Aufgaben → „Fertig bis“. Gilt in Menü, Listen, Formularen, Export und Automatisierungen; Löschen stellt den Standard wieder her.
+- **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): eigene Bereiche (ohne Rollen), Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, angepasste Formulare und Listen (Vorbelegung eines Verweises mit Namen; was es im Ziel nicht gibt, entfällt), Geräte-Arten, Steuerhinweise, Ticketkategorien und Automatisierungen.
   - **Eigene Einrichtung exportieren** lädt das alles als Paketdatei herunter; „Paketdatei installieren …“ spielt sie in einem anderen Kraken ein (z. B. vom Test- ins Livesystem). Geschäftsdaten sind nicht enthalten.
   - Installieren legt nur Fehlendes an und lässt sich wiederholen; Voraussetzungen werden mit installiert.
   - Mitgeliefert: „Außendienst: Grundformulare“ und „Energie & Netzbau“.

@@ -1,6 +1,6 @@
 /**
- * Beispielwerte und zu kurze Zugangsdaten werden in Produktion nicht angenommen (Issue #6) – API, Seed-Regel und Node-RED.
- * Ohne Datenbank: die Prüfung läuft beim Laden der Konfiguration bzw. von settings.js.
+ * Beispielwerte und zu kurze Zugangsdaten werden in Produktion nicht angenommen (Issue #6) – API und Seed-Regel.
+ * Ohne Datenbank: die Prüfung läuft beim Laden der Konfiguration.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,6 @@ import { readFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const { weakSecretProblem, passwordOfUrl, productionSecretProblems } = require('../dist/core/weak.js');
-const nr = require('../../nodered/hardening.js');
 
 const GOOD = {
   JWT_SECRET: 'Xk9mQ2vLp7nR4tYw8Bc3Zd6Hf1Ja5Ue0',
@@ -71,20 +70,4 @@ test('Erster Start: ADMIN_PASSWORD wird in Produktion geprüft (Seed)', () => {
   assert.match(seed, /config\.isProduction && problems\.length && !weakAllowed\(\)/);
   assert.match(seed, /productionSecretProblems\(process\.env\)\.stored/);
   assert.match(seed, /n > 0 && config\.isProduction[\s\S]*Bei laufendem Betrieb nicht erzwungen/, 'laufende Installationen: nur Warnung');
-});
-
-test('Node-RED: Schlüssel beim ersten Start, Notzugang immer; laufende Installation nur Warnung', () => {
-  const ok = 'Qw3rty-Zx9-Lm4-Pp8-Vb2-Nk7-Hs5-Jt6';
-  const bad = 'bitte-aendern-mindestens-32-zeichen-lang';
-  const env = (e) => ({ NODE_ENV: 'production', ...e });
-  assert.deepEqual(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: ok }), false), { errors: [], warnings: [] });
-  assert.equal(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: bad }), false).errors.length, 1, 'erster Start: Abbruch');
-  const existing = nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: bad }), true);
-  assert.deepEqual([existing.errors.length, existing.warnings.length], [0, 1], 'laufende Installation: Warnung');
-  assert.equal(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: ok, NODERED_ADMIN_PASSWORD: 'kurz' }), true).errors.length, 1, 'Notzugang immer');
-  assert.deepEqual(nr.secretProblems(env({ NODERED_CREDENTIAL_SECRET: ok, NODERED_ADMIN_PASSWORD: '' }), false), { errors: [], warnings: [] }, 'Notzugang ist optional');
-  assert.deepEqual(nr.secretProblems({ NODERED_CREDENTIAL_SECRET: 'x' }, false), { errors: [], warnings: [] }, 'außerhalb der Produktion nicht geprüft');
-  const settings = readFileSync(new URL('../../nodered/settings.js', import.meta.url), 'utf8');
-  assert.match(settings, /flows_cred\.json/);
-  assert.match(settings, /errors\.length && process\.env\.ALLOW_WEAK_SECRETS !== '1'/);
 });

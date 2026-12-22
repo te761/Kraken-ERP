@@ -1,6 +1,6 @@
 /**
  * Eigene Bezeichnungen (Einstellungen): Bereiche und Felder umbenennen, ohne Code – z. B. „Aufmaß“ → „Leistungsnachweis“.
- * Gilt überall: Menü, Listen, Formulare, Export, PDF-Überschriften, Node-RED.
+ * Gilt überall: Menü, Listen, Formulare, Export, PDF-Überschriften, Automatisierungen.
  */
 import { terms } from '../db/schema';
 import { defineModel, Options } from '../core/model';

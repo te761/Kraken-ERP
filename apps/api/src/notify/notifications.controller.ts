@@ -9,18 +9,20 @@
  *    Wartet noch eine E-Mail zur Benachrichtigung (email_state = pending), bleibt die Zeile, bis sie verschickt ist (409 bzw. übersprungen).
  *  - GET  /api/notifications/settings        { channel, email, login, mailConfigured }
  *  - PUT  /api/notifications/settings        { channel: app | email | both, email?: abweichende Adresse }
- *  - POST /api/notifications                 senden (Recht notification.send, z. B. Node-RED):
+ *  - POST /api/notifications                 senden (Recht notification.send, z. B. Anbindungen über einen API-Schlüssel):
  *        { title, body?, url?, users?: [id], logins?: [login], roles?: [Rollenname], topic? }
+ *    Dieselbe Logik nutzen die Automatisierungen (sendNotification in send.ts).
  */
 import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
-import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { CurrentUser } from '../auth/auth';
 import { UserError } from '../core/errors';
 import type { UserContext } from '../core/model';
 import { db } from '../db/client';
-import { employees, notifications, roles, userRoles, users } from '../db/schema';
+import { notifications, users } from '../db/schema';
 import { mailConfigured } from './mailer';
+import { sendNotification } from './send';
 
 const SETTINGS = z.object({
   channel: z.enum(['app', 'email', 'both']),
@@ -52,9 +54,6 @@ const SEND = z
     recordId: z.number().int().optional(),
   })
   .refine((v) => v.users?.length || v.employees?.length || v.logins?.length || v.roles?.length, 'Empfänger fehlen (users, employees, logins oder roles)');
-
-/** Zahlenliste als Postgres-Array-Literal (drizzle würde ein JS-Array in einzelne Parameter auflösen) */
-const intArray = (ids: number[]) => `{${ids.filter((n) => Number.isInteger(n)).join(',')}}`;
 
 @Controller('notifications')
 export class NotificationsController {
@@ -143,34 +142,7 @@ export class NotificationsController {
     if (!user.permissions.has('*') && !user.permissions.has('notification.send')) throw new ForbiddenException('Keine Berechtigung');
     const r = SEND.safeParse(body);
     if (!r.success) throw new UserError(r.error.issues[0]?.message ?? 'Angaben unvollständig', 400);
-    const ids = new Set<number>(r.data.users ?? []);
-    if (r.data.logins?.length) {
-      for (const u of await db.select({ id: users.id }).from(users).where(inArray(sql`lower(${users.login})`, r.data.logins.map((l) => l.toLowerCase())))) ids.add(u.id);
-    }
-    if (r.data.employees?.length) {
-      for (const e of await db.select({ id: employees.userId }).from(employees).where(inArray(employees.id, r.data.employees))) if (e.id) ids.add(e.id);
-    }
-    if (r.data.roles?.length) {
-      const rows = await db
-        .select({ id: userRoles.userId })
-        .from(userRoles)
-        .innerJoin(roles, eq(roles.id, userRoles.roleId))
-        .where(inArray(roles.name, r.data.roles));
-      for (const u of rows) ids.add(u.id);
-    }
-    // nur Benutzer, die eines der Unternehmen des Absenders sehen dürfen
-    const allowed = ids.size
-      ? (
-          await db.execute(sql`
-            SELECT u.id FROM users u WHERE u.id = ANY(${intArray([...ids])}::int[]) AND u.active
-              AND (u.company_id = ANY(${intArray(user.companyIds)}::int[])
-                   OR EXISTS (SELECT 1 FROM user_companies uc WHERE uc.user_id = u.id AND uc.company_id = ANY(${intArray(user.companyIds)}::int[])))`)
-        ).rows.map((x) => (x as { id: number }).id)
-      : [];
-    const res = await db.execute(sql`
-      SELECT kraken_notify(${intArray(allowed)}::int[], ${r.data.title}, ${r.data.body ?? null}, ${r.data.url ?? null},
-                           ${r.data.topic ?? 'custom'}, ${r.data.model ?? null}, ${r.data.recordId ?? null}) AS n`);
-    return { recipients: (res.rows[0] as { n: number }).n };
+    return { recipients: await sendNotification(user, r.data) };
   }
 
   private async unread(userId: number) {

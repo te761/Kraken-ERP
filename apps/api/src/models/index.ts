@@ -30,6 +30,7 @@ import { formEntryModel, formTemplateModel } from './forms';
 import { bankStatementLineModel, bankStatementModel, invoicePaymentModel, mailOutboxModel } from './payments';
 import { measurementSheetModel } from './sheets';
 import { customFieldModel } from './customFields';
+import { automationModel, automationRunModel } from './automation';
 import { deviceKindModel, taxNoteModel } from './lookups';
 import { serviceContractLineModel, serviceContractModel } from './contracts';
 import { debitRunLineModel, debitRunModel } from './debit';
@@ -37,6 +38,9 @@ import { paymentRunLineModel, paymentRunModel } from './transfer';
 import { constructionTaxReturnModel, guaranteeModel, taxExemptionModel } from './securities';
 import { ticketCategoryModel, ticketModel, ticketStageModel, ticketTeamModel } from './helpdesk';
 import { termModel } from './terms';
+import { viewSettingModel } from './viewSettings';
+import { customAreaModel } from './customAreas';
+import { approvalRequestModel, approvalRuleModel } from './approvals';
 import {
   employeeFunctionModel,
   lmsAssignmentModel,
@@ -202,7 +206,13 @@ export function registerAllModels() {
     apiAccessModel,
     calendarFeedModel,
     customFieldModel,
+    automationModel,
+    automationRunModel,
     termModel,
+    viewSettingModel,
+    customAreaModel,
+    approvalRuleModel,
+    approvalRequestModel,
     authProviderModel,
     authGroupRoleModel,
     deviceKindModel,

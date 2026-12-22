@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Datensicherung: Datenbank (pg_dump, komprimiert), Node-RED-Abläufe und .env (die Schlüssel!) in einem Ordner je Sicherung.
+# Datensicherung: Datenbank (pg_dump, komprimiert, mit den Automatisierungen) und .env (die Schlüssel!) in einem Ordner je Sicherung.
 #
 #   scripts/backup.sh                 legt backups/JJJJ-MM-TT_HHMMSS/ an
 #
@@ -36,17 +36,8 @@ db_dump > "$dir/db.dump.part"
 db_list < "$dir/db.dump.part" | grep -q . || die "Dump nicht lesbar"
 mv "$dir/db.dump.part" "$dir/db.dump"
 
-step="Node-RED"
-if have_nodered; then
-  $DC exec -T nodered tar -C /data -czf - . > "$dir/nodered.tgz.part"
-  tar -tzf "$dir/nodered.tgz.part" >/dev/null
-  mv "$dir/nodered.tgz.part" "$dir/nodered.tgz"
-else
-  say "Node-RED übersprungen (kein Container oder KRAKEN_SKIP_NODERED=1)"
-fi
-
 step="Schlüssel (.env)"
-if [ -f "$ROOT/.env" ]; then cp "$ROOT/.env" "$dir/env.backup"; else warn ".env nicht gefunden – die Schlüssel (JWT_SECRET, SECRET_KEY, NODERED_CREDENTIAL_SECRET) müssen separat gesichert sein"; fi
+if [ -f "$ROOT/.env" ]; then cp "$ROOT/.env" "$dir/env.backup"; else warn ".env nicht gefunden – die Schlüssel (JWT_SECRET, SECRET_KEY) müssen separat gesichert sein"; fi
 
 step="Prüfsummen"
 {
@@ -58,7 +49,7 @@ step="Prüfsummen"
 
 size=$(du -sb "$dir" | cut -f1)
 trap - ERR
-log_event backup true "$size" "$dir" "Datenbank$([ -f "$dir/nodered.tgz" ] && echo ', Node-RED')$([ -f "$dir/env.backup" ] && echo ', Schlüssel')"
+log_event backup true "$size" "$dir" "Datenbank$([ -f "$dir/env.backup" ] && echo ', Schlüssel')"
 say "Sicherung fertig: $dir ($((size / 1024 / 1024)) MB)"
 
 # Aufbewahrung: ältere als KEEP_DAYS entfernen, die neuesten KEEP_MIN bleiben immer

@@ -8,8 +8,11 @@ import { ActionDialog } from '../components/ActionDialog';
 import { Attachments } from '../components/Attachments';
 import { FieldRow } from '../components/Fields';
 import { FormDataInput, FormSchema, FormSchemaEditor } from '../components/FormBuilder';
+import { AutomationEditor, AutomationSpec } from '../components/AutomationEditor';
+import { ApprovalPanel, ApprovalRuleEditor, ApprovalSpec } from '../components/Approvals';
+import { FormLayout, FormLayoutEditor, ListLayout, ListLayoutEditor } from '../components/ViewEditor';
 import { History, One2Many } from '../components/Related';
-import { displayName, matches } from '../format';
+import { displayName, matches, relativeDay } from '../format';
 import { useMeta, useModel, useSession } from '../session';
 
 export function FormView() {
@@ -28,6 +31,9 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const qc = useQueryClient();
   const [params] = useSearchParams();
   const { data: models } = useMeta();
+  // „Anpassen“: wer Formulare und Listen einrichten darf
+  const viewSetting = useModel('view_setting');
+  const adjust = !!viewSetting && (viewSetting.access.create || viewSetting.access.write);
 
   const { data: record, error: loadError } = useQuery({
     queryKey: ['record', def.name, id],
@@ -38,7 +44,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const initialDraft = useMemo(() => {
     if (!isNew) return {};
     const d: Record<string, unknown> = {};
-    for (const f of def.fields) if (f.default !== undefined) d[f.key] = f.default;
+    for (const f of def.fields) if (f.default !== undefined) d[f.key] = f.type === 'date' ? relativeDay(f.default) : f.default;
     for (const [k, v] of params) {
       if (!k.startsWith('default.')) continue;
       const f = def.fields.find((x) => x.key === k.slice(8));
@@ -102,7 +108,10 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       qc.invalidateQueries({ queryKey: ['list'] });
       qc.invalidateQueries({ queryKey: ['count'] });
       qc.invalidateQueries({ queryKey: ['history', def.name, rec.id] });
+      // Änderung nach einer Freigabe macht sie ungültig
+      qc.invalidateQueries({ queryKey: ['approvals', def.name, rec.id] });
       if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['meta'] });
+      if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['viewbase'] });
       setDraft({});
       setDraftDisplay({});
       setFieldErrors({});
@@ -135,6 +144,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     qc.invalidateQueries({ queryKey: ['attachments', def.name, id] });
     qc.invalidateQueries({ queryKey: ['list'] });
     qc.invalidateQueries({ queryKey: ['record'] });
+    qc.invalidateQueries({ queryKey: ['approvals', def.name, id] });
     // Aktion hat einen neuen Beleg erzeugt (z. B. Rechnung aus Auftrag): direkt dorthin
     if (res.download) download(`/attachments/${res.download}`).catch(() => undefined);
     if (res.open) navigate(`/m/${res.open.model}/${res.open.id}`, { state: { flash: res.message } });
@@ -196,9 +206,12 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
 
   // Felder mit Feldrecht, die der Benutzer nicht sehen darf, nur zeigen, wenn es der eigene Datensatz ist (dann kommen Werte mit)
   const ownRecord = (f: FieldMeta) => !!f.restricted?.self && values[f.restricted.self] === me?.id;
-  const visible = (f: FieldMeta) => !f.hidden && (!f.restricted || f.restricted.canSee || ownRecord(f)) && matches(f.showIf, values);
+  const visible = (f: FieldMeta) =>
+    !f.hidden && !f.formHidden && (!f.restricted || f.restricted.canSee || ownRecord(f)) && matches(f.showIf, values) && matches(f.viewIf, values);
   const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
   const title = isNew ? `${def.label} anlegen` : displayName(record, def.displayField);
+  // Editor für Formulare und Listen braucht die volle Breite (Verlauf darunter)
+  const wide = def.fields.some((f) => f.widget === 'formlayout');
 
   return (
     <div className="page form-page">
@@ -218,7 +231,14 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
             def.actions
               .filter((a) => matches(a.visibleIf, record))
               .map((a) => (
-                <button key={a.key} type="button" className={`btn${a.primary ? ' primary' : ''}`} disabled={dirty} title={dirty ? 'Erst speichern' : undefined} onClick={() => startAction(a)}>
+                <button
+                  key={a.key}
+                  type="button"
+                  className={`btn${a.primary ? ' primary' : ''}`}
+                  disabled={dirty}
+                  title={dirty ? 'Erst speichern' : a.approval ? 'Braucht unter Umständen eine Freigabe – siehe Freigabe-Leiste' : undefined}
+                  onClick={() => startAction(a)}
+                >
                   {a.label}
                 </button>
               ))}
@@ -250,6 +270,11 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
               {record?.active === false ? 'Wiederherstellen' : 'Archivieren'}
             </button>
           )}
+          {adjust && def.name !== 'view_setting' && (
+            <Link className="btn" to={`/anpassen/${def.name}`} title="Formular für alle anpassen: Felder anordnen, ausblenden, Pflichtfelder, Vorbelegungen">
+              Anpassen
+            </Link>
+          )}
           {!isNew && def.access.delete && !locked && (
             <button
               type="button"
@@ -268,6 +293,19 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
         </p>
       )}
 
+      {!isNew && def.actions.some((a) => a.approval) && (
+        <ApprovalPanel
+          model={def.name}
+          id={Number(id)}
+          dirty={dirty}
+          onMessage={setMessage}
+          onChanged={() => {
+            qc.invalidateQueries({ queryKey: ['history', def.name, id] });
+            qc.invalidateQueries({ queryKey: ['record', def.name, id] });
+          }}
+        />
+      )}
+
       {def.duplicateCheck && canEdit && (
         <DuplicateHint
           model={def.name}
@@ -278,7 +316,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
         />
       )}
 
-      <div className="form-layout">
+      <div className={`form-layout${wide ? ' wide' : ''}`}>
         <form id="record-form" className="sheet" onSubmit={submit} noValidate>
           {sections.map((s) => (
             <section key={s.key} className={`sheet-section${s.fields.some((f) => f.type === 'one2many' || f.type === 'json') ? ' full' : ''}`}>
@@ -297,6 +335,44 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                   />
                 ) : f.type === 'json' && f.widget === 'formschema' ? (
                   <FormSchemaEditor key={f.key} value={values[f.key] as FormSchema | undefined} readOnly={!canEdit} error={fieldErrors[f.key]} onChange={(v) => change(f.key, v)} />
+                ) : f.type === 'json' && f.widget === 'formlayout' ? (
+                  <FormLayoutEditor
+                    key={f.key}
+                    model={values.model as string | undefined}
+                    value={values[f.key] as FormLayout | null | undefined}
+                    readOnly={!canEdit}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                  />
+                ) : f.type === 'json' && f.widget === 'listlayout' ? (
+                  <ListLayoutEditor
+                    key={f.key}
+                    model={values.model as string | undefined}
+                    value={values[f.key] as ListLayout | null | undefined}
+                    readOnly={!canEdit}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                  />
+                ) : f.type === 'json' && f.widget === 'approval' ? (
+                  <ApprovalRuleEditor
+                    key={f.key}
+                    record={values}
+                    value={values[f.key] as Partial<ApprovalSpec> | null | undefined}
+                    readOnly={!canEdit}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                    onAction={(k) => change('action', k)}
+                  />
+                ) : f.type === 'json' && f.widget === 'automation' ? (
+                  <AutomationEditor
+                    key={f.key}
+                    record={{ ...values, id }}
+                    value={values[f.key] as Partial<AutomationSpec> | undefined}
+                    readOnly={!canEdit}
+                    dirty={dirty}
+                    error={fieldErrors[f.key]}
+                    onChange={(v) => change(f.key, v)}
+                  />
                 ) : (
                   <FieldRow
                     key={f.key}

@@ -14,7 +14,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ActionMeta, api, download, FieldMeta, ListResult, ModelMeta, Rec, saveFile } from '../api';
 import { ActionDialog } from '../components/ActionDialog';
 import { formatValue, matches, stateTone } from '../format';
-import { ViewSwitch } from '../components/ViewSwitch';
+import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { KanbanView } from './KanbanView';
 import { useModel } from '../session';
 
@@ -58,7 +58,12 @@ export function ListView() {
 
 /* ───────────── Spalten-Einstellungen je Liste im Browser merken ───────────── */
 
+/**
+ * v2: nur die eigenen Abweichungen vom Standard der Liste – so kommt ein geänderter Standard („Liste anpassen“) auch bei
+ * allen an, die ihre Spalten schon einmal angefasst haben. Ältere Einträge (alle Spalten) werden beim Laden umgerechnet.
+ */
 interface Prefs {
+  v?: 2;
   visibility: VisibilityState;
   sizing: ColumnSizingState;
 }
@@ -88,7 +93,8 @@ function List({ def }: { def: ModelMeta }) {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
-  const sort = params.get('sort') ?? '';
+  // ohne Angabe in der Adresse sortiert der Server nach dem Standard aus „Liste anpassen“ – den hier auch anzeigen
+  const sort = params.get('sort') ?? def.defaultSort ?? '';
   const active = params.get('active') ?? 'true';
   const page = Number(params.get('page') ?? '0');
   const [search, setSearch] = useState(q);
@@ -103,11 +109,20 @@ function List({ def }: { def: ModelMeta }) {
     setMessage({ kind: 'ok', text: res.message });
   }
 
-  const fields = useMemo(() => def.fields.filter(COLUMN_TYPES), [def]);
+  // Spalten in der Reihenfolge der Liste (Standard oder „Liste anpassen“), danach alle übrigen
+  const fields = useMemo(() => {
+    const all = def.fields.filter(COLUMN_TYPES);
+    const order = def.listColumns ?? [];
+    return [...order.flatMap((k) => all.filter((f) => f.key === k)), ...all.filter((f) => !order.includes(f.key))];
+  }, [def]);
   const initial = useMemo(() => {
     const stored = loadPrefs(model);
     const visibility: VisibilityState = {};
-    for (const f of fields) visibility[f.key] = stored?.visibility[f.key] ?? f.list;
+    for (const f of fields) {
+      const own = stored?.visibility[f.key];
+      // alter Eintrag ohne v2: nur zählen, was vom Standard abweicht
+      visibility[f.key] = own !== undefined && (stored?.v === 2 || own !== f.list) ? own : f.list;
+    }
     return { visibility, sizing: stored?.sizing ?? {} };
   }, [model, fields]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(initial.visibility);
@@ -125,7 +140,10 @@ function List({ def }: { def: ModelMeta }) {
     return () => document.removeEventListener('click', close);
   }, []);
 
-  useEffect(() => savePrefs(model, { visibility: columnVisibility, sizing: columnSizing }), [model, columnVisibility, columnSizing]);
+  useEffect(() => {
+    const own = Object.fromEntries(fields.filter((f) => columnVisibility[f.key] !== undefined && columnVisibility[f.key] !== f.list).map((f) => [f.key, columnVisibility[f.key]]));
+    savePrefs(model, { v: 2, visibility: own, sizing: columnSizing });
+  }, [model, fields, columnVisibility, columnSizing]);
   useEffect(() => setSearch(q), [q]);
 
   function update(changes: Record<string, string | null>) {
@@ -147,7 +165,7 @@ function List({ def }: { def: ModelMeta }) {
   // Filter der Liste – gilt auch für den Export
   const filterQuery = new URLSearchParams();
   if (q) filterQuery.set('q', q);
-  if (sort) filterQuery.set('sort', sort);
+  if (params.get('sort')) filterQuery.set('sort', sort);
   filterQuery.set('active', active);
   for (const [k, v] of params) if (k.startsWith('f.')) filterQuery.set(k, v);
 
@@ -233,8 +251,9 @@ function List({ def }: { def: ModelMeta }) {
   const filtered = [...params.keys()].some((k) => k.startsWith('f.'));
 
   function toggleSort(key: string) {
-    const next = sort === key ? `-${key}` : sort === `-${key}` ? null : key;
-    update({ sort: next, page: null });
+    // auf, ab, zurück zum Standard; die Spalte der Standardsortierung wechselt nur zwischen auf und ab
+    const next = sort === key ? `-${key}` : sort === `-${key}` ? (def.defaultSort?.replace(/^-/, '') === key ? key : '') : key;
+    update({ sort: !next || next === def.defaultSort ? null : next, page: null });
   }
 
   async function runExport(format: 'xlsx' | 'csv', onlySelected: boolean) {
@@ -317,6 +336,7 @@ function List({ def }: { def: ModelMeta }) {
               <option value="all">Alle</option>
             </select>
           )}
+          <AdjustLink def={def} list />
           <details className="menu">
             <summary className="btn">Spalten</summary>
             <div className="menu-panel" role="group" aria-label="Sichtbare Spalten">

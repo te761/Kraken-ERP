@@ -31,6 +31,7 @@ const CONSTRAINT_MESSAGES: Record<string, [string, string?]> = {
   leaves_no_overlap: ['In diesem Zeitraum ist schon eine Abwesenheit beantragt oder genehmigt', 'dateFrom'],
   attendances_no_overlap: ['Die Zeiten überschneiden sich mit einer anderen Anwesenheit', 'checkIn'],
   employees_deputy_not_self_ck: ['Niemand kann sich selbst vertreten', 'deputyId'],
+  approval_requests_rule_id_fkey: ['Zu dieser Regel gibt es schon Freigaben – bitte ausschalten statt löschen', 'active'],
   driver_licenses_employee_uq: ['Für diesen Mitarbeiter ist schon ein Führerschein erfasst – bitte den vorhandenen ändern (oder archivieren)', 'employeeId'],
 };
 
@@ -51,10 +52,58 @@ export function uniqueField(detail: string | undefined): string | undefined {
 }
 const camel = (c: string) => c.replace(/_([a-z0-9])/g, (_, x: string) => x.toUpperCase());
 
-/** Meldung einer Geschäftsregel aus einem Datenbank-Trigger (SQLSTATE KR409/KR400), sonst undefined */
+const RULE_STATUS: Record<string, number> = { KR400: 400, KR403: 403, KR409: 409 };
+
+/** Meldung einer Geschäftsregel aus einem Datenbank-Trigger (SQLSTATE KR409/KR400/KR403), sonst undefined */
 export function ruleMessage(err: unknown): string | undefined {
   const pg = (err as { cause?: { code?: string; message?: string } })?.cause ?? (err as { code?: string; message?: string });
-  return pg?.code === 'KR409' || pg?.code === 'KR400' ? pg.message : undefined;
+  return pg?.code && RULE_STATUS[pg.code] ? pg.message : undefined;
+}
+
+export interface ErrorBody {
+  message: string;
+  fields?: Record<string, string>;
+  ref?: string;
+}
+
+/**
+ * Validierungs- und Datenbankfehler als verständliche Antwort (Status und Meldung) – für die API und die Automatisierungen
+ * (Protokoll der Läufe, Antwort des Webformulars). Unbekannte Fehler: „Interner Fehler“ mit Kennung, Einzelheiten nur im Protokoll.
+ */
+export function errorBody(err: unknown, log: Logger): { status: number; body: ErrorBody } {
+  if (err instanceof HttpException) {
+    const body = err.getResponse();
+    return { status: err.getStatus(), body: typeof body === 'string' ? { message: body } : (body as ErrorBody) };
+  }
+  if (err instanceof ZodError) return { status: 400, body: { message: 'Bitte die markierten Felder prüfen', fields: fieldErrors(err) } };
+  // drizzle verpackt den pg-Fehler in `cause`
+  const pg = (err as { cause?: { code?: string; detail?: string; constraint?: string } })?.cause ?? (err as { code?: string });
+  // Geschäftsregeln aus Datenbank-Triggern (SQLSTATE KR409 = gesperrt, KR400 = ungültig, KR403 = nicht erlaubt): Meldung direkt anzeigen
+  const code = pg && 'code' in pg ? pg.code : undefined;
+  if (code && RULE_STATUS[code]) {
+    const msg = (pg as { message?: string }).message ?? (err as Error).message;
+    // HINT = betroffenes Feld, damit die Oberfläche es markiert
+    const hint = (pg as { hint?: string }).hint;
+    return { status: RULE_STATUS[code], body: { message: msg, ...(hint && /^([a-zA-Z.]+|x_[a-z0-9_]+)$/.test(hint) ? { fields: { [hint]: msg } } : {}) } };
+  }
+  const constraint = (pg as { constraint?: string }).constraint;
+  const special = constraint ? CONSTRAINT_MESSAGES[constraint] : undefined;
+  if (known_(code) && special) {
+    return { status: PG_MESSAGES[code!][0], body: { message: special[0], ...(special[1] ? { fields: { [special[1]]: special[0] } } : {}) } };
+  }
+  const known = code ? PG_MESSAGES[code] : undefined;
+  if (known) {
+    // Die Datenbank-Details („Key (login)=(max@firma.de) already exists“, „Failing row contains (…)“) gehen nie an den
+    // Aufrufer: Sie enthalten Werte fremder Datensätze, auch aus anderen Unternehmen (Issue #7). Nur das betroffene Feld
+    // wird genannt, damit das Formular es markiert – ohne Wert, Tabelle oder Name der Bedingung.
+    const field = code === '23505' ? uniqueField((pg as { detail?: string }).detail) : undefined;
+    return { status: known[0], body: { message: known[1], ...(field ? { fields: { [field]: known[1] } } : {}) } };
+  }
+  if (code && PG_BAD_INPUT.has(code)) return { status: 400, body: { message: 'Ein Wert hat ein ungültiges Format oder liegt außerhalb des erlaubten Bereichs' } };
+  // ohne SQL-Parameter und Datenwerte (Issue #12); die Kennung steht in Antwort und Protokoll, damit sich beides zuordnen lässt
+  const ref = randomBytes(4).toString('hex');
+  log.error(`[${ref}] ${errText(err)}`);
+  return { status: 500, body: { message: 'Interner Fehler', ref } };
 }
 
 /** Wandelt Validierungs- und Datenbankfehler in verständliche Antworten um. */
@@ -64,48 +113,7 @@ export class ErrorFilter implements ExceptionFilter {
 
   catch(err: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
-    if (err instanceof HttpException) {
-      const body = err.getResponse();
-      res.status(err.getStatus()).json(typeof body === 'string' ? { message: body } : body);
-      return;
-    }
-    if (err instanceof ZodError) {
-      res.status(400).json({ message: 'Bitte die markierten Felder prüfen', fields: fieldErrors(err) });
-      return;
-    }
-    // drizzle verpackt den pg-Fehler in `cause`
-    const pg = (err as { cause?: { code?: string; detail?: string; constraint?: string } })?.cause ?? (err as { code?: string });
-    // Geschäftsregeln aus Datenbank-Triggern (SQLSTATE KR409 = gesperrt, KR400 = ungültig): Meldung direkt anzeigen
-    const code = pg && 'code' in pg ? pg.code : undefined;
-    if (code === 'KR409' || code === 'KR400') {
-      const msg = (pg as { message?: string }).message ?? (err as Error).message;
-      // HINT = betroffenes Feld, damit die Oberfläche es markiert
-      const hint = (pg as { hint?: string }).hint;
-      res.status(code === 'KR409' ? 409 : 400).json({ message: msg, ...(hint && /^([a-zA-Z.]+|x_[a-z0-9_]+)$/.test(hint) ? { fields: { [hint]: msg } } : {}) });
-      return;
-    }
-    const constraint = (pg as { constraint?: string }).constraint;
-    const special = constraint ? CONSTRAINT_MESSAGES[constraint] : undefined;
-    if (known_(code) && special) {
-      res.status(PG_MESSAGES[code!][0]).json({ message: special[0], ...(special[1] ? { fields: { [special[1]]: special[0] } } : {}) });
-      return;
-    }
-    const known = code ? PG_MESSAGES[code] : undefined;
-    if (known) {
-      // Die Datenbank-Details („Key (login)=(max@firma.de) already exists“, „Failing row contains (…)“) gehen nie an den
-      // Aufrufer: Sie enthalten Werte fremder Datensätze, auch aus anderen Unternehmen (Issue #7). Nur das betroffene Feld
-      // wird genannt, damit das Formular es markiert – ohne Wert, Tabelle oder Name der Bedingung.
-      const field = code === '23505' ? uniqueField((pg as { detail?: string }).detail) : undefined;
-      res.status(known[0]).json({ message: known[1], ...(field ? { fields: { [field]: known[1] } } : {}) });
-      return;
-    }
-    if (code && PG_BAD_INPUT.has(code)) {
-      res.status(400).json({ message: 'Ein Wert hat ein ungültiges Format oder liegt außerhalb des erlaubten Bereichs' });
-      return;
-    }
-    // ohne SQL-Parameter und Datenwerte (Issue #12); die Kennung steht in Antwort und Protokoll, damit sich beides zuordnen lässt
-    const ref = randomBytes(4).toString('hex');
-    this.log.error(`[${ref}] ${errText(err)}`);
-    res.status(500).json({ message: 'Interner Fehler', ref });
+    const { status, body } = errorBody(err, this.log);
+    res.status(status).json(body);
   }
 }

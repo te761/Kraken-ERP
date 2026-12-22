@@ -122,6 +122,19 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
     default: {
       if (field.widget === 'scan') return <ScanInput id={id} value={str} maxLength={field.maxLength} onChange={(v) => onChange(v)} />;
       const type = field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : field.type === 'url' ? 'url' : 'text';
+      // Vorschläge (z. B. vorhandene Menüs): auswählen oder frei eingeben
+      if (field.suggestions?.length) {
+        return (
+          <>
+            <input id={id} type={type} maxLength={field.maxLength} value={str} list={`${id}-suggest`} autoComplete="off" onChange={(e) => onChange(e.target.value)} />
+            <datalist id={`${id}-suggest`}>
+              {field.suggestions.map((v) => (
+                <option key={v} value={v} />
+              ))}
+            </datalist>
+          </>
+        );
+      }
       return <input id={id} type={type} maxLength={field.maxLength} value={str} onChange={(e) => onChange(e.target.value)} />;
     }
   }

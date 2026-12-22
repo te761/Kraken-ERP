@@ -129,7 +129,7 @@ Unterschriftsfeldern für die Abnahme der Beseitigung.
 | Faktura | lesen, anlegen, ändern | lesen |
 | Tickets bearbeiten | lesen | lesen, anlegen (Mängelanzeigen von Kunden) |
 | Monteur | – | nur die zugewiesenen: lesen, „behoben“ melden |
-| Vertrieb, Einkauf, Nur Lesen, Prozesse (Node-RED) | lesen | lesen |
+| Vertrieb, Einkauf, Nur Lesen, Dienstzugang (API) | lesen | lesen |
 
 Abschließen, zurückweisen und wieder öffnen braucht „defect.create“ – Monteure melden nur „behoben“.
 

@@ -14,8 +14,6 @@ export interface AppEntry {
   label: string;
   icon: string;
   model?: string;
-  /** öffnet in neuem Fenster (z. B. Node-RED) */
-  external?: boolean;
 }
 export interface AppDef {
   name: string;
@@ -48,6 +46,7 @@ const APP_ICON: Record<string, string> = {
   Arbeitssicherheit: 'shield',
   Zeiterfassung: 'clock',
   Einstellungen: 'settings',
+  Freigaben: 'check',
   Dashboards: 'chart',
 };
 
@@ -99,6 +98,8 @@ export function useApps(): AppDef[] {
     for (const m of models) {
       // versteckte Modelle (z. B. Positionen) gehören zur App, stehen aber nicht im Menü
       const a = app(m.app);
+      // neues Menü eines eigenen Bereichs: Symbol des ersten Bereichs
+      if (!a.icon && m.icon) a.icon = m.icon;
       a.models.push(m);
       if (!m.hideInMenu) a.entries.push({ to: modelLink(m.name), label: m.labelPlural, icon: m.icon ?? '', model: m.name });
     }
@@ -112,7 +113,6 @@ export function useApps(): AppDef[] {
       app('Einstellungen').entries.push({ to: '/einstellungen/module', label: 'Module', icon: 'columns' });
       app('Einstellungen').entries.push({ to: '/einstellungen/system', label: 'System', icon: 'settings' });
       app('Einstellungen').entries.push({ to: '/einstellungen/pakete', label: 'Vorlagenpakete', icon: 'box' });
-      app('Einstellungen').entries.push({ to: '/prozesse/', label: 'Prozesse (Node-RED)', icon: 'flow', external: true });
     }
     // Übersicht (Dashboard) als erster Menüpunkt jeder App, die eine hat
     for (const d of dashboards?.items ?? []) {
@@ -138,10 +138,10 @@ export function appOfPath(apps: AppDef[], pathname: string): AppDef | undefined 
   const m = /^\/m\/([^/?]+)/.exec(pathname);
   if (m) return apps.find((a) => a.models.some((x) => x.name === m[1])) ?? undefined;
   const decoded = decodeURIComponent(pathname);
-  const exact = apps.find((a) => a.entries.some((e) => !e.external && decodeURIComponent(e.to) === decoded));
+  const exact = apps.find((a) => a.entries.some((e) => decodeURIComponent(e.to) === decoded));
   if (exact) return exact;
   // App-Übersichten gehören zur App, nicht zu „Dashboards“
   const appDash = /^\/dashboards\/app\/([^/]+)/.exec(decoded);
   if (appDash) return apps.find((a) => a.name === appDash[1]);
-  return apps.find((a) => a.entries.some((e) => !e.external && e.to !== '/' && (pathname === e.to || pathname.startsWith(`${e.to}/`))));
+  return apps.find((a) => a.entries.some((e) => e.to !== '/' && (pathname === e.to || pathname.startsWith(`${e.to}/`))));
 }

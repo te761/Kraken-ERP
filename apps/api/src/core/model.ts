@@ -69,6 +69,8 @@ export interface FieldDef {
   showIf?: Record<string, unknown>;
   /** Technisches Feld: nicht in Formular und Liste zeigen (z. B. von der Datenbank gepflegte Sperre). */
   hidden?: boolean;
+  /** char: Vorschläge zum Auswählen, die Eingabe bleibt frei (z. B. vorhandene Menüs) */
+  suggest?: () => string[];
   /** json: Eingabe-Baustein der Oberfläche, z. B. „formdata“ (Formular ausfüllen) oder „formschema“ (Vorlage bauen) */
   widget?: string;
   /**
@@ -116,8 +118,13 @@ export interface UserContext {
    */
   allCompanyIds?: number[];
   permissions: Set<string>;
-  /** Herkunft bei Dienstzugängen (Node-RED: Ablauf und Baustein, Kopf „X-Kraken-Source“) – steht im Verlauf (Issue #10) */
+  /**
+   * Herkunft einer Änderung, steht im Verlauf (Issue #10): bei Automatisierungen die Regel, bei Dienstzugängen
+   * (API-Schlüssel) die Angabe im Kopf „X-Kraken-Source“
+   */
   source?: string | null;
+  /** Läuft im Auftrag einer Automatisierung: deren Nummer und Tiefe der Kette (Schutz vor Schleifen, siehe userTransaction) */
+  automation?: { id: number; depth: number };
 }
 
 export interface HookContext {

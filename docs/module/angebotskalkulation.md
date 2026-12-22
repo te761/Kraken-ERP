@@ -96,7 +96,7 @@ Kalkulation und zählen unter „Positionen ohne Kalkulation“.
 
 Einzelkosten, Zuschläge, kalkulierte Preise, Deckungsbeitrag und Preisblätter sieht nur, wer das Recht
 **„sale_order.costing“** hat (Administratoren sowieso). Alle anderen, die Angebote lesen dürfen (z. B. Tickets
-bearbeiten, Node-RED), sehen diese Felder leer. Wer kalkuliert, sieht den Mittellohn – auch wenn er aus dem Kostensatz
+bearbeiten, Dienstzugang), sehen diese Felder leer. Wer kalkuliert, sieht den Mittellohn – auch wenn er aus dem Kostensatz
 des Unternehmens kommt. In SQL-Dashboards fehlen Kalkulationsschemata, Ansätze und die Kalkulationsfelder von Aufträgen
 und Positionen für alle.
 

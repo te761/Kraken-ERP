@@ -1,6 +1,6 @@
 # Kraken
 
-**Kraken** ist ein ERP für Handwerks- und Netzbaubetriebe – viele Arme, ein Kopf: Stammdaten, Projekte, Einsatzplanung, Außendienst und Faktura in einem System. Daten aus Odoo lassen sich übernehmen. Alle Prozesse lassen sich im Prozess-Editor (Node-RED) ohne Programmierung anpassen.
+**Kraken** ist ein ERP für Handwerks- und Netzbaubetriebe – viele Arme, ein Kopf: Stammdaten, Projekte, Einsatzplanung, Außendienst und Faktura in einem System. Daten aus Odoo lassen sich übernehmen. Abläufe automatisieren Administratoren und Prozessverantwortliche ohne Programmierung mit **Automatisierungen** (Auslöser, Bedingungen, Aktionen – direkt in Kraken).
 
 *English: see [About Kraken (English)](#about-kraken-english) below.*
 
@@ -18,18 +18,19 @@ Danach ist die Oberfläche unter `http://<server>:8080` erreichbar. Beim ersten 
 | `db` | PostgreSQL 16, Daten im Volume `pgdata` |
 | `api` | Backend (Node.js/NestJS), nur intern erreichbar |
 | `web` | Oberfläche (React) hinter nginx, leitet `/api` an das Backend weiter |
+| `gotenberg` | Umwandlung Word/Excel/PowerPoint → PDF für QM-Dokumente, nur intern erreichbar |
 
 ## Dokumentation
 
 **Betrieb und Einrichtung**
-- [Betrieb: Sicherung, Wiederherstellung, Update, Prozess-Editor absichern](docs/betrieb.md)
+- [Betrieb: Sicherung, Wiederherstellung, Update](docs/betrieb.md)
 - [Einrichtung: E-Mail-Eingang, Stempel-Kiosk, Benachrichtigungen, Anmeldung über AD/LDAP/Entra, Zwei-Faktor-Anmeldung](docs/einrichtung.md)
 - [Daten aus Odoo übernehmen](docs/odoo-import.md) · [Demodaten](docs/demodaten.md)
 
 **Entwicklung**
 - [Mitmachen](CONTRIBUTING.md) · [Verhaltenskodex](CODE_OF_CONDUCT.md)
 - [Entwickeln, Aufbau, Modelle beschreiben](docs/entwicklung.md) · [Bibliotheken und Lizenzen](BIBLIOTHEKEN.md)
-- [Branchenneutral: eigene Felder, Vorlagenpakete, Module](docs/module/branchenneutral.md)
+- [Branchenneutral: eigene Felder und Bereiche, Formulare und Listen anpassen, Freigaberegeln, Vorlagenpakete, Module](docs/module/branchenneutral.md) · [Automatisierungen ohne Programmierung](docs/module/automatisierungen.md)
 
 **Funktionen je Bereich**
 - [Projekte, Aufgaben, Einsatzplanung](docs/module/projekte-einsatzplanung.md) · [Nachkalkulation je Projekt](docs/module/nachkalkulation.md) · [Abnahme und Mängel (Gewährleistung)](docs/module/abnahme-maengel.md) · [Genehmigungen und Auskünfte](docs/module/genehmigungen.md) · [Geschäftsbereiche, Projektvorlagen, Geräte](docs/module/geschaeftsbereiche-vorlagen.md)
@@ -82,11 +83,25 @@ interface and the documentation are **in German**, and several features are buil
   filters, in Outlook, Google Calendar or on the phone; secret per-user links, permissions checked on every fetch
 - Sign-in via Active Directory/LDAP or OpenID Connect (e.g. Microsoft Entra), two-factor sign-in with an authenticator app (TOTP, recovery codes, required per role), optional modules per company
 - Import from Odoo (API or CSV), with a mapping file for your own Studio fields ([docs/odoo-import.md](docs/odoo-import.md))
-- Process automation without code in an embedded Node-RED editor
+- Automation rules without code, built into the app (similar to Odoo Studio's automation rules): triggers on create,
+  change, status change, schedules (per record, as a summary or grouped per person) and public web forms; conditions;
+  actions to notify, add a note, send an e-mail with PDF, set fields, create a record, press a button or look up records;
+  placeholders, a test run, a run log and loop protection. Rules act with the rights of the person who set them up
+- Form and list editor for administrators (like Odoo Studio): drag fields between sections, add sections and custom
+  fields, rename, hide, make required, show only when another field matches, default values; list columns and default
+  sort. Required fields and defaults also apply to the API, imports and automation rules
+- Custom areas without code (like creating an app in Odoo Studio): e.g. "inspection reports" in the projects menu or a
+  new menu of its own, with optional numbering, a board by phases, a calendar and a responsible person; fields are added
+  in the form editor. Rights per role, history, notes, files, search, export, PDF, dashboards and automation rules work
+  as for built-in areas. A link field can show its records as a list on the linked record (e.g. reports on the project)
+- Approval rules (like Odoo Studio's approval rules): a button, e.g. "Order" on purchase orders above 5,000 €, needs
+  approval by a role or person first; conditions as in automation rules, four-eyes principle, notifications, an
+  approval bar on the record (request, approve, reject, withdraw) and an approvals inbox. Applies to bulk actions and
+  automation rules too; an approval is used up when the button runs and lapses when the record changes
 - Native Android and iOS apps (to be published separately)
 
-**Stack:** NestJS (Node.js) and PostgreSQL 16 with Drizzle ORM, React web app with offline support, Node-RED, all in
-Docker Compose.
+**Stack:** NestJS (Node.js) and PostgreSQL 16 with Drizzle ORM, React web app with offline support, all in Docker
+Compose.
 
 **Quick start:** `cp .env.example .env`, set the passwords and keys (production refuses to start with example values),
 then `docker compose up -d --build` and open `http://<server>:8080`. The first start creates the company and the

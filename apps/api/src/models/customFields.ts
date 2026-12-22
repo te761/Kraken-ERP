@@ -1,6 +1,6 @@
 /**
  * Eigene Felder (wie Odoo Studio): Administratoren legen in der Oberfläche Felder an Bereichen an
- * (z. B. eine Kundennummer des Auftraggebers an Aufgaben). Sie erscheinen in Formular, Liste, Suche, Filter, Export, API und Node-RED.
+ * (z. B. eine Kundennummer des Auftraggebers an Aufgaben). Sie erscheinen in Formular, Liste, Suche, Filter, Export, API und Automatisierungen.
  * Werte stehen im JSONB <tabelle>.custom; Prüfung in der Datenbank (Migration 0044).
  */
 import { customFields } from '../db/schema';
@@ -62,7 +62,7 @@ export const customFieldModel = defineModel({
       list: true,
       search: true,
       group: 'main',
-      help: 'Leer = aus der Bezeichnung. In API, Export und Node-RED heißt das Feld x_<Kürzel>. Später nicht änderbar.',
+      help: 'Leer = aus der Bezeichnung. In API und Export heißt das Feld x_<Kürzel>. Später nicht änderbar.',
     },
     type: { label: 'Typ', type: 'selection', required: true, list: true, options: CUSTOM_FIELD_TYPES, group: 'main', help: 'Später nicht änderbar' },
     optionsText: {
@@ -89,6 +89,13 @@ export const customFieldModel = defineModel({
     options: { label: 'Auswahlwerte (gelesen)', type: 'json', readonly: true, hidden: true },
     tableName: { label: 'Tabelle', type: 'char', readonly: true, hidden: true },
     relationTable: { label: 'Tabelle des Ziels', type: 'char', readonly: true, hidden: true },
+    showOnTarget: {
+      label: 'Beim verknüpften Datensatz als Liste zeigen',
+      type: 'bool',
+      group: 'show',
+      showIf: { type: 'many2one' },
+      help: 'Z. B. Feld „Projekt“ an Prüfberichten: am Projekt erscheint die Liste seiner Prüfberichte',
+    },
     importKey: { label: 'Feld beim Import', type: 'char', maxLength: 100, group: 'more', help: 'Name des Feldes in der Fremd-Software, z. B. ein x_studio_…-Feld aus Odoo (die Zuordnungsdatei des Imports kann ihn für einen Lauf überschreiben)' },
   },
   hooks: {

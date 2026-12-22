@@ -16,7 +16,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ListResult, ModelMeta, Rec } from '../api';
 import { PageHead } from '../components/PageHead';
 import { SubscribeCalendar } from '../components/SubscribeCalendar';
-import { ViewSwitch } from '../components/ViewSwitch';
+import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { formatValue } from '../format';
 import { useModel } from '../session';
 
@@ -173,6 +173,7 @@ export default function CalendarView({ def }: { def: ModelMeta }) {
         sub={chosen ? String(chosen.fullName ?? chosen.name ?? '') : undefined}
       >
         <ViewSwitch def={def} current="calendar" />
+          <AdjustLink def={def} />
         <button type="button" className="btn" title="Diesen Kalender in Outlook, Google oder auf dem Handy anzeigen (ICS-Abo)" onClick={() => setSubscribing(true)}>
           Abonnieren
         </button>

@@ -33,6 +33,9 @@ import { renderEInvoice } from '../inbox/einvoice-view';
 import { RecordsService } from './records.service';
 import { allModels, canSeeField, columns, getModel, hasPermission, PERMISSION_ACTIONS } from './registry';
 import { isModelOn, isModuleOn } from './modules';
+import { mayNote, modelFor, requiresOk } from './access';
+import { arrange, listColumns, listSort, tweakOf } from './views';
+import { rulesFor } from './approvals';
 
 @Controller()
 export class RecordsController {
@@ -43,7 +46,8 @@ export class RecordsController {
   meta(@CurrentUser() user: UserContext) {
     return allModels()
       .filter((m) => hasPermission(user.permissions, m.name, 'read') && isModelOn(m.name))
-      .map((m) => ({
+      .map((m) => ({ m, view: arrange(m), cols: listColumns(m) }))
+      .map(({ m, view, cols }) => ({
         name: m.name,
         label: m.label,
         labelPlural: m.labelPlural,
@@ -66,6 +70,8 @@ export class RecordsController {
             primary: !!a.primary,
             bulk: a.bulk || undefined,
             hasDefaults: !!a.defaults,
+            // Freigaberegel am Knopf: das Formular zeigt die Freigabe-Leiste
+            approval: rulesFor(m.name, a.key).length ? true : undefined,
             input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, hidden: f.hidden || undefined, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
         listActions: (m.listActions ?? [])
@@ -81,27 +87,34 @@ export class RecordsController {
         orgChart: m.orgChart,
         calendar: m.calendar,
         archivable: !!columns(m).active,
-        groups: m.groups ?? [],
+        // Formular und Liste wie unter „Anpassen“ eingerichtet (core/views.ts)
+        groups: view.groups,
+        listColumns: cols,
+        defaultSort: listSort(m),
         access: {
           ...Object.fromEntries(PERMISSION_ACTIONS.map(([a]) => [a, hasPermission(user.permissions, m.name, a)])),
           note: hasPermission(user.permissions, m.name, 'write') || user.permissions.has('notes.write'),
         },
         // Verweise auf ausgeschaltete Module ausblenden
-        fields: Object.entries(m.fields).filter(([, f]) => !f.relation || isModelOn(f.relation)).map(([key, f]) => ({
+        fields: view.order.map((key) => [key, m.fields[key], tweakOf(m, key)] as const).filter(([, f]) => !f.relation || isModelOn(f.relation)).map(([key, f, t]) => ({
           key,
           label: f.label,
           type: f.type,
-          required: !!f.required,
+          required: !!f.required || !!t.required,
           readonly: !!f.readonly,
-          help: f.help,
+          help: t.help ?? f.help,
           maxLength: f.maxLength,
           options: f.options ? resolveOptions(f) : undefined,
+          suggestions: f.suggest?.(),
           relation: f.relation,
           inverse: f.inverse,
-          list: !!f.list,
+          list: cols.includes(key),
           search: !!f.search,
-          group: f.group,
+          group: view.groupOf.get(key),
           showIf: f.showIf,
+          // angepasst: im Formular ausgeblendet bzw. nur unter dieser Bedingung (zusätzlich zu showIf)
+          formHidden: t.hidden,
+          viewIf: t.showIf,
           hidden: !!f.hidden,
           widget: f.widget,
           domain: f.domain ? domainMeta(m, f.domain) : undefined,
@@ -109,7 +122,7 @@ export class RecordsController {
           custom: f.custom ? true : undefined,
           // Feldrecht: ohne das Recht bleiben die Werte leer (außer in der eigenen Zeile) – die Oberfläche blendet sie dann aus
           restricted: f.restricted ? { canSee: canSeeField(user, f), self: f.restricted.self } : undefined,
-          default: staticDefault(m, key),
+          default: t.default !== undefined ? t.default : staticDefault(m, key),
         })),
       }));
   }
@@ -119,7 +132,8 @@ export class RecordsController {
     const def = this.model(model, user, 'read');
     const limit = Math.min(Math.max(Number(query.limit) || 80, 1), 2000);
     const include = query.include ? query.include.split(',') : undefined;
-    return this.records.list(def, user, { ...listParams(query), limit, include });
+    // ohne Sortierung in der Adresse: Standardsortierung aus „Liste anpassen“, sonst die des Bereichs
+    return this.records.list(def, user, { ...listParams(query), sort: query.sort || listSort(def), limit, include });
   }
 
   /** Excel- oder CSV-Export mit denselben Filtern wie die Liste; optional nur ausgewählte Zeilen und Spalten. */
@@ -132,6 +146,7 @@ export class RecordsController {
   ) {
     const def = this.model(model, user, 'read');
     const params = listParams(query);
+    params.sort ||= listSort(def);
     if (query.ids) params.filters.id = query.ids;
     const { items } = await this.records.list(def, user, { ...params, offset: 0, limit: EXPORT_LIMIT });
     const fields = exportableFields(def, query.columns ? query.columns.split(',') : undefined);
@@ -185,9 +200,9 @@ export class RecordsController {
   @Post('models/:model/:id/notes')
   async note(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     const { text } = z.object({ text: z.string() }).parse(body);
-    // Notizen: Bearbeiten-Recht am Modell oder Lesen + „notes.write“ (Dienstzugang Node-RED); gesperrte Datensätze nie
+    // Notizen: Bearbeiten-Recht am Modell oder Lesen + „notes.write“ (z. B. Dienstzugang); gesperrte Datensätze nie
     const def = this.model(model, user, 'read');
-    if (!hasPermission(user.permissions, def.name, 'write') && !user.permissions.has('notes.write') && !user.permissions.has('*')) {
+    if (!mayNote(user, def)) {
       throw new ForbiddenException({ message: 'Dafür fehlen Ihnen die Rechte' });
     }
     await this.records.addNote(def, user, id, text);
@@ -352,14 +367,9 @@ export class RecordsController {
   }
 
   private model(name: string, user: UserContext, action: string): ModelDef {
-    const def = getModel(name);
-    if (!def) throw new NotFoundException({ message: `Unbekanntes Modell "${name}"` });
-    if (!isModelOn(def.name)) throw new NotFoundException({ message: `${def.labelPlural}: Modul ist ausgeschaltet` });
-    if (!hasPermission(user.permissions, def.name, action)) {
-      throw new ForbiddenException({ message: 'Dafür fehlen Ihnen die Rechte' });
-    }
-    return def;
+    return modelFor(name, user, action);
   }
+
 }
 
 /** Fester Standardwert der Spalte (z. B. true, 'DE', '19') als Vorbelegung für neue Datensätze. */
@@ -399,8 +409,3 @@ function contentDisposition(name: string, type: 'attachment' | 'inline' = 'attac
 }
 
 /** Zusatzrecht einer Aktion („modell.recht“) */
-function requiresOk(user: UserContext, requires?: string) {
-  if (!requires) return true;
-  const [model, action] = requires.split('.');
-  return hasPermission(user.permissions, model, action);
-}
