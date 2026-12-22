@@ -17,6 +17,7 @@ import { exportX84, importGaeb, importSummary } from '../billing/gaeb';
 import { LINE_CALC_FIELDS, ORDER_CALC_ACTIONS, ORDER_CALC_FIELDS } from './quote-costing';
 import { dunningMailDefaults, invoiceMailDefaults, sendDunningMail, sendInvoiceMail } from '../billing/mailing';
 import { mailConfigured } from '../notify/mailer';
+import { loadLayout } from '../core/printLayout';
 import { archivedPdf, archiveInvoice, postedDateHint, postingProblems, createInvoiceFromOrder, openDownPayments, datevExport, datevExportNotes, dunningLetter, importServices, invoiceDocument, withOz, servicesSummary, loadInvoice, openDunningFees, orderDocument, reverseInvoice } from '../billing/invoicing';
 
 export const TAX: Options = [
@@ -1105,7 +1106,7 @@ export const invoiceModel = defineModel({
   ],
   async pdfDocument(record, { tx }) {
     const d = await loadInvoice(tx, record.id as number);
-    const doc = invoiceDocument(d);
+    const doc = invoiceDocument(d, (await loadLayout(tx, d.inv.companyId)).doc('invoice'));
     const archived = d.inv.state !== 'draft' ? await archivedPdf(tx, d.inv.id) : undefined;
     return { ...doc, archived };
   },

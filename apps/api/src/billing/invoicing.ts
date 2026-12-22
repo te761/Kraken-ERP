@@ -20,7 +20,7 @@ import {
   partnerBanks,
   partners,
   projects,
-  saleOrderLines,
+  products, saleOrderLines,
   type GaebLineInfo,
   saleOrders,
   tasks,
@@ -36,6 +36,7 @@ import { UserError } from '../core/errors';
 import { splitTax } from './tax-split';
 import type { UserContext } from '../core/model';
 import { BRAND, formatDate, formatIban, GREY, mm, money, renderLetter } from '../core/pdf';
+import { arrange, COLUMN_WIDTH, CUSTOM_WIDTH, customText, infoRows, loadLayout, type ResolvedDoc, STANDARD_LAYOUT } from '../core/printLayout';
 import { buildXRechnung } from './xrechnung';
 import { lvStructure, type LvLine, type LvRow } from './structure';
 import { defaultSnippet, fillPlaceholders, snippetDocuments, type SnippetValues } from './snippets';
@@ -583,9 +584,10 @@ export async function loadInvoice(tx: Tx, id: number) {
   const [inv] = await tx.select().from(invoices).where(eq(invoices.id, id));
   if (!inv) throw new UserError('Rechnung nicht gefunden', 404);
   const lines = await tx
-    .select({ l: invoiceLines, uom: uoms.symbol })
+    .select({ l: invoiceLines, uom: uoms.symbol, code: products.defaultCode })
     .from(invoiceLines)
     .leftJoin(uoms, eq(uoms.id, invoiceLines.uomId))
+    .leftJoin(products, eq(products.id, invoiceLines.productId))
     .where(and(eq(invoiceLines.invoiceId, id), eq(invoiceLines.active, true)))
     .orderBy(asc(invoiceLines.sequence), asc(invoiceLines.id));
   const [partner] = await tx.select().from(partners).where(eq(partners.id, inv.partnerId));
@@ -601,7 +603,7 @@ export async function loadInvoice(tx: Tx, id: number) {
   return { inv, lines, partner, company, order, project, reversed, taxNoteTexts };
 }
 
-type Loaded = Awaited<ReturnType<typeof loadInvoice>>;
+export type Loaded = Awaited<ReturnType<typeof loadInvoice>>;
 
 /** Werte der Platzhalter in Einleitung und Schlusstext einer Rechnung */
 function invoiceSnippetValues(d: Loaded): SnippetValues {
@@ -627,37 +629,75 @@ export function invoiceTitle(inv: Loaded['inv']) {
   return { standard: 'Rechnung', down_payment: 'Abschlagsrechnung', final: 'Schlussrechnung' }[inv.invoiceType] ?? 'Rechnung';
 }
 
-type PdfLine = { description: string; discount: string | null; quantity: string; unitPrice: string; subtotal: string | null; uom: string | null };
+export type PdfLine = {
+  description: string;
+  discount: string | null;
+  quantity: string;
+  unitPrice: string;
+  subtotal: string | null;
+  uom: string | null;
+  code?: string | null;
+  taxRate?: string | null;
+  custom?: unknown;
+};
 
 const cell = (text: string, extra: Record<string, unknown> = {}) => ({ text, fontSize: 8.5, ...extra });
+const percent = (v: string | null | undefined) => `${num(v ?? null).toLocaleString('de-DE')} %`;
+const RIGHT = new Set(['quantity', 'unitPrice', 'discount', 'taxRate', 'subtotal']);
+const TABLE_LAYOUT = {
+  hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === 1 || i === node.table.body.length ? 0.6 : 0.2),
+  vLineWidth: () => 0,
+  hLineColor: () => '#c9d3d4',
+  paddingTop: () => 3,
+  paddingBottom: () => 3,
+};
 
-/** Positionstabelle für Angebot, Auftragsbestätigung und Rechnung */
-export function positionsTable(lines: PdfLine[], prefix = ''): Content {
-  const head = ['Pos.', 'Beschreibung', 'Menge', 'Einheit', 'Einzelpreis', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i >= 2 && i !== 3 ? 'right' : 'left' }));
+const tableHead = (doc: ResolvedDoc) => doc.columns.map((c) => cell(c.label, { bold: true, color: GREY, alignment: RIGHT.has(c.key) ? 'right' : 'left' }));
+const tableWidths = (doc: ResolvedDoc, pos = COLUMN_WIDTH.pos) => doc.columns.map((c) => (c.key === 'description' ? '*' : mm(c.key === 'pos' ? pos : (COLUMN_WIDTH[c.key] ?? CUSTOM_WIDTH))));
+
+/** eine Position als Zeile in den Spalten der Druckvorlage; die Beschreibung baut der Aufrufer */
+function lineCells(doc: ResolvedDoc, l: PdfLine, pos: string, description: Record<string, unknown>, option = false, noTax = false) {
+  return doc.columns.map((c) => {
+    if (c.custom) return cell(customText(doc.kind, 'lineModel', c, l.custom));
+    switch (c.key) {
+      case 'pos':
+        return cell(pos);
+      case 'description':
+        return description;
+      case 'code':
+        return cell(l.code ?? '');
+      case 'quantity':
+        return cell(num(l.quantity).toLocaleString('de-DE', { maximumFractionDigits: 2 }), { alignment: 'right' });
+      case 'uom':
+        return cell(l.uom ?? '');
+      case 'unitPrice':
+        return cell(money.format(num(l.unitPrice)), { alignment: 'right' });
+      case 'discount':
+        return cell(num(l.discount) ? percent(l.discount) : '', { alignment: 'right' });
+      case 'taxRate':
+        // leer bei § 13b UStG: dort darf kein Steuersatz stehen
+        return cell(l.taxRate != null && !noTax ? percent(l.taxRate) : '', { alignment: 'right' });
+      case 'subtotal':
+        return cell(option ? `(${money.format(num(l.subtotal))})` : money.format(num(l.subtotal)), { alignment: 'right' });
+      default:
+        return cell('');
+    }
+  });
+}
+
+/** Rabatt steht in der Beschreibung, solange er keine eigene Spalte hat */
+const discountText = (doc: ResolvedDoc, l: PdfLine) => (num(l.discount) && !doc.columns.some((c) => c.key === 'discount') ? `abzüglich ${percent(l.discount)} Rabatt` : null);
+
+/** einfache Positionstabelle (Rechnung, Bestellung) */
+export function positionsTable(lines: PdfLine[], doc: ResolvedDoc): Content {
   return {
     table: {
       headerRows: 1,
-      widths: [mm(9), '*', mm(16), mm(13), mm(22), mm(24)],
-      body: [
-        head,
-        ...lines.map((l, i) => [
-          cell(`${prefix}${i + 1}`),
-          cell(l.description + (num(l.discount) ? `\nabzüglich ${num(l.discount).toLocaleString('de-DE')} % Rabatt` : '')),
-          cell(num(l.quantity).toLocaleString('de-DE', { maximumFractionDigits: 2 }), { alignment: 'right' }),
-          cell(l.uom ?? ''),
-          cell(money.format(num(l.unitPrice)), { alignment: 'right' }),
-          cell(money.format(num(l.subtotal)), { alignment: 'right' }),
-        ]),
-      ],
+      widths: tableWidths(doc),
+      body: [tableHead(doc), ...lines.map((l, i) => lineCells(doc, l, String(i + 1), cell([l.description, discountText(doc, l)].filter(Boolean).join('\n'))))],
     },
-    layout: {
-      hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === 1 || i === node.table.body.length ? 0.6 : 0.2),
-      vLineWidth: () => 0,
-      hLineColor: () => '#c9d3d4',
-      paddingTop: () => 3,
-      paddingBottom: () => 3,
-    },
-  };
+    layout: TABLE_LAYOUT,
+  } as Content;
 }
 
 type LvPdfLine = PdfLine & LvLine & { longText: string | null; displayType: string };
@@ -666,57 +706,50 @@ type LvPdfLine = PdfLine & LvLine & { longText: string | null; displayType: stri
  * Positionstabelle des Angebots mit Gliederung: Titel (fett, mit Zwischensumme), Positionen mit Ordnungszahl und Langtext,
  * Hinweistexte (kursiv, ohne Menge und Preis). Wahl-/Bedarfspositionen im gegliederten Angebot: Betrag in Klammern.
  */
-export function lvTable(rows: LvRow<LvPdfLine>[], opts: { longText: boolean; prefix?: string }): Content {
-  const prefix = opts.prefix ?? '';
-  const head = ['Pos.', 'Beschreibung', 'Menge', 'Einheit', 'Einzelpreis', 'Betrag'].map((h, i) => cell(h, { bold: true, color: GREY, alignment: i >= 2 && i !== 3 ? 'right' : 'left' }));
+export function lvTable(rows: LvRow<LvPdfLine>[], opts: { longText: boolean; prefix?: string; doc: ResolvedDoc; noTax?: boolean }): Content {
+  const { doc, prefix = '' } = opts;
+  const hasPos = doc.columns[0].key === 'pos';
+  const hasSum = doc.columns.at(-1)!.key === 'subtotal';
+  const n = doc.columns.length;
   // Ordnungszahlen wie 01.02.0010 brauchen eine breitere Spalte als 1, 2, 3
   const longest = Math.max(1, ...rows.map((r) => (prefix + r.oz).length));
-  const posWidth = mm(Math.min(24, Math.max(9, 1.75 * longest + 2)));
+  const posWidth = Math.min(24, Math.max(9, 1.75 * longest + 2));
   const long = (t: string | null) => (opts.longText && t?.trim() ? [{ text: t.trim(), fontSize: 7.5, color: '#3c4a4c', margin: [0, 1, 0, 0] }] : []);
-  const span = (content: Record<string, unknown>, n: number) => [{ ...content, colSpan: n }, ...Array.from({ length: n - 1 }, () => ({}))];
-  const body: unknown[][] = [head];
+  const span = (content: Record<string, unknown>, k: number) => [{ ...content, colSpan: k }, ...Array.from({ length: k - 1 }, () => ({}))];
+  const first = (c: Record<string, unknown>) => (hasPos ? [c] : []);
+  const rest = n - (hasPos ? 1 : 0);
+  const body: unknown[][] = [tableHead(doc)];
   for (const r of rows) {
     const l = r.line;
     if (r.kind === 'section') {
-      body.push([cell(r.oz, { bold: true }), ...span({ stack: [{ text: l.description, bold: true, fontSize: r.depth ? 8.5 : 9.5 }, ...long(l.longText)], fontSize: 8.5 }, 5)]);
+      body.push([...first(cell(r.oz, { bold: true })), ...span({ stack: [{ text: l.description, bold: true, fontSize: r.depth ? 8.5 : 9.5 }, ...long(l.longText)], fontSize: 8.5 }, rest)]);
     } else if (r.kind === 'sum') {
+      // ohne Betragsspalte steht die Zwischensumme mit in der Zeile
+      const text = `Summe ${r.oz} ${l.description}`;
+      const sum = money.format(r.sum ?? 0);
       body.push([
-        cell(''),
-        ...span(cell(`Summe ${r.oz} ${l.description}`, { bold: true, alignment: 'right' }), 4),
-        cell(money.format(r.sum ?? 0), { bold: true, alignment: 'right' }),
+        ...first(cell('')),
+        ...span(cell(hasSum ? text : `${text}: ${sum}`, { bold: true, alignment: 'right' }), hasSum ? rest - 1 : rest),
+        ...(hasSum ? [cell(sum, { bold: true, alignment: 'right' })] : []),
       ]);
     } else if (r.kind === 'note') {
-      body.push([cell(r.oz), ...span({ stack: [{ text: l.description, italics: true }, ...long(l.longText)], fontSize: 8.5 }, 5)]);
+      body.push([...first(cell(r.oz)), ...span({ stack: [{ text: l.description, italics: true }, ...long(l.longText)], fontSize: 8.5 }, rest)]);
     } else {
-      const option = l.optional && !prefix;
-      body.push([
-        cell(`${prefix}${r.oz}`),
-        {
-          stack: [
-            { text: l.description },
-            ...(num(l.discount) ? [{ text: `abzüglich ${num(l.discount).toLocaleString('de-DE')} % Rabatt` }] : []),
-            ...long(l.longText),
-            ...(option ? [{ text: 'Wahlposition – nicht in der Summe enthalten', italics: true, color: GREY }] : []),
-          ],
-          fontSize: 8.5,
-        },
-        cell(num(l.quantity).toLocaleString('de-DE', { maximumFractionDigits: 2 }), { alignment: 'right' }),
-        cell(l.uom ?? ''),
-        cell(money.format(num(l.unitPrice)), { alignment: 'right' }),
-        cell(option ? `(${money.format(num(l.subtotal))})` : money.format(num(l.subtotal)), { alignment: 'right' }),
-      ]);
+      const option = !!l.optional && !prefix;
+      const discount = discountText(doc, l);
+      const description = {
+        stack: [
+          { text: l.description },
+          ...(discount ? [{ text: discount }] : []),
+          ...long(l.longText),
+          ...(option ? [{ text: 'Wahlposition – nicht in der Summe enthalten', italics: true, color: GREY }] : []),
+        ],
+        fontSize: 8.5,
+      };
+      body.push(lineCells(doc, l, `${prefix}${r.oz}`, description, option, opts.noTax));
     }
   }
-  return {
-    table: { headerRows: 1, widths: [posWidth, '*', mm(16), mm(13), mm(22), mm(24)], body },
-    layout: {
-      hLineWidth: (i: number, node: { table: { body: unknown[] } }) => (i === 1 || i === node.table.body.length ? 0.6 : 0.2),
-      vLineWidth: () => 0,
-      hLineColor: () => '#c9d3d4',
-      paddingTop: () => 3,
-      paddingBottom: () => 3,
-    },
-  } as Content;
+  return { table: { headerRows: 1, widths: tableWidths(doc, posWidth), body }, layout: TABLE_LAYOUT } as Content;
 }
 
 /** Zusammenstellung: oberste Titel mit ihren Summen vor dem Summenblock */
@@ -793,38 +826,39 @@ export function retentionNote(inv: { kind: string; amountTotal: string | null; r
   );
 }
 
-export function invoiceDocument(d: Loaded) {
+export function invoiceDocument(d: Loaded, layout: ResolvedDoc = STANDARD_LAYOUT.doc('invoice')) {
   const { inv, lines, partner } = d;
   const draft = inv.state === 'draft';
   const title = invoiceTitle(inv);
   const recipient = addressOf(partner);
   const period = inv.serviceStart ? (inv.serviceEnd && inv.serviceEnd !== inv.serviceStart ? `${formatDate(inv.serviceStart)} – ${formatDate(inv.serviceEnd)}` : formatDate(inv.serviceStart)) : '';
-  const info: [string, string][] = [
-    [inv.kind === 'credit_note' ? 'Gutschrift-Nr.' : 'Rechnungs-Nr.', inv.number ?? 'Entwurf'],
-    ['Datum', formatDate(inv.invoiceDate ?? today())],
-    ...(partner.debitorNumber ? [['Kunden-Nr.', String(partner.debitorNumber)] as [string, string]] : []),
-    ...(inv.customerRef ? [['Ihre Bestellung', inv.customerRef] as [string, string]] : []),
-    ...(inv.frameOrderRef ? [['Rahmenvertrag', inv.frameOrderRef] as [string, string]] : []),
-    ...(d.order?.number ? [['Unser Auftrag', d.order.number] as [string, string]] : []),
-    ...(period ? [['Leistungszeitraum', period] as [string, string]] : []),
-  ];
+  const info = infoRows(
+    layout,
+    {
+      number: inv.number ?? 'Entwurf',
+      date: formatDate(inv.invoiceDate ?? today()),
+      customerNumber: partner.debitorNumber ? String(partner.debitorNumber) : null,
+      customerRef: inv.customerRef,
+      frameOrderRef: inv.frameOrderRef,
+      order: d.order?.number,
+      period,
+      project: d.project?.name,
+    },
+    inv.custom,
+    { number: inv.kind === 'credit_note' ? 'Gutschrift-Nr.' : 'Rechnungs-Nr.' },
+  );
   const body: Content[] = [];
   if (draft) body.push({ text: 'ENTWURF – kein gültiger Beleg', color: '#b3261e', bold: true, margin: [0, 0, 0, mm(3)] });
   if (inv.kind === 'credit_note' && d.reversed) {
     body.push({ text: `Hiermit stornieren wir die Rechnung ${d.reversed.number} vom ${formatDate(d.reversed.invoiceDate)} vollständig.`, margin: [0, 0, 0, mm(3)] });
   }
-  body.push({ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] });
   const values = invoiceSnippetValues(d);
-  if (inv.introText) body.push({ text: fillPlaceholders(inv.introText, values), margin: [0, 0, 0, mm(4)] });
-  body.push(positionsTable(lines.map(({ l, uom }) => ({ ...l, uom }))));
-  body.push(
-    totalsBlock(
-      lines.map(({ l }) => l),
-      num(inv.amountUntaxed),
-      num(inv.amountTotal),
-      inv.reverseCharge,
-      inv.kind === 'credit_note' ? 'Gutschriftsbetrag' : num(inv.amountTotal) < 0 ? 'Rechnungsbetrag (Guthaben)' : 'Rechnungsbetrag',
-    ),
+  const totals = totalsBlock(
+    lines.map(({ l }) => l),
+    num(inv.amountUntaxed),
+    num(inv.amountTotal),
+    inv.reverseCharge,
+    inv.kind === 'credit_note' ? 'Gutschriftsbetrag' : num(inv.amountTotal) < 0 ? 'Rechnungsbetrag (Guthaben)' : 'Rechnungsbetrag',
   );
 
   const notes: string[] = [];
@@ -865,11 +899,22 @@ export function invoiceDocument(d: Loaded) {
   } else {
     notes.push('Der Betrag wird mit offenen Forderungen verrechnet bzw. erstattet.');
   }
-  if (inv.footerText) notes.push(fillPlaceholders(inv.footerText, values));
-  if (d.company?.invoiceNote) notes.push(d.company.invoiceNote);
-  body.push({ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 });
-  body.push({ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] });
-  body.push({ text: d.company?.name ?? '', margin: [0, mm(1), 0, 0] });
+  const small = (texts: string[]): Content[] => (texts.length ? [{ stack: texts.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 } as Content] : []);
+  body.push(
+    ...arrange<Content>(layout, {
+      salutation: [{ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] }],
+      intro: inv.introText ? [{ text: fillPlaceholders(inv.introText, values), margin: [0, 0, 0, mm(4)] }] : [],
+      positions: [positionsTable(lines.map(({ l, uom, code }) => ({ ...l, uom, code, taxRate: inv.reverseCharge ? null : l.taxRate })), layout)],
+      totals: [totals],
+      notes: small(notes),
+      closing: small(inv.footerText ? [fillPlaceholders(inv.footerText, values)] : []),
+      companyNote: small(d.company?.invoiceNote ? [d.company.invoiceNote] : []),
+      greeting: [
+        { text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] },
+        { text: d.company?.name ?? '', margin: [0, mm(1), 0, 0] },
+      ],
+    }),
+  );
 
   const subject = draft ? `${title} – Entwurf` : `${title} ${inv.number}`;
   return { subject, recipient, info, body, fileName: `${title.split(' ')[0]}_${inv.number ?? `Entwurf-${inv.id}`}.pdf` };
@@ -939,7 +984,8 @@ export async function postedDateHint(tx: Tx, id: number): Promise<string | null>
 export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Promise<string[]> {
   const d = await loadInvoice(tx, id);
   if (!d.company) throw new UserError('Die Rechnung ist keinem Unternehmen zugeordnet');
-  const doc = invoiceDocument(d);
+  const layout = await loadLayout(tx, d.inv.companyId);
+  const doc = invoiceDocument(d, layout.doc('invoice'));
   // Lastschrift: Konto des Mandats (wie im Einzugslauf: das gewählte, sonst das erste aktive)
   let debit: { mandateRef: string; creditorId: string; iban: string } | null = null;
   // nur, was der Kunde zahlt: eine Rechnung mit negativem Betrag (Guthaben) wird erstattet, nicht eingezogen
@@ -989,6 +1035,7 @@ export async function archiveInvoice(tx: Tx, id: number, user: UserContext): Pro
   const xmlBuf = Buffer.from(xml, 'utf8');
   // Hybride E-Rechnung (ZUGFeRD 2.3, Profil XRECHNUNG): lesbares PDF mit eingebetteten Rechnungsdaten
   const pdf = await renderLetter({
+    design: layout.design,
     company: d.company,
     recipient: doc.recipient,
     info: doc.info,
@@ -1074,32 +1121,53 @@ export async function reverseInvoice(tx: Tx, user: UserContext, id: number): Pro
 
 /* ───────────── Angebot / Auftragsbestätigung ───────────── */
 
-export async function orderDocument(tx: Tx, id: number) {
+async function loadOrder(tx: Tx, id: number) {
   const [o] = await tx.select().from(saleOrders).where(eq(saleOrders.id, id));
   const [partner] = await tx.select().from(partners).where(eq(partners.id, o.partnerId));
   const lines = await tx
-    .select({ l: saleOrderLines, uom: uoms.symbol })
+    .select({ l: saleOrderLines, uom: uoms.symbol, code: products.defaultCode })
     .from(saleOrderLines)
     .leftJoin(uoms, eq(uoms.id, saleOrderLines.uomId))
+    .leftJoin(products, eq(products.id, saleOrderLines.productId))
     .where(and(eq(saleOrderLines.orderId, id), eq(saleOrderLines.active, true)))
     .orderBy(asc(saleOrderLines.sequence), asc(saleOrderLines.id));
-  const quote = ['draft', 'sent'].includes(o.state);
-  const title = quote ? 'Angebot' : 'Auftragsbestätigung';
-  const info: [string, string][] = [
-    [quote ? 'Angebots-Nr.' : 'Auftrags-Nr.', o.number ?? ''],
-    ['Datum', formatDate(o.date)],
-    ...(partner.debitorNumber ? [['Kunden-Nr.', String(partner.debitorNumber)] as [string, string]] : []),
-    ...(o.customerRef ? [['Ihre Bestellung', o.customerRef] as [string, string]] : []),
-    ...(o.frameOrderRef ? [['Rahmenvertrag', o.frameOrderRef] as [string, string]] : []),
-    ...(quote && o.validUntil ? [['Gültig bis', formatDate(o.validUntil)] as [string, string]] : []),
-  ];
-  // Privatkunden mit Namen ansprechen, Firmen allgemein
-  const salutation = partner.isCompany || partner.parentId ? 'Sehr geehrte Damen und Herren,' : `Guten Tag ${partner.name},`;
-  const body: Content[] = [{ text: salutation, margin: [0, 0, 0, mm(2)] }];
-  // Einleitung und Schlusstext: eigener Text, sonst Standardtext (Textbausteine); Platzhalter jetzt füllen
   const docs = snippetDocuments({ model: 'sale_order', state: o.state });
   const [project] = o.projectId ? await tx.select({ name: projects.name }).from(projects).where(eq(projects.id, o.projectId)) : [];
   const [company] = o.companyId ? await tx.select({ name: companies.name }).from(companies).where(eq(companies.id, o.companyId)) : [];
+  // Einleitung und Schlusstext: eigener Text, sonst Standardtext (Textbausteine)
+  const intro = o.introText || (await defaultSnippet(tx, 'intro', docs, o.companyId, o.businessAreaId));
+  const footer = o.footerText || (await defaultSnippet(tx, 'footer', docs, o.companyId, o.businessAreaId));
+  return { o, partner, lines, project, company, intro, footer };
+}
+export type LoadedOrder = Awaited<ReturnType<typeof loadOrder>>;
+
+export async function orderDocument(tx: Tx, id: number) {
+  const d = await loadOrder(tx, id);
+  const layout = await loadLayout(tx, d.o.companyId);
+  return buildOrder(d, layout.doc(isQuote(d.o) ? 'quote' : 'order'));
+}
+
+const isQuote = (o: { state: string }) => ['draft', 'sent'].includes(o.state);
+
+export function buildOrder({ o, partner, lines, project, company, intro, footer }: LoadedOrder, layout: ResolvedDoc) {
+  const quote = isQuote(o);
+  const title = quote ? 'Angebot' : 'Auftragsbestätigung';
+  const info = infoRows(
+    layout,
+    {
+      number: o.number ?? '',
+      date: formatDate(o.date),
+      customerNumber: partner.debitorNumber ? String(partner.debitorNumber) : null,
+      customerRef: o.customerRef,
+      frameOrderRef: o.frameOrderRef,
+      project: project?.name,
+      validUntil: o.validUntil ? formatDate(o.validUntil) : null,
+    },
+    o.custom,
+    { number: quote ? 'Angebots-Nr.' : 'Auftrags-Nr.' },
+  );
+  // Privatkunden mit Namen ansprechen, Firmen allgemein
+  const salutation = partner.isCompany || partner.parentId ? 'Sehr geehrte Damen und Herren,' : `Guten Tag ${partner.name},`;
   const values: SnippetValues = {
     kunde: partner.name,
     projekt: project?.name,
@@ -1111,34 +1179,30 @@ export async function orderDocument(tx: Tx, id: number) {
     bestellnummer: o.customerRef,
     firma: company?.name,
   };
-  const intro =
-    o.introText ||
-    (await defaultSnippet(tx, 'intro', docs, o.companyId, o.businessAreaId)) ||
-    (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:');
-  const footer = o.footerText || (await defaultSnippet(tx, 'footer', docs, o.companyId, o.businessAreaId));
-  body.push({ text: fillPlaceholders(intro, values), margin: [0, 0, 0, mm(4)] });
+  const introText = intro || (quote ? 'vielen Dank für Ihre Anfrage. Gerne bieten wir Ihnen an:' : 'vielen Dank für Ihren Auftrag, den wir hiermit wie folgt bestätigen:');
   // Einheit: aus Kraken, sonst wie im eingelesenen Leistungsverzeichnis
-  const all = lines.map(({ l, uom }) => ({ ...l, uom: uom ?? (l.gaeb as GaebLineInfo | null)?.qu ?? null }));
+  const all = lines.map(({ l, uom, code }) => ({ ...l, code, uom: uom ?? (l.gaeb as GaebLineInfo | null)?.qu ?? null }));
   const items = all.filter((l) => l.displayType === 'item');
   const fixed = items.filter((l) => !l.optional);
   const lv = lvStructure(all);
   const longText = o.printLongText;
   const sumLabel = quote ? 'Angebotssumme' : 'Auftragssumme';
+  const parts: Record<string, Content[]> = { totals: [totalsBlock(fixed, num(o.amountUntaxed), null, !!partner.reverseCharge, sumLabel)] };
   if (lv.structured) {
     // gegliedert (Titel, OZ wie im Leistungsverzeichnis): Wahl-/Bedarfspositionen stehen an ihrem Platz, Summe je Titel
-    body.push(lvTable(lv.rows, { longText }));
-    if (lv.top.length > 1) body.push(summaryTable(lv.top, num(o.amountUntaxed)));
-    body.push(totalsBlock(fixed, num(o.amountUntaxed), null, !!partner.reverseCharge, sumLabel));
-    if (items.some((l) => l.optional)) body.push({ text: 'Mit „Wahlposition“ gekennzeichnete Positionen sind nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
+    parts.positions = [lvTable(lv.rows, { longText, doc: layout, noTax: !!partner.reverseCharge })];
+    if (lv.top.length > 1) parts.summary = [summaryTable(lv.top, num(o.amountUntaxed))];
+    if (items.some((l) => l.optional)) parts.options = [{ text: 'Mit „Wahlposition“ gekennzeichnete Positionen sind nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] }];
   } else {
     const plain = all.filter((l) => l.displayType !== 'section');
-    body.push(lvTable(lvStructure(plain.filter((l) => !l.optional)).rows, { longText }));
-    body.push(totalsBlock(fixed, num(o.amountUntaxed), null, !!partner.reverseCharge, sumLabel));
+    parts.positions = [lvTable(lvStructure(plain.filter((l) => !l.optional)).rows, { longText, doc: layout, noTax: !!partner.reverseCharge })];
     const options = items.filter((l) => l.optional);
     if (options.length) {
-      body.push({ text: 'Wahlpositionen', bold: true, margin: [0, mm(2), 0, mm(1)] });
-      body.push({ text: 'Nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] });
-      body.push({ stack: [lvTable(lvStructure(options).rows, { longText, prefix: 'W' })], margin: [0, 0, 0, mm(4)] });
+      parts.options = [
+        { text: 'Wahlpositionen', bold: true, margin: [0, mm(2), 0, mm(1)] },
+        { text: 'Nicht in der Angebotssumme enthalten – auf Wunsch zusätzlich zu den genannten Nettopreisen.', fontSize: 9, margin: [0, 0, 0, mm(2)] },
+        { stack: [lvTable(lvStructure(options).rows, { longText, prefix: 'W', doc: layout, noTax: !!partner.reverseCharge })], margin: [0, 0, 0, mm(4)] },
+      ];
     }
   }
   const notes: string[] = [];
@@ -1146,10 +1210,29 @@ export async function orderDocument(tx: Tx, id: number) {
   if (partner.reverseCharge) notes.push('Die Leistungen unterliegen der Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG).');
   if (o.paymentTermDays) notes.push(`Zahlungsziel: ${o.paymentTermDays} Tage nach Rechnungsdatum ohne Abzug.`);
   if (quote && o.validUntil) notes.push(`Dieses Angebot gilt bis zum ${formatDate(o.validUntil)}.`);
-  body.push({ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 });
-  if (footer) body.push({ text: fillPlaceholders(footer, values), margin: [0, mm(2), 0, 0] });
-  body.push({ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] });
+  Object.assign(parts, {
+    salutation: [{ text: salutation, margin: [0, 0, 0, mm(2)] }],
+    intro: [{ text: fillPlaceholders(introText, values), margin: [0, 0, 0, mm(4)] }],
+    notes: [{ stack: notes.map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })), fontSize: 9 }],
+    closing: footer ? [{ text: fillPlaceholders(footer, values), margin: [0, mm(2), 0, 0] }] : [],
+    greeting: [{ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] }],
+    signature: [signatureBlock()],
+  });
+  const body = arrange<Content>(layout, parts);
   return { subject: `${title} ${o.number}${o.name ? ` – ${o.name}` : ''}`, recipient: addressOf(partner), info, body, fileName: `${title}_${o.number}.pdf` };
+}
+
+/** Feld zum Unterschreiben: das Angebot kommt unterschrieben als Auftrag zurück */
+function signatureBlock(): Content {
+  const line = (label: string) => ({ width: '*', stack: [{ canvas: [{ type: 'line', x1: 0, y1: 0, x2: mm(75), y2: 0, lineWidth: 0.5, lineColor: GREY }] }, { text: label, fontSize: 8, color: GREY, margin: [0, 2, 0, 0] }] });
+  return {
+    unbreakable: true,
+    margin: [0, mm(8), 0, 0],
+    stack: [
+      { text: 'Auftrag erteilt gemäß diesem Angebot:', bold: true, fontSize: 9, margin: [0, 0, 0, mm(14)] },
+      { columns: [line('Ort, Datum'), line('Name, Unterschrift des Auftraggebers')], columnGap: mm(10) },
+    ],
+  } as Content;
 }
 
 /* ───────────── Mahnwesen ───────────── */
@@ -1229,6 +1312,7 @@ export async function dunningLetter(tx: Tx, id: number, level: 1 | 2 | 3) {
     { text: d.company?.name ?? '', margin: [0, mm(1), 0, 0] },
   ];
   const pdf = await renderLetter({
+    design: (await loadLayout(tx, d.inv.companyId)).design,
     company: d.company!,
     recipient: addressOf(d.partner),
     info: [

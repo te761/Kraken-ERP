@@ -4582,6 +4582,31 @@ export const customAreaRoles = pgTable(
   (t) => [primaryKey({ columns: [t.areaId, t.roleId] })],
 );
 
+/* ───────────── Druckvorlagen ───────────── */
+
+/** Briefbogen und Aufbau der Belege (core/printLayout.ts); je Unternehmen eine aktive, company_id leer = alle übrigen */
+export const printLayouts = pgTable(
+  'print_layouts',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 200 }).notNull(),
+    companyId: integer('company_id').references(() => companies.id),
+    spec: jsonb('spec').$type<Record<string, unknown>>().notNull().default({}),
+    active: boolean('active').notNull().default(true),
+    ...tracking,
+  },
+  (t) => [uniqueIndex('print_layouts_company_uq').on(sql`coalesce(${t.companyId}, 0)`).where(sql`${t.active}`), index('print_layouts_company_idx').on(t.companyId)],
+);
+
+export const printLogos = pgTable('print_logos', {
+  id: serial('id').primaryKey(),
+  sha256: varchar('sha256', { length: 64 }).notNull().unique(),
+  mimeType: varchar('mime_type', { length: 20 }).notNull(),
+  data: bytea('data').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  createdBy: integer('created_by'),
+});
+
 /* ───────────── Freigaberegeln ───────────── */
 
 /** Ein Knopf (Modell + Aktion) braucht unter Bedingungen erst die Freigabe einer Rolle oder Person */

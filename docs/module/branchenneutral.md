@@ -1,4 +1,4 @@
-## Branchenneutral: eigene Felder und Bereiche, Freigaberegeln, Vorlagenpakete, Module
+## Branchenneutral: eigene Felder und Bereiche, Freigaberegeln, Druckvorlagen, Vorlagenpakete, Module
 
 Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt als Daten dazu:
 - **Eigene Felder** (Einstellungen › Eigene Felder, wie Odoo Studio): Feld an einem Bereich anlegen (Text, Zahl, Betrag, Datum, Ja/Nein, Auswahl, Verweis …), mit Abschnitt im Formular, Liste, Suche und Pflicht.
@@ -34,6 +34,12 @@ Kraken selbst enthält keine Branchen-Inhalte. Was ein Betrieb braucht, kommt al
   - Ohne Vier-Augen-Prinzip gibt frei, wer freigeben darf, gleich beim Drücken des Knopfs (mit Eintrag unter Freigaben).
   - Ausschalten („Aktiv“) nimmt die Regel sofort aus der Wirkung. Löschen geht nur, solange es keine Anfragen gibt.
   - Technisch: Tabellen `approval_rules` und `approval_requests` (Migration 0181). Wer freigeben darf, das Vier-Augen-Prinzip und die erlaubten Übergänge prüft die Datenbank; die Sperre am Knopf steht in `apps/api/src/core/approvals.ts`. Vorlagenpakete enthalten keine Freigaberegeln (sie verweisen auf Rollen und Personen der Installation).
+- **Druckvorlagen** (Einstellungen › Druckvorlagen, wie der Berichtseditor in Odoo Studio; nur Administratoren): Aussehen der PDFs mit Vorschau, ohne Code. Ohne Vorlage bleibt der bisherige Aufbau.
+  - **Briefbogen** für alle Schreiben auf dem Briefbogen (Angebote, Rechnungen, Mahnungen, Berichte, Protokolle, Stammdatenblätter): Logo (PNG, JPEG, WebP, SVG) links oder rechts, Farben, Schrift (Barlow, Lato, PT Serif), Kopf- und Fußzeile. Eigene Formate haben weiterhin Stundenzettel, Spesenabrechnung, Kalkulationsblätter, QM-Dokumente, Teilnahmebescheinigungen und Etiketten.
+  - **Angebot, Auftragsbestätigung, Rechnung, Bestellung:** Spalten der Positionen, Angaben rechts oben und Bausteine anordnen, ausblenden, Spalten und Angaben umbenennen. Eigene Felder von Beleg und Positionen lassen sich zuschalten (außer Verweisen), beim Angebot auch ein Feld für die Unterschrift.
+  - **Pflichtangaben** (Schloss) lassen sich nicht ausblenden: auf der Rechnung u. a. Nummer, Datum, Leistungszeitraum, Menge, Preise, Umsatzsteuer und Steuerhinweise; Name, Anschrift, Register und Steuernummer stehen immer im Fuß.
+  - Je Unternehmen eine Vorlage, dazu eine ohne Unternehmen für alle übrigen. Gebuchte Rechnungen sind archiviert und ändern sich nicht; die E-Rechnungsdaten (XRechnung) sind unabhängig von der Vorlage.
+  - Technik: `core/printLayout.ts` (Prüfung, Reihenfolge), `core/pdf.ts` (`renderLetter`), Tabellen `print_layouts` und `print_logos` (Migration 0182).
 - **Eigene Bezeichnungen** (Einstellungen › Eigene Bezeichnungen): Bereiche und Felder umbenennen, z. B. „Aufmaß“ → „Leistungsnachweis“ oder das Feld „Frist“ der Aufgaben → „Fertig bis“. Gilt in Menü, Listen, Formularen, Export und Automatisierungen; Löschen stellt den Standard wieder her.
 - **Vorlagenpakete** (Einstellungen › Vorlagenpakete, `apps/api/packages/*.json`): eigene Bereiche (ohne Rollen), Geschäftsbereiche, Projektvorlagen mit Schritten, Formulare, eigene Felder, eigene Bezeichnungen, angepasste Formulare und Listen (Vorbelegung eines Verweises mit Namen; was es im Ziel nicht gibt, entfällt), Geräte-Arten, Steuerhinweise, Ticketkategorien und Automatisierungen.
   - **Eigene Einrichtung exportieren** lädt das alles als Paketdatei herunter; „Paketdatei installieren …“ spielt sie in einem anderen Kraken ein (z. B. vom Test- ins Livesystem). Geschäftsdaten sind nicht enthalten.

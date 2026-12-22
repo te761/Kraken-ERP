@@ -25,6 +25,7 @@ import { UserError } from '../core/errors';
 import { defineModel, HookContext, Options } from '../core/model';
 import { addressOf, positionsTable, totalsBlock } from '../billing/invoicing';
 import { formatDate, mm } from '../core/pdf';
+import { arrange, infoRows, loadLayout, type ResolvedDoc } from '../core/printLayout';
 import type { Tx } from '../db/client';
 import { createBillAction } from './vendorbills';
 import { bestSupplierItem } from '../stock/datanorm';
@@ -71,7 +72,7 @@ async function defaultLocation(tx: Tx, companyId: number | null | undefined) {
   return l?.id ?? null;
 }
 
-async function purchaseDocument(tx: Tx, id: number) {
+async function loadPurchase(tx: Tx, id: number) {
   const [o] = await tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, id));
   const [partner] = await tx.select().from(partners).where(eq(partners.id, o.partnerId));
   // Artikelnummer des Lieferanten, sonst die eigene Referenz
@@ -85,45 +86,72 @@ async function purchaseDocument(tx: Tx, id: number) {
     .where(and(eq(purchaseOrderLines.orderId, id), eq(purchaseOrderLines.active, true)))
     .orderBy(asc(purchaseOrderLines.sequence), asc(purchaseOrderLines.id));
   const [loc] = o.locationId ? await tx.select().from(stockLocations).where(eq(stockLocations.id, o.locationId)) : [];
+  return { o, partner, lines, loc };
+}
+export type LoadedPurchase = Awaited<ReturnType<typeof loadPurchase>>;
+
+async function purchaseDocument(tx: Tx, id: number) {
+  const d = await loadPurchase(tx, id);
+  return buildPurchase(d, (await loadLayout(tx, d.o.companyId)).doc('purchase'));
+}
+
+export function buildPurchase({ o, partner, lines, loc }: LoadedPurchase, layout: ResolvedDoc) {
   const draft = ['draft', 'to_approve'].includes(o.state);
   const title = draft ? 'Anfrage' : 'Bestellung';
-  const info: [string, string][] = [
-    [`${title}s-Nr.`, o.number ?? ''],
-    ['Datum', formatDate(o.date)],
-    ...(partner.creditorNumber ? [['Unsere Kunden-Nr. bei Ihnen', partner.ref ?? String(partner.creditorNumber)] as [string, string]] : []),
-    ...(o.expectedDate ? [['Liefertermin', formatDate(o.expectedDate)] as [string, string]] : []),
-    ...(loc ? [['Lieferort', loc.name] as [string, string]] : []),
-  ];
-  const body: Content[] = [
-    { text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] },
-    { text: draft ? 'bitte senden Sie uns ein Angebot über folgende Positionen:' : 'hiermit bestellen wir verbindlich:', margin: [0, 0, 0, mm(4)] },
-    positionsTable(
-      lines.map(({ l, uom, code }) => ({
-        description: code ? `[${code}] ${l.description}` : l.description,
-        discount: null,
-        quantity: l.quantity,
-        unitPrice: l.unitPrice,
-        subtotal: l.subtotal,
-        uom,
-      })),
-    ),
-    totalsBlock(
-      lines.map(({ l }) => l),
-      num(o.amountUntaxed),
-      null,
-      false,
-      'Bestellwert',
-    ),
+  const info = infoRows(
+    layout,
     {
-      stack: [
-        'Bitte geben Sie unsere Bestellnummer auf Lieferschein und Rechnung an.',
-        ...(o.expectedDate ? [`Bitte liefern Sie bis zum ${formatDate(o.expectedDate)}.`] : []),
-        ...(o.notes ? [o.notes] : []),
-      ].map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })),
-      fontSize: 9,
+      number: o.number ?? '',
+      date: formatDate(o.date),
+      supplierRef: partner.creditorNumber ? (partner.ref ?? String(partner.creditorNumber)) : null,
+      expectedDate: o.expectedDate ? formatDate(o.expectedDate) : null,
+      location: loc?.name,
     },
-    { text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] },
-  ];
+    o.custom,
+    { number: `${title}s-Nr.` },
+  );
+  // Artikelnummer steht vor der Beschreibung, solange sie keine eigene Spalte hat
+  const codeColumn = layout.columns.some((c) => c.key === 'code');
+  const body = arrange<Content>(layout, {
+    salutation: [{ text: 'Sehr geehrte Damen und Herren,', margin: [0, 0, 0, mm(2)] }],
+    intro: [{ text: draft ? 'bitte senden Sie uns ein Angebot über folgende Positionen:' : 'hiermit bestellen wir verbindlich:', margin: [0, 0, 0, mm(4)] }],
+    positions: [
+      positionsTable(
+        lines.map(({ l, uom, code }) => ({
+          description: code && !codeColumn ? `[${code}] ${l.description}` : l.description,
+          discount: null,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          subtotal: l.subtotal,
+          taxRate: l.taxRate,
+          custom: l.custom,
+          code,
+          uom,
+        })),
+        layout,
+      ),
+    ],
+    totals: [
+      totalsBlock(
+        lines.map(({ l }) => l),
+        num(o.amountUntaxed),
+        null,
+        false,
+        'Bestellwert',
+      ),
+    ],
+    notes: [
+      {
+        stack: [
+          'Bitte geben Sie unsere Bestellnummer auf Lieferschein und Rechnung an.',
+          ...(o.expectedDate ? [`Bitte liefern Sie bis zum ${formatDate(o.expectedDate)}.`] : []),
+          ...(o.notes ? [o.notes] : []),
+        ].map((t) => ({ text: t, margin: [0, 0, 0, mm(1.5)] })),
+        fontSize: 9,
+      },
+    ],
+    greeting: [{ text: 'Mit freundlichen Grüßen', margin: [0, mm(3), 0, 0] }],
+  });
   return { subject: `${title} ${o.number}`, recipient: addressOf(partner), info, body, fileName: `${title}_${o.number}.pdf` };
 }
 
