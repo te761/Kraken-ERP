@@ -10,6 +10,14 @@ const dateTimeFmt = new Intl.DateTimeFormat('de-DE', {
   minute: '2-digit',
 });
 
+/** Zahlenformate je Nachkommastellen einmal anlegen – je Tabellenzelle neu ist es der teuerste Teil langer Listen */
+const decimals = new Map<number, Intl.NumberFormat>();
+function decimalFmt(digits: number) {
+  let f = decimals.get(digits);
+  if (!f) decimals.set(digits, (f = new Intl.NumberFormat('de-DE', { maximumFractionDigits: digits })));
+  return f;
+}
+
 export function formatDate(v: string) {
   const [y, m, d] = v.split('-').map(Number);
   return dateFmt.format(new Date(y, m - 1, d));
@@ -44,7 +52,7 @@ export function formatValue(f: FieldMeta | undefined, value: unknown, display?: 
         ? Number(value).toLocaleString('de-DE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: f.digits })
         : money.format(Number(value));
     case 'decimal':
-      return Number(value).toLocaleString('de-DE', { maximumFractionDigits: f.digits ?? 2 });
+      return decimalFmt(f.digits ?? 2).format(Number(value));
     case 'minutes':
       return formatMinutes(Number(value));
     case 'date':

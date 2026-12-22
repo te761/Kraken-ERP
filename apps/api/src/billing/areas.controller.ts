@@ -19,7 +19,8 @@ export class AreasController {
     if (!hasPermission(user.permissions, 'invoice', 'read') && !hasPermission(user.permissions, 'sale_order', 'read')) {
       throw new ForbiddenException('Keine Berechtigung für die Auswertung');
     }
-    const year = Number(yearQ) || new Date().getFullYear();
+    const asked = Number(yearQ);
+    const year = Number.isInteger(asked) && asked >= 1900 && asked <= 9999 ? asked : new Date().getFullYear();
     return { year, areas: await areaReport(db, user.companyIds, year) };
   }
 }

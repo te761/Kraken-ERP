@@ -1,6 +1,7 @@
 import { PageHead } from '../components/PageHead';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Cell,
   ColumnDef,
   ColumnSizingState,
   flexRender,
@@ -16,7 +17,7 @@ import { ActionDialog } from '../components/ActionDialog';
 import { formatValue, matches, stateTone } from '../format';
 import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { KanbanView } from './KanbanView';
-import { useModel } from '../session';
+import { useMeta, useModel } from '../session';
 
 const PAGE = 80;
 
@@ -27,8 +28,9 @@ const OrgChartView = lazy(() => import('./OrgChartView'));
 export function ListView() {
   const { model = '' } = useParams();
   const def = useModel(model);
+  const { isPending: metaPending } = useMeta();
   const [params] = useSearchParams();
-  if (!def) return <div className="page"><p className="muted">Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.</p></div>;
+  if (!def) return <div className="page"><p className="muted">{metaPending ? 'Lädt …' : 'Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.'}</p></div>;
   const view = params.get('view') ?? def.defaultView;
   // key: Spalten- und Auswahlzustand je Modell neu aufbauen
   if (view === 'kanban' && def.kanban) return <KanbanView key={model} def={def} />;
@@ -96,7 +98,7 @@ function List({ def }: { def: ModelMeta }) {
   // ohne Angabe in der Adresse sortiert der Server nach dem Standard aus „Liste anpassen“ – den hier auch anzeigen
   const sort = params.get('sort') ?? def.defaultSort ?? '';
   const active = params.get('active') ?? 'true';
-  const page = Number(params.get('page') ?? '0');
+  const page = Math.max(0, Math.trunc(Number(params.get('page') ?? '0')) || 0);
   const [search, setSearch] = useState(q);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -173,11 +175,17 @@ function List({ def }: { def: ModelMeta }) {
   pageQuery.set('limit', String(PAGE));
   pageQuery.set('offset', String(page * PAGE));
 
-  const { data, error, isFetching } = useQuery({
+  const { data, error, isFetching, isPending, isPlaceholderData } = useQuery({
     queryKey: ['list', model, pageQuery.toString()],
     queryFn: () => api<ListResult>(`/models/${model}?${pageQuery}`),
     placeholderData: keepPreviousData,
   });
+
+  // Seite hinter dem Ende (letzte Seite gelöscht oder archiviert, alter Link): zur letzten vorhandenen
+  const lastPage = data ? Math.max(0, Math.ceil(data.total / PAGE) - 1) : 0;
+  useEffect(() => {
+    if (data && !isPlaceholderData && page > lastPage) update({ page: lastPage ? String(lastPage) : null });
+  }, [data, isPlaceholderData, page, lastPage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auswahl gilt für die angezeigte Seite; beim Blättern oder Filtern zurücksetzen
   useEffect(() => setRowSelection({}), [pageQuery.toString()]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -213,7 +221,7 @@ function List({ def }: { def: ModelMeta }) {
       ...fields.map<ColumnDef<Rec>>((f) => ({
         id: f.key,
         header: f.label,
-        size: f.type === 'bool' ? 90 : ['money', 'int', 'date', 'minutes'].includes(f.type) ? 120 : 170,
+        size: f.type === 'bool' ? 90 : ['money', 'decimal', 'int', 'date', 'minutes'].includes(f.type) ? 120 : 170,
         minSize: 60,
         meta: { field: f },
         cell: ({ row }) => {
@@ -421,7 +429,7 @@ function List({ def }: { def: ModelMeta }) {
       {filtered && (
         <p className="banner">
           Gefilterte Ansicht.{' '}
-          <button type="button" className="link-btn" onClick={() => setParams(new URLSearchParams())}>
+          <button type="button" className="link-btn" onClick={() => update({ ...Object.fromEntries([...params.keys()].filter((k) => k.startsWith('f.')).map((k) => [k, null])), page: null })}>
             Filter entfernen
           </button>
         </p>
@@ -449,7 +457,26 @@ function List({ def }: { def: ModelMeta }) {
         />
       )}
 
-      <div className={`table-wrap${isFetching ? ' busy' : ''}`}>
+      {/* Handy: die Liste erscheint als Karten ohne Spaltenköpfe, sortiert wird hier */}
+      <label className="phone-sort">
+        <span>Sortieren</span>
+        <select value={sort} onChange={(e) => update({ sort: !e.target.value || e.target.value === def.defaultSort ? null : e.target.value, page: null })}>
+          {!def.defaultSort && <option value="">Standard</option>}
+          {fields
+            .filter((f) => columnVisibility[f.key] !== false || sort.replace(/^-/, '') === f.key)
+            .flatMap((f) => [
+              <option key={f.key} value={f.key}>
+                {f.label} ↑
+              </option>,
+              <option key={`-${f.key}`} value={`-${f.key}`}>
+                {f.label} ↓
+              </option>,
+            ])}
+          {sort && !fields.some((f) => f.key === sort.replace(/^-/, '')) && <option value={sort}>Standard</option>}
+        </select>
+      </label>
+
+      <div className={`table-wrap records${isFetching ? ' busy' : ''}`}>
         <table className="grid resizable" style={{ width: table.getTotalSize() }}>
           <thead>
             {table.getHeaderGroups().map((hg) => (
@@ -497,10 +524,9 @@ function List({ def }: { def: ModelMeta }) {
                   }
                 }}
               >
-                {row.getVisibleCells().map((cell) => {
-                  const f = (cell.column.columnDef.meta as { field?: FieldMeta } | undefined)?.field;
+                {phoneCells(row.getVisibleCells()).map(({ cell, field: f, role }) => {
                   return (
-                    <td key={cell.id} className={f ? alignClass(f) : 'select'} onClick={f ? undefined : (e) => e.stopPropagation()}>
+                    <td key={cell.id} className={f ? [alignClass(f), role].filter(Boolean).join(' ') || undefined : 'select'} data-label={f?.label} onClick={f ? undefined : (e) => e.stopPropagation()}>
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>
                   );
@@ -509,10 +535,23 @@ function List({ def }: { def: ModelMeta }) {
             ))}
           </tbody>
         </table>
-        {data && !data.items.length && (
+        {isPending && (
+          <div className="list-loading" role="status" aria-label="Lädt">
+            {Array.from({ length: 8 }, (_, i) => (
+              <span key={i} />
+            ))}
+          </div>
+        )}
+        {data && !data.items.length && page <= lastPage && (
           <div className="empty">
             {q ? (
-              <p>Keine Treffer für „{q}“.</p>
+              <p>
+                Keine Treffer für „{q}“{filtered || active === 'true' ? (filtered ? ' mit diesem Filter' : def.archivable ? ' unter den aktiven Einträgen' : '') : ''}.
+              </p>
+            ) : filtered ? (
+              <p>Kein Eintrag passt zum Filter.</p>
+            ) : active === 'false' ? (
+              <p>Keine archivierten {def.labelPlural}.</p>
             ) : (
               <p>
                 Noch keine {def.labelPlural}.{' '}
@@ -541,8 +580,28 @@ function List({ def }: { def: ModelMeta }) {
   );
 }
 
+/** so viele ausgefüllte Angaben zeigt eine Karte auf dem Handy außer der Überschrift (der Rest steht im Formular) */
+const PHONE_FACTS = 5;
+
+/** Rolle jeder Zelle in der Kartenansicht auf dem Handy: Überschrift, leer oder über dem, was auf eine Karte passt */
+function phoneCells(cells: Cell<Rec, unknown>[]) {
+  let title = false;
+  let facts = 0;
+  return cells.map((cell) => {
+    const field = (cell.column.columnDef.meta as { field?: FieldMeta } | undefined)?.field;
+    if (!field) return { cell, field, role: undefined };
+    const v = cell.row.original[field.key];
+    if (v === null || v === undefined || v === '' || v === false || (Array.isArray(v) && !v.length)) return { cell, field, role: 'phone-off' };
+    if (!title && field.type !== 'bool' && field.type !== 'selection') {
+      title = true;
+      return { cell, field, role: 'phone-title' };
+    }
+    return { cell, field, role: ++facts > PHONE_FACTS ? 'phone-off' : undefined };
+  });
+}
+
 function alignClass(f: FieldMeta) {
-  return ['money', 'int', 'minutes'].includes(f.type) ? 'right' : f.type === 'bool' ? 'center' : undefined;
+  return ['money', 'decimal', 'int', 'minutes'].includes(f.type) ? 'right' : f.type === 'bool' ? 'center' : undefined;
 }
 
 /** Aus "f.parentId=5" wird beim Anlegen "default.parentId=5". */

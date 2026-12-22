@@ -110,7 +110,9 @@ export async function apiDirect<T = unknown>(path: string, opts: { method?: stri
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && path !== '/auth/login') {
+    // nur abmelden, wenn die abgelehnte Anmeldung noch die aktuelle ist – sonst beendet eine späte Antwort auf eine alte
+    // Anfrage die gerade begonnene Sitzung (neu angemeldet, Passwort geändert)
+    if (res.status === 401 && path !== '/auth/login' && headers.authorization === (memoryToken ? `Bearer ${memoryToken}` : undefined)) {
       setToken(null);
       window.dispatchEvent(new Event('erp:logout'));
     }

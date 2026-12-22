@@ -241,20 +241,40 @@ export async function areaReport(tx: Tx, companyIds: number[], year: number) {
       SELECT id, name, code, sequence FROM business_areas WHERE active
       UNION ALL SELECT NULL, 'ohne Geschäftsbereich', NULL, 9999
     ),
-    inv AS (
+    -- Bereich je Rechnung, Auftrag und Projekt genau einmal bestimmen und gruppieren (nicht je Bereich alle Belege durchsuchen)
+    inv AS MATERIALIZED (
       SELECT ${AREA_OF} AS area, extract(month FROM i.invoice_date)::int AS m,
              sum(CASE WHEN i.kind = 'credit_note' THEN -i.amount_untaxed ELSE i.amount_untaxed END) AS net
       FROM invoices i
-      WHERE i.state IN ('posted', 'paid', 'cancelled') AND extract(year FROM i.invoice_date) = ${year} AND i.company_id = ANY(${ids}::int[])
+      WHERE i.state IN ('posted', 'paid', 'cancelled') AND i.invoice_date >= make_date(${year}::int, 1, 1) AND i.invoice_date < make_date(${year}::int + 1, 1, 1)
+        AND i.company_id = ANY(${ids}::int[])
       GROUP BY 1, 2
+    ),
+    months AS MATERIALIZED (SELECT area, json_agg(json_build_array(m, net) ORDER BY m) AS months FROM inv GROUP BY 1),
+    receivables AS MATERIALIZED (
+      SELECT ${AREA_OF} AS area, sum(i.amount_residual) AS amount
+      FROM invoices i
+      WHERE i.kind = 'invoice' AND i.amount_total > 0 AND i.state = 'posted' AND i.company_id = ANY(${ids}::int[])
+      GROUP BY 1
+    ),
+    orders AS MATERIALIZED (
+      SELECT o.business_area_id AS area, sum(o.amount_untaxed) FILTER (WHERE o.state IN ('draft', 'sent')) AS quotes,
+             sum(o.amount_untaxed - o.amount_invoiced) FILTER (WHERE o.state = 'confirmed') AS backlog
+      FROM sale_orders o WHERE o.state IN ('draft', 'sent', 'confirmed') AND o.company_id = ANY(${ids}::int[])
+      GROUP BY 1
+    ),
+    active_projects AS MATERIALIZED (
+      SELECT p.business_area_id AS area, count(*)::int AS n, (count(*) FILTER (WHERE p.next_deadline < current_date))::int AS overdue
+      FROM projects p WHERE p.active AND p.state = 'active' AND p.company_id = ANY(${ids}::int[])
+      GROUP BY 1
     )
     SELECT a.id, a.name, a.code,
-      (SELECT coalesce(sum(o.amount_untaxed), 0) FROM sale_orders o WHERE o.business_area_id IS NOT DISTINCT FROM a.id AND o.state IN ('draft', 'sent') AND o.company_id = ANY(${ids}::int[])) AS quotes,
-      (SELECT coalesce(sum(o.amount_untaxed - o.amount_invoiced), 0) FROM sale_orders o WHERE o.business_area_id IS NOT DISTINCT FROM a.id AND o.state = 'confirmed' AND o.company_id = ANY(${ids}::int[])) AS backlog,
-      (SELECT coalesce(sum(i.amount_residual), 0) FROM invoices i WHERE ${AREA_OF} IS NOT DISTINCT FROM a.id AND i.kind = 'invoice' AND i.amount_total > 0 AND i.state = 'posted' AND i.company_id = ANY(${ids}::int[])) AS receivables,
-      (SELECT count(*) FROM projects p WHERE p.business_area_id IS NOT DISTINCT FROM a.id AND p.active AND p.state = 'active' AND p.company_id = ANY(${ids}::int[]))::int AS projects,
-      (SELECT count(*) FROM projects p WHERE p.business_area_id IS NOT DISTINCT FROM a.id AND p.active AND p.state = 'active' AND p.next_deadline < current_date AND p.company_id = ANY(${ids}::int[]))::int AS overdue,
-      coalesce((SELECT json_agg(json_build_array(m, net) ORDER BY m) FROM inv WHERE inv.area IS NOT DISTINCT FROM a.id), '[]') AS months
+           (SELECT coalesce(sum(quotes), 0) FROM orders x WHERE x.area IS NOT DISTINCT FROM a.id) AS quotes,
+           (SELECT coalesce(sum(backlog), 0) FROM orders x WHERE x.area IS NOT DISTINCT FROM a.id) AS backlog,
+           (SELECT coalesce(sum(amount), 0) FROM receivables x WHERE x.area IS NOT DISTINCT FROM a.id) AS receivables,
+           coalesce((SELECT n FROM active_projects x WHERE x.area IS NOT DISTINCT FROM a.id), 0) AS projects,
+           coalesce((SELECT overdue FROM active_projects x WHERE x.area IS NOT DISTINCT FROM a.id), 0) AS overdue,
+           coalesce((SELECT months FROM months x WHERE x.area IS NOT DISTINCT FROM a.id), '[]') AS months
     FROM areas a
     ORDER BY a.sequence, a.name`);
   return (res.rows as Record<string, unknown>[])

@@ -12,7 +12,7 @@ export function Attachments({ model, id, canWrite, accept }: { model: string; id
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const key = ['attachments', model, id];
-  const { data = [] } = useQuery({ queryKey: key, queryFn: () => api<AttachmentMeta[]>(`/models/${model}/${id}/attachments`) });
+  const { data = [], isPending } = useQuery({ queryKey: key, queryFn: () => api<AttachmentMeta[]>(`/models/${model}/${id}/attachments`) });
 
   async function upload(files: FileList | null) {
     if (!files?.length) return;
@@ -22,11 +22,12 @@ export function Attachments({ model, id, canWrite, accept }: { model: string; id
       for (const f of Array.from(files)) {
         await api(`/models/${model}/${id}/attachments`, { method: 'POST', body: await fileToUpload(f) });
       }
-      qc.invalidateQueries({ queryKey: key });
-      qc.invalidateQueries({ queryKey: ['history', model, id] });
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      // auch wenn eine Datei scheitert: die davor sind schon hochgeladen
+      qc.invalidateQueries({ queryKey: key });
+      qc.invalidateQueries({ queryKey: ['history', model, id] });
       setBusy(false);
       if (input.current) input.current.value = '';
     }
@@ -64,7 +65,7 @@ export function Attachments({ model, id, canWrite, accept }: { model: string; id
         )}
       </div>
       {error && <p className="field-error" role="alert">{error}</p>}
-      {!data.length && <p className="muted">Noch keine Fotos oder Dateien.</p>}
+      {isPending ? <p className="muted">Lädt …</p> : !data.length && <p className="muted">Noch keine Fotos oder Dateien.</p>}
       <ul className="files-grid">
         {data.map((a) => (
           <li key={a.id}>

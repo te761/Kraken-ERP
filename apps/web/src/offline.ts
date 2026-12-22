@@ -66,7 +66,18 @@ export function setOfflineOwner(id: number | null) {
 
 const ownKey = (path: string) => (owner ? `u${owner}:${path}` : null);
 
+/** eine Verbindung für alle Zugriffe (früher je gelesener oder gespeicherter Antwort eine neue, die offen blieb) */
+let connection: Promise<IDBDatabase> | null = null;
+
 function open(): Promise<IDBDatabase> {
+  connection ??= connect().catch((err) => {
+    connection = null;
+    throw err;
+  });
+  return connection;
+}
+
+function connect(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB, 2);
     req.onupgradeneeded = (ev) => {
@@ -86,7 +97,16 @@ function open(): Promise<IDBDatabase> {
         c.continue();
       };
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // vom Browser geschlossen bzw. ein anderer Tab will den Speicher umbauen: beim nächsten Zugriff neu verbinden
+      db.onclose = () => (connection = null);
+      db.onversionchange = () => {
+        db.close();
+        connection = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -94,10 +114,17 @@ function open(): Promise<IDBDatabase> {
 async function tx<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const db = await open();
   return new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
+    let t: IDBTransaction;
+    try {
+      t = db.transaction(store, mode);
+    } catch (err) {
+      connection = null; // Verbindung unbrauchbar
+      throw err;
+    }
     const r = fn(t.objectStore(store));
     t.oncomplete = () => resolve(r.result);
     t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
   });
 }
 

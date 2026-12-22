@@ -146,10 +146,22 @@ function usePrefetchPages() {
 }
 
 export function App() {
-  const { me, loading } = useSession();
+  const { me, loading, unavailable, logout } = useSession();
   // Der Stempel-Kiosk meldet sich mit dem API-Schlüssel des Geräts an, nicht mit einem Benutzer
   if (useLocation().pathname === '/kiosk') return <Kiosk />;
   if (loading) return <div className="boot">Lädt …</div>;
+  if (!me && unavailable) {
+    return (
+      <div className="boot">
+        <div role="status">
+          <p>Der Server ist gerade nicht erreichbar. Es geht von selbst weiter, sobald er wieder antwortet.</p>
+          <button type="button" className="btn" onClick={() => logout({ expired: true })}>
+            Neu anmelden
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (!me) return <Login />;
   return <AppRoutes />;
 }

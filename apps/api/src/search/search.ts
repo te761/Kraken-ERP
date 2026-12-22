@@ -46,6 +46,19 @@ export function docExpression(def: ModelDef): string | null {
   return `kraken_norm(${names.map((n) => `coalesce(${q(n)}, '')`).join(` || ' ' || `)})`;
 }
 
+/** hat das Modell durchsuchbare eigene Felder? (Werte im JSONB custom) */
+const hasCustomSearch = (def: ModelDef) => !!columns(def).custom && Object.values(def.fields).some((f) => f.search && f.custom && !f.restricted);
+
+/**
+ * Vorauswahl für eigene Felder über den ganzen JSONB-Text: dafür gibt es einen Trigramm-Index (ensureIndexes). Ohne sie muss
+ * die Datenbank für die ODER-Bedingung jede Zeile der Tabelle lesen. Trifft nie weniger als die genaue Prüfung je Feld – außer
+ * bei Zeichen, die JSON maskiert (Anführungszeichen, Rückstrich): dann entfällt sie.
+ */
+export function customPrefilter(col: PgColumn | undefined, like: string): SQL | undefined {
+  if (!col || /["\\\p{Cc}]/u.test(like)) return undefined;
+  return sql`(${col})::text ILIKE ${`%${like}%`}`;
+}
+
 /** Suchbegriff in Wörter zerlegen (höchstens 6, Platzhalter für LIKE maskiert) */
 export function searchTerms(input: string) {
   return input
@@ -86,6 +99,8 @@ export class SearchService implements OnModuleInit {
     try {
       const wanted = new Map<string, { table: string; expr: string }>();
       for (const def of allModels()) {
+        // eigene Felder: ein Index je Tabelle, sobald eines durchsuchbar ist (für später angelegte Felder ab dem nächsten Start)
+        if (hasCustomSearch(def)) wanted.set(`${tableOf(def).slice(0, 40)}_ks_custom`, { table: tableOf(def), expr: '("custom")::text' });
         const expr = docExpression(def);
         if (!expr) continue;
         const table = tableOf(def);

@@ -12,6 +12,15 @@ export function exportableFields(def: ModelDef, keys?: string[]): [string, Field
   return keys.filter((k) => byKey.has(k)).map((k) => [k, byKey.get(k)!]);
 }
 
+/** Zeitpunkt als deutsche Uhrzeit: Excel kennt keine Zeitzone und zeigt sonst UTC (1 bzw. 2 Stunden zu früh) */
+function berlinWallClock(at: Date): Date | null {
+  if (Number.isNaN(at.getTime())) return null;
+  return new Date(at.toLocaleString('sv-SE', { timeZone: 'Europe/Berlin' }).replace(' ', 'T') + 'Z');
+}
+
+/** Nachkommastellen eines Felds: mindestens 2, bei Einheitspreisen und Mengen so viele, wie das Feld speichert */
+const digitsOf = (f: FieldDef) => Math.max(2, f.digits ?? 2);
+
 /** Zellwert für Excel: Zahlen als Zahl, Datum als Datum, Auswahl als Klartext. */
 function cellValue(f: FieldDef, key: string, row: Row): unknown {
   const v = row[key];
@@ -30,7 +39,7 @@ function cellValue(f: FieldDef, key: string, row: Row): unknown {
       return new Date(Date.UTC(y, m - 1, d));
     }
     case 'datetime':
-      return new Date(String(v));
+      return berlinWallClock(new Date(String(v)));
     case 'selection':
       return resolveOptions(f).find(([k]) => k === v)?.[1] ?? v;
     case 'multiselect':
@@ -46,6 +55,8 @@ function cellValue(f: FieldDef, key: string, row: Row): unknown {
 
 export async function toXlsx(def: ModelDef, fields: [string, FieldDef][], rows: Row[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
+  // „#“ zeigt weitere Stellen nur, wenn es sie gibt: 0,453 bleibt 0,453, 12,5 bleibt 12,50
+  const numFmt = (f: FieldDef) => `#,##0.00${'#'.repeat(digitsOf(f) - 2)}`;
   wb.creator = 'Kraken';
   wb.created = new Date();
   const ws = wb.addWorksheet(def.labelPlural.slice(0, 31), { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -55,9 +66,9 @@ export async function toXlsx(def: ModelDef, fields: [string, FieldDef][], rows: 
     width: Math.min(Math.max(f.label.length + 2, f.type === 'text' ? 40 : 14), 60),
     style:
       f.type === 'money'
-        ? { numFmt: '#,##0.00 "€"' }
+        ? { numFmt: `${numFmt(f)} "€"` }
         : f.type === 'decimal'
-          ? { numFmt: '#,##0.00' }
+          ? { numFmt: numFmt(f) }
         : f.type === 'minutes'
           ? { numFmt: '[h]:mm' }
         : f.type === 'date'
@@ -86,13 +97,17 @@ export function toCsv(fields: [string, FieldDef][], rows: Row[]): Buffer {
   const fmt = (f: FieldDef, key: string, row: Row): string => {
     const v = cellValue(f, key, row);
     if (v === null || v === undefined) return '';
-    if (f.type === 'money' || f.type === 'decimal') return (v as number).toFixed(2).replace('.', ',');
+    if (f.type === 'money' || f.type === 'decimal') {
+      // zwei Stellen immer, weitere nur, wenn sie etwas sagen
+      const [whole, frac] = (v as number).toFixed(digitsOf(f)).split('.');
+      return `${whole},${frac.slice(0, 2)}${frac.slice(2).replace(/0+$/, '')}`;
+    }
     if (f.type === 'minutes') {
       const m = Math.round((v as number) * 1440);
       return `${m < 0 ? '-' : ''}${Math.floor(Math.abs(m) / 60)}:${String(Math.abs(m) % 60).padStart(2, '0')}`;
     }
     if (f.type === 'date') return (v as Date).toISOString().slice(0, 10).split('-').reverse().join('.');
-    if (f.type === 'datetime') return (v as Date).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' });
+    if (f.type === 'datetime') return (v as Date).toLocaleString('de-DE', { timeZone: 'UTC' }); // schon deutsche Uhrzeit (cellValue)
     return String(v);
   };
   const lines = [fields.map(([, f]) => esc(f.label)).join(';')];

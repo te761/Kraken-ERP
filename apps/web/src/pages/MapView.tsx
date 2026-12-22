@@ -224,6 +224,7 @@ export default function MapView() {
         </p>
       )}
       {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
+      {q.isPending && <p className="muted">Karte wird geladen …</p>}
       {d && (
         <>
           <div className="map-filter">

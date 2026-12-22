@@ -217,13 +217,27 @@ td.right {
   color: #fff;
 }
 .topbar-menu {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 0.15rem;
+  flex: 1 1 0;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
+/* unsichtbare Kopie aller Punkte: daran misst Layout.tsx, wie viele nebeneinander passen */
+.topbar-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  gap: 0.15rem;
+  width: max-content;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.topbar-measure > span,
 .topbar-menu > a,
 .topbar .dropdown-btn {
   flex: none;
@@ -417,11 +431,6 @@ td.right {
   font-size: 0.8rem;
   color: var(--ink-3);
 }
-/* „Mehr“ in der Leiste: Liste nicht abschneiden */
-.topbar-menu:has(.topbar-more.is-open) {
-  overflow: visible;
-}
-
 @media (max-width: 1100px) {
   .topbar-company-name,
   .topbar-user-name {
@@ -441,20 +450,49 @@ td.right {
   .topbar-menu-mobile {
     display: block;
   }
-  /* langer Name der App: kürzen, damit Glocke und Benutzermenü auf das Handy passen */
+  /* alles bleibt in der Breite: App-Name und Unternehmen kürzen, Glocke und Benutzer bleiben erreichbar */
   .topbar-app {
     flex: 0 1 auto;
-    min-width: 0;
+    min-width: 34px;
+    overflow: hidden;
   }
   .topbar-app span:not(.app-icon) {
-    max-width: 8rem;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .topbar-right {
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 0.15rem;
+  }
+  .topbar-company {
+    flex: 0 1 8rem;
+    min-width: 3.5rem;
+  }
   .topbar-company select {
-    max-width: 8rem;
+    width: 100%;
+    max-width: none;
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 520px) {
+  .topbar {
+    gap: 0.1rem;
+    padding: 0 0.25rem;
+  }
+  .topbar .dropdown-btn {
+    gap: 0.25rem;
+    padding: 0.4rem 0.4rem;
+  }
+  .topbar-bell,
+  .apps-btn {
+    width: 34px;
+  }
+  .topbar .topbar-search {
+    width: 34px;
+    flex: none;
   }
 }
 
@@ -624,6 +662,7 @@ input[type='checkbox'] {
 .btn {
   display: inline-flex;
   align-items: center;
+  gap: 0.4rem;
   min-height: 2.15rem;
   padding: 0.3rem 0.95rem;
   border: 1px solid var(--line-strong);
@@ -810,6 +849,138 @@ input[type='checkbox'] {
   border: 1px solid var(--line);
   border-radius: var(--card-radius);
   box-shadow: var(--card-shadow);
+}
+
+/* Liste beim ersten Laden: Zeilen andeuten statt einer leeren Fläche */
+.list-loading {
+  display: grid;
+  gap: 0.9rem;
+  padding: 1rem;
+}
+.list-loading span {
+  height: 0.9rem;
+  border-radius: 6px;
+  background: var(--muted-soft);
+  animation: list-loading 1.2s ease-in-out infinite alternate;
+}
+.list-loading span:nth-child(3n) { width: 82%; }
+.list-loading span:nth-child(3n + 1) { width: 94%; }
+@keyframes list-loading {
+  to { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .list-loading span { animation: none; }
+}
+
+/* Seite nicht anzeigbar (components/ErrorBoundary.tsx) */
+.crash {
+  max-width: 38rem;
+  margin: 8vh auto 0;
+  padding: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+.crash h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.3rem;
+}
+.crash code {
+  overflow-wrap: anywhere;
+}
+.crash-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+/* Listen auf dem Handy: je Datensatz eine Karte statt einer Tabelle, von der nur zwei Spalten zu sehen sind */
+.phone-sort {
+  display: none;
+}
+@media (max-width: 640px) {
+  .phone-sort {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+    font-size: 0.88rem;
+    color: var(--ink-3);
+  }
+  .phone-sort select {
+    flex: 1;
+    min-width: 0;
+  }
+  .records {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .records .grid {
+    display: block;
+    width: 100% !important;
+  }
+  .records .grid thead {
+    display: none;
+  }
+  .records .grid tbody {
+    display: grid;
+    gap: 0.55rem;
+  }
+  .records .grid tbody tr {
+    position: relative;
+    display: grid;
+    gap: 0.2rem;
+    padding: 0.7rem 2.6rem 0.7rem 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .records .grid tbody tr.selected {
+    border-color: var(--action);
+    background: var(--brand-soft);
+  }
+  .records .grid tbody td {
+    display: flex;
+    gap: 0.6rem;
+    width: auto;
+    max-width: none;
+    height: auto;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 0.92rem;
+  }
+  .records .grid tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 38%;
+    color: var(--ink-3);
+    font-size: 0.85rem;
+  }
+  .records .grid tbody td.phone-title {
+    order: -1;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .records .grid tbody td.phone-title::before,
+  .records .grid tbody td.select::before {
+    content: none;
+  }
+  .records .grid tbody td.phone-off {
+    display: none;
+  }
+  .records .grid tbody td.select {
+    position: absolute;
+    top: 0;
+    right: 0;
+    /* große Tippfläche um das Häkchen */
+    padding: 0.75rem;
+  }
 }
 
 .pager {
