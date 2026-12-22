@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { api, getToken, Me, ModelMeta, setToken } from './api';
+import { api, ApiError, getToken, Me, ModelMeta, setToken } from './api';
 import { clearOffline, pendingCount, setOfflineOwner } from './offline';
 import type { TotpSetup } from './components/TwoFactor';
 
@@ -27,6 +27,8 @@ export let ssoError: string | null = null;
 interface Session {
   me: Me | null;
   loading: boolean;
+  /** Sitzung vorhanden, der Server antwortet aber gerade nicht (z. B. Neustart nach einem Update) – wird von selbst wiederholt */
+  unavailable: boolean;
   /** meldet an, sobald alles da ist – außer es sind noch Wiederherstellungscodes zu zeigen (dann `accept`) */
   login: (login: string, password: string, code?: string) => Promise<LoginResult>;
   accept: (res: { token: string; user: Me }) => void;
@@ -52,22 +54,41 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(!!getToken());
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
     if (!getToken()) return;
-    api<Me>('/auth/me')
-      .then((m) => {
-        setOfflineOwner(m.id);
-        setMe(m);
-      })
-      .catch(() => setMe(null))
-      .finally(() => setLoading(false));
+    let timer: number | undefined;
+    let stopped = false;
+    const load = () =>
+      api<Me>('/auth/me')
+        .then((m) => {
+          if (stopped) return;
+          setOfflineOwner(m.id);
+          setMe(m);
+          setUnavailable(false);
+        })
+        .catch((err) => {
+          if (stopped) return;
+          // Nur eine abgelehnte Anmeldung führt zur Anmeldeseite. Störung (5xx) oder kein Netz: Sitzung behalten, wieder versuchen
+          const status = err instanceof ApiError ? err.status : 0;
+          const again = !!getToken() && (status === 0 || status >= 500 || status === 429);
+          setUnavailable(again);
+          if (again) timer = window.setTimeout(load, 4000);
+        })
+        .finally(() => !stopped && setLoading(false));
+    void load();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   const logout = useCallback(
     (opts: { expired?: boolean } = {}) => {
       setToken(null);
       setMe(null);
+      setUnavailable(false);
       qc.clear();
       // gelesene Daten nie für die nächste Person auf dem Gerät liegen lassen
       void clearOffline({ keepQueue: !!opts.expired }).then(() => setOfflineOwner(null));
@@ -96,7 +117,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [accept],
   );
 
-  const value = useMemo(() => ({ me, loading, login, accept, logout }), [me, loading, login, accept, logout]);
+  const value = useMemo(() => ({ me, loading, unavailable, login, accept, logout }), [me, loading, unavailable, login, accept, logout]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

@@ -10,7 +10,7 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
   const target = useModel(field.relation);
   const navigate = useNavigate();
   const filter = `f.${field.inverse}=${parentId}`;
-  const { data } = useQuery({
+  const { data, isPending, error } = useQuery({
     queryKey: ['list', field.relation, filter],
     queryFn: () => api<ListResult>(`/models/${field.relation}?${filter}&limit=50`),
     enabled: !!parentId && !!target,
@@ -40,6 +40,8 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
         <p className="muted">Nach dem Speichern können hier {field.label} hinzugefügt werden.</p>
       ) : (
         <>
+          {isPending && <p className="muted">Lädt …</p>}
+          {error && <p className="field-error" role="alert">{(error as Error).message}</p>}
           {data && data.items.length > 0 && (
             <table className="grid compact">
               <thead>

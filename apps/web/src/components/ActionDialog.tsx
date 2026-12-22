@@ -45,6 +45,7 @@ export function ActionDialog(props: {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     setMessage('');
     try {

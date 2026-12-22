@@ -298,12 +298,24 @@ function SnippetText(props: { id: string; widget: string; value: string; record?
 /* ───────────── Verknüpfung (many2one) mit Suche ───────────── */
 
 function useNameSearch(relation: string, term: string, enabled: boolean, filter = '') {
-  return useQuery({
-    queryKey: ['namesearch', relation, term, filter],
-    queryFn: () => api<ListResult>(`/models/${relation}?limit=8&q=${encodeURIComponent(term)}${filter}`),
+  // Tippen kurz abwarten: nicht für jeden Buchstaben eine Anfrage
+  const [settled, setSettled] = useState(term);
+  useEffect(() => {
+    if (term === '') return setSettled('');
+    const t = window.setTimeout(() => setSettled(term), 150);
+    return () => window.clearTimeout(t);
+  }, [term]);
+  const wanted = term === '' ? '' : settled;
+  const query = useQuery({
+    queryKey: ['namesearch', relation, wanted, filter],
+    queryFn: () => api<ListResult>(`/models/${relation}?limit=8&q=${encodeURIComponent(wanted)}${filter}`),
     enabled,
     staleTime: 10_000,
+    // bisherige Treffer stehen lassen, bis die neuen da sind – die Liste flackert sonst bei jedem Buchstaben
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === relation && prevQuery?.queryKey[3] === filter ? prev : undefined),
   });
+  /** gehören die gezeigten Treffer schon zum getippten Text? */
+  return { ...query, current: wanted === term && !query.isPlaceholderData };
 }
 
 /** Filter für die Auswahl aus field.domain, z. B. nur Positionen des Auftrags, zu dem das Aufmaß gehört */
@@ -374,7 +386,7 @@ export function Combobox(props: {
   const [cursor, setCursor] = useState(0);
   const listId = useId();
   const open = term !== null;
-  const { data } = useNameSearch(props.relation, term ?? '', open, props.filter);
+  const { data, current } = useNameSearch(props.relation, term ?? '', open, props.filter);
   const options = useMemo(
     () => (data?.items ?? []).filter((r) => !props.exclude?.includes(r.id)),
     [data, props.exclude],
@@ -400,7 +412,8 @@ export function Combobox(props: {
       setCursor((c) => Math.max(c - 1, 0));
     } else if (e.key === 'Enter' && open) {
       e.preventDefault();
-      pick(cursor);
+      // solange noch gesucht wird, stehen die alten Treffer da – sonst wählt schnelles Tippen + Enter den falschen Eintrag
+      if (current) pick(cursor);
     } else if (e.key === 'Escape') {
       setTerm(null);
     }
@@ -446,7 +459,7 @@ export function Combobox(props: {
               {props.optionLabel ? props.optionLabel(r) : String(r[props.displayField] ?? `#${r.id}`)}
             </li>
           ))}
-          {data && !options.length && <li className="muted">Keine Treffer</li>}
+          {data && !options.length && <li className="muted">{current ? 'Keine Treffer' : 'Sucht …'}</li>}
         </ul>
       )}
     </div>

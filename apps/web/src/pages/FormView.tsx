@@ -2,7 +2,7 @@ import { DuplicateHint } from '../components/DuplicateHint';
 import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ActionMeta, api, ApiError, download, FieldMeta, ListResult, ModelMeta, openPdf, Rec } from '../api';
 import { ActionDialog } from '../components/ActionDialog';
 import { Attachments } from '../components/Attachments';
@@ -19,7 +19,8 @@ import { useMeta, useModel, useSession } from '../session';
 export function FormView() {
   const { model = '', id: idParam = '' } = useParams();
   const def = useModel(model);
-  if (!def) return <div className="page"><p className="muted">Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.</p></div>;
+  const { isPending: metaPending } = useMeta();
+  if (!def) return <div className="page"><p className="muted">{metaPending ? 'Lädt …' : 'Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.'}</p></div>;
   // key: beim Wechsel des Datensatzes Formularzustand zurücksetzen
   return <Form key={`${model}/${idParam}`} def={def} idParam={idParam} />;
 }
@@ -55,6 +56,8 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   }, [isNew, def, params]);
 
   const [draft, setDraft] = useState<Record<string, unknown>>(initialDraft);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [draftDisplay, setDraftDisplay] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
@@ -92,12 +95,23 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const locked = !isNew && !!def.readonlyIf && !!record && matches(def.readonlyIf, record);
   const canEdit = (isNew ? def.access.create : def.access.write) && !locked;
 
+  // eigene Eingaben (Vorbelegungen eines neuen Datensatzes zählen nicht)
+  const unsaved = isNew ? Object.keys(draft).some((k) => !sameValue(draft[k], initialDraft[k])) : dirty;
+  // nach dem Speichern bzw. Löschen geht es ohne Nachfrage weiter
+  const leaving = useRef(false);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => unsaved && !leaving.current && currentLocation.pathname !== nextLocation.pathname);
   useEffect(() => {
-    if (!dirty) return;
+    if (blocker.state !== 'blocked') return;
+    if (window.confirm('Die Eingaben sind noch nicht gespeichert. Seite trotzdem verlassen?')) blocker.proceed();
+    else blocker.reset();
+  }, [blocker]);
+
+  useEffect(() => {
+    if (!unsaved) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [unsaved]);
 
   const save = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
@@ -113,10 +127,15 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       qc.invalidateQueries({ queryKey: ['approvals', def.name, rec.id] });
       if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['meta'] });
       if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['viewbase'] });
-      setDraft({});
-      setDraftDisplay({});
+      // Was während des Speicherns weiter eingegeben wurde, bleibt stehen (nur Gesendetes und Unverändertes verwerfen)
+      setDraft((d) => Object.fromEntries(Object.entries(d).filter(([k, v]) => !(k in body && sameValue(v, body[k])) && !sameValue(v, rec[k]))));
+      // Namen gewählter Verknüpfungen nur für diese weiter gebraucht
+      setDraftDisplay((d) => Object.fromEntries(Object.entries(d).filter(([k]) => k in draftRef.current && !(k in body && sameValue(draftRef.current[k], body[k])))));
       setFieldErrors({});
-      if (isNew) navigate(`/m/${def.name}/${rec.id}`, { replace: true });
+      if (isNew) {
+        leaving.current = true;
+        navigate(`/m/${def.name}/${rec.id}`, { replace: true, state: { flash: `${def.label} angelegt` } });
+      }
       else if ('active' in body && Object.keys(body).length === 1) setMessage({ kind: 'ok', text: body.active ? 'Wiederhergestellt' : 'Archiviert' });
       else if ((rec as Rec & { _offline?: boolean })._offline) setMessage({ kind: 'ok', text: 'Ohne Netz gespeichert – wird übertragen, sobald wieder Netz da ist' });
       else setMessage({ kind: 'ok', text: 'Gespeichert' });
@@ -133,6 +152,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       qc.invalidateQueries({ queryKey: ['list'] });
       qc.invalidateQueries({ queryKey: ['count'] });
       if (def.reloadsMeta) qc.invalidateQueries({ queryKey: ['meta'] });
+      leaving.current = true;
       navigate(`/m/${def.name}`, { replace: true });
     },
     onError: (err) => setMessage({ kind: 'error', text: (err as Error).message }),
@@ -155,10 +175,22 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     else setMessage({ kind: 'ok', text: res.message });
   }
 
+  const running = useRef(false);
+  const [runningKey, setRunning] = useState<string | null>(null);
+
   function startAction(a: ActionMeta) {
     if (a.input.length) return setDialog(a);
     if (a.confirm && !confirm(a.confirm)) return;
-    runAction(a, {}).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }));
+    // Doppelklick führt die Aktion nicht zweimal aus (z. B. zwei Rechnungen aus einem Auftrag)
+    if (running.current) return;
+    running.current = true;
+    setRunning(a.key);
+    runAction(a, {})
+      .catch((err) => setMessage({ kind: 'error', text: (err as Error).message }))
+      .finally(() => {
+        running.current = false;
+        setRunning(null);
+      });
   }
 
   function submit(e?: FormEvent) {
@@ -236,11 +268,12 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                   key={a.key}
                   type="button"
                   className={`btn${a.primary ? ' primary' : ''}`}
-                  disabled={dirty}
+                  disabled={dirty || runningKey !== null}
+                  aria-busy={runningKey === a.key || undefined}
                   title={dirty ? 'Erst speichern' : a.approval ? 'Braucht unter Umständen eine Freigabe – siehe Freigabe-Leiste' : undefined}
                   onClick={() => startAction(a)}
                 >
-                  {a.label}
+                  {runningKey === a.key ? 'Bitte warten …' : a.label}
                 </button>
               ))}
           {canEdit && (
@@ -267,7 +300,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
             </button>
           )}
           {!isNew && def.archivable && def.access.write && (
-            <button type="button" className="btn" disabled={dirty} onClick={() => save.mutate({ active: record?.active === false })}>
+            <button type="button" className="btn" disabled={dirty || save.isPending} onClick={() => save.mutate({ active: record?.active === false })}>
               {record?.active === false ? 'Wiederherstellen' : 'Archivieren'}
             </button>
           )}
@@ -318,7 +351,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       )}
 
       <div className={`form-layout${wide ? ' wide' : ''}`}>
-        <form id="record-form" className="sheet" onSubmit={submit} noValidate>
+        <form id="record-form" className="sheet" onSubmit={submit} noValidate inert={isNew && save.isPending}>
           {sections.map((s) => (
             <section key={s.key} className={`sheet-section${s.fields.some((f) => f.type === 'one2many' || f.type === 'json') ? ' full' : ''}`}>
               {s.label && <h2>{s.label}</h2>}

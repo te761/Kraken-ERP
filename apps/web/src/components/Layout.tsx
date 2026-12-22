@@ -1,18 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { api, apiDirect, CompanySelection, getCompanySelection, setCompanySelection } from '../api';
 import { AppDef, appOfPath, useApps } from '../apps';
 import { confirmLogout, useMeta, useSession } from '../session';
 import { AppIcon } from './AppIcon';
+import { ErrorBoundary } from './ErrorBoundary';
 import { OfflineBar } from './OfflineBar';
 import { GlobalSearch } from './GlobalSearch';
 
 export { modelLink } from '../apps';
 
 /** Menüleiste wie in Odoo: links Hauptmenü und die Einträge der offenen App, rechts Unternehmen, Glocke, Benutzer. */
-const VISIBLE = 7;
-
 export function Layout() {
   const { me, logout } = useSession();
   const { error } = useMeta();
@@ -126,17 +125,51 @@ export function Layout() {
       </header>
       <main className="main">
         <OfflineBar />
-        {error ? <p className="banner error">Menü konnte nicht geladen werden: {String((error as Error).message)}</p> : <Outlet />}
+        {error ? <p className="banner error">Menü konnte nicht geladen werden: {String((error as Error).message)}</p> : (
+          // key: ein Fehler auf einer Seite bleibt auf dieser Seite, das Menü geht weiter
+          <ErrorBoundary key={location.pathname}>
+            <Outlet />
+          </ErrorBoundary>
+        )}
       </main>
     </div>
   );
 }
 
-/** App-Name und ihre Menüpunkte; auf dem Handy als aufklappbare Liste, bei vielen Punkten mit „Mehr“ */
+/** Platz für „Mehr“ samt Abstand */
+const MORE_WIDTH = 90;
+
+/**
+ * Wie viele Menüpunkte nebeneinander passen: gemessen an einer unsichtbaren Kopie der Leiste. Eine feste Zahl passte auf
+ * schmalen Fenstern nicht („Mehr“ lag unter der Suche) und ließ auf breiten Platz frei.
+ */
+function useFitting(count: number, key: string) {
+  const nav = useRef<HTMLElement>(null);
+  const measure = useRef<HTMLDivElement>(null);
+  const [fits, setFits] = useState(count);
+  useLayoutEffect(() => {
+    const update = () => {
+      const room = nav.current?.clientWidth ?? 0;
+      if (!room || !measure.current) return; // Handy: Leiste ausgeblendet
+      const ends = Array.from(measure.current.children, (c) => (c as HTMLElement).offsetLeft + (c as HTMLElement).offsetWidth);
+      if ((ends.at(-1) ?? 0) <= room) return setFits(ends.length);
+      setFits(ends.filter((e) => e <= room - MORE_WIDTH).length);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    if (nav.current) ro.observe(nav.current);
+    if (measure.current) ro.observe(measure.current); // Schrift nachgeladen
+    return () => ro.disconnect();
+  }, [key, count]);
+  return { nav, measure, fits };
+}
+
+/** App-Name und ihre Menüpunkte; auf dem Handy als aufklappbare Liste, was nicht in die Breite passt unter „Mehr“ */
 function AppMenu({ app }: { app: AppDef }) {
   const first = app.entries[0];
-  const shown = app.entries.length > VISIBLE ? app.entries.slice(0, VISIBLE - 1) : app.entries;
-  const more = app.entries.length > VISIBLE ? app.entries.slice(VISIBLE - 1) : [];
+  const { nav, measure, fits } = useFitting(app.entries.length, app.entries.map((e) => e.label).join('|'));
+  const shown = app.entries.slice(0, fits);
+  const more = app.entries.slice(fits);
   const item = (e: AppDef['entries'][number]) => (
     <NavLink key={e.to} to={e.to} end={["/dashboards", "/schulungen", "/qm"].includes(e.to)}>
       {e.label}
@@ -148,7 +181,12 @@ function AppMenu({ app }: { app: AppDef }) {
         <AppIcon icon={app.icon} app={app.name} size={26} />
         <span>{app.name}</span>
       </Link>
-      <nav className="topbar-menu" aria-label={`Menü ${app.name}`}>
+      <nav className="topbar-menu" aria-label={`Menü ${app.name}`} ref={nav}>
+        <div className="topbar-measure" aria-hidden ref={measure}>
+          {app.entries.map((e) => (
+            <span key={e.to}>{e.label}</span>
+          ))}
+        </div>
         {shown.map(item)}
         {more.length > 0 && (
           <Dropdown className="topbar-more" label="Mehr" title="Weitere Menüpunkte">
