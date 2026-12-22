@@ -148,7 +148,11 @@ export class RecordsController {
     const params = listParams(query);
     params.sort ||= listSort(def);
     if (query.ids) params.filters.id = query.ids;
-    const { items } = await this.records.list(def, user, { ...params, offset: 0, limit: EXPORT_LIMIT });
+    const { items, total } = await this.records.list(def, user, { ...params, offset: 0, limit: EXPORT_LIMIT });
+    // nicht stillschweigend abschneiden: eine unvollständige Liste sähe in Excel vollständig aus
+    if (total > items.length) {
+      throw new UserError(`Der Export umfasst ${total.toLocaleString('de-DE')} Datensätze, möglich sind ${EXPORT_LIMIT.toLocaleString('de-DE')}. Bitte die Liste filtern und in Teilen exportieren.`, 400);
+    }
     const fields = exportableFields(def, query.columns ? query.columns.split(',') : undefined);
     const csv = query.format === 'csv';
     const body = csv ? toCsv(fields, items) : await toXlsx(def, fields, items);
