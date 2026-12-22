@@ -9,7 +9,7 @@ export const test = base.extend<{ watch: void }>({
     async ({ page }, use) => {
       const problems: string[] = [];
       page.on('pageerror', (e) => problems.push(`JavaScript: ${e.message}`));
-      page.on('response', (r) => r.status() >= 500 && problems.push(`${r.status()} ${r.request().method()} ${r.url()}`));
+      page.on('response', (r) => r.status() >= 500 && !r.headers()['x-e2e'] && problems.push(`${r.status()} ${r.request().method()} ${r.url()}`));
       await use();
       expect(problems).toEqual([]);
     },

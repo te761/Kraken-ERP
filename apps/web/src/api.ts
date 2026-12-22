@@ -1,4 +1,4 @@
-import { cacheGet, cachePut, canQueue, enqueue, isNetworkError, NetworkError } from './offline';
+import { cacheGet, cachePut, canQueue, enqueue, flushQueue, isNetworkError, isUnreachable, NetworkError, waitingFor } from './offline';
 
 const TOKEN_KEY = 'erp.token';
 
@@ -69,46 +69,147 @@ export class ApiError extends Error {
   }
 }
 
+/** Anfragenummer; crypto.randomUUID gibt es nur über HTTPS, die Zufallszahlen auch im Firmennetz ohne */
+export const newRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Schreibende Anfragen, deren Ausgang unbekannt ist (keine Antwort): Wird dieselbe kurz darauf noch einmal geschickt, trägt sie
+ * dieselbe Nummer, und der Server führt sie nicht zweimal aus (z. B. „Antrag senden“ im Funkloch zweimal getippt).
+ */
+const unanswered = new Map<string, { id: string; until: number }>();
+const SAME_REQUEST_MS = 2 * 60_000;
+
+/** Zeitgrenzen, wo es ohne Antwort weitergeht (Zwischenspeicher, Warteschlange) – ein Balken Empfang hängt sonst endlos */
+const SLOW_READ_MS = 8_000;
+/** … und wenn die Verbindung gerade schon als schlecht erkannt ist */
+const SLOW_AGAIN_MS = 2_000;
+let slowNow = false;
+function setSlow(slow: boolean) {
+  slowNow = slow;
+  window.dispatchEvent(new CustomEvent('kraken:slow', { detail: slow }));
+}
+const SLOW_WRITE_MS = 25_000;
+const SLOW_UPLOAD_MS = 90_000;
+/** Seiten, die ohne schnelle Antwort mit dem zuletzt Gelesenen starten dürfen (keine Auswertungen und Listen) */
+const START_FROM_CACHE = /^\/(auth\/me|meta|attendance\/self|models\/\w+\/\d+)$/;
+
+/** Kommt lange keine Antwort und ist etwas gespeichert, damit weitermachen; sonst weiter warten */
+async function readOrCached<T>(path: string, key: string): Promise<{ data: T; fresh: boolean }> {
+  const net = apiDirect<T>(path).then((data) => ({ data, fresh: true }));
+  if (!START_FROM_CACHE.test(path)) return net;
+  let timer: number | undefined;
+  const slow = new Promise<{ data: T; fresh: boolean }>((resolve) => {
+    timer = window.setTimeout(async () => {
+      const data = await cacheGet<T>(key);
+      if (data !== undefined) {
+        setSlow(true);
+        resolve({ data, fresh: false });
+      }
+    }, slowNow ? SLOW_AGAIN_MS : SLOW_READ_MS);
+  });
+  net.catch(() => undefined); // nach dem Weitermachen aus dem Speicher ist der Ausgang egal
+  return Promise.race([net, slow]).finally(() => window.clearTimeout(timer));
+}
+
 /**
  * Aufruf der API mit Offline-Hilfe: Antworten auf GET werden zwischengespeichert und ohne Netz von dort geliefert;
- * Änderungen an Formularen/Berichten werden ohne Netz vorgemerkt (offline.ts).
+ * Änderungen an Formularen/Berichten sowie Fotos werden ohne Netz vorgemerkt (offline.ts).
+ * requestId: nur, wenn der Aufrufer die Nummer selbst über mehrere Versuche behält.
  */
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; requestId?: string } = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   // Zwischenspeicher je Unternehmensauswahl, damit nach dem Umschalten nichts Fremdes erscheint
   const key = companySelection === 'all' ? path : `@${companySelection}${path}`;
-  try {
-    const data = await apiDirect<T>(path, opts);
-    if (method === 'GET' || canQueue(method, path)) void cachePut(key, data);
-    return data;
-  } catch (err) {
-    if (!isNetworkError(err)) throw err;
-    if (method === 'GET') {
+  if (method === 'GET') {
+    try {
+      const { data, fresh } = await readOrCached<T>(path, key);
+      if (fresh) void cachePut(key, data);
+      return data;
+    } catch (err) {
+      if (!isNetworkError(err)) throw err;
       const cached = await cacheGet<T>(key);
       if (cached !== undefined) return cached;
+      throw noConnection();
     }
-    if (canQueue(method, path)) return (await enqueue(path, opts.body, key)) as T;
-    throw new ApiError('Keine Verbindung – das geht erst wieder mit Netz', 0);
+  }
+
+  const queue = canQueue(method, path);
+  const same = `${method} ${key} ${JSON.stringify(opts.body)}`;
+  const known = unanswered.get(same);
+  unanswered.delete(same);
+  const requestId = opts.requestId ?? (known && known.until > Date.now() ? known.id : newRequestId());
+  const later = async () => {
+    try {
+      return (await enqueue(method as 'PATCH' | 'POST', path, opts.body, key, requestId)) as T;
+    } catch {
+      throw noConnection();
+    }
+  };
+  // Frühere Änderungen am selben Datensatz warten noch: hinten anstellen, sonst überholt diese sie
+  if (queue && method === 'PATCH' && (await waitingFor(path)).length) {
+    const res = await later();
+    void transferNow();
+    return res;
+  }
+  try {
+    const timeout = queue ? (method === 'POST' ? SLOW_UPLOAD_MS : SLOW_WRITE_MS) : path.startsWith('/attendance/self') ? SLOW_WRITE_MS : undefined;
+    const data = await apiDirect<T>(path, { method, body: opts.body, headers: { 'x-kraken-request-id': requestId }, timeout });
+    if (queue && method === 'PATCH') void cachePut(key, data);
+    return data;
+  } catch (err) {
+    if (!isUnreachable(err)) throw err;
+    if (queue) return later();
+    for (const [k, v] of unanswered) if (v.until < Date.now()) unanswered.delete(k);
+    unanswered.set(same, { id: requestId, until: Date.now() + SAME_REQUEST_MS });
+    throw isNetworkError(err) ? noConnection() : err;
   }
 }
 
-/** Direkter Netzaufruf ohne Zwischenspeicher */
-export async function apiDirect<T = unknown>(path: string, opts: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
+const noConnection = () => new ApiError('Keine Verbindung – das geht erst wieder mit Netz', 0);
+
+/** Vorgemerktes jetzt übertragen; Ergebnis: Anzahl */
+export const transferNow = () => flushQueue((method, path, body, headers) => apiDirect(path, { method, body, headers, timeout: SLOW_UPLOAD_MS }));
+
+/** Vor Unterschreiben, Abschließen usw.: erst alles Vorgemerkte zu diesem Datensatz übertragen – danach ist er gesperrt */
+export async function transferBefore(record: string) {
+  if (!(await waitingFor(record)).length) return;
+  await transferNow();
+  const n = (await waitingFor(record)).length;
+  if (n) throw new ApiError(`Keine Verbindung – ${n === 1 ? 'eine Änderung oder ein Foto wartet' : `${n} Änderungen oder Fotos warten`} noch auf Übertragung. Das muss vorher ankommen.`, 0);
+}
+
+/** Direkter Netzaufruf ohne Zwischenspeicher; timeout in ms = danach gilt der Server als nicht erreichbar */
+export async function apiDirect<T = unknown>(path: string, opts: { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number } = {}): Promise<T> {
   const headers: Record<string, string> = { ...authHeaders(), ...opts.headers };
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
+  const abort = opts.timeout ? new AbortController() : undefined;
+  const timer = abort && window.setTimeout(() => abort.abort(), opts.timeout);
   let res: Response;
+  let text = '';
   try {
     res = await fetch(`/api${path}`, {
       method: opts.method ?? 'GET',
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: abort?.signal,
     });
+    // auch mittendrin abgebrochen heißt „kein Netz“ – sonst gälte eine halbe Antwort als leerer Erfolg
+    if (res.status !== 204) text = await res.text();
   } catch (err) {
     // nur hier heißt ein Fehler „kein Netz“ – alles danach ist eine Antwort des Servers oder ein Programmfehler
     throw new NetworkError(err);
+  } finally {
+    window.clearTimeout(timer);
   }
+  if (slowNow) setSlow(false);
   if (res.status === 204) return undefined as T;
-  const data = await res.json().catch(() => ({}));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let data: any = {};
+  try {
+    if (text) data = JSON.parse(text);
+  } catch {
+    /* keine JSON-Antwort, z. B. Fehlerseite des Webservers */
+  }
   if (!res.ok) {
     // nur abmelden, wenn die abgelehnte Anmeldung noch die aktuelle ist – sonst beendet eine späte Antwort auf eine alte
     // Anfrage die gerade begonnene Sitzung (neu angemeldet, Passwort geändert)

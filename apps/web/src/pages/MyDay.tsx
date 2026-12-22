@@ -1,9 +1,9 @@
 import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { formatMinutes } from '../format';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, ListResult, openPdf, Rec } from '../api';
+import { api, ApiError, newRequestId, ListResult, openPdf, Rec } from '../api';
 import { useModel, useSession } from '../session';
 
 /**
@@ -249,10 +249,20 @@ function ClockCard() {
     setChoice(null);
     return qc.invalidateQueries({ queryKey: ['attendance-self'] });
   };
+  // Kam auf „Kommen“ keine Antwort, trägt das nächste „Kommen“ dieselbe Nummer: gebucht wird nur einmal. „Gehen“ ist etwas Neues.
+  const attempt = useRef<{ going: boolean; id: string; at: number } | null>(null);
   const toggle = useMutation({
-    mutationFn: (projectId: number | null) =>
-      api<{ status: string; autoClosedAt?: string }>('/attendance/self', { method: 'POST', body: projectId ? { projectId } : {} }),
+    mutationFn: async (projectId: number | null) => {
+      const going = !!status.data?.openSince;
+      const last = attempt.current;
+      const id = last && last.going === going && Date.now() - last.at < 2 * 60_000 ? last.id : newRequestId();
+      attempt.current = { going, id, at: Date.now() };
+      const res = await api<{ status: string; autoClosedAt?: string }>('/attendance/self', { method: 'POST', body: projectId ? { projectId } : {}, requestId: id });
+      attempt.current = null;
+      return res;
+    },
     onSuccess: done,
+    onError: done,
   });
   const change = useMutation({
     mutationFn: (projectId: number | null) => api<{ status: string }>('/attendance/self/project', { method: 'POST', body: { projectId } }),
@@ -330,7 +340,15 @@ function ClockCard() {
             }}
           />
         )}
-        {error && <p className="clock-error" role="alert">{error.message}</p>}
+        {error && (
+          <p className="clock-error" role="alert">
+            {!(error instanceof ApiError && error.status === 0)
+              ? error.message
+              : navigator.onLine
+                ? 'Keine Antwort vom Server – bitte noch einmal tippen. Doppelt gebucht wird dabei nichts.'
+                : 'Nicht gebucht – keine Verbindung. Bitte noch einmal tippen, sobald wieder Netz da ist.'}
+          </p>
+        )}
         {toggle.data?.status === 'ignored' && (
           <p className="clock-error" role="alert">
             Nicht gebucht – die letzte Buchung ist noch keine Minute her. Sie sind weiter {open ? 'angemeldet' : 'abgemeldet'}. Bitte in einer Minute noch einmal tippen.

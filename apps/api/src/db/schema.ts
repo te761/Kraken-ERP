@@ -4607,6 +4607,20 @@ export const printLogos = pgTable('print_logos', {
   createdBy: integer('created_by'),
 });
 
+/** Ergebnis schreibender Anfragen je Anfragenummer – Wiederholungen nach verlorener Antwort (core/requestOnce.ts) */
+export const requestResults = pgTable(
+  'request_results',
+  {
+    userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    requestId: varchar('request_id', { length: 64 }).notNull(),
+    path: varchar('path', { length: 300 }).notNull(),
+    done: boolean('done').notNull().default(false),
+    result: jsonb('result'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.requestId] }), index('request_results_created_idx').on(t.createdAt)],
+);
+
 /** Dokumentvorlagen: eigene PDF-Dokumente je Bereich, aufgebaut aus Bausteinen (core/printDocument.ts) */
 export const printDocuments = pgTable(
   'print_documents',

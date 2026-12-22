@@ -2168,6 +2168,17 @@ input[type='checkbox'] {
 }
 
 .file-tile img,
+.file-tile.is-waiting {
+  opacity: 0.8;
+  border-style: dashed;
+  cursor: default;
+}
+
+.file-wait {
+  font-size: 0.8rem;
+  color: var(--warn);
+}
+
 .file-ph,
 .file-ext {
   width: 100%;
