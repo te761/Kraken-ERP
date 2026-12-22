@@ -23,6 +23,7 @@ node scripts/licenses.js apps/web
 | pdfmake | PDF-Belege nach DIN 5008 | MIT |
 | csv-parse | CSV-Exporte aus Odoo einlesen | MIT |
 | reflect-metadata, rxjs | von NestJS benötigt | Apache-2.0 |
+| @playwright/test 1.63 | nur für die Browser-Tests (nicht im Betrieb) | Apache-2.0 |
 | smtp-server 3.20 | SMTP-Empfang für den Rechnungseingang (Nodemailer-Projekt) | MIT-0 |
 | nodemailer 10.1.7 | E-Mail-Versand der Benachrichtigungen (ohne weitere Abhängigkeiten) | MIT-0 |
 | mailparser 3.10 | E-Mails und Anhänge zerlegen (Nodemailer-Projekt) | MIT |

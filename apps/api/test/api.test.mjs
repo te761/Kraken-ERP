@@ -16751,3 +16751,24 @@ describe('Dokumentvorlagen', () => {
     assert.equal((await admin.get('/models/print_document')).data.items.some((x) => x.model === DOC), false);
   });
 });
+
+describe('Anlegen in der Oberfläche', () => {
+  test('„Neu“ nur, wo sich etwas anlegen lässt; Vorgaben passen zum Feld', async () => {
+    const meta = (await admin.get('/meta')).data;
+    const can = (n) => meta.find((m) => m.name === n).access.create;
+    for (const n of ['partner', 'lead', 'sale_order', 'service_contract', 'stock_inventory', 'qm_document']) assert.equal(can(n), true, n);
+    // nichts einzugeben, Pflichtfeld nur lesbar, entsteht nur durch einen Ablauf
+    for (const n of ['bank_statement', 'mail_outbox', 'automation_run', 'approval_request', 'stock_inventory_line', 'measurement_sheet', 'attendance_day']) assert.equal(can(n), false, n);
+    // Werte einer Auswahl sind Text, auch über einer Zahlenspalte
+    for (const m of meta) for (const f of m.fields) if (f.type === 'selection' && f.default != null) assert.equal(typeof f.default, 'string', `${m.name}.${f.key}`);
+  });
+
+  test('Meldungen nennen den Grund', async () => {
+    const r = await admin.post('/models/automation', { name: 'Ohne Schritt', trigger: 'created', model: 'lead', spec: {} });
+    assert.equal(r.status, 400);
+    assert.match(r.data.message, /mindestens einen Schritt/);
+    const q = await admin.post('/models/qm_doc_type', { name: 'Kürzel', prefix: 'V-1' });
+    assert.equal(q.status, 400);
+    assert.match(q.data.fields.prefix, /Großbuchstaben/);
+  });
+});

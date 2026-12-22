@@ -28,7 +28,7 @@ export function FieldRow(props: FieldProps) {
   const id = useId();
   const wide = ['text', 'html', 'multiselect', 'signature'].includes(field.type);
   return (
-    <div className={`field${wide ? ' wide' : ''}${error ? ' invalid' : ''}`}>
+    <div className={`field${wide ? ' wide' : ''}${error ? ' invalid' : ''}`} data-field={field.key}>
       <label htmlFor={id} className={field.required && !props.readOnly ? 'req' : undefined}>
         {field.label}
       </label>

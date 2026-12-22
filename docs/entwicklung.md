@@ -18,7 +18,10 @@ cd apps/api && npm test
 Alles auf einmal wie in der CI (API mit Datenbank, Automatisierungen, Import, Betrieb, E-Rechnungsprüfung mit Python): `scripts/test.sh`
 (`scripts/test.sh api` nur die API-Tests). Den ganzen Container-Stapel mit Zufallsgeheimnissen starten und von außen prüfen
 (Gesundheit, Startseite mit CSP, WebAssembly des Barcode-Scanners komprimiert, Webformulare der Automatisierungen kommen bei der API an), danach wieder entfernen: `scripts/smoke.sh` (braucht Docker).
-Beides läuft bei jedem Push auf `main` und bei Pull Requests (`.github/workflows/test.yml`); `npm audit` ist dort nur ein Hinweis.
+Browser-Tests (Anmelden, Anlegen in jedem Bereich, Auftrag bis Rechnung, Editoren): `scripts/e2e.sh` – braucht eine Datenbank `erp_e2e`,
+die bei jedem Lauf geleert und mit den Demodaten gefüllt wird, und einmalig `npx playwright install chromium` in `apps/web`.
+Neue Bereiche sind beim Anlegen automatisch dabei; einzelne Tests mit `scripts/e2e.sh rechnung`.
+Alles läuft bei jedem Push auf `main` und bei Pull Requests (`.github/workflows/test.yml`); `npm audit` ist dort nur ein Hinweis.
 
 # Aufbau
 
