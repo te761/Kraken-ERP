@@ -152,7 +152,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     return res;
   }
   try {
-    const timeout = queue ? (method === 'POST' ? SLOW_UPLOAD_MS : SLOW_WRITE_MS) : path.startsWith('/attendance/self') ? SLOW_WRITE_MS : /^\/(leave|expenses)\//.test(path) ? SLOW_UPLOAD_MS : undefined;
+    const timeout = queue ? (method === 'POST' ? SLOW_UPLOAD_MS : SLOW_WRITE_MS) : path.startsWith('/attendance/self') ? SLOW_WRITE_MS : /^\/(leave|expenses|fleet\/self)\//.test(path) ? SLOW_UPLOAD_MS : undefined;
     const data = await apiDirect<T>(path, { method, body: opts.body, headers: { 'x-kraken-request-id': requestId }, timeout });
     if (queue && method === 'PATCH') void cachePut(key, data);
     return data;

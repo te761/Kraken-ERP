@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FormEvent, useState } from 'react';
-import { Camera, Fuel, Gauge, Upload } from 'lucide-react';
+import { Fuel, Gauge, Upload } from 'lucide-react';
 import { api, ApiError, fileToUpload, fileUrl } from '../api';
+import { FilePick, RestoredNote, useKeptForm, type Picked } from '../components/KeptForm';
 import { PageHead } from '../components/PageHead';
 
 /**
@@ -106,7 +107,7 @@ interface Form {
   fullTank: boolean;
   cardId: string;
   station: string;
-  files: File[];
+  files: Picked[];
 }
 
 const num = (s: string) => {
@@ -122,8 +123,10 @@ export function MyFleet() {
   const self = useQuery({ queryKey: ['fleet-self'], queryFn: () => api<SelfData>('/fleet/self'), retry: false });
   const data = self.data;
   const overview = useQuery({ queryKey: ['fleet-overview'], queryFn: () => api<Overview>('/fleet/overview'), retry: false, enabled: !!data?.manager });
-  const [form, setForm] = useState<Form | null>(null);
-  const [km, setKm] = useState<{ vehicleId: string; day: string; km: string } | null>(null);
+  const fueling = useKeptForm<Form>('fleet/fueling');
+  const odometer = useKeptForm<{ vehicleId: string; day: string; km: string }>('fleet/odometer');
+  const { form, setForm } = fueling;
+  const { form: km, setForm: setKm } = odometer;
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string; fields?: Record<string, string> } | null>(null);
   const [csv, setCsv] = useState<{ name: string; text: string } | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -143,7 +146,7 @@ export function MyFleet() {
 
   const save = useMutation({
     mutationFn: async (f: Form) => {
-      const files = await Promise.all(f.files.map((x) => fileToUpload(x)));
+      const files = await Promise.all(f.files.map((x) => fileToUpload(x.file)));
       const body = {
         vehicleId: Number(f.vehicleId),
         day: f.day,
@@ -154,15 +157,17 @@ export function MyFleet() {
         cardId: f.cardId ? Number(f.cardId) : null,
         station: f.station.trim() || null,
       };
-      if (f.id) {
-        await api(`/fleet/self/fueling/${f.id}`, { method: 'POST', body });
-        for (const file of files) await api(`/fleet/self/fueling/${f.id}/attachments`, { method: 'POST', body: file });
-        return { message: 'Gespeichert' };
-      }
-      return api<{ message: string; warning: string | null }>('/fleet/self/fueling', { method: 'POST', body: { ...body, files } });
+      return fueling.send('speichern', async (requestId) => {
+        if (f.id) {
+          await api(`/fleet/self/fueling/${f.id}`, { method: 'POST', body });
+          for (const [i, file] of files.entries()) await api(`/fleet/self/fueling/${f.id}/attachments`, { method: 'POST', body: file, requestId: f.files[i].id });
+          return { message: 'Gespeichert' };
+        }
+        return api<{ message: string; warning: string | null }>('/fleet/self/fueling', { method: 'POST', body: { ...body, files }, requestId });
+      });
     },
     onSuccess: (r) => {
-      setForm(null);
+      fueling.close();
       setMessage({ kind: 'ok', text: r.message });
       refresh();
     },
@@ -170,9 +175,9 @@ export function MyFleet() {
   });
   const saveKm = useMutation({
     mutationFn: (k: { vehicleId: string; day: string; km: string }) =>
-      api<{ message: string }>('/fleet/self/odometer', { method: 'POST', body: { vehicleId: Number(k.vehicleId), day: k.day, km: Math.round(num(k.km)) } }),
+      odometer.send('melden', (requestId) => api('/fleet/self/odometer', { method: 'POST', body: { vehicleId: Number(k.vehicleId), day: k.day, km: Math.round(num(k.km)) }, requestId })),
     onSuccess: (r) => {
-      setKm(null);
+      odometer.close();
       setMessage({ kind: 'ok', text: r.message });
       refresh();
     },
@@ -205,7 +210,7 @@ export function MyFleet() {
   const vehicle = (id: string) => data?.vehicles.find((v) => String(v.id) === id);
   const openReceipt = async (id: number) => window.open(await fileUrl(`/fleet/files/${id}`), '_blank');
   const edit = (f: Fueling) =>
-    setForm({ id: f.id, vehicleId: String(f.vehicleId), day: f.day, liters: String(f.liters).replace('.', ','), amount: String(f.amount).replace('.', ','), km: f.km === null ? '' : String(f.km), fullTank: f.fullTank, cardId: f.cardId ? String(f.cardId) : '', station: f.station ?? '', files: [] });
+    fueling.open({ id: f.id, vehicleId: String(f.vehicleId), day: f.day, liters: String(f.liters).replace('.', ','), amount: String(f.amount).replace('.', ','), km: f.km === null ? '' : String(f.km), fullTank: f.fullTank, cardId: f.cardId ? String(f.cardId) : '', station: f.station ?? '', files: [] });
 
   const fv = form ? vehicle(form.vehicleId) : undefined;
   const ppl = form && num(form.liters) > 0 && num(form.amount) > 0 ? num(form.amount) / num(form.liters) : null;
@@ -241,18 +246,20 @@ export function MyFleet() {
 
       {data && !form && !km && (
         <div className="exp-kinds">
-          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setForm(blank()))}>
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), fueling.open(blank()))}>
             <Fuel size={22} aria-hidden />
             <strong>Tankung</strong>
             <span>Menge, Betrag, Kilometerstand, Beleg</span>
           </button>
-          <button type="button" className="exp-kind" onClick={() => (setMessage(null), setKm({ vehicleId: String(data.myVehicle ?? data.vehicles[0]?.id ?? ''), day: data.today, km: '' }))}>
+          <button type="button" className="exp-kind" onClick={() => (setMessage(null), odometer.open({ vehicleId: String(data.myVehicle ?? data.vehicles[0]?.id ?? ''), day: data.today, km: '' }))}>
             <Gauge size={22} aria-hidden />
             <strong>Kilometerstand</strong>
             <span>ohne Tanken melden</span>
           </button>
         </div>
       )}
+
+      {data && <RestoredNote at={fueling.restored ?? odometer.restored} onDiscard={() => (setMessage(null), void fueling.discard(), void odometer.discard())} />}
 
       {km && data && (
         <form
@@ -288,7 +295,7 @@ export function MyFleet() {
             <button type="submit" className="btn primary" disabled={saveKm.isPending}>
               Melden
             </button>
-            <button type="button" className="btn" onClick={() => setKm(null)}>
+            <button type="button" className="btn" onClick={() => void odometer.discard()}>
               Abbrechen
             </button>
           </div>
@@ -370,18 +377,12 @@ export function MyFleet() {
               <input value={form.station} maxLength={120} onChange={(e) => setForm({ ...form, station: e.target.value })} />
             </label>
           </div>
-          <label className="exp-photo">
-            <span>
-              <Camera size={18} aria-hidden /> Foto vom Beleg
-            </span>
-            <input type="file" accept="image/*,application/pdf" capture="environment" onChange={(e) => setForm({ ...form, files: Array.from(e.target.files ?? []) })} />
-            {form.files.length > 0 && <span className="muted">{form.files.map((x) => x.name).join(', ')}</span>}
-          </label>
+          <FilePick label="Foto vom Beleg" files={form.files} onChange={(files) => setForm({ ...form, files })} />
           <div className="leave-form-actions">
             <button type="submit" className="btn primary" disabled={save.isPending}>
               Speichern
             </button>
-            <button type="button" className="btn" onClick={() => setForm(null)}>
+            <button type="button" className="btn" onClick={() => void fueling.discard()}>
               Abbrechen
             </button>
           </div>
