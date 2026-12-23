@@ -120,6 +120,11 @@ export const attendanceDayModel = defineModel({
     beforeCreate() {
       throw new UserError('Die Tagesübersicht entsteht aus den Anwesenheiten', 400);
     },
+    beforeWrite(data, old) {
+      // sonst ginge der Tag ohne die Stunden des offenen Stempels und ohne Hinweis in den Lohnexport
+      if (data.reviewed === true && !old.reviewed && (old.flags as string[]).includes('open'))
+        throw new UserError('Noch nicht abgemeldet – zuerst das Gehen eintragen, dann den Tag bestätigen', 400, { reviewed: 'Gehen fehlt' });
+    },
   },
   listActions: [
     {

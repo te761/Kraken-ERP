@@ -171,9 +171,10 @@ test.describe('Tage prüfen', () => {
     const first = async (flag: string) => (await api(page, 'GET', `/models/attendance_day?f.flags=${flag}&f.reviewed=false&sort=-day&limit=1`)).data.items[0];
     const open = async (d: { id: number; day: string }) => {
       const { days } = (await api(page, 'GET', `/attendance/review?month=${d.day.slice(0, 7)}`)).data;
-      const at = days.findIndex((x: { id: number }) => x.id === d.id);
+      const { name } = days.find((x: { id: number }) => x.id === d.id);
       await page.goto(`/zeiten/pruefen?monat=${d.day.slice(0, 7)}`);
-      return page.getByRole('listitem', { name: (await page.locator('.review-day').nth(at).getAttribute('aria-label'))!, exact: true });
+      const [year, month, day] = d.day.split('-');
+      return page.locator(`.review-day[aria-label^="${name}, "][aria-label$=" ${day}.${month}.${year}"]`);
     };
     const missing = await first('missing');
     const card = await open(missing);

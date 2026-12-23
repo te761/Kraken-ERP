@@ -3033,7 +3033,11 @@ describe('Zeiterfassung: Kommen/Gehen, Pausen nach ArbZG, Feiertage, Hinweise, K
       // schon geprüft → durch die nächste nachgesendete Zeit wieder offen
       const [day] = await days();
       assert.ok(day, 'Hinweis fehlt');
-      assert.equal((await admin.patch(`/models/attendance_day/${day.id}`, { reviewed: true })).data.reviewed, true);
+      // solange das Gehen fehlt, lässt sich der Tag nicht bestätigen
+      const early = await admin.patch(`/models/attendance_day/${day.id}`, { reviewed: true });
+      assert.equal(early.status, 400);
+      assert.match(early.data.message, /zuerst das Gehen eintragen/);
+      await pgc.query('UPDATE attendance_days SET reviewed = true WHERE id = $1', [day.id]);
       // Uhr des Handys geht 30 Minuten vor
       r = await send('out', ago(60 - 30), ago(-30));
       assert.equal(r.status, 200, JSON.stringify(r.data));
