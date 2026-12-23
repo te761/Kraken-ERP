@@ -172,7 +172,7 @@ export const companyModel = defineModel({
       label: 'Stempeln am Handy auch ohne Netz',
       type: 'bool',
       group: 'legal',
-      help: 'Das Handy merkt sich die Uhrzeit und sendet sie nach, sobald wieder Netz da ist. Sie kommt von der Uhr des Handys und lässt sich verstellen – der Tag wird deshalb immer zur Prüfung markiert.',
+      help: 'Das Handy merkt sich die Uhrzeit und sendet sie nach, sobald wieder Netz da ist. Sie kommt von der Uhr des Handys und lässt sich verstellen – der Tag wird deshalb immer zur Prüfung markiert und geht erst danach in den Lohnexport.',
     },
     vacationDays: { label: 'Urlaubstage im Jahr (5-Tage-Woche)', type: 'decimal', group: 'legal', help: 'Teilzeit mit weniger Arbeitstagen anteilig; am Mitarbeiter änderbar' },
     vacationCarryUntil: { label: 'Resturlaub verfällt nach (MM-TT)', type: 'char', maxLength: 5, group: 'legal', help: 'Standard 03-31 (BUrlG § 7). Verfall setzt einen rechtzeitigen Hinweis an die Mitarbeiter voraus.' },

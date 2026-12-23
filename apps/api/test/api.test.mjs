@@ -3932,6 +3932,55 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
     assert.ok(!textOf(r).includes('\r\n22;'));
     assert.equal((await admin.patch('/models/company/1', { lodasHoursMode: 'sum', lodasCostCenters: false })).status, 200);
   });
+
+  test('Ohne Netz gestempelt: Stunden, Zuschläge und Kostenstellen erst nach der Prüfung des Tages', async () => {
+    const mk = async (n, pnr, wageType) => (await admin.post('/models/employee', { firstName: n, lastName: 'Lohnblock', personnelNumber: pnr, weeklyHours: '40', entryDate: '2020-01-01', wageType })).data;
+    const ole = await mk('Ole', '5004', 'hourly');
+    const gesa = await mk('Gesa', '5005', 'salary');
+    const project = async (code) => (await admin.post('/models/project', { name: `KST Offline ${code}`, state: 'active', costCenter: code })).data.id;
+    const [pa, pb] = [await project('4310'), await project('4320')];
+    const c = new pg.Client(DB);
+    await c.connect();
+    try {
+      // Dienstag 22 bis Mittwoch 2 Uhr (3 Std. Nacht) ohne Netz, Donnerstag 4 Std. ganz normal
+      const stamp = (emp, a, b, source, project = null) =>
+        c.query(`INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source, project_id) VALUES ($1, $2, $3, 'app', $4, $5)`, [emp, a, b, source, project]);
+      await stamp(ole.id, '2025-09-09T22:00:00+02:00', '2025-09-10T02:00:00+02:00', 'offline', pa);
+      await stamp(ole.id, '2025-09-11T08:00:00+02:00', '2025-09-11T12:00:00+02:00', 'app', pb);
+      await stamp(gesa.id, '2025-09-09T22:00:00+02:00', '2025-09-10T02:00:00+02:00', 'offline');
+    } finally {
+      await c.end();
+    }
+    const run = async () => {
+      const r = await listAct({ month: '2025-09-15' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const text = textOf(r);
+      return { text, ole: linesOf(text, '5004').sort(), gesa: linesOf(text, '5005').sort() };
+    };
+    try {
+      let r = await run();
+      assert.deepEqual(r.ole, ['21;01.09.2025;5004;4,00;01;100;']);
+      assert.deepEqual(r.gesa, []);
+      assert.match(r.text, /Ole Lohnblock: 1 Tag .*ohne Netz gestempelt – Stunden nicht übergeben/);
+      assert.match(r.text, /Gesa Lohnblock: 1 Tag ohne Netz gestempelt – etwaige Zuschläge nicht übergeben/);
+      // Kostenstellen: die übrigen Stunden bleiben auf ihrer
+      await admin.patch('/models/company/1', { lodasCostCenters: true, lodasDefaultCostCenter: '4000' });
+      r = await run();
+      assert.deepEqual(r.ole, ['22;01.09.2025;5004;4,00;01;100;4320;']);
+      // geprüft → alles dabei
+      for (const e of [ole, gesa]) {
+        const day = (await admin.get(`/models/attendance_day?f.employeeId=${e.id}&f.day=2025-09-09`)).data.items[0];
+        assert.ok(day.flags.includes('offline'), JSON.stringify(day));
+        assert.equal((await admin.patch(`/models/attendance_day/${day.id}`, { reviewed: true })).status, 200);
+      }
+      r = await run();
+      assert.deepEqual(r.ole, ['21;01.09.2025;5004;3,00;01;910;', '22;01.09.2025;5004;4,00;01;100;4310;', '22;01.09.2025;5004;4,00;01;100;4320;']);
+      assert.deepEqual(r.gesa, ['21;01.09.2025;5005;3,00;01;910;']);
+      assert.doesNotMatch(r.text, /ohne Netz gestempelt/);
+    } finally {
+      await admin.patch('/models/company/1', { lodasCostCenters: false, lodasDefaultCostCenter: null });
+    }
+  });
 });
 
 describe('Lohn: Stammdaten-Übergabe an LODAS', () => {
@@ -6080,7 +6129,8 @@ describe('SEPA-Lastschrift und Preisanpassung: Mandat am Kunden, Einzugslauf mit
     assert.equal(Number(inv.amountResidual), 0);
     assert.equal(inv.debitRunId ?? null, null, 'Verweis nur über Zahlungsnotiz');
     // unveränderlich
-    assert.equal((await admin.patch(`/models/debit_run/${run.id}`, { executionDate: today(5) })).status, 409);
+    // weit genug weg: über Weihnachten sind zwei Bankarbeitstage schon fünf Kalendertage, dann wäre es keine Änderung
+    assert.equal((await admin.patch(`/models/debit_run/${run.id}`, { executionDate: today(30) })).status, 409);
     assert.equal((await admin.del(`/models/debit_run_line/${lines[0].id}`)).status, 409);
   });
 

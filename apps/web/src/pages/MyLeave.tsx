@@ -180,7 +180,7 @@ export function MyLeave() {
         </div>
       )}
 
-      {form && type && <RestoredNote at={kept.restored} onDiscard={() => (setMessage(null), kept.close())} />}
+      {form && type && <RestoredNote at={kept.restored} onDiscard={() => (setMessage(null), void kept.discard())} />}
       {form && type && (
         <form
           className="leave-form card"
@@ -233,7 +233,7 @@ export function MyLeave() {
             <button type="submit" className="btn primary" disabled={submit.isPending}>
               {sick ? 'Krankmeldung senden' : 'Antrag senden'}
             </button>
-            <button type="button" className="btn" onClick={kept.close}>
+            <button type="button" className="btn" onClick={() => void kept.discard()}>
               Abbrechen
             </button>
           </div>

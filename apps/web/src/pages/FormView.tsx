@@ -431,7 +431,9 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
           <button
             type="button"
             className="link-btn"
-            onClick={() => {
+            onClick={async () => {
+              // erst löschen, dann anzeigen: Sonst wäre Verworfenes nach sofortigem Neuladen wieder da
+              await draftDelete(draftKey);
               attempt.current = undefined;
               setDraft(initialDraft);
               setDraftDisplay({});

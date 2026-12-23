@@ -663,7 +663,7 @@ export function MyExpenses() {
         </div>
       )}
 
-      {data && <RestoredNote at={entry.restored ?? trip.restored ?? advance.restored} onDiscard={() => (setMessage(null), entry.close(), trip.close(), advance.close())} />}
+      {data && <RestoredNote at={entry.restored ?? trip.restored ?? advance.restored} onDiscard={() => (setMessage(null), void entry.discard(), void trip.discard(), void advance.discard())} />}
 
       {advForm && data && (
         <form
@@ -752,7 +752,7 @@ export function MyExpenses() {
             <button type="submit" className="btn primary" disabled={saveAdvance.isPending}>
               Vorschuss beantragen
             </button>
-            <button type="button" className="btn" onClick={advance.close}>
+            <button type="button" className="btn" onClick={() => void advance.discard()}>
               Abbrechen
             </button>
           </div>
@@ -901,7 +901,7 @@ export function MyExpenses() {
             <button type="submit" className="btn primary" disabled={saveTrip.isPending}>
               Reise anlegen
             </button>
-            <button type="button" className="btn" onClick={trip.close}>
+            <button type="button" className="btn" onClick={() => void trip.discard()}>
               Abbrechen
             </button>
           </div>
@@ -1118,7 +1118,7 @@ export function MyExpenses() {
             <button type="button" className="btn" disabled={save.isPending} onClick={() => save.mutate({ f: form, submit: false })}>
               Als Entwurf speichern
             </button>
-            <button type="button" className="btn" onClick={entry.close}>
+            <button type="button" className="btn" onClick={() => void entry.discard()}>
               Abbrechen
             </button>
           </div>

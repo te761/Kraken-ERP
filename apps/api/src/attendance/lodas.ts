@@ -214,11 +214,12 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const myDays = days.filter((d) => Number(d.employee_id) === id);
     const myAbs = absences.filter((a) => Number(a.employee_id) === id);
     const hourly = e.wage_type === 'hourly';
-    // Automatisch beendete / nicht abgemeldete Tage gehen erst nach der Prüfung in die Stunden (angenommene Zeit nicht bezahlen)
-    const held = (d: Row) => !d.reviewed && (d.flags as string[]).some((f) => f === 'open' || f === 'auto');
+    // Automatisch beendete, nicht abgemeldete (Zeit nur angenommen) und ohne Netz gestempelte Tage (Zeit von der Uhr des Handys)
+    // gehen erst nach der Prüfung in die Stunden
+    const held = (d: Row) => !d.reviewed && (d.flags as string[]).some((f) => ['open', 'auto', 'offline'].includes(f));
     const worked = myDays.filter((d) => Number(d.net_minutes) > 0 && !(hourly && held(d)));
     const heldDays = hourly ? myDays.filter((d) => Number(d.net_minutes) > 0 && held(d)).length : 0;
-    if (heldDays) warnings.push(`${e.name}: ${heldDays} ${heldDays === 1 ? 'Tag' : 'Tage'} automatisch beendet oder nicht abgemeldet – Stunden nicht übergeben, bis der Tag geprüft ist.`);
+    if (heldDays) warnings.push(`${e.name}: ${heldDays} ${heldDays === 1 ? 'Tag' : 'Tage'} automatisch beendet, nicht abgemeldet oder ohne Netz gestempelt – Stunden nicht übergeben, bis der Tag geprüft ist.`);
     const myExp = expenseRows.filter((x) => Number(x.employee_id) === id);
     const myAdv = advances.filter((a) => Number(a.employee_id) === id);
     const myPay = payouts.filter((p) => Number(p.employee_id) === id);
@@ -226,6 +227,9 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     let mySur: { id: number; minutes: number }[] = [];
     if (rules.length && e.surcharge_eligible !== false) {
       mySur = (await q(sql`SELECT surcharge_id AS id, sum(minutes)::int AS minutes FROM payroll_surcharge_minutes(${id}, ${month}::date, ${last}::date) GROUP BY 1`)).map((r) => ({ id: Number(r.id), minutes: Number(r.minutes) }));
+      // hält die Datenbankfunktion zurück, auch bei Gehalt
+      const n = myDays.filter((d) => !d.reviewed && (d.flags as string[]).includes('offline')).length;
+      if (n) warnings.push(`${e.name}: ${n} ${n === 1 ? 'Tag' : 'Tage'} ohne Netz gestempelt – etwaige Zuschläge nicht übergeben, bis der Tag geprüft ist.`);
     }
     if (!(hourly && worked.length) && !myAbs.length && !myExp.length && !myAdv.length && !mySur.length && !myPay.length && !myBonus.length) continue;
 
@@ -247,7 +251,15 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
       const sum = worked.reduce((n, d) => n + Number(d.net_minutes), 0);
       totalMinutes += sum;
       if (centers) {
-        const split = (await q(sql`SELECT cost_center, minutes::float AS minutes FROM payroll_cost_center_minutes(${id}, ${month}::date, ${last}::date)`)).map((r) => ({
+        // zurückgehaltene Tage auch hier weglassen, sonst landen die übrigen Stunden auf den falschen Kostenstellen
+        const split = (
+          await q(
+            heldDays
+              ? sql`SELECT x.cost_center, sum(x.minutes)::float AS minutes FROM unnest(${`{${worked.map((d) => d.day).join(',')}}`}::date[]) t(day)
+                    CROSS JOIN LATERAL payroll_cost_center_minutes(${id}, t.day, t.day) x GROUP BY 1 ORDER BY 1 NULLS LAST`
+              : sql`SELECT cost_center, minutes::float AS minutes FROM payroll_cost_center_minutes(${id}, ${month}::date, ${last}::date)`,
+          )
+        ).map((r) => ({
           center: (r.cost_center as string | null) ?? defaultCenter,
           minutes: Number(r.minutes),
         }));

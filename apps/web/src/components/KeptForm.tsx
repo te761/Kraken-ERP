@@ -104,7 +104,13 @@ export function useKeptForm<T extends object>(key: string) {
     }
   }
 
-  return { form, setForm, open, close: () => setForm(null), loaded, restored: form ? restored : null, send };
+  /** Verwerfen: erst löschen, dann schließen – sonst wäre es nach sofortigem Neuladen wieder da */
+  const discard = async () => {
+    await draftDelete(key);
+    setForm(null);
+  };
+
+  return { form, setForm, open, close: () => setForm(null), discard, loaded, restored: form ? restored : null, send };
 }
 
 /** Hinweis über dem Formular, dass frühere Eingaben wieder da sind */
