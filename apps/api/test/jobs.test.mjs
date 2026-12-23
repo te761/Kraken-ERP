@@ -30,7 +30,7 @@ test('Jeder Schritt in eigener Transaktion, Merker in der Datenbank, Sperre übe
   assert.match(s, /pg_try_advisory_lock\(\$1\)/);
   assert.match(s, /pg_advisory_unlock/);
   assert.match(s, /INSERT INTO job_runs/);
-  for (const j of ['attendance_auto_close', 'attendance_mark_missing', 'leave_refresh_all', 'fleet_remind', 'contracts']) assert.match(s, new RegExp(`runJob\\('${j}'`), j);
+  for (const j of ['attendance_auto_close', 'attendance_mark_missing', 'leave_refresh_all', 'fleet_remind', 'contracts']) assert.match(s, new RegExp(`job: '${j}'`), j);
   const m = src('drizzle/0138_job_runs.sql');
   assert.match(m, /IF r\.target > 0 THEN/);
   assert.doesNotMatch(m, /480/);
