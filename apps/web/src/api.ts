@@ -115,8 +115,9 @@ async function readOrCached<T>(path: string, key: string): Promise<{ data: T; fr
  * Aufruf der API mit Offline-Hilfe: Antworten auf GET werden zwischengespeichert und ohne Netz von dort geliefert;
  * Änderungen an Formularen/Berichten sowie Fotos werden ohne Netz vorgemerkt (offline.ts).
  * requestId: nur, wenn der Aufrufer die Nummer selbst über mehrere Versuche behält.
+ * baseUpdatedAt: Stand, den die Person gesehen hat – ist der Datensatz inzwischen anders, lehnt der Server ab (409).
  */
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; requestId?: string } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; requestId?: string; baseUpdatedAt?: string } = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   // Zwischenspeicher je Unternehmensauswahl, damit nach dem Umschalten nichts Fremdes erscheint
   const key = companySelection === 'all' ? path : `@${companySelection}${path}`;
@@ -153,7 +154,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   }
   try {
     const timeout = queue ? (method === 'POST' ? SLOW_UPLOAD_MS : SLOW_WRITE_MS) : path.startsWith('/attendance/self') ? SLOW_WRITE_MS : /^\/(leave|expenses|fleet\/self)\//.test(path) ? SLOW_UPLOAD_MS : undefined;
-    const data = await apiDirect<T>(path, { method, body: opts.body, headers: { 'x-kraken-request-id': requestId }, timeout });
+    const data = await apiDirect<T>(path, { method, body: opts.body, headers: { 'x-kraken-request-id': requestId, ...(opts.baseUpdatedAt ? { 'x-kraken-base-updated-at': opts.baseUpdatedAt } : {}) }, timeout });
     if (queue && method === 'PATCH') void cachePut(key, data);
     return data;
   } catch (err) {
@@ -326,6 +327,8 @@ export interface ActionMeta {
   /** auch für mehrere ausgewählte Datensätze in der Liste */
   bulk?: boolean;
   hasDefaults?: boolean;
+  /** Hinweis passend zur Eingabe vom Server (nur Aktionen der Liste) */
+  hasHint?: boolean;
   /** Freigaberegel am Knopf: das Formular zeigt die Freigabe-Leiste */
   approval?: boolean;
   input: FieldMeta[];

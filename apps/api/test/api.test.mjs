@@ -3942,7 +3942,28 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
       await c.query(`INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source, auto_closed) VALUES ($1, '2025-08-05T22:00:00+02:00', '2025-08-06T02:00:00+02:00', 'app', 'auto', true)`, [e.id]);
       await c.query(`INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source) VALUES ($1, '2025-08-07T22:00:00+02:00', '2025-08-08T00:00:00+02:00', 'app', 'app')`, [e.id]);
     }
+    // Erinnerung ab drei Tagen vor Monatsende, je Person und Monat einmal
+    const remind = async (day) => (await c.query('SELECT attendance_review_remind($1::date) AS n', [day])).rows[0].n;
+    assert.equal(await remind('2025-08-27'), 0);
+    assert.ok((await remind('2025-08-28')) > 0);
+    assert.equal(await remind('2025-08-29'), 0);
+    const note = (await c.query(`SELECT title, url FROM notifications WHERE topic = 'attendance.review' ORDER BY id DESC LIMIT 1`)).rows[0];
+    assert.deepEqual(note, { title: 'Vor dem Lohnexport: 2 Tage sind noch nicht geprüft', url: '/zeiten/pruefen?monat=2025-08' });
     await c.end();
+    // Seite „Tage prüfen“ und Hinweis im Exportdialog
+    const review = async () => (await admin.get('/attendance/review?month=2025-08')).data.days.filter((d) => people.some((e) => e.id === d.employeeId));
+    const hint = async (month) => (await admin.get(`/models/payroll_export/list-actions/lodas/hint?input=${encodeURIComponent(JSON.stringify({ month }))}`)).data.hint;
+    const open = await review();
+    assert.deepEqual(open.map((d) => [d.name, d.day, d.holdsPayroll, d.stamps.length, d.stamps[0].autoClosed]).sort(), [['Gero Lohnblock', '2025-08-05', true, 1, true], ['Hanne Lohnblock', '2025-08-05', true, 1, true]]);
+    const h = await hint('2025-08-15');
+    assert.match(h.text, /^2 Tage sind noch nicht geprüft/);
+    assert.equal(h.link.to, '/zeiten/pruefen?monat=2025-08');
+    assert.equal((await admin.get('/payroll/preview?month=2025-08')).data.review.text, h.text);
+    assert.equal(await hint('kein Datum'), null);
+    // veralteter Stand: nicht bestätigen, was niemand gesehen hat
+    const adminToken = (await call(null, 'POST', '/auth/login', { login: 'admin@example.com', password: 'test-admin-1' })).data.token;
+    const stale = await fetch(`${BASE}/models/attendance_day/${open[0].id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}`, 'x-kraken-base-updated-at': '2025-01-01T00:00:00.000Z' }, body: JSON.stringify({ reviewed: true }) });
+    assert.equal(stale.status, 409);
     const run = async () => {
       const r = await listAct({ month: '2025-08-15' });
       assert.equal(r.status, 200, JSON.stringify(r.data));
@@ -3959,6 +3980,8 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
     }
     r = await run();
     assert.deepEqual(r.lines, [['21;01.08.2025;5006;4,00;01;910;', '21;01.08.2025;5006;6,00;01;100;'], ['21;01.08.2025;5007;4,00;01;910;']]);
+    assert.deepEqual(await review(), []);
+    assert.equal(await hint('2025-08-15'), null);
   });
 
   test('Ohne Netz gestempelt: Stunden, Zuschläge und Kostenstellen erst nach der Prüfung des Tages', async () => {

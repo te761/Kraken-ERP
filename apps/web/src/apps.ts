@@ -76,6 +76,7 @@ export function useApps(): AppDef[] {
       app('Zeiterfassung').entries.push({ to: '/urlaub', label: 'Mein Urlaub', icon: 'calendar' });
     }
     if (mayExpense) app(field ? 'Außendienst' : 'Zeiterfassung').entries.push({ to: '/spesen', label: 'Meine Spesen', icon: 'receipt' });
+    if (me?.modules?.includes('attendance') && (admin || me.permissions.includes('attendance_day.write'))) app('Zeiterfassung').entries.push({ to: '/zeiten/pruefen', label: 'Tage prüfen', icon: 'clipboard' });
     if (me?.modules?.includes('payroll') && (admin || me.permissions.includes('payroll_export.create'))) app('Zeiterfassung').entries.push({ to: '/lohn/vorschau', label: 'Lohnvorschau', icon: 'file-text' });
     if (me?.modules?.includes('map') && (admin || me.permissions.includes('project.read'))) app('Projekte').entries.push({ to: '/karte', label: 'Karte', icon: 'map' });
     if (mayPerf) app('Projekte').entries.push({ to: '/auftraege/meine', label: 'Meine Aufträge', icon: 'clipboard' });

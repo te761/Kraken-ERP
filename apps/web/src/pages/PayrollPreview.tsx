@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { PageHead } from '../components/PageHead';
 
@@ -7,6 +8,7 @@ import { PageHead } from '../components/PageHead';
 interface Preview {
   month: string;
   error?: string;
+  review?: { text: string; link?: { to: string; label: string } } | null;
   mode?: string;
   employees?: number;
   lines?: number;
@@ -38,6 +40,11 @@ export function PayrollPreview() {
         <input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
       </label>
       {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
+      {d?.review && (
+        <p className="banner warn" role="status">
+          {d.review.text} {d.review.link && <Link to={d.review.link.to}>{d.review.link.label}</Link>}
+        </p>
+      )}
       {d?.error && <p className="banner error">{d.error}</p>}
       {d && !d.error && (
         <>

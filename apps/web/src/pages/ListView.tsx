@@ -452,6 +452,7 @@ function List({ def }: { def: ModelMeta }) {
         <ActionDialog
           action={listAction}
           defaultsUrl={`/models/${def.name}/list-actions/${listAction.key}/defaults`}
+          hintUrl={listAction.hasHint ? `/models/${def.name}/list-actions/${listAction.key}/hint` : undefined}
           onRun={(input) => runListAction(listAction, input)}
           onClose={() => setListAction(null)}
         />

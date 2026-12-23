@@ -8720,3 +8720,39 @@ button.vl-section-head:hover {
   opacity: 0.5;
   cursor: default;
 }
+
+/* Tage prüfen */
+.review-stamps {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.review-note {
+  display: block;
+  font-size: 0.9rem;
+}
+.review-form {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+.review-day {
+  background: var(--surface, #fff);
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+}
+@media (max-width: 560px) {
+  .review-times {
+    grid-template-columns: 1fr;
+  }
+}
+.review-form label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.review-day .exp-row-actions {
+  margin-top: 0.6rem;
+}

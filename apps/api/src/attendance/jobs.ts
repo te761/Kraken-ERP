@@ -78,6 +78,8 @@ async function runAll() {
     await runJob('task_deadline_reminders', 'always', (tx) => tx.execute(sql`SELECT task_deadline_reminders()`));
     await runJob('backup_remind', 'always', (tx) => tx.execute(sql`SELECT backup_remind()`));
     if (isModuleOn('sales')) await runJob('lead_followup_reminders', 'always', (tx) => tx.execute(sql`SELECT lead_followup_reminders()`));
+    // kurz vor Monatsende: ungeprüfte Tage, die der Lohnexport zurückhält
+    if (timeOn && isModuleOn('payroll')) await runJob('attendance_review_remind', 'daily', (tx) => tx.execute(sql`SELECT attendance_review_remind()`));
     if (isModuleOn('qm')) await runJob('qm_reminders', 'always', (tx) => tx.execute(sql`SELECT qm_reminders(), qm_risk_reminders()`));
     if (isModuleOn('lms')) await runJob('lms_reminders', 'always', (tx) => tx.execute(sql`SELECT lms_reminders()`));
     if (isModuleOn('expenses')) await runJob('expense_remind', 'always', (tx) => tx.execute(sql`SELECT expense_remind()`));

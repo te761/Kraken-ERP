@@ -1,4 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ActionMeta, api, ApiError } from '../api';
 import { matches } from '../format';
 import { FieldRow } from './Fields';
@@ -8,6 +10,8 @@ export function ActionDialog(props: {
   action: ActionMeta;
   /** Adresse der Vorbelegung, z. B. /models/sale_order/4/actions/invoice/defaults */
   defaultsUrl?: string;
+  /** Adresse des Hinweises zur Eingabe (Aktionen der Liste) */
+  hintUrl?: string;
   /** Datensatz, an dem die Aktion läuft – für eingeschränkte Auswahl (z. B. nur Angebote dieses Leads) */
   record?: Record<string, unknown>;
   onRun: (input: Record<string, unknown>) => Promise<void>;
@@ -45,6 +49,15 @@ export function ActionDialog(props: {
     const effective = Object.fromEntries(shown.map((f) => [f.key, values[f.key]]));
     shown = props.action.input.filter((f) => matches(f.showIf, effective));
   }
+
+  const input = JSON.stringify(Object.fromEntries(shown.map((f) => [f.key, values[f.key]])));
+  const hint = useQuery({
+    queryKey: ['action-hint', props.hintUrl, input],
+    queryFn: () => api<{ hint: { text: string; link?: { to: string; label: string } } | null }>(`${props.hintUrl}?input=${encodeURIComponent(input)}`),
+    enabled: !!props.hintUrl && !loading,
+    staleTime: 0,
+    retry: false,
+  }).data?.hint;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -87,6 +100,11 @@ export function ActionDialog(props: {
             }}
           />
         ))}
+        {hint && (
+          <p className="banner warn" role="status">
+            {hint.text} {hint.link && <Link to={hint.link.to}>{hint.link.label}</Link>}
+          </p>
+        )}
         {message && <p className="form-error" role="alert">{message}</p>}
         <div className="dlg-actions">
           <button type="button" className="btn" onClick={() => ref.current?.close()}>

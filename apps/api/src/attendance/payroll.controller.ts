@@ -10,6 +10,7 @@ import type { UserContext } from '../core/model';
 import { ModuleOn } from '../core/modules';
 import { db } from '../db/client';
 import { buildLodasExport } from './lodas';
+import { reviewHint } from './review';
 
 @ModuleOn('payroll')
 @Controller('payroll')
@@ -20,10 +21,12 @@ export class PayrollController {
     if (monthParam && !/^\d{4}-\d{2}$/.test(monthParam)) throw new BadRequestException('Monat im Format JJJJ-MM angeben');
     const n = new Date();
     const month = /^\d{4}-\d{2}$/.test(monthParam ?? '') ? `${monthParam}-01` : new Date(n.getFullYear(), n.getMonth() - 1, 1).toLocaleDateString('sv-SE');
+    const review = await reviewHint(db, user, month);
     try {
       const r = await db.transaction((tx) => buildLodasExport(tx, user.companyId, month));
       return {
         month,
+        review,
         mode: r.mode,
         employees: r.employees,
         lines: r.lines,
@@ -37,7 +40,7 @@ export class PayrollController {
         warnings: r.warnings,
       };
     } catch (e) {
-      if (e instanceof UserError) return { month, error: e.message };
+      if (e instanceof UserError) return { month, review, error: e.message };
       throw e;
     }
   }

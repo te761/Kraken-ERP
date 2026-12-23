@@ -19,6 +19,7 @@
  * Eine Datei = ein Mandant, ein Abrechnungsmonat. Zeichensatz Windows-1252, Zeilenende CR LF. Hinweise stehen als
  * Kommentarzeilen (*) am Ende – LODAS überliest sie.
  */
+import { holdsPayroll } from './review';
 import { sql } from 'drizzle-orm';
 import { cp1252 } from '../billing/invoicing';
 import { UserError } from '../core/errors';
@@ -216,9 +217,8 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const hourly = e.wage_type === 'hourly';
     // Automatisch beendete, nicht abgemeldete (Zeit nur angenommen) und ohne Netz gestempelte Tage (Zeit von der Uhr des Handys)
     // gehen erst nach der Prüfung in den Export: Stunden hier, Zuschläge (auch bei Gehalt) in payroll_surcharge_minutes
-    const held = (d: Row) => !d.reviewed && (d.flags as string[]).some((f) => ['open', 'auto', 'offline'].includes(f));
-    const worked = myDays.filter((d) => Number(d.net_minutes) > 0 && !(hourly && held(d)));
-    const heldDays = myDays.filter((d) => Number(d.net_minutes) > 0 && held(d)).length;
+    const worked = myDays.filter((d) => Number(d.net_minutes) > 0 && !(hourly && holdsPayroll(d)));
+    const heldDays = myDays.filter((d) => Number(d.net_minutes) > 0 && holdsPayroll(d)).length;
     const surcharges = rules.length > 0 && e.surcharge_eligible !== false;
     const unpaid = [hourly && 'Stunden', surcharges && 'etwaige Zuschläge'].filter(Boolean).join(' und ');
     if (heldDays && unpaid) warnings.push(`${e.name}: ${heldDays} ${heldDays === 1 ? 'Tag' : 'Tage'} automatisch beendet, nicht abgemeldet oder ohne Netz gestempelt – ${unpaid} nicht übergeben, bis der Tag geprüft ist.`);

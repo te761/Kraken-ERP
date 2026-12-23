@@ -126,3 +126,69 @@ test.describe('Grenzen', () => {
     expect((await api(page, 'PATCH', `/models/partner/${data.items[0].id}`, { name: 'x' })).status).toBe(403);
   });
 });
+
+test.describe('Tage prüfen', () => {
+  test.use(as('personal'));
+
+  test('Vom Hinweis im Lohnexport zur Prüfung: automatisch beendeten Tag korrigieren und bestätigen', async ({ page }) => {
+    // Demo: Daniel Wolff hat am letzten Arbeitstag vergessen, sich abzumelden
+    const { data } = await api(page, 'GET', '/models/attendance_day?f.flags=auto&f.reviewed=false&sort=-day&limit=1');
+    const { day, employeeId } = data.items[0];
+    const month = day.slice(0, 7);
+
+    await page.goto('/m/payroll_export');
+    await page.getByRole('button', { name: /^Monat exportieren/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('input[type=date]').fill(day);
+    await expect(dialog.getByRole('status')).toContainText('noch nicht geprüft');
+    await dialog.getByRole('link', { name: 'Tage prüfen' }).click();
+    await expect(page).toHaveURL(new RegExp(`/zeiten/pruefen\\?monat=${month}$`));
+
+    const card = page.locator('.review-day').filter({ hasText: 'Daniel Wolff' }).filter({ hasText: 'automatisch beendet' });
+    await expect(card).toContainText('Ende angenommen');
+    await card.getByRole('button', { name: 'Korrigieren' }).click();
+    await expect(card.getByRole('button', { name: 'Speichern' })).toBeDisabled();
+    await card.getByLabel('Gehen').fill(`${day}T16:05`);
+    await card.getByLabel('Begründung').fill('nach Rücksprache');
+    await card.getByRole('button', { name: 'Speichern' }).click();
+    await expect(page.locator('.banner.ok')).toContainText('Korrigiert: Daniel Wolff');
+    await expect(card).toHaveCount(0);
+
+    // bleibt ein anderer Hinweis (z. B. früher Beginn), schließt „Bestätigen“ den Tag ab
+    const rest = page.locator('.review-day').filter({ hasText: 'Daniel Wolff' }).filter({ hasText: '16:05' });
+    if (await rest.count()) {
+      await rest.getByRole('button', { name: 'Bestätigen' }).click();
+      await expect(page.locator('.banner.ok')).toContainText('Geprüft: Daniel Wolff');
+      await expect(rest).toHaveCount(0);
+    }
+    const after = (await api(page, 'GET', `/attendance/review?month=${month}`)).data.days;
+    expect(after.filter((d: { employeeId: number; day: string }) => d.employeeId === employeeId && d.day === day)).toEqual([]);
+    const stamp = (await api(page, 'GET', `/models/attendance?f.employeeId=${employeeId}&sort=-checkIn&limit=20`)).data.items.find((a: { note: string }) => a.note === 'nach Rücksprache');
+    expect([stamp.autoClosed, new Date(stamp.checkOut).toISOString()]).toEqual([false, await page.evaluate((v) => new Date(v).toISOString(), `${day}T16:05`)]);
+  });
+
+  test('Fehlenden Tag nachtragen, langen Tag bestätigen', async ({ page }) => {
+    const first = async (flag: string) => (await api(page, 'GET', `/models/attendance_day?f.flags=${flag}&f.reviewed=false&sort=-day&limit=1`)).data.items[0];
+    const open = async (d: { id: number; day: string }) => {
+      const { days } = (await api(page, 'GET', `/attendance/review?month=${d.day.slice(0, 7)}`)).data;
+      const at = days.findIndex((x: { id: number }) => x.id === d.id);
+      await page.goto(`/zeiten/pruefen?monat=${d.day.slice(0, 7)}`);
+      return page.getByRole('listitem', { name: (await page.locator('.review-day').nth(at).getAttribute('aria-label'))!, exact: true });
+    };
+    const missing = await first('missing');
+    const card = await open(missing);
+    await card.getByRole('button', { name: 'Zeit nachtragen' }).click();
+    await card.getByLabel('Gehen').fill(`${missing.day}T15:30`);
+    await card.getByLabel('Begründung').fill('Ausweis vergessen');
+    await card.getByRole('button', { name: 'Speichern' }).click();
+    await expect(page.locator('.banner.ok')).toContainText('Korrigiert');
+    expect((await api(page, 'GET', `/models/attendance_day/${missing.id}`)).data).toMatchObject({ workedMinutes: 510, flags: ['break_deducted'] });
+
+    const long = await first('over10h');
+    const other = await open(long);
+    await other.getByRole('button', { name: 'Bestätigen' }).click();
+    await expect(page.locator('.banner.ok')).toContainText('Geprüft');
+    await expect(other).toHaveCount(0);
+    expect((await api(page, 'GET', `/models/attendance_day/${long.id}`)).data.reviewed).toBe(true);
+  });
+});

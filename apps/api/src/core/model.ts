@@ -182,6 +182,8 @@ export interface ListActionDef {
   defaults?: () => Record<string, unknown>;
   /** benötigtes Recht am Modell (Standard: read) */
   permission?: 'read' | 'write' | 'create' | 'delete';
+  /** Hinweis im Dialog vor dem Ausführen, passend zur Eingabe (z. B. noch ungeprüfte Tage); null = nichts zu sagen */
+  hint?: (input: Record<string, unknown>, ctx: { tx: Tx; user: UserContext }) => Promise<{ text: string; link?: { to: string; label: string } } | null>;
   run: (input: Record<string, unknown>, ctx: HookContext) => Promise<{ message: string; file?: { name: string; mimeType: string; data: Buffer } }>;
 }
 
