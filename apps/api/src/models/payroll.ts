@@ -4,6 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { attachments, overtimePayouts, payrollExports, payrollMasterExports, payrollSurcharges } from '../db/schema';
 import { buildLodasExport } from '../attendance/lodas';
+import { reviewHint } from '../attendance/review';
 import { buildLodasMaster } from '../attendance/lodas-master';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
@@ -125,6 +126,10 @@ export const payrollExportModel = defineModel({
       defaults: () => {
         const n = new Date();
         return { month: new Date(n.getFullYear(), n.getMonth() - 1, 1).toLocaleDateString('sv-SE') };
+      },
+      async hint(input, ctx) {
+        const m = /^\d{4}-(0[1-9]|1[0-2])/.exec(String(input.month ?? ''));
+        return m ? reviewHint(ctx.tx, ctx.user, `${m[0]}-01`) : null;
       },
       async run(input, ctx) {
         const month = `${String(input.month).slice(0, 7)}-01`;

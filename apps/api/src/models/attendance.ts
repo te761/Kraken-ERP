@@ -8,6 +8,7 @@ import { sql } from 'drizzle-orm';
 import { UserError } from '../core/errors';
 import { defineModel, Options } from '../core/model';
 import { attendanceDays, attendances } from '../db/schema';
+import { REVIEW_FLAGS } from '../attendance/review';
 import { buildTimesheetPdf, employeesWithTime } from '../attendance/timesheet';
 
 const APP = 'Zeiterfassung';
@@ -33,9 +34,6 @@ export const DAY_FLAGS: Options = [
   ['missing', 'keine Anwesenheit'],
   ['leave_work', 'an Urlaubs-/Krankheitstag gearbeitet'],
 ];
-
-/** Hinweise, die jemand ansehen sollte (die Pause nach ArbZG ist nur zur Information) */
-export const REVIEW_FLAGS = ['early', 'open', 'auto', 'offline', 'over10h', 'rest', 'sunday_holiday', 'missing', 'leave_work'];
 
 export const attendanceModel = defineModel({
   name: 'attendance',

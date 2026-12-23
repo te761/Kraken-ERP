@@ -18,7 +18,7 @@ import {
 import type { Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../db/client';
+import { db, type Tx } from '../db/client';
 import { attachments } from '../db/schema';
 import { exportableFields, toCsv, toXlsx } from './export';
 import { renderRecordPdf } from './recordPdf';
@@ -84,6 +84,7 @@ export class RecordsController {
             label: a.label,
             primary: false,
             hasDefaults: !!a.defaults,
+            hasHint: a.hint ? true : undefined,
             input: Object.entries(a.input ?? {}).map(([key, f]) => ({ key, label: f.label, type: f.type, required: !!f.required, help: f.help, options: f.options ? resolveOptions(f) : undefined, relation: f.relation, showIf: f.showIf, hidden: f.hidden || undefined, domain: f.domain ? domainMeta(m, f.domain) : undefined })),
           })),
         kanban: m.kanban,
@@ -293,6 +294,20 @@ export class RecordsController {
   listActionDefaults(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('key') key: string) {
     const def = this.model(model, user, 'read');
     return def.listActions?.find((a) => a.key === key)?.defaults?.() ?? {};
+  }
+
+  /** Hinweis im Dialog, passend zur bisherigen Eingabe (JSON) */
+  @Get('models/:model/list-actions/:key/hint')
+  async listActionHint(@CurrentUser() user: UserContext, @Param('model') model: string, @Param('key') key: string, @Query('input') input?: string) {
+    const action = getModel(model)?.listActions?.find((a) => a.key === key);
+    this.model(model, user, action?.permission ?? 'read');
+    let values: unknown;
+    try {
+      values = JSON.parse(input || '{}');
+    } catch {
+      throw new UserError('Ungültige Eingabe', 400);
+    }
+    return { hint: (await action?.hint?.((values ?? {}) as Record<string, unknown>, { tx: db as unknown as Tx, user })) ?? null };
   }
 
   @Post('models/:model/list-actions/:key')

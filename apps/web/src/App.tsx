@@ -24,6 +24,7 @@ const pages = {
   OrderPlanner: () => import('./pages/OrderPlanner'),
   PerformanceOverview: () => import('./pages/PerformanceOverview'),
   SystemStatus: () => import('./pages/SystemStatus'),
+  ReviewDays: () => import('./pages/ReviewDays'),
   PayrollPreview: () => import('./pages/PayrollPreview'),
   MyTickets: () => import('./pages/MyTickets'),
   QmLibrary: () => import('./pages/QmLibrary'),
@@ -86,6 +87,7 @@ const MyOrders = page(pages.MyOrders, 'MyOrders');
 const OrderPlanner = page(pages.OrderPlanner, 'OrderPlanner');
 const PerformanceOverview = page(pages.PerformanceOverview, 'PerformanceOverview');
 const SystemStatus = page(pages.SystemStatus, 'SystemStatus');
+const ReviewDays = page(pages.ReviewDays, 'ReviewDays');
 const PayrollPreview = page(pages.PayrollPreview, 'PayrollPreview');
 const MyTicket = page(pages.MyTickets, 'MyTicket');
 const MyTickets = page(pages.MyTickets, 'MyTickets');
@@ -182,6 +184,7 @@ function AppRoutes() {
         <Route path="auftraege" element={<OrderPlanner />} />
         <Route path="auftraege/meine" element={<MyOrders />} />
         <Route path="leistung/uebersicht" element={<PerformanceOverview />} />
+        <Route path="zeiten/pruefen" element={<ReviewDays />} />
         <Route path="lohn/vorschau" element={<PayrollPreview />} />
         <Route path="tickets" element={<MyTickets />} />
         <Route path="tickets/:id" element={<MyTicket />} />

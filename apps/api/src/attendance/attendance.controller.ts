@@ -14,6 +14,7 @@
 import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { backdateHours, KioskLimiter, LOCK_MS } from './kioskLimit';
+import { daysToReview } from './review';
 import { buildTimesheetPdf, employeesWithTime } from './timesheet';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -277,6 +278,19 @@ export class AttendanceController {
     if (!['*', 'attendance.self', 'leave.self', 'attendance_day.read'].some((p) => user.permissions.has(p))) throw new ForbiddenException('Keine Berechtigung');
     const emp = await this.employeeOf(user);
     await this.sendTimesheet(res, [emp.id], monthOf(month), emp.fullName ?? undefined);
+  }
+
+  /** Tage mit Hinweisen, die noch niemand geprüft hat (review.ts) */
+  @ModuleOn('attendance')
+  @Get('review')
+  async review(@CurrentUser() user: UserContext, @Query('month') month: string) {
+    if (!hasPermission(user.permissions, 'attendance_day', 'write')) throw new ForbiddenException('Keine Berechtigung');
+    const m = monthOf(month);
+    return {
+      month: m.slice(0, 7),
+      can: { correct: hasPermission(user.permissions, 'attendance', 'write'), add: hasPermission(user.permissions, 'attendance', 'create') },
+      days: await daysToReview(db, user.companyIds, m),
+    };
   }
 
   @ModuleOn('attendance')
