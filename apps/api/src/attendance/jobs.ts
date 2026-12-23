@@ -25,7 +25,8 @@ const log = new Logger('Zeiterfassung');
 const LOCK = 7_310_001;
 
 const localDay = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
-const localHour = () => Number(new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }));
+// nicht „de-DE“ mit hour allein: das ergibt „17 Uhr“, also keine Zahl
+const localHour = () => Number(new Date().toLocaleTimeString('sv-SE', { timeZone: 'Europe/Berlin' }).slice(0, 2));
 
 type Daily = 'daily' | 'always';
 
@@ -79,7 +80,7 @@ async function runAll() {
     await runJob('backup_remind', 'always', (tx) => tx.execute(sql`SELECT backup_remind()`));
     if (isModuleOn('sales')) await runJob('lead_followup_reminders', 'always', (tx) => tx.execute(sql`SELECT lead_followup_reminders()`));
     // kurz vor Monatsende: ungeprüfte Tage, die der Lohnexport zurückhält
-    if (timeOn && isModuleOn('payroll')) await runJob('attendance_review_remind', 'daily', (tx) => tx.execute(sql`SELECT attendance_review_remind()`));
+    if (timeOn && isModuleOn('payroll')) await runJob('attendance_review_remind', 'daily', (tx) => tx.execute(sql`SELECT attendance_review_remind(${localDay()}::date)`));
     if (isModuleOn('qm')) await runJob('qm_reminders', 'always', (tx) => tx.execute(sql`SELECT qm_reminders(), qm_risk_reminders()`));
     if (isModuleOn('lms')) await runJob('lms_reminders', 'always', (tx) => tx.execute(sql`SELECT lms_reminders()`));
     if (isModuleOn('expenses')) await runJob('expense_remind', 'always', (tx) => tx.execute(sql`SELECT expense_remind()`));
