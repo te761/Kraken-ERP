@@ -3933,6 +3933,34 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
     assert.equal((await admin.patch('/models/company/1', { lodasHoursMode: 'sum', lodasCostCenters: false })).status, 200);
   });
 
+  test('Automatisch beendet: Zuschläge auf die angenommene Zeit erst nach der Prüfung, auch bei Gehalt', async () => {
+    const mk = async (n, pnr, wageType) => (await admin.post('/models/employee', { firstName: n, lastName: 'Lohnblock', personnelNumber: pnr, weeklyHours: '40', entryDate: '2020-01-01', wageType })).data;
+    const people = [await mk('Hanne', '5006', 'hourly'), await mk('Gero', '5007', 'salary')];
+    const c = new pg.Client(DB);
+    await c.connect();
+    for (const e of people) {
+      await c.query(`INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source, auto_closed) VALUES ($1, '2025-08-05T22:00:00+02:00', '2025-08-06T02:00:00+02:00', 'app', 'auto', true)`, [e.id]);
+      await c.query(`INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source) VALUES ($1, '2025-08-07T22:00:00+02:00', '2025-08-08T00:00:00+02:00', 'app', 'app')`, [e.id]);
+    }
+    await c.end();
+    const run = async () => {
+      const r = await listAct({ month: '2025-08-15' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const text = textOf(r);
+      return { text, lines: ['5006', '5007'].map((n) => linesOf(text, n).sort()) };
+    };
+    let r = await run();
+    assert.deepEqual(r.lines, [['21;01.08.2025;5006;1,00;01;910;', '21;01.08.2025;5006;2,00;01;100;'], ['21;01.08.2025;5007;1,00;01;910;']]);
+    assert.match(r.text, /Hanne Lohnblock: 1 Tag automatisch beendet.* – Stunden und etwaige Zuschläge nicht übergeben/);
+    assert.match(r.text, /Gero Lohnblock: 1 Tag automatisch beendet.* – etwaige Zuschläge nicht übergeben/);
+    for (const e of people) {
+      const day = (await admin.get(`/models/attendance_day?f.employeeId=${e.id}&f.day=2025-08-05`)).data.items[0];
+      assert.equal((await admin.patch(`/models/attendance_day/${day.id}`, { reviewed: true })).status, 200);
+    }
+    r = await run();
+    assert.deepEqual(r.lines, [['21;01.08.2025;5006;4,00;01;910;', '21;01.08.2025;5006;6,00;01;100;'], ['21;01.08.2025;5007;4,00;01;910;']]);
+  });
+
   test('Ohne Netz gestempelt: Stunden, Zuschläge und Kostenstellen erst nach der Prüfung des Tages', async () => {
     const mk = async (n, pnr, wageType) => (await admin.post('/models/employee', { firstName: n, lastName: 'Lohnblock', personnelNumber: pnr, weeklyHours: '40', entryDate: '2020-01-01', wageType })).data;
     const ole = await mk('Ole', '5004', 'hourly');
@@ -3961,8 +3989,8 @@ describe('Lohn: Zuschläge, Überstundenauszahlung, Kostenstellen', () => {
       let r = await run();
       assert.deepEqual(r.ole, ['21;01.09.2025;5004;4,00;01;100;']);
       assert.deepEqual(r.gesa, []);
-      assert.match(r.text, /Ole Lohnblock: 1 Tag .*ohne Netz gestempelt – Stunden nicht übergeben/);
-      assert.match(r.text, /Gesa Lohnblock: 1 Tag ohne Netz gestempelt – etwaige Zuschläge nicht übergeben/);
+      assert.match(r.text, /Ole Lohnblock: 1 Tag .*ohne Netz gestempelt – Stunden und etwaige Zuschläge nicht übergeben/);
+      assert.match(r.text, /Gesa Lohnblock: 1 Tag .*ohne Netz gestempelt – etwaige Zuschläge nicht übergeben/);
       // Kostenstellen: die übrigen Stunden bleiben auf ihrer
       await admin.patch('/models/company/1', { lodasCostCenters: true, lodasDefaultCostCenter: '4000' });
       r = await run();

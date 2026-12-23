@@ -215,21 +215,20 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
     const myAbs = absences.filter((a) => Number(a.employee_id) === id);
     const hourly = e.wage_type === 'hourly';
     // Automatisch beendete, nicht abgemeldete (Zeit nur angenommen) und ohne Netz gestempelte Tage (Zeit von der Uhr des Handys)
-    // gehen erst nach der Prüfung in die Stunden
+    // gehen erst nach der Prüfung in den Export: Stunden hier, Zuschläge (auch bei Gehalt) in payroll_surcharge_minutes
     const held = (d: Row) => !d.reviewed && (d.flags as string[]).some((f) => ['open', 'auto', 'offline'].includes(f));
     const worked = myDays.filter((d) => Number(d.net_minutes) > 0 && !(hourly && held(d)));
-    const heldDays = hourly ? myDays.filter((d) => Number(d.net_minutes) > 0 && held(d)).length : 0;
-    if (heldDays) warnings.push(`${e.name}: ${heldDays} ${heldDays === 1 ? 'Tag' : 'Tage'} automatisch beendet, nicht abgemeldet oder ohne Netz gestempelt – Stunden nicht übergeben, bis der Tag geprüft ist.`);
+    const heldDays = myDays.filter((d) => Number(d.net_minutes) > 0 && held(d)).length;
+    const surcharges = rules.length > 0 && e.surcharge_eligible !== false;
+    const unpaid = [hourly && 'Stunden', surcharges && 'etwaige Zuschläge'].filter(Boolean).join(' und ');
+    if (heldDays && unpaid) warnings.push(`${e.name}: ${heldDays} ${heldDays === 1 ? 'Tag' : 'Tage'} automatisch beendet, nicht abgemeldet oder ohne Netz gestempelt – ${unpaid} nicht übergeben, bis der Tag geprüft ist.`);
     const myExp = expenseRows.filter((x) => Number(x.employee_id) === id);
     const myAdv = advances.filter((a) => Number(a.employee_id) === id);
     const myPay = payouts.filter((p) => Number(p.employee_id) === id);
     const myBonus = bonuses.filter((b) => Number(b.employee_id) === id);
     let mySur: { id: number; minutes: number }[] = [];
-    if (rules.length && e.surcharge_eligible !== false) {
+    if (surcharges) {
       mySur = (await q(sql`SELECT surcharge_id AS id, sum(minutes)::int AS minutes FROM payroll_surcharge_minutes(${id}, ${month}::date, ${last}::date) GROUP BY 1`)).map((r) => ({ id: Number(r.id), minutes: Number(r.minutes) }));
-      // hält die Datenbankfunktion zurück, auch bei Gehalt
-      const n = myDays.filter((d) => !d.reviewed && (d.flags as string[]).includes('offline')).length;
-      if (n) warnings.push(`${e.name}: ${n} ${n === 1 ? 'Tag' : 'Tage'} ohne Netz gestempelt – etwaige Zuschläge nicht übergeben, bis der Tag geprüft ist.`);
     }
     if (!(hourly && worked.length) && !myAbs.length && !myExp.length && !myAdv.length && !mySur.length && !myPay.length && !myBonus.length) continue;
 

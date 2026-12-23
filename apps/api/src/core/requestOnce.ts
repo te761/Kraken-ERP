@@ -35,6 +35,7 @@ export function kindOf(method: string, path: string): Kind | null {
   if (/^\/models\/\w+\/\d+\/attachments$/.test(path)) return 'plain';
   if (/^\/attendance\/self(\/project)?$/.test(path)) return 'plain';
   if (/^\/(leave\/self|expenses\/(self|trips|advances))(\/\d+(\/\w+)?)?$/.test(path)) return 'plain';
+  if (/^\/fleet\/self\/(odometer|fueling(\/\d+(\/attachments)?)?)$/.test(path)) return 'plain';
   return null;
 }
 

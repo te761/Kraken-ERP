@@ -260,6 +260,42 @@ test('Beleg: Fotos überstehen Neuladen; Antwort verloren und danach geändert �
   expect(mine.map((e: { files: number; receiptAmount: string }) => [e.files, Number(e.receiptAmount)])).toEqual([[2, 12.5]]);
 });
 
+test('Tankung: Eingaben und Beleg überstehen Neuladen, nach verlorener Antwort nur eine Tankung', async ({ page }) => {
+  const station = unique();
+  await page.goto('/fuhrpark');
+  await page.getByRole('button', { name: /^Tankung/ }).click();
+  const form = page.locator('.exp-form');
+  await form.getByLabel(/^Menge/).fill('40,5');
+  await form.getByLabel(/^Betrag/).fill('70,20');
+  await form.getByLabel(/^Tankstelle/).fill(station);
+  await form.locator('input[type=file]').setInputFiles(photo('tankbeleg.png'));
+  await expect(form.locator('.file-pick li')).toHaveText(['tankbeleg.png']);
+  await page.waitForTimeout(600); // abgelegt wird kurz nach der letzten Eingabe
+  await page.reload();
+  await expect(page.getByText(/wiederhergestellt/)).toBeVisible();
+  await expect(form.getByLabel(/^Tankstelle/)).toHaveValue(station);
+  await expect(form.locator('.file-pick li')).toHaveText(['tankbeleg.png']);
+  await loseAnswer(page, '**/api/fleet/self/fueling', 'POST');
+  const send = form.getByRole('button', { name: 'Speichern' });
+  await send.click();
+  await expect(page.getByRole('alert')).toContainText('bleiben auf diesem Gerät');
+  await page.reload();
+  await send.click();
+  await expect(page.locator('.banner.ok')).toBeVisible();
+  await expect(form).toHaveCount(0);
+  const { data } = await api(page, 'GET', '/fleet/self');
+  const mine = data.fuelings.filter((f: { station: string }) => f.station === station);
+  expect(mine.map((f: { fileIds: number[] }) => f.fileIds.length)).toEqual([1]);
+  // Kilometerstand genauso
+  await page.getByRole('button', { name: /^Kilometerstand/ }).click();
+  await form.getByLabel('Kilometerstand').fill('123');
+  await page.waitForTimeout(600);
+  await page.reload();
+  await expect(form.getByLabel('Kilometerstand')).toHaveValue('123');
+  await page.getByRole('button', { name: 'Verwerfen' }).click();
+  await expect(form).toHaveCount(0);
+});
+
 test.describe('Stempeln ohne Netz', () => {
   test.use(as('kolonnenfuehrung'));
 

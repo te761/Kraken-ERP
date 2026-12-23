@@ -4,7 +4,7 @@ import { apiDirect, ApiError, newRequestId } from '../api';
 import { draftDelete, draftGet, draftPut, isUnreachable, type FormDraft } from '../offline';
 
 /**
- * Eigene Formulare („Mein Urlaub“, „Meine Spesen“) bei schlechter Verbindung: Eingaben und gewählte Belege bleiben auf dem Gerät, bis
+ * Eigene Formulare („Mein Urlaub“, „Meine Spesen“, „Tanken und Kilometer“) bei schlechter Verbindung: Eingaben und gewählte Belege bleiben auf dem Gerät, bis
  * sie angekommen oder verworfen sind, und eine verlorene Antwort führt nicht zu einem zweiten Antrag.
  * (Formulare der Datensätze machen dasselbe in FormView – dort je Feld.)
  */
