@@ -12,7 +12,7 @@ const BASE = process.env.TEST_DATABASE_URL ?? 'postgres://erp:erp@localhost:5432
 const NAME = 'erp_jobs_test';
 const URL_ = BASE.replace(/\/[^/]*$/, `/${NAME}`);
 const ADMIN = BASE.replace(/\/[^/]*$/, '/postgres');
-const dist = (p) => JSON.stringify(path.join(import.meta.dirname, '..', 'dist', p));
+const DIST = path.join(import.meta.dirname, '..', 'dist');
 
 const q = async (sql, params, url = URL_) => {
   const c = new pg.Client(url);
@@ -23,9 +23,10 @@ const q = async (sql, params, url = URL_) => {
     await c.end();
   }
 };
-const node = (code) => {
-  const r = spawnSync(process.execPath, ['-e', `(async () => { ${code} })().catch((e) => { console.error(e); process.exit(1); });`], {
-    env: { ...process.env, DATABASE_URL: URL_, ADMIN_PASSWORD: 'test-admin-1' },
+/** festes Programm in eigenem Prozess; Werte nur über die Umgebung, nicht im Programmtext */
+const node = (code, env = {}) => {
+  const r = spawnSync(process.execPath, ['-e', code], {
+    env: { ...process.env, ...env, DIST, DATABASE_URL: URL_, ADMIN_PASSWORD: 'test-admin-1' },
     encoding: 'utf8',
     timeout: 60_000,
   });
@@ -33,11 +34,12 @@ const node = (code) => {
 };
 /** ein Lauf um diese Uhrzeit (Uhr des Servers; die Datenbank behält ihre) */
 const runAt = (at) =>
-  node(`
-    require('node:test').mock.timers.enable({ apis: ['Date'], now: Date.parse(${JSON.stringify(at)}) });
-    const { pool } = require(${dist('db/client.js')});
-    await require(${dist('attendance/jobs.js')}).runAttendanceJobs();
-    await pool.end();`);
+  node(
+    `require('node:test').mock.timers.enable({ apis: ['Date'], now: Date.parse(process.env.RUN_AT) });
+    const { pool } = require(process.env.DIST + '/db/client.js');
+    require(process.env.DIST + '/attendance/jobs.js').runAttendanceJobs().then(() => pool.end());`,
+    { RUN_AT: at },
+  );
 const reminders = () => q(`SELECT title, url FROM notifications WHERE topic = 'attendance.review'`);
 const jobs = async () => (await q('SELECT job FROM job_runs ORDER BY job')).map((r) => r.job);
 
@@ -45,10 +47,10 @@ before(async () => {
   await q(`DROP DATABASE IF EXISTS ${NAME}`, [], ADMIN);
   await q(`CREATE DATABASE ${NAME}`, [], ADMIN);
   node(`
-    const { pool, runMigrations } = require(${dist('db/client.js')});
-    await runMigrations();
-    await require(${dist('db/seed.js')}).seed();
-    await pool.end();`);
+    const { pool, runMigrations } = require(process.env.DIST + '/db/client.js');
+    runMigrations()
+      .then(() => require(process.env.DIST + '/db/seed.js').seed())
+      .then(() => pool.end());`);
   const [e] = await q(`INSERT INTO employees (first_name, last_name, weekly_hours, company_id) VALUES ('Test', 'Person', 40, (SELECT min(id) FROM companies)) RETURNING id`);
   await q(`INSERT INTO attendances (employee_id, check_in, check_out, source, check_out_source, auto_closed) VALUES ($1, '2025-08-05T08:00:00+02:00', '2025-08-05T16:30:00+02:00', 'app', 'auto', true)`, [e.id]);
 });
