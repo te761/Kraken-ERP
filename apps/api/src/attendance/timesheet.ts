@@ -15,6 +15,7 @@ const FLAG_SHORT: Record<string, string> = {
   early: 'vor Arbeitsbeginn',
   open: 'nicht abgemeldet',
   auto: 'automatisch beendet',
+  offline: 'ohne Netz gestempelt',
   over10h: 'über 10 Std.',
   rest: 'Ruhezeit < 11 Std.',
   sunday_holiday: 'So./Feiertag',
@@ -94,7 +95,7 @@ async function loadSheet(tx: Tx, employeeId: number, month: string): Promise<She
       account: Number(acc?.account ?? 0),
       vacation: Number(abs?.vacation ?? 0),
       sick: Number(abs?.sick ?? 0),
-      open: days.filter((d) => !d.reviewed && ((d.flags as string[] | null) ?? []).some((f) => ['open', 'auto', 'missing'].includes(f))).length,
+      open: days.filter((d) => !d.reviewed && ((d.flags as string[] | null) ?? []).some((f) => ['open', 'auto', 'offline', 'missing'].includes(f))).length,
     },
   };
 }

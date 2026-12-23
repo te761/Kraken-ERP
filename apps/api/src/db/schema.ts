@@ -100,6 +100,8 @@ export const companies = pgTable('companies', {
     attendanceEarlyHour: integer('attendance_early_hour').notNull().default(7),
     /** offene Anwesenheiten nach so vielen Stunden automatisch beenden */
     attendanceAutoCloseHours: integer('attendance_auto_close_hours').notNull().default(12),
+    /** Stempeln am eigenen Handy auch ohne Netz: Zeit vom Handy, wird nachgesendet und zur Prüfung markiert */
+    attendanceOffline: boolean('attendance_offline').notNull().default(false),
     /** Urlaubstage im Jahr bei 5-Tage-Woche (Teilzeit mit weniger Tagen anteilig) */
     vacationDays: numeric('vacation_days', { precision: 4, scale: 1 }).notNull().default('30'),
     /** Resturlaub aus dem Vorjahr verfällt nach diesem Tag (MM-TT) */
@@ -2742,7 +2744,7 @@ export const attendances = pgTable(
       .references(() => employees.id),
     checkIn: timestamp('check_in', { withTimezone: true }).notNull(),
     checkOut: timestamp('check_out', { withTimezone: true }),
-    /** kiosk / terminal / app / manual / auto */
+    /** kiosk / terminal / app / manual / auto / offline (App ohne Netz, nachgesendet) */
     source: varchar('source', { length: 20 }).notNull().default('manual'),
     checkOutSource: varchar('check_out_source', { length: 20 }),
     device: varchar('device', { length: 100 }),

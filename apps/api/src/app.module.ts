@@ -9,7 +9,7 @@ import { ApprovalsController } from './core/approvals.controller';
 import { PrintLayoutController } from './core/printLayout.controller';
 import { PrintDocumentController } from './core/printDocument.controller';
 import { RecordsService } from './core/records.service';
-import { RequestOnceInterceptor } from './core/requestOnce';
+import { RequestOnceInterceptor, RequestsController } from './core/requestOnce';
 import { db } from './db/client';
 import { FormsController } from './forms/forms.controller';
 import { EventsController, EventsService } from './events/events';
@@ -60,7 +60,7 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, PrintLayoutController, PrintDocumentController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, CalculationController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController, PrivacyController, CalendarController, EquipmentController, AutomationController, ViewsController, ApprovalsController],
+  controllers: [HealthController, RequestsController, PrintLayoutController, PrintDocumentController, AuthController, RecordsController, FormsController, EventsController, ScanController, InboxController, AttendanceController, LeaveController, ExpenseController, FleetController, PerformanceController, MapController, SystemController, PayrollController, MyTicketsController, QmController, QmRiskController, LmsController, ScormController, NotificationsController, MailController, SearchController, DashboardsController, BankController, SheetsController, AreasController, LeadsController, CalculationController, PackagesController, ModulesController, ProjectCostingController, LvController, ReplenishController, PrivacyController, CalendarController, EquipmentController, AutomationController, ViewsController, ApprovalsController],
   providers: [
     RecordsService,
     EventsService,
