@@ -5732,7 +5732,7 @@ select.au-ph {
   padding: 0.5rem 0.6rem;
 }
 .launcher-todo {
-  margin-top: 1.6rem;
+  margin: 0 0 1.6rem;
 }
 .launcher-todo h2 {
   margin: 0 0 0.5rem;
@@ -5762,7 +5762,35 @@ select.au-ph {
 .launcher-todo a:hover {
   border-color: var(--action);
 }
+/* Frist vorbei */
+.launcher-todo a.overdue {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+.launcher-todo a.overdue:hover {
+  border-color: var(--danger);
+}
+.launcher-todo a.overdue strong {
+  color: var(--danger);
+}
+/* hält den Platz frei, bis die Zahlen da sind */
+.launcher-todo-wait {
+  min-height: calc(var(--rows) * 2.7rem - 0.4rem);
+}
+.launcher-todo-more {
+  display: none;
+}
 @media (max-width: 860px) {
+  .launcher-todo-wait {
+    min-height: calc(var(--rows-phone) * 2.7rem - 0.4rem);
+  }
+  .launcher-todo:not(.show-all) li:nth-child(n + 5) {
+    display: none;
+  }
+  .launcher-todo-more {
+    display: block;
+    min-height: 2.6rem;
+  }
   .launcher-apps {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
