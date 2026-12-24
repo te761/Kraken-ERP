@@ -1,5 +1,5 @@
 /**
- * Kraken-Symbole: Linien-Symbol (Lucide, ISC) auf einem hell getönten Quadrat in der Farbe des Bereichs.
+ * Kraken-Symbole: Linien-Symbol (Lucide, ISC) über zwei Farbflächen in der Farbe des Bereichs (iconFills.ts).
  * Die Krake bleibt Maskottchen der Anmeldung (KrakenMascot, eigene Zeichnung aus tools/kraken-art.py).
  */
 import type { CSSProperties } from 'react';
@@ -14,12 +14,12 @@ import {
   CalendarClock,
   CalendarDays,
   CarFront,
-  ChartColumn,
   ClipboardCheck,
   ClipboardList,
   Clock,
   Columns3,
   Contact,
+  createLucideIcon,
   FileSignature,
   FileText,
   FolderKanban,
@@ -55,12 +55,20 @@ import {
   Workflow,
   Wrench,
 } from 'lucide-react';
+import { ICON_FILLS, type IconFill, type IconName } from './iconFills';
 import { KRAKEN_LOGO } from './krakenArt';
 
-/** Symbolnamen aus den Modellbeschreibungen (icon: '…') → Linien-Symbol */
-const GLYPHS: Record<string, LucideIcon> = {
+/** Säulen mit Platz für Farbe – bei Lucide sind sie nur einzelne Striche */
+const WideChart = createLucideIcon('WideChart', [
+  ['rect', { x: '3.5', y: '12', width: '4.5', height: '9', rx: '1', key: 'a' }],
+  ['rect', { x: '9.75', y: '3', width: '4.5', height: '18', rx: '1', key: 'b' }],
+  ['rect', { x: '16', y: '8', width: '4.5', height: '13', rx: '1', key: 'c' }],
+]);
+
+/** Symbolnamen aus den Modellbeschreibungen (icon: '…') → Linien-Symbol; jedes braucht seine Farbflächen in iconFills.ts */
+const GLYPHS: Record<IconName, LucideIcon> = {
   kraken: LayoutGrid,
-  chart: ChartColumn,
+  chart: WideChart,
   map: MapIcon,
   users: Users,
   contact: Contact,
@@ -110,7 +118,7 @@ const GLYPHS: Record<string, LucideIcon> = {
   graduation: GraduationCap,
 };
 
-/** Farbe je Bereich (Symbol in voller Farbe, Grund daraus hell getönt) */
+/** Farbe je Bereich (beide Flächen des Symbols sind daraus gemischt, styles.css) */
 const APP_TONES: Record<string, string> = {
   Kontakte: '#2563eb',
   Vertrieb: '#7c3aed',
@@ -135,13 +143,20 @@ const APP_TONES: Record<string, string> = {
 
 export const appTone = (app: string) => APP_TONES[app] ?? '#2563eb';
 
-/** Symbol auf getöntem Quadrat. size in Pixeln; Farbe nach Bereich. */
+/** Zweifarbiges Symbol: dunkle Linie über heller und kräftiger Fläche. size in Pixeln; Farbe nach Bereich. */
 export function AppIcon({ icon, app, size = 44, title }: { icon?: string; app: string; size?: number; title?: string }) {
-  const Glyph = (icon && GLYPHS[icon]) || LayoutGrid;
-  const style = { '--tone': appTone(app), width: size, height: size, borderRadius: Math.round(size * 0.28) } as CSSProperties;
+  const name: IconName = icon && Object.hasOwn(GLYPHS, icon) ? (icon as IconName) : 'kraken';
+  const Glyph = GLYPHS[name];
+  const fill: IconFill = ICON_FILLS[name];
+  const style = { '--tone': appTone(app), width: size, height: size } as CSSProperties;
+  const inner = Math.round(size * 0.86);
   return (
     <span className="app-icon" style={style} role={title ? 'img' : undefined} aria-hidden={title ? undefined : true} aria-label={title}>
-      <Glyph size={Math.round(size * 0.5)} strokeWidth={size >= 40 ? 1.8 : 2} aria-hidden />
+      <svg width={inner} height={inner} viewBox="0 0 24 24" aria-hidden>
+        {fill.soft && <path className="app-icon-soft" fillRule="evenodd" d={fill.soft} />}
+        {fill.strong && <path className="app-icon-strong" fillRule="evenodd" d={fill.strong} />}
+        <Glyph size={24} strokeWidth={size >= 40 ? 1.5 : 1.8} />
+      </svg>
     </span>
   );
 }
