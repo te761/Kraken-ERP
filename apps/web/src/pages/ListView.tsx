@@ -69,6 +69,8 @@ interface Prefs {
   v?: 2;
   visibility: VisibilityState;
   sizing: ColumnSizingState;
+  /** auch Spalten zeigen, in denen nichts steht */
+  showEmpty?: boolean;
 }
 
 function loadPrefs(model: string): Prefs | null {
@@ -126,10 +128,11 @@ function List({ def }: { def: ModelMeta }) {
       // alter Eintrag ohne v2: nur zählen, was vom Standard abweicht
       visibility[f.key] = own !== undefined && (stored?.v === 2 || own !== f.list) ? own : f.list;
     }
-    return { visibility, sizing: stored?.sizing ?? {} };
+    return { visibility, sizing: stored?.sizing ?? {}, showEmpty: !!stored?.showEmpty };
   }, [model, fields]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(initial.visibility);
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>(initial.sizing);
+  const [showEmpty, setShowEmpty] = useState(initial.showEmpty);
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
 
   // Aufklappmenüs schließen, wenn außerhalb geklickt wird
@@ -145,8 +148,8 @@ function List({ def }: { def: ModelMeta }) {
 
   useEffect(() => {
     const own = Object.fromEntries(fields.filter((f) => columnVisibility[f.key] !== undefined && columnVisibility[f.key] !== f.list).map((f) => [f.key, columnVisibility[f.key]]));
-    savePrefs(model, { v: 2, visibility: own, sizing: columnSizing });
-  }, [model, fields, columnVisibility, columnSizing]);
+    savePrefs(model, { v: 2, visibility: own, sizing: columnSizing, showEmpty: showEmpty || undefined });
+  }, [model, fields, columnVisibility, columnSizing, showEmpty]);
   useEffect(() => setSearch(q), [q]);
 
   function update(changes: Record<string, string | null>) {
@@ -236,6 +239,27 @@ function List({ def }: { def: ModelMeta }) {
     [fields, def.displayField],
   );
 
+  /*
+   * Spalten, in denen in keiner Zeile etwas steht, machen den anderen Platz. Nur wenn die ganze Liste geladen ist – auf den
+   * übrigen Seiten könnte etwas stehen – und erst ab drei Zeilen. Eine Suche blendet nichts zusätzlich aus, sonst springen
+   * die Spalten beim Tippen. Selbst eingeblendete, Pflicht- und Ja/Nein-Spalten bleiben.
+   */
+  const narrowed = !!q || active !== 'true' || [...params.keys()].some((k) => k.startsWith('f.'));
+  const [emptyInAll, setEmptyInAll] = useState<string[]>([]);
+  const emptyHere = useMemo(() => {
+    const rows = data?.items ?? [];
+    if (!data || isPlaceholderData || rows.length < data.total || rows.length < 3) return null;
+    return fields.filter((f) => f.list && !f.required && f.type !== 'bool' && rows.every((r) => isBlank(r[f.key]))).map((f) => f.key);
+  }, [data, isPlaceholderData, fields]);
+  useEffect(() => {
+    if (!data || isPlaceholderData || narrowed) return;
+    setEmptyInAll(emptyHere ?? []);
+  }, [data, isPlaceholderData, narrowed, emptyHere]);
+  const sortKey = sort.replace(/^-/, '');
+  const emptyColumns = emptyInAll.filter((k) => columnVisibility[k] !== false && k !== sortKey && (data?.items ?? []).every((r) => isBlank(r[k])));
+  const hiddenEmpty = showEmpty ? [] : emptyColumns;
+  const shownVisibility: VisibilityState = { ...columnVisibility, ...Object.fromEntries(hiddenEmpty.map((k) => [k, false])) };
+
   const table = useReactTable({
     data: data?.items ?? [],
     columns,
@@ -245,7 +269,7 @@ function List({ def }: { def: ModelMeta }) {
     manualPagination: true,
     enableRowSelection: true,
     columnResizeMode: 'onChange',
-    state: { columnVisibility, columnSizing, rowSelection },
+    state: { columnVisibility: shownVisibility, columnSizing, rowSelection },
     onColumnVisibilityChange: setColumnVisibility,
     onColumnSizingChange: setColumnSizing,
     onRowSelectionChange: setRowSelection,
@@ -351,10 +375,17 @@ function List({ def }: { def: ModelMeta }) {
             <div className="menu-panel" role="group" aria-label="Sichtbare Spalten">
               {table.getAllLeafColumns().filter((c) => c.getCanHide()).map((c) => (
                 <label key={c.id} className="menu-check">
-                  <input type="checkbox" checked={c.getIsVisible()} onChange={c.getToggleVisibilityHandler()} />
-                  {String(c.columnDef.header)}
+                  <input type="checkbox" checked={columnVisibility[c.id] !== false} onChange={(e) => setColumnVisibility((v) => ({ ...v, [c.id]: e.target.checked }))} />
+                  <span>
+                    {String(c.columnDef.header)}
+                    {hiddenEmpty.includes(c.id) && <span className="muted"> – leer, ausgeblendet</span>}
+                  </span>
                 </label>
               ))}
+              <label className="menu-check menu-check-all">
+                <input type="checkbox" checked={!showEmpty} onChange={(e) => setShowEmpty(!e.target.checked)} />
+                Leere Spalten ausblenden
+              </label>
               <button
                 type="button"
                 className="link-btn"
@@ -363,6 +394,7 @@ function List({ def }: { def: ModelMeta }) {
                   for (const f of fields) v[f.key] = f.list;
                   setColumnVisibility(v);
                   setColumnSizing({});
+                  setShowEmpty(false);
                 }}
               >
                 Standard wiederherstellen
@@ -580,7 +612,19 @@ function List({ def }: { def: ModelMeta }) {
           </button>
         </nav>
       )}
-      {total > 0 && total <= PAGE && <p className="count num">{total} Einträge</p>}
+      {total > 0 && total <= PAGE && (
+        <p className="count num">
+          {hiddenEmpty.length > 0 && (
+            <span className="empty-columns">
+              {hiddenEmpty.length === 1 ? '1 leere Spalte' : `${hiddenEmpty.length} leere Spalten`} ausgeblendet ({hiddenEmpty.map((k) => fields.find((f) => f.key === k)?.label).join(', ')}){' '}
+              <button type="button" className="link-btn" onClick={() => setShowEmpty(true)}>
+                Einblenden
+              </button>
+            </span>
+          )}
+          {total} Einträge
+        </p>
+      )}
     </div>
   );
 }
@@ -596,7 +640,7 @@ function phoneCells(cells: Cell<Rec, unknown>[]) {
     const field = (cell.column.columnDef.meta as { field?: FieldMeta } | undefined)?.field;
     if (!field) return { cell, field, role: undefined };
     const v = cell.row.original[field.key];
-    if (v === null || v === undefined || v === '' || v === false || (Array.isArray(v) && !v.length)) return { cell, field, role: 'phone-off' };
+    if (isBlank(v) || v === false) return { cell, field, role: 'phone-off' };
     if (!title && field.type !== 'bool' && field.type !== 'selection') {
       title = true;
       return { cell, field, role: 'phone-title' };
@@ -604,6 +648,8 @@ function phoneCells(cells: Cell<Rec, unknown>[]) {
     return { cell, field, role: ++facts > PHONE_FACTS ? 'phone-off' : undefined };
   });
 }
+
+const isBlank = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length);
 
 /** Breite einer Spalte, solange niemand sie zieht: Der Name bekommt Platz, Nummern brauchen weniger */
 function columnSize(f: FieldMeta, displayField: string) {

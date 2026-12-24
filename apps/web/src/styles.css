@@ -1054,6 +1054,16 @@ input[type='checkbox'] {
   text-align: right;
 }
 
+.empty-columns {
+  margin-right: 1rem;
+}
+.menu-check-all {
+  margin-top: 0.35rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
 /* Spaltenbreite ziehen */
 .grid.resizable {
   table-layout: fixed;
@@ -1247,6 +1257,45 @@ input[type='checkbox'] {
   margin-bottom: 0.6rem;
   border-bottom: 1px solid var(--line);
   color: var(--ink-2);
+}
+
+/* Handy: Abschnitte zuklappen (sections.ts) */
+.sheet-section.is-closed > :not(h2) {
+  display: none;
+}
+.sheet-section.is-closed > h2 {
+  margin-bottom: 0;
+}
+.fold {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fold svg {
+  margin-left: auto;
+  flex: none;
+}
+.fold[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.fold-note {
+  font: 400 0.82rem var(--font);
+  color: var(--ink-3);
+}
+.fold-all {
+  justify-self: end;
+  min-height: 2rem;
+  padding-top: 0.5rem;
+  font-size: 0.88rem;
 }
 
 .field {
@@ -1759,7 +1808,11 @@ input[type='checkbox'] {
   background: var(--surface);
 }
 
-.viewswitch a {
+.viewswitch :is(a, button) {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
   padding: 0.3rem 0.8rem;
   min-height: 2.15rem;
   display: inline-flex;
@@ -1769,11 +1822,12 @@ input[type='checkbox'] {
   font-weight: 500;
 }
 
-.viewswitch a + a {
+.viewswitch :is(a, button) + :is(a, button) {
   border-left: 1px solid var(--line-strong);
 }
 
-.viewswitch a[aria-current='page'] {
+.viewswitch a[aria-current='page'],
+.viewswitch button[aria-pressed='true'] {
   background: var(--rail);
   color: #fff;
 }
