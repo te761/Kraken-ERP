@@ -9801,6 +9801,12 @@ describe('Betrieb: Systemstatus und Erinnerung an fehlende Sicherung', () => {
     assert.ok(bad.warnings.some((w) => /gestört – Serviceverträge .*zuletzt gelaufen am/.test(w)));
     assert.ok(bad.warnings.some((w) => /gestört – Erinnerung: Datensicherung: zuletzt fehlgeschlagen .*: kaputt/.test(w)));
     await sql(`DELETE FROM job_runs`);
+    // Mailserver nicht nutzbar: Hinweis nach 10 Minuten
+    await sql(`UPDATE mail_server SET down_since = now() - interval '5 minutes', last_error = 'connect ECONNREFUSED'`);
+    assert.ok(!(await admin.get('/system/status')).data.warnings.some((w) => /Mailserver ist seit/.test(w)));
+    await sql(`UPDATE mail_server SET down_since = now() - interval '20 minutes'`);
+    assert.ok((await admin.get('/system/status')).data.warnings.some((w) => /Mailserver ist seit .* nicht nutzbar, \d+ E-Mails warten: connect ECONNREFUSED/.test(w)));
+    await sql(`UPDATE mail_server SET down_since = NULL, last_error = NULL`);
   });
 
   test('Erinnerung: erst nach Schonfrist, höchstens einmal am Tag, nicht bei frischer Sicherung', async () => {

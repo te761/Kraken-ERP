@@ -69,6 +69,11 @@ export class SystemController {
     if (!process.env.SECRET_KEY) warnings.push('SECRET_KEY ist nicht gesetzt: gespeicherte Zugangsdaten (z. B. LDAP) hängen dann am JWT_SECRET, der auch die Anmeldungen schützt. SECRET_KEY in .env setzen (openssl rand -base64 36) und sichern – beim nächsten Start werden die Zugangsdaten umgeschlüsselt.');
     if (!process.env.APP_URL) warnings.push('APP_URL ist nicht gesetzt: Links in E-Mails zeigen ins Leere.');
     if (!process.env.MAIL_SMTP_HOST) warnings.push('Kein Mailserver eingerichtet (MAIL_SMTP_HOST): Benachrichtigungen erscheinen nur in der App.');
+    const [down] = (await db.execute(sql`SELECT down_since AS since, last_error AS error FROM mail_server WHERE down_since < now() - interval '10 minutes'`)).rows as Row[];
+    if (down) {
+      const since = new Date(String(down.since)).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' });
+      warnings.push(`Der Mailserver ist seit ${since} nicht nutzbar, ${Number(outbox.pending) + Number(mail.pending)} E-Mails warten: ${String(down.error).slice(0, 200)}`);
+    }
     if (Number(mail.failed) > 0) warnings.push(`${mail.failed} E-Mail-Benachrichtigungen der letzten 7 Tage konnten nicht gesendet werden.`);
     if (Number(mail.pending) > 50) warnings.push(`${mail.pending} E-Mail-Benachrichtigungen warten auf den Versand.`);
     if (Number(outbox.failed) > 0) warnings.push(`${outbox.failed} Belegmails der letzten 7 Tage (Rechnungen, Mahnungen …) konnten nicht gesendet werden.`);
