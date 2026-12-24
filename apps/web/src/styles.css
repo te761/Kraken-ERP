@@ -254,7 +254,8 @@ td.right {
   background: var(--rail-2);
   color: #fff;
 }
-.topbar-menu > a.active {
+.topbar-menu > a.active,
+.topbar .topbar-more.is-current > .dropdown-btn {
   background: var(--action);
   color: #fff;
   font-weight: 600;
@@ -493,6 +494,12 @@ td.right {
   .topbar .topbar-search {
     width: 34px;
     flex: none;
+  }
+}
+/* sehr schmale Handys: ohne Pfeil am Benutzer, sonst ragt die Leiste über den Rand */
+@media (max-width: 359px) {
+  .topbar-user .dropdown-btn svg {
+    display: none;
   }
 }
 
