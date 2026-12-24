@@ -692,6 +692,16 @@ describe('Außendienst: Bautagesbericht, Anhänge, Notizen, Aktionen', () => {
     const max = await login('max@example.com', 'monteur123');
     assert.equal((await max.post('/models/work_report', { taskId, date: '2026-11-05' })).status, 201);
     assert.equal((await max.patch(`/models/task/${taskId}`, { name: 'x' })).status, 403);
+    // Board: Die Phasen selbst darf er nicht lesen, die Spalten seines Boards schon – sonst bliebe es leer
+    assert.equal((await max.get('/models/task_stage')).status, 403);
+    const columns = await max.get('/models/task/kanban-columns');
+    assert.equal(columns.status, 200);
+    const stages = (await admin.get('/models/task_stage?sort=sequence')).data.items;
+    assert.deepEqual(columns.data.map((c) => c.title), stages.map((s) => s.name));
+    assert.deepEqual(Object.keys(columns.data[0]).sort(), ['closed', 'folded', 'id', 'title']);
+    // ohne Recht auf die Karten auch keine Spalten; ohne Board keine
+    assert.equal((await max.get('/models/lead/kanban-columns')).status, 403);
+    assert.equal((await max.get('/models/partner/kanban-columns')).status, 404);
     const { data: reader } = await admin.get('/models/role?q=Nur Lesen');
     await admin.post('/models/user', { name: 'Lisa Leser', login: 'lisa@example.com', password: 'leser1234', companyId: 1, roleIds: [reader.items[0].id] });
     const lisa = await login('lisa@example.com', 'leser1234');

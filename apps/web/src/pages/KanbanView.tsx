@@ -5,7 +5,6 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, FieldMeta, ListResult, ModelMeta, Rec } from '../api';
 import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { formatValue, matches } from '../format';
-import { useModel } from '../session';
 
 /** Spalte des Boards: Datensatz des Ziels (Verknüpfung) oder Auswahlwert (z. B. Phasen eines eigenen Bereichs) */
 type ColId = number | string;
@@ -27,7 +26,6 @@ export function KanbanView({ def }: { def: ModelMeta }) {
   const kb = def.kanban!;
   const groupField = def.fields.find((f) => f.key === kb.groupBy)!;
   const bySelection = groupField.type === 'selection';
-  const columnDef = useModel(bySelection ? undefined : groupField.relation);
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -51,8 +49,9 @@ export function KanbanView({ def }: { def: ModelMeta }) {
 
   const columnsQuery = useQuery({
     queryKey: ['list', groupField.relation, 'kanban-columns'],
-    queryFn: () => api<ListResult>(`/models/${groupField.relation}?limit=200`),
-    enabled: !bySelection && !!columnDef,
+    // über den Bereich selbst: Wer die Karten sieht, darf nicht immer auch die Phasen verwalten oder lesen
+    queryFn: () => api<Column[]>(`/models/${def.name}/kanban-columns`),
+    enabled: !bySelection,
   });
 
   const include = kb.fields.filter((k) => def.fields.find((f) => f.key === k)?.type === 'many2many');
@@ -68,7 +67,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
 
   const columns: Column[] = bySelection
     ? (groupField.options ?? []).map(([id, title], i, all) => ({ id, title, closed: i === all.length - 1 }))
-    : (columnsQuery.data?.items ?? []).map((c) => ({ id: c.id, title: String(c[columnDef?.displayField ?? 'name'] ?? ''), folded: !!c.folded, closed: !!c.closed }));
+    : (columnsQuery.data ?? []);
   const cards = data?.items ?? [];
   const byColumn = useMemo(() => {
     const map = new Map<ColId, Rec[]>();
@@ -235,7 +234,7 @@ export function KanbanView({ def }: { def: ModelMeta }) {
           </button>
         </p>
       )}
-      {(message || error) && <p className="banner error" role="alert">{message ?? (error as Error).message}</p>}
+      {(message || error || columnsQuery.error) && <p className="banner error" role="alert">{message ?? ((error ?? columnsQuery.error) as Error).message}</p>}
       {canMove && <p className="kb-hint">Karten zwischen Spalten ziehen – oder Karte auswählen und Alt + ← / → drücken.</p>}
       <div className="kb">
         {byColumn.has(NONE) && renderColumn(null)}

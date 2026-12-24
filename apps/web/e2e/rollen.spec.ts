@@ -129,6 +129,21 @@ test.describe('Grenzen', () => {
   });
 });
 
+test.describe('Board', () => {
+  test.use(as('monteur'));
+
+  test('Monteur sieht das Aufgaben-Board, auch ohne Leserecht auf die Phasen', async ({ page }) => {
+    expect((await api(page, 'GET', '/models/task_stage')).status).toBe(403);
+    const { data: columns } = await api<{ id: number; title: string; folded: boolean }[]>(page, 'GET', '/models/task/kanban-columns');
+    const { data: tasks } = await api(page, 'GET', '/models/task?limit=1000');
+    expect(tasks.items.length).toBeGreaterThan(0);
+    await page.goto('/m/task');
+    await expect(page.locator('.kb-col')).toHaveCount(columns.length);
+    const open = new Set(columns.filter((c) => !c.folded).map((c) => c.id));
+    await expect(page.locator('.kb-card')).toHaveCount(tasks.items.filter((t: { stageId: number }) => open.has(t.stageId)).length);
+  });
+});
+
 test.describe('Tage prüfen', () => {
   test.use(as('personal'));
 
