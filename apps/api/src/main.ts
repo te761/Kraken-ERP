@@ -13,6 +13,7 @@ import { rebaseEvents } from './events/rebase';
 import { registerAllModels } from './models';
 import { listenCustomFields, loadCustomizing } from './core/customFields';
 import { listenModules, loadModules } from './core/modules';
+import { startInbox } from './inbox/intake';
 import { startSmtp } from './inbox/smtp';
 import { stopOcr } from './inbox/reader';
 import { startAttendanceJobs } from './attendance/jobs';
@@ -58,6 +59,8 @@ async function bootstrap() {
   if (process.env.DISABLE_MAILER !== '1') startMailer();
   // Aufmaßblätter, die beim letzten Stopp noch gelesen wurden
   void resumeSheets().catch((e) => log.error(errText(e)));
+  // eingegangene E-Mails, die noch nicht fertig verarbeitet sind (auch über die API eingelieferte)
+  startInbox();
   // Rechnungseingang per E-Mail (SMTP-Relay vom Mailserver der Firma)
   const smtpPort = Number(process.env.INBOX_SMTP_PORT ?? 0);
   if (smtpPort) {

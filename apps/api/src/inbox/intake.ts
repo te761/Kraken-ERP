@@ -8,13 +8,15 @@
  */
 import { createHash } from 'node:crypto';
 import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
-import { simpleParser } from 'mailparser';
-import { db, Tx } from '../db/client';
+import { simpleParser, type ParsedMail } from 'mailparser';
+import { Logger } from '@nestjs/common';
+import { db, pool, Tx } from '../db/client';
 import { attachments, companies, inboxMessages, ticketTeams, messages, partnerBanks, partners, products, purchaseOrderLines, purchaseOrders, users, vendorBillLines, vendorBills } from '../db/schema';
 import { nextSequence } from '../core/sequences';
 import type { UserContext } from '../core/model';
 import { linesFromOrder } from '../models/vendorbills';
 import { isModuleOn } from '../core/modules';
+import { errText } from '../core/logsafe';
 import { TICKET_REF, ticketFromMail } from '../helpdesk/helpdesk';
 import { EInvoice } from './einvoice';
 import { Extracted, extractFromText, totalsConsistent } from './extract';
@@ -218,6 +220,7 @@ export async function billFromDocument(file: DocumentFile, opts: IntakeOptions):
   // Lesen (Texterkennung kann Sekunden dauern) – außerhalb der Transaktion
   const read = await readDocument(file);
   if (!read) return { status: 'skipped', reason: `${file.name}: keine Rechnung erkannt` };
+  read.text = noNul(read.text);
   const d = docData(read, opts.mailFrom ?? null);
   if (!read.einvoice && !d.number && d.gross === null && d.net === null) {
     return { status: 'skipped', reason: `${file.name}: weder Rechnungsnummer noch Rechnungsbetrag gefunden` };
@@ -393,6 +396,13 @@ async function addLines(tx: Tx, billId: number, d: DocData, orderId: number | nu
 }
 
 async function attach(tx: Tx, billId: number, f: DocumentFile, userId: number) {
+  // ein zweiter Durchgang derselben E-Mail hängt nichts doppelt an
+  const [there] = await tx
+    .select({ id: attachments.id })
+    .from(attachments)
+    .where(and(eq(attachments.model, 'vendor_bill'), eq(attachments.recordId, billId), eq(attachments.name, f.name.slice(0, 255)), eq(attachments.size, f.data.length), sql`sha256(${attachments.data}) = sha256(${f.data})`))
+    .limit(1);
+  if (there) return;
   await tx.insert(attachments).values({ model: 'vendor_bill', recordId: billId, name: f.name.slice(0, 255), mimeType: f.mimeType.slice(0, 100), size: f.data.length, purpose: 'invoice_document', data: f.data, createdBy: userId });
 }
 async function note(tx: Tx, billId: number, text: string, userId: number) {
@@ -431,22 +441,55 @@ export function headerRecipients(raw: Buffer): string[] {
   return out;
 }
 
-/** Mail speichern (unverändert als .eml am Eintrag). Doppelte Message-ID → nichts Neues. */
+/** Nullzeichen kann PostgreSQL nicht speichern */
+const noNul = (s: string) => s.replaceAll('\0', '');
+
+/** Inhalt ohne Kopfzeilen: Schickt der Mailserver eine E-Mail noch einmal, ändern sich nur die Kopfzeilen (Received …) */
+function bodyHash(raw: Buffer) {
+  const crlf = raw.indexOf('\r\n\r\n');
+  const lf = raw.indexOf('\n\n');
+  const at = crlf >= 0 && (lf < 0 || crlf < lf) ? crlf + 4 : lf >= 0 ? lf + 2 : 0;
+  return createHash('sha256').update(raw.subarray(at)).digest('hex');
+}
+
+/**
+ * Mail speichern (unverändert als .eml am Eintrag). Dieselbe E-Mail noch einmal → nichts Neues. Die Message-ID allein genügt dafür
+ * nicht: Manche Programme vergeben immer dieselbe, und eine E-Mail an zwei Adressen kommt oft einzeln je Adresse an.
+ */
 export async function storeMail(raw: Buffer, envelope: { from?: string | null; to: string[] }): Promise<{ id: number; duplicate: boolean }> {
   if (raw.length > MAX_MAIL) throw new Error('E-Mail zu groß');
   const head = raw.subarray(0, 64 * 1024).toString('latin1');
-  const header = (name: string) => new RegExp(`^${name}:[ \\t]*((?:.*)(?:\\r?\\n[ \\t].*)*)`, 'im').exec(head)?.[1].replace(/\r?\n[ \t]+/g, ' ').trim() ?? null;
-  const messageId = header('Message-ID')?.slice(0, 500) ?? `kraken-${createHash('sha256').update(raw).digest('hex')}`;
+  const header = (name: string) => new RegExp(`^${name}:[ \\t]*((?:.*)(?:\\r?\\n[ \\t].*)*)`, 'im').exec(head)?.[1].replace(/\r?\n[ \t]+/g, ' ').replaceAll('\0', '').trim() || null;
+  let messageId = header('Message-ID')?.slice(0, 400) ?? `kraken-${createHash('sha256').update(raw).digest('hex')}`;
   const company = await companyFor(envelope.to);
   const user = await inboxUser();
+  const to = envelope.to.map((a) => a.toLowerCase().trim());
   return db.transaction(async (tx) => {
+    // gleichzeitige Zustellungen derselben E-Mail nacheinander
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('kraken_inbox_store'), hashtext(${messageId}))`);
+    const [first] = await tx
+      .select({ id: inboxMessages.id, mailTo: inboxMessages.mailTo, data: attachments.data })
+      .from(inboxMessages)
+      .innerJoin(attachments, and(eq(attachments.model, 'inbox_message'), eq(attachments.recordId, inboxMessages.id), eq(attachments.purpose, 'email')))
+      .where(eq(inboxMessages.messageId, messageId));
+    if (first) {
+      // weitere E-Mails mit derselben Message-ID stehen als „<Message-ID>#<Inhalt>:<Empfänger>“
+      const hash = bodyHash(raw);
+      const variant = `${messageId}#${hash.slice(0, 32)}:`;
+      const same = await tx.select({ id: inboxMessages.id, mailTo: inboxMessages.mailTo }).from(inboxMessages).where(sql`starts_with(${inboxMessages.messageId}, ${variant})`);
+      if (bodyHash(first.data) === hash) same.unshift(first);
+      const had = same.flatMap((k) => (k.mailTo ?? '').toLowerCase().split(',').map((a) => a.trim()));
+      if (same.length && to.every((a) => had.includes(a))) return { id: same[0].id, duplicate: true };
+      messageId = variant + createHash('sha256').update(to.join(',')).digest('hex').slice(0, 16);
+    }
     const [row] = await tx
       .insert(inboxMessages)
       .values({
         messageId,
         mailFrom: envelope.from?.slice(0, 320) ?? null,
         mailTo: envelope.to.join(', ').slice(0, 1000),
-        subject: null,
+        // steht schon da, falls sich die E-Mail nicht lesen lässt
+        subject: header('Subject')?.slice(0, 500) ?? null,
         size: raw.length,
         companyId: company,
         createdBy: user.id,
@@ -525,17 +568,30 @@ async function ticketTeamFor(mailTo: string | null): Promise<number | null | und
   return ext?.id ?? null;
 }
 
+const log = new Logger('Posteingang');
 let chain: Promise<unknown> = Promise.resolve();
-let waiting = 0;
+const queued = new Map<number, Promise<{ state: string; note: string }>>();
+/** Hängt eine E-Mail trotz aller Zeitgrenzen, geht es danach mit der nächsten weiter */
+const STUCK_MS = 30 * 60_000;
 /** Mails, die auf die Verarbeitung warten (der SMTP-Empfang nimmt bei zu vielen vorerst nichts mehr an) */
-export const inboxBacklog = () => waiting;
-/** Mails nacheinander verarbeiten (Texterkennung braucht Speicher) */
+export const inboxBacklog = () => queued.size;
+/** wartet, bis alles Eingereihte verarbeitet ist */
+export const inboxIdle = () => chain;
+/** Mails nacheinander verarbeiten (Texterkennung braucht Speicher); schon Eingereihtes nicht noch einmal */
 export function queueMessage(id: number) {
-  waiting++;
+  const there = queued.get(id);
+  if (there) return there;
   const job = chain.then(() => processMessage(id));
-  chain = job.catch(() => undefined);
-  const done = () => void waiting--;
-  job.then(done, done);
+  queued.set(id, job);
+  let timer: NodeJS.Timeout | undefined;
+  const wait = chain.then(() => new Promise((r) => (timer = setTimeout(r, STUCK_MS)).unref()));
+  const done = () => {
+    clearTimeout(timer);
+    queued.delete(id);
+  };
+  // auch ohne wartenden Aufrufer bleibt ein Fehler nicht unbemerkt
+  job.then(done, (e) => (done(), log.error(`E-Mail #${id}: ${errText(e)}`)));
+  chain = Promise.race([job.catch(() => undefined), wait]);
   return job;
 }
 
@@ -545,87 +601,222 @@ export async function inboxBytesLastDay(): Promise<number> {
   return Number(r?.n ?? 0);
 }
 
+/** vorübergehend: Verbindung zur Datenbank weg, Neustart, Speicher oder Sperren – später noch einmal statt „Fehler“ */
+function transient(err: unknown) {
+  const e = err as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const code = e?.cause?.code ?? e?.code ?? '';
+  return /^(08|53|57P|40001|40P01|55P03|ECONN|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)/.test(code) || /connection terminated|timeout exceeded when trying to connect/i.test(`${e?.message} ${e?.cause?.message}`);
+}
+/** Grund für Menschen: die Meldung der Datenbank statt der ganzen Anweisung mit allen Werten */
+const reason = (err: unknown) => noNul(String((err as { cause?: Error })?.cause?.message ?? (err as Error)?.message ?? err)).slice(0, 300);
+const MAX_ATTEMPTS = 3;
+
+interface Outcome {
+  state: string;
+  note: string;
+  extra?: { subject?: string | null; mailFrom?: string | null };
+  /** nicht (ganz) verarbeitet, und vermutlich fehlt etwas: melden */
+  problem?: boolean;
+}
+
 export async function processMessage(id: number): Promise<{ state: string; note: string }> {
+  // Sperre je E-Mail: zwei API-Instanzen (oder ein Nachholen während der Verarbeitung) dürfen sie nicht beide abarbeiten
+  const client = await pool.connect();
+  let broken = false;
+  // bricht die Verbindung ab, hebt die Datenbank die Sperre selbst auf
+  const lost = () => void (broken = true);
+  client.on('error', lost);
+  try {
+    const { rows } = await client.query(`SELECT pg_try_advisory_lock(hashtext('kraken_inbox'), $1) AS ok`, [id]);
+    if (!rows[0].ok) return { state: 'new', note: 'Wird gerade verarbeitet' };
+    try {
+      return await processLocked(id);
+    } finally {
+      if (!broken) await client.query(`SELECT pg_advisory_unlock(hashtext('kraken_inbox'), $1)`, [id]).catch(lost);
+    }
+  } finally {
+    client.off('error', lost);
+    client.release(broken);
+  }
+}
+
+async function processLocked(id: number): Promise<{ state: string; note: string }> {
   const user = await inboxUser();
+  const [before] = await db.select().from(inboxMessages).where(eq(inboxMessages.id, id));
+  if (!before) return { state: 'error', note: 'E-Mail nicht gefunden' };
+  // schon erledigt (doppelt eingereiht): ein Ticket nicht noch einmal anlegen
+  if (before.state === 'done') return { state: 'done', note: before.note ?? '' };
   // Versuch sofort zählen, nicht erst am Ende: eine Mail, bei der der Server abstürzt, wird nach 3 Versuchen nicht mehr aufgegriffen
   // (sonst Absturzschleife bei jedem Start). Der Stand bleibt „new“, bis die Verarbeitung ausgeht.
   await db.update(inboxMessages).set({ attempts: sql`${inboxMessages.attempts} + 1`, updatedAt: new Date(), updatedBy: user.id }).where(eq(inboxMessages.id, id));
-  const [msg] = await db.select().from(inboxMessages).where(eq(inboxMessages.id, id));
+  const msg = { ...before, attempts: before.attempts + 1 };
   const [eml] = await db
     .select({ data: attachments.data })
     .from(attachments)
     .where(and(eq(attachments.model, 'inbox_message'), eq(attachments.recordId, id), eq(attachments.purpose, 'email')))
     .limit(1);
-  const finish = async (state: string, noteText: string, extra: Record<string, unknown> = {}) => {
-    await db.update(inboxMessages).set({ state, note: noteText, updatedAt: new Date(), updatedBy: user.id, ...extra }).where(eq(inboxMessages.id, id));
-    return { state, note: noteText };
-  };
-  if (!msg || !eml) return { state: 'error', note: 'E-Mail nicht gefunden' };
+  if (!eml) return { state: 'error', note: 'E-Mail nicht gefunden' };
+  const finish = (tx: Tx, o: Outcome) => tx.update(inboxMessages).set({ state: o.state, note: noNul(o.note), updatedAt: new Date(), updatedBy: user.id, ...o.extra }).where(eq(inboxMessages.id, id));
+  let out: Outcome;
   try {
-    const mail = await simpleParser(eml.data, { skipHtmlToText: true, skipTextToHtml: true, skipTextLinks: true });
-    const from = mail.from?.value[0]?.address ?? msg.mailFrom;
-    const subject = mail.subject?.slice(0, 500) ?? null;
-    // Kundendienst: Mail an die Kundendienst-Adresse oder Antwort mit Ticketnummer im Betreff → Ticket
-    const teamId = isModuleOn('helpdesk') ? await ticketTeamFor(msg.mailTo) : undefined;
-    if (isModuleOn('helpdesk') && (teamId !== undefined || (subject && TICKET_REF.test(subject) && !(await isInvoiceInbox(msg.mailTo))))) {
-      const t = await db.transaction((tx) => ticketFromMail(tx, user, { mail, from, companyId: msg.companyId!, inboxMessageId: id, teamId }));
-      if (t) return finish('done', t.created ? `Ticket ${t.number} angelegt${t.foreignRef ? ` (Betreff nannte ${t.foreignRef}, Absender gehört nicht dazu – nicht angehängt)` : ''}` : `Als Nachricht an Ticket ${t.number}`, { subject, mailFrom: from });
-    }
-    const files: DocumentFile[] = mail.attachments
-      .map((a) => ({ name: a.filename || `anhang.${(a.contentType.split('/')[1] ?? 'bin').replace(/[^a-z0-9]/gi, '')}`, mimeType: a.contentType, data: a.content, related: a.related, size: a.size }))
-      // eingebettete Logos und kleine Bilder (Signaturen) sind keine Belege
-      .filter((a) => isXml(a) || isPdf(a) || (isImage(a) && !a.related && a.size > 30_000));
-    if (!files.length) return finish('ignored', 'Kein Beleg im Anhang (PDF, XRechnung oder Foto) – nichts angelegt.', { subject, mailFrom: from });
-    // E-Rechnungen zuerst; ein zusätzliches PDF derselben Rechnung wird dort angehängt
-    files.sort((a, b) => Number(isXml(b)) - Number(isXml(a)));
-    const created: { id: number; number: string; ref: string | null }[] = [];
-    const lines: string[] = [];
-    for (const f of files) {
-      try {
-        if (!isXml(f) && created.length) {
-          const read = await readDocument(f).catch(() => null);
-          const num = read && !read.einvoice ? extractFromText(read.text).number : read?.einvoice?.number;
-          const same = created.find((c) => c.ref && num && c.ref.toUpperCase() === num.toUpperCase());
-          if (same) {
-            await db.transaction(async (tx) => {
-              await attach(tx, same.id, f, user.id);
-              await note(tx, same.id, `Ansicht der Rechnung (${f.name}) aus derselben E-Mail angehängt.`, user.id);
-            });
-            lines.push(`${f.name}: an ${same.number} angehängt (Ansicht der E-Rechnung)`);
-            continue;
-          }
-        }
-        const r = await billFromDocument(f, { companyId: msg.companyId!, source: 'email', user, inboxMessageId: id, mailFrom: from });
-        if (r.status === 'created') {
-          created.push({ id: r.billId, number: r.number, ref: r.vendorRef });
-          lines.push(`${f.name}: ${r.number} angelegt`);
-        } else if (r.status === 'duplicate') lines.push(`${f.name}: ${r.reason} (${r.number})`);
-        else if (r.status === 'skipped') lines.push(r.reason);
-      } catch (err) {
-        lines.push(`${f.name}: Fehler – ${(err as Error).message}`);
-      }
-    }
-    const failed = lines.filter((l) => l.includes('Fehler –')).length;
-    const state = failed && !created.length ? 'error' : created.length || lines.some((l) => l.includes('angehängt') || l.includes('schon')) ? 'done' : 'ignored';
-    return finish(state, lines.join('\n'), { subject, mailFrom: from });
+    out = await handle(msg, eml.data, user, finish);
   } catch (err) {
-    return finish('error', `Nicht lesbar: ${(err as Error).message}`);
+    const again = transient(err) && msg.attempts < MAX_ATTEMPTS;
+    log.warn(`E-Mail #${id} ${again ? 'wird später noch einmal verarbeitet' : 'nicht verarbeitet'}: ${errText(err).split('\n')[0]}`);
+    out = again ? { state: 'new', note: `Vorübergehende Störung, wird von selbst noch einmal versucht: ${reason(err)}` } : { state: 'error', note: `Nicht verarbeitet: ${reason(err)}`, problem: true };
   }
+  await db.transaction(async (tx) => {
+    await finish(tx, out);
+    if (out.problem) await reportProblem(tx, id);
+  });
+  return { state: out.state, note: out.note };
 }
 
-/** Beim Start: liegengebliebene Mails (neu oder Fehler, höchstens 3 Versuche) nachholen */
-export async function resumePending() {
-  // dreimal angefangen, nie fertig geworden (Absturz, Speichermangel, Zeitüberschreitung): aufgeben, damit der Server nicht immer wieder daran scheitert
+/** Wer Eingangsrechnungen bzw. Tickets bearbeitet (sonst die Administratoren), erfährt, dass eine E-Mail liegen geblieben ist */
+async function reportProblem(tx: Tx, id: number) {
+  const [m] = await tx.select().from(inboxMessages).where(eq(inboxMessages.id, id));
+  const team = isModuleOn('helpdesk') ? await ticketTeamFor(m.mailTo) : undefined;
+  // eigene Benachrichtigungen, die ins Postfach zurücklaufen (Weiterleitung), lösen keine neuen aus – sonst ginge es im Kreis
+  const own = /[^\s<>]+@[^\s<>]+/.exec(process.env.MAIL_FROM ?? '')?.[0].toLowerCase();
+  if (own && m.mailFrom?.toLowerCase() === own) return;
+  const title = `E-Mail ${m.state === 'ignored' ? 'ohne lesbaren Beleg' : 'nicht vollständig verarbeitet'}: ${m.subject || '(ohne Betreff)'}`;
+  await tx.execute(sql`
+    SELECT kraken_notify(CASE WHEN cardinality(a.ids) > 0 THEN a.ids ELSE kraken_users_with('*', NULL) END,
+      ${title}::text, ${`Von ${m.mailFrom ?? 'unbekannt'}\n${(m.note ?? '').slice(0, 600)}${team === undefined ? '' : `\nDie E-Mail liegt unter „Rechnungseingang (E-Mail)“, Nr. ${id}.`}`},
+      ${/* Kundendienst: meist ohne Zugriff auf den Rechnungseingang */ team === undefined ? `/m/inbox_message/${id}` : null}::text, 'inbox.problem', 'inbox_message', ${id})
+    FROM (SELECT ${team !== undefined ? sql`ticket_audience(NULL::int, ${team}::int, ${m.companyId}::int)` : sql`kraken_users_with('vendor_bill.write', ${m.companyId}::int)`} AS ids) a`);
+}
+
+/** Nullzeichen aus allem, was in die Datenbank geht */
+function cleanMail(mail: ParsedMail) {
+  if (mail.subject) mail.subject = noNul(mail.subject);
+  if (mail.text) mail.text = noNul(mail.text);
+  for (const a of mail.from?.value ?? []) {
+    a.name = noNul(a.name ?? '');
+    if (a.address) a.address = noNul(a.address);
+  }
+  for (const a of mail.attachments) {
+    if (a.filename) a.filename = noNul(a.filename);
+    a.contentType = noNul(a.contentType || 'application/octet-stream');
+  }
+  return mail;
+}
+
+async function handle(msg: typeof inboxMessages.$inferSelect, raw: Buffer, user: UserContext, finish: (tx: Tx, o: Outcome) => Promise<unknown>): Promise<Outcome> {
+  const id = msg.id;
+  // Text aus reinen HTML-Mails: bis 1 MB HTML, darüber zu teuer
+  const options = { maxHtmlLengthToParse: 1024 * 1024, skipTextToHtml: true, skipTextLinks: true, keepCidLinks: true };
+  const mail = await simpleParser(raw, options);
+  // HTML neben Anhängen, aber ohne Textfassung: der Parser übergeht den Text, wandelt ihn aber aus einer reinen HTML-Mail um
+  if (!mail.text?.trim() && mail.html) mail.text = (await simpleParser(Buffer.from(`Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${mail.html}`), options)).text;
+  cleanMail(mail);
+  const from = mail.from?.value[0]?.address || msg.mailFrom;
+  const subject = mail.subject?.slice(0, 500) ?? null;
+  const extra = { subject, mailFrom: from };
+  // Kundendienst: Mail an die Kundendienst-Adresse oder Antwort mit Ticketnummer im Betreff → Ticket
+  const teamId = isModuleOn('helpdesk') ? await ticketTeamFor(msg.mailTo) : undefined;
+  if (isModuleOn('helpdesk') && (teamId !== undefined || (subject && TICKET_REF.test(subject) && !(await isInvoiceInbox(msg.mailTo))))) {
+    // Ticket und Ergebnis gemeinsam: Bricht etwas dazwischen ab, legt der nächste Versuch kein zweites an
+    return db.transaction(async (tx) => {
+      const t = await ticketFromMail(tx, user, { mail, from, companyId: msg.companyId!, inboxMessageId: id, teamId });
+      const out = { state: 'done', note: t.created ? `Ticket ${t.number} angelegt${t.foreignRef ? ` (Betreff nannte ${t.foreignRef}, Absender gehört nicht dazu – nicht angehängt)` : ''}` : `Als Nachricht an Ticket ${t.number}`, extra };
+      await finish(tx, out);
+      return out;
+    });
+  }
+  const files: DocumentFile[] = mail.attachments
+    .map((a) => ({ name: a.filename || `anhang.${(a.contentType.split('/')[1] ?? 'bin').replace(/[^a-z0-9]/gi, '')}`, mimeType: a.contentType, data: a.content, related: a.related, size: a.size }))
+    // eingebettete Logos und kleine Bilder (Signaturen) sind keine Belege
+    .filter((a) => isXml(a) || isPdf(a) || (isImage(a) && !a.related && a.size > 30_000));
+  // Nichts angelegt: melden, wenn vermutlich doch eine Rechnung gemeint war (anderer Anhang, Link zum Herunterladen)
+  const trifle = (a: { filename?: string; contentType: string; size: number; related?: boolean }) => a.related || /\.(p7s|asc|sig|ics|vcf)$/i.test(a.filename ?? '') || /signature|calendar|vcard/.test(a.contentType) || (a.contentType.startsWith('image/') && a.size <= 30_000);
+  const meant = mail.attachments.some((a) => !trifle(a)) || /rechnung|invoice|gutschrift|mahnung|beleg/i.test(`${subject} ${(mail.text ?? '').slice(0, 20_000)}`);
+  if (!files.length) return { state: 'ignored', note: 'Kein Beleg im Anhang (PDF, XRechnung oder Foto) – nichts angelegt.', extra, problem: meant };
+  // E-Rechnungen zuerst; ein zusätzliches PDF derselben Rechnung wird dort angehängt
+  files.sort((a, b) => Number(isXml(b)) - Number(isXml(a)));
+  const created: { id: number; number: string; ref: string | null }[] = [];
+  const lines: string[] = [];
+  let failed = 0;
+  let known = 0;
+  for (const f of files) {
+    try {
+      if (!isXml(f) && created.length) {
+        const read = await readDocument(f).catch(() => null);
+        const num = read && !read.einvoice ? extractFromText(read.text).number : read?.einvoice?.number;
+        const same = created.find((c) => c.ref && num && c.ref.toUpperCase() === num.toUpperCase());
+        if (same) {
+          await db.transaction(async (tx) => {
+            await attach(tx, same.id, f, user.id);
+            await note(tx, same.id, `Ansicht der Rechnung (${f.name}) aus derselben E-Mail angehängt.`, user.id);
+          });
+          lines.push(`${f.name}: an ${same.number} angehängt (Ansicht der E-Rechnung)`);
+          continue;
+        }
+      }
+      const r = await billFromDocument(f, { companyId: msg.companyId!, source: 'email', user, inboxMessageId: id, mailFrom: from });
+      if (r.status === 'created') {
+        created.push({ id: r.billId, number: r.number, ref: r.vendorRef });
+        lines.push(`${f.name}: ${r.number} angelegt`);
+      } else if (r.status === 'duplicate') {
+        known++;
+        // in einem früheren, abgebrochenen Versuch aus dieser E-Mail entstanden
+        const [own] = await db.select({ ref: vendorBills.vendorRef }).from(vendorBills).where(and(eq(vendorBills.id, r.billId), eq(vendorBills.inboxMessageId, id)));
+        if (own) created.push({ id: r.billId, number: r.number, ref: own.ref });
+        lines.push(own ? `${f.name}: ${r.number} angelegt` : `${f.name}: ${r.reason} (${r.number})`);
+      } else if (r.status === 'skipped') lines.push(r.reason);
+    } catch (err) {
+      if (transient(err)) throw err;
+      failed++;
+      lines.push(`${f.name}: Fehler – ${reason(err)}`);
+    }
+  }
+  // Ein Anhang gescheitert: Fehler, auch wenn aus einem anderen eine Rechnung wurde – sonst fiele der fehlende niemandem auf
+  const state = failed ? 'error' : created.length || known ? 'done' : 'ignored';
+  return { state, note: lines.join('\n'), extra, problem: state !== 'done' };
+}
+
+/** Nach drei Versuchen aufgeben, damit der Server nicht immer wieder an derselben E-Mail scheitert – und es melden */
+async function giveUp(olderThan: string) {
   const user = await inboxUser();
-  await db
-    .update(inboxMessages)
-    .set({ state: 'error', note: 'Die Verarbeitung wurde dreimal abgebrochen (Absturz oder Zeitüberschreitung) – bitte die Anhänge prüfen und die Rechnung von Hand erfassen.', updatedAt: new Date(), updatedBy: user.id })
-    .where(and(eq(inboxMessages.state, 'new'), gte(inboxMessages.attempts, 3)));
+  await db.transaction(async (tx) => {
+    const rows = await tx
+      .update(inboxMessages)
+      .set({ state: 'error', note: 'Die Verarbeitung wurde dreimal abgebrochen (Absturz oder Zeitüberschreitung) – bitte die E-Mail im Original prüfen und von Hand erfassen.', updatedAt: new Date(), updatedBy: user.id })
+      .where(and(eq(inboxMessages.state, 'new'), gte(inboxMessages.attempts, MAX_ATTEMPTS), sql`${inboxMessages.updatedAt} <= now() - ${olderThan}::interval`))
+      .returning({ id: inboxMessages.id });
+    for (const r of rows) if (!queued.has(r.id)) await reportProblem(tx, r.id);
+  });
+}
+
+/** Beim Start: liegengebliebene Mails (angefangen oder nie begonnen, höchstens 3 Versuche) nachholen */
+export async function resumePending() {
+  await giveUp('0');
   const rows = await db
     .select({ id: inboxMessages.id })
     .from(inboxMessages)
-    .where(and(or(eq(inboxMessages.state, 'new'), eq(inboxMessages.state, 'error')), lt(inboxMessages.attempts, 3)))
+    .where(and(eq(inboxMessages.state, 'new'), lt(inboxMessages.attempts, MAX_ATTEMPTS)))
     .orderBy(inboxMessages.id);
   for (const r of rows) queueMessage(r.id).catch(() => undefined);
   return rows.length;
+}
+
+/** Im Betrieb: was seit 10 Minuten liegt und nicht ansteht (Störung der Datenbank), noch einmal */
+export async function retryPending() {
+  await giveUp('1 hour');
+  const rows = await db
+    .select({ id: inboxMessages.id })
+    .from(inboxMessages)
+    .where(and(eq(inboxMessages.state, 'new'), lt(inboxMessages.attempts, MAX_ATTEMPTS), sql`${inboxMessages.updatedAt} < now() - interval '10 minutes'`))
+    .orderBy(inboxMessages.id);
+  for (const r of rows) queueMessage(r.id).catch((e) => log.error(`E-Mail #${r.id}: ${errText(e)}`));
+  return rows.length;
+}
+
+/** Beim Serverstart, auch ohne SMTP-Empfang (E-Mails kommen dann über die API): Liegengebliebenes nachholen, danach alle 5 Minuten */
+export function startInbox() {
+  const failed = (e: unknown) => log.error(`Liegengebliebene E-Mails: ${errText(e)}`);
+  resumePending()
+    .then((n) => n && log.log(`${n} liegengebliebene E-Mail(s) werden verarbeitet`))
+    .catch(failed);
+  setInterval(() => void retryPending().catch(failed), 5 * 60_000).unref();
 }

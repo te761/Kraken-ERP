@@ -22,6 +22,9 @@ export const pool = new Pool({ connectionString: config.databaseUrl, max: 10, op
 // Bricht die Datenbank eine ruhende Verbindung ab (Neustart, Wartung, Netz), meldet der Pool das als Ereignis. Ohne diesen
 // Empfänger beendet Node den ganzen Server; so ersetzt der Pool die Verbindung bei der nächsten Anfrage.
 pool.on('error', (e) => console.error(`Datenbank-Verbindung unterbrochen: ${errLine(e)}`));
+// Gerade benutzte Verbindungen überwacht der Pool nicht: Fiele eine mitten in einer Transaktion zwischen zwei Abfragen weg, beendete
+// das ebenfalls den Server. Den Fehler bekommt die Transaktion mit ihrer nächsten Abfrage, der Pool ersetzt die Verbindung danach.
+pool.on('connect', (client) => void client.on('error', () => undefined));
 
 export const db = drizzle(pool, { schema });
 
