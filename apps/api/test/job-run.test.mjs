@@ -1,6 +1,7 @@
 /**
  * Die regelmäßigen Aufgaben wirklich ausführen (runAttendanceJobs wie im Betrieb, eigene Datenbank, gestellte Uhr):
- * alles ab 6 Uhr läuft, nichts schlägt fehl, die Erinnerung an ungeprüfte Tage kommt einmal.
+ * alles ab 6 Uhr läuft, nichts schlägt fehl, die Erinnerung an ungeprüfte Tage kommt einmal. Dazu der Wächter (jobwatch.ts):
+ * Was ausbleibt oder fehlschlägt, wird den Administratoren einmal gemeldet.
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -71,4 +72,86 @@ test('Vor 6 Uhr keine Erinnerungen, danach laufen alle Aufgaben fehlerfrei und j
   await runAt('2025-08-28T06:20:00+02:00');
   await runAt('2025-08-29T08:00:00+02:00');
   assert.deepEqual(await reminders(), once);
+});
+
+/** ein Durchgang des Wächters mit allen Aufgaben des Betriebs */
+const watch = () =>
+  node(`
+    const { pool } = require(process.env.DIST + '/db/client.js');
+    const { JOBS } = require(process.env.DIST + '/attendance/jobs.js');
+    require(process.env.DIST + '/core/modules.js').loadModules()
+      .then(() => require(process.env.DIST + '/attendance/jobwatch.js').watchJobs(JOBS))
+      .then(() => pool.end());`);
+const alarms = () => q(`SELECT title, body, url FROM notifications WHERE topic = 'system.jobs' ORDER BY id`);
+/** Uhr der Datenbank lässt sich nicht stellen: dafür die Zeiten verschieben */
+const age = (hours, where = 'true') =>
+  q(`UPDATE job_runs SET ok_at = ok_at - make_interval(hours => $1), failed_at = failed_at - make_interval(hours => $1), expected_since = expected_since - make_interval(hours => $1), notified_at = notified_at - make_interval(hours => $1) WHERE ${where}`, [hours]);
+
+test('Wächter: meldet ausgebliebene, nie gelaufene und fehlgeschlagene Aufgaben einmal, nach einer Pause des Servers nichts', async () => {
+  await watch();
+  assert.deepEqual(await alarms(), [], 'alles gerade gelaufen');
+  const known = await q(`SELECT count(*)::int AS n FROM job_runs WHERE expected_since IS NOT NULL`);
+  assert.ok(known[0].n >= 20, 'alle Aufgaben werden überwacht');
+
+  // 25 Stunden sind noch in Ordnung (Zeitumstellung), 27 nicht mehr
+  await age(25, `job = 'fleet_remind'`);
+  await watch();
+  assert.deepEqual(await alarms(), []);
+  await age(2, `job = 'fleet_remind'`);
+  await q(`UPDATE job_runs SET ok_at = NULL, last_day = NULL, expected_since = now() - interval '27 hours' WHERE job = 'contracts'`);
+  await q(`UPDATE job_runs SET failed_at = now(), error = 'kaputt' WHERE job = 'lms_reminders'`);
+  await watch();
+  await watch();
+  const [a, ...more] = await alarms();
+  assert.equal(more.length, 0, 'nur einmal');
+  assert.equal(a.title, '3 regelmäßige Aufgaben gestört');
+  assert.equal(a.url, '/einstellungen/system');
+  assert.match(a.body, /Erinnerung: Fuhrpark: zuletzt gelaufen am \d\d\.\d\d\./);
+  assert.match(a.body, /Serviceverträge \(Laufzeiten, Rechnungen, Termine\): noch nie gelaufen/);
+  assert.match(a.body, /Erinnerung: Schulungen: zuletzt fehlgeschlagen/);
+
+  // hält die Störung an, nach einer Woche noch einmal
+  await age(24 * 8, `job = 'fleet_remind'`);
+  await watch();
+  assert.deepEqual((await alarms()).map((x) => x.title), ['3 regelmäßige Aufgaben gestört', 'Regelmäßige Aufgabe gestört: Erinnerung: Fuhrpark']);
+
+  // Modul aus: nicht mehr überwacht; wieder ein: die Frist beginnt neu
+  await q(`UPDATE job_runs SET notified_at = NULL WHERE job = 'fleet_remind'`);
+  await q(`INSERT INTO modules (code, active) VALUES ('fleet', false) ON CONFLICT (code) DO UPDATE SET active = false`);
+  await watch();
+  await q(`UPDATE modules SET active = true WHERE code = 'fleet'`);
+  await watch();
+  assert.equal((await alarms()).length, 2);
+
+  // Server drei Tage aus (auch der Wächter): erst wieder Zeit zum Laufen geben
+  await q(`UPDATE job_runs SET failed_at = NULL, error = NULL, notified_at = NULL`);
+  await age(72);
+  await watch();
+  assert.equal((await alarms()).length, 2);
+});
+
+test('Der Server startet Aufgaben und Wächter getrennt', () => {
+  node(`
+    const real = { setTimeout, setInterval };
+    const planned = [];
+    globalThis.setTimeout = (f, ms) => (planned.push(['einmal', ms, f]), { unref() {} });
+    globalThis.setInterval = (f, ms) => (planned.push(['immer', ms, f]), { unref() {} });
+    const { pool } = require(process.env.DIST + '/db/client.js');
+    require(process.env.DIST + '/attendance/jobs.js').startAttendanceJobs();
+    Object.assign(globalThis, real);
+    require('node:assert/strict').deepEqual(planned.map(([k, ms]) => k + ' ' + ms / 1000), ['einmal 10', 'immer 900', 'einmal 60', 'immer 900']);
+    // der zweite Takt ist der Wächter: er gibt ein neues Lebenszeichen, auch wenn der Lauf gesperrt ist
+    (async () => {
+      const c = await pool.connect();
+      await c.query('SELECT pg_advisory_lock(7310001)');
+      await c.query("UPDATE job_runs SET ok_at = NULL WHERE job = 'jobwatch'");
+      planned[0][2]();
+      planned[3][2]();
+      for (let i = 0; i < 100; i++) {
+        if ((await c.query("SELECT 1 FROM job_runs WHERE job = 'jobwatch' AND ok_at IS NOT NULL")).rows.length) process.exit(0);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      console.error('kein Lebenszeichen');
+      process.exit(1);
+    })();`);
 });

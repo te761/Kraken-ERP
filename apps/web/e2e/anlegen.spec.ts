@@ -65,3 +65,11 @@ for (let part = 0; part < PARTS; part++) {
     }
   });
 }
+
+test('Einstellungen › System zeigt je regelmäßige Aufgabe den Stand', async ({ page }) => {
+  await page.goto('/einstellungen/system');
+  const table = page.getByRole('table', { name: 'Regelmäßige Aufgaben' });
+  // hier laufen keine Aufgaben (DISABLE_JOBS)
+  await expect(table.getByRole('row', { name: /^Serviceverträge/ })).toContainText('noch kein Lauf');
+  expect(await table.getByRole('row').count()).toBeGreaterThan(20);
+});

@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CurrentUser } from '../auth/auth';
 import type { UserContext } from '../core/model';
+import { JOBS } from '../attendance/jobs';
+import { jobProblem, jobStates, watchAlive } from '../attendance/jobwatch';
 import { db } from '../db/client';
 import { mailLimits, recipientPolicy } from '../billing/mailing';
 
@@ -52,16 +54,17 @@ export class SystemController {
     const [outbox] = (await db.execute(sql`
       SELECT count(*) FILTER (WHERE state = 'pending')::int AS pending, count(*) FILTER (WHERE state = 'failed' AND created_at > now() - interval '7 days')::int AS failed
       FROM mail_outbox`)).rows as Row[];
-    // Regelmäßige Aufgaben mit Fehler im letzten Lauf (nach dem letzten Erfolg)
-    const jobs = (await db.execute(sql`
-      SELECT job, last_day::text AS "lastDay", ok_at AS "okAt", failed_at AS "failedAt", error FROM job_runs ORDER BY job`)).rows as Row[];
+    // Regelmäßige Aufgaben: was läuft, was ausbleibt, was fehlschlägt
+    const jobs = await jobStates(db, JOBS);
+    const alive = await watchAlive(db);
     const lastAge = last?.at ? Date.now() - new Date(String(last.at)).getTime() : null;
     const warnings: string[] = [];
     if (lastAge === null) warnings.push('Es wurde noch keine Datensicherung gemeldet. scripts/backup.sh täglich einplanen (siehe README, Betrieb).');
     else if (lastAge > 48 * 3_600_000) warnings.push('Die letzte erfolgreiche Datensicherung ist älter als 48 Stunden.');
+    // kurz nach dem Start hat sich der Wächter noch nicht gemeldet
+    if (!alive && process.uptime() > 300) warnings.push('Die regelmäßigen Aufgaben laufen nicht (Erinnerungen, Serviceverträge, automatisches Abmelden …). Ist DISABLE_JOBS gesetzt? Sonst den API-Server neu starten und das Protokoll ansehen.');
     for (const j of jobs) {
-      if (j.error && j.failedAt && (!j.okAt || new Date(String(j.failedAt)) > new Date(String(j.okAt))))
-        warnings.push(`Regelmäßige Aufgabe „${j.job}“ ist zuletzt fehlgeschlagen: ${String(j.error).slice(0, 200)}`);
+      if (j.state === 'late' || j.state === 'failed') warnings.push(`Regelmäßige Aufgabe gestört – ${jobProblem(j)}${j.state === 'failed' ? `: ${String(j.error).slice(0, 200)}` : ''}`);
     }
     if (!process.env.SECRET_KEY) warnings.push('SECRET_KEY ist nicht gesetzt: gespeicherte Zugangsdaten (z. B. LDAP) hängen dann am JWT_SECRET, der auch die Anmeldungen schützt. SECRET_KEY in .env setzen (openssl rand -base64 36) und sichern – beim nächsten Start werden die Zugangsdaten umgeschlüsselt.');
     if (!process.env.APP_URL) warnings.push('APP_URL ist nicht gesetzt: Links in E-Mails zeigen ins Leere.');

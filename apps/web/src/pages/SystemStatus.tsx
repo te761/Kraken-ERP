@@ -20,8 +20,10 @@ interface Status {
     recipients: { mode: 'any' | 'known'; domains: string[] };
     senders: { userId: number | null; name: string; login: string | null; recipientsHour: number; recipientsDay: number; pending: number; sent: number; failed: number }[];
   };
+  jobs: { job: string; label: string; state: 'ok' | 'waiting' | 'late' | 'failed'; okAt: string | null }[];
   warnings: string[];
 }
+const JOB_STATE = { ok: 'ok', waiting: 'noch kein Lauf', late: 'bleibt aus', failed: 'fehlgeschlagen' };
 const mb = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toLocaleString('de-DE', { maximumFractionDigits: 1 })} GB` : `${(n / 1024 ** 2).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB`);
 const when = (iso: string) => new Date(iso).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
 const up = (s: number) => (s >= 86400 ? `${Math.floor(s / 86400)} Tage` : s >= 3600 ? `${Math.floor(s / 3600)} Std.` : `${Math.max(1, Math.floor(s / 60))} Min.`);
@@ -41,7 +43,7 @@ export function SystemStatus() {
               <ul>{d.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
             </section>
           ) : (
-            <p className="banner ok">Alles in Ordnung: aktuelle Sicherung vorhanden, Einrichtung vollständig.</p>
+            <p className="banner ok">Alles in Ordnung: aktuelle Sicherung vorhanden, Aufgaben laufen, Einrichtung vollständig.</p>
           )}
           <dl className="payprev-totals">
             <div><dt>Version</dt><dd>{d.version}</dd></div>
@@ -77,6 +79,24 @@ export function SystemStatus() {
                   </tr>
                 ))}
                 {d.mail.senders.length === 0 && <tr><td colSpan={6} className="muted">In den letzten 24 Stunden keine Belegmails.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <h2 className="perf-h">Regelmäßige Aufgaben</h2>
+          <p className="muted">Laufen alle 15 Minuten oder einmal am Tag, Erinnerungen ab 6 Uhr. Bleibt eine länger als einen Tag aus oder schlägt fehl, bekommen die Administratoren eine Nachricht.</p>
+          <div className="fleet-table-wrap">
+            <table className="fleet-table" aria-label="Regelmäßige Aufgaben">
+              <thead>
+                <tr><th>Aufgabe</th><th>Zuletzt gelaufen</th><th>Stand</th></tr>
+              </thead>
+              <tbody>
+                {d.jobs.map((j) => (
+                  <tr key={j.job}>
+                    <td>{j.label}</td>
+                    <td>{j.okAt ? when(j.okAt) : '–'}</td>
+                    <td>{j.state === 'late' || j.state === 'failed' ? <span className="fleet-badge overdue">{JOB_STATE[j.state]}</span> : JOB_STATE[j.state]}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

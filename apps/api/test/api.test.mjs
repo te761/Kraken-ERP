@@ -9790,6 +9790,17 @@ describe('Betrieb: Systemstatus und Erinnerung an fehlende Sicherung', () => {
     assert.ok(ok.lastBackupAt);
     assert.equal(ok.backups.length, 1);
     assert.ok(!ok.warnings.some((w) => /Datensicherung/.test(w)));
+    // regelmäßige Aufgaben: ohne Lauf „waiting“, länger als einen Tag aus oder fehlgeschlagen als Hinweis
+    const state = (d, job) => d.jobs.find((j) => j.job === job);
+    assert.deepEqual([state(ok, 'contracts').state, state(ok, 'contracts').label], ['waiting', 'Serviceverträge (Laufzeiten, Rechnungen, Termine)']);
+    assert.ok(!ok.warnings.some((w) => /gestört/.test(w)));
+    await sql(`INSERT INTO job_runs (job, ok_at, expected_since) VALUES ('contracts', now() - interval '30 hours', now() - interval '9 days'), ('retention_remind', now(), now() - interval '9 days')`);
+    await sql(`INSERT INTO job_runs (job, ok_at, failed_at, error) VALUES ('backup_remind', now() - interval '1 hour', now(), 'kaputt')`);
+    const bad = (await admin.get('/system/status')).data;
+    assert.deepEqual(['contracts', 'retention_remind', 'backup_remind'].map((j) => state(bad, j).state), ['late', 'ok', 'failed']);
+    assert.ok(bad.warnings.some((w) => /gestört – Serviceverträge .*zuletzt gelaufen am/.test(w)));
+    assert.ok(bad.warnings.some((w) => /gestört – Erinnerung: Datensicherung: zuletzt fehlgeschlagen .*: kaputt/.test(w)));
+    await sql(`DELETE FROM job_runs`);
   });
 
   test('Erinnerung: erst nach Schonfrist, höchstens einmal am Tag, nicht bei frischer Sicherung', async () => {

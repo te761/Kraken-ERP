@@ -8,16 +8,17 @@
  *
  * Jeder Schritt läuft in einer eigenen Transaktion: ein Fehler in einem Schritt hält die anderen nicht auf.
  * Stand und letzter Fehler je Schritt stehen in `job_runs` (im selben Festschreiben wie die Arbeit) und
- * erscheinen unter Einstellungen › System.
+ * erscheinen unter Einstellungen › System. Bleibt ein Schritt aus oder schlägt fehl, meldet das der Wächter (jobwatch.ts).
  */
 import { isModuleOn } from '../core/modules';
 import { runContractJobs } from '../contracts/contracts';
 import { syncAllDirectories } from '../auth/sso';
 import { Logger } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { db, pool, type Tx } from '../db/client';
 import { errText } from '../core/logsafe';
 import { missingDays } from './jobdays';
+import { watchJobs, type WatchedJob } from './jobwatch';
 import { privacyRemind } from '../privacy/privacy';
 import { cleanRequestResults } from '../core/requestOnce';
 
@@ -56,61 +57,85 @@ export async function runJob(job: string, kind: Daily, work: (tx: Tx, lastDay: s
   }
 }
 
-async function runAll() {
-  const timeOn = isModuleOn('attendance');
-  const res: Record<string, unknown> = {};
-  if (timeOn) {
-    res.closed = (await runJob('attendance_auto_close', 'always', async (tx) => ((await tx.execute(sql`SELECT attendance_auto_close() AS n`)).rows[0] as { n: number }).n)).result;
-    res.checked = (
-      await runJob('attendance_mark_missing', 'always', async (tx, lastDay) => {
-        let n = 0;
-        for (const d of missingDays(lastDay, localDay())) n += ((await tx.execute(sql`SELECT attendance_mark_missing(${d}::date) AS n`)).rows[0] as { n: number }).n;
-        return n;
-      })
-    ).result;
-  }
-  if (isModuleOn('leave')) await runJob('leave_refresh_all', 'daily', (tx) => tx.execute(sql`SELECT leave_refresh_all()`));
+/**
+ * Alle regelmäßigen Aufgaben in der Reihenfolge, in der sie laufen. Der Lauf und der Wächter (jobwatch.ts) lesen dieselbe Liste:
+ * Was hier steht, wird ausgeführt und überwacht.
+ */
+interface Job extends WatchedJob {
+  kind: Daily;
+  /** erst ab 6 Uhr (Erinnerungen; die Funktionen melden jede Stufe nur einmal) */
+  from6?: boolean;
+  work: (tx: Tx, lastDay: string | null) => Promise<unknown>;
+  /** nach dem Festschreiben, ohne darauf zu warten */
+  then?: () => Promise<unknown>;
+}
+const modules =
+  (...codes: string[]) =>
+  () =>
+    codes.every(isModuleOn);
+const always = () => true;
+const count = async (tx: Tx, query: SQL) => ((await tx.execute(query)).rows[0] as { n: number }).n;
+
+export const JOBS: Job[] = [
+  { job: 'attendance_auto_close', label: 'Offene Anwesenheiten beenden', on: modules('attendance'), kind: 'always', work: (tx) => count(tx, sql`SELECT attendance_auto_close() AS n`) },
+  {
+    job: 'attendance_mark_missing',
+    label: 'Tage ohne Anwesenheit anlegen',
+    on: modules('attendance'),
+    kind: 'always',
+    async work(tx, lastDay) {
+      let n = 0;
+      for (const d of missingDays(lastDay, localDay())) n += await count(tx, sql`SELECT attendance_mark_missing(${d}::date) AS n`);
+      return n;
+    },
+  },
+  { job: 'leave_refresh_all', label: 'Urlaubskonten', on: modules('leave'), kind: 'daily', work: (tx) => tx.execute(sql`SELECT leave_refresh_all()`) },
   // Antworten auf wiederholte Anfragen nur so lange behalten, wie ein Handy sie noch schicken könnte
-  await runJob('request_results_clean', 'daily', cleanRequestResults);
+  { job: 'request_results_clean', label: 'Alte Anfragen aufräumen', on: always, kind: 'daily', work: cleanRequestResults },
   // Kundendienst: überschrittene Reaktions-/Lösungsfristen rund um die Uhr melden (je Frist einmal)
-  if (isModuleOn('helpdesk')) await runJob('ticket_sla_reminders', 'always', (tx) => tx.execute(sql`SELECT ticket_sla_reminders()`));
-  // Erinnerungen ab 6 Uhr (die Funktionen melden jede Stufe nur einmal)
-  if (localHour() >= 6) {
-    await runJob('task_deadline_reminders', 'always', (tx) => tx.execute(sql`SELECT task_deadline_reminders()`));
-    await runJob('backup_remind', 'always', (tx) => tx.execute(sql`SELECT backup_remind()`));
-    if (isModuleOn('sales')) await runJob('lead_followup_reminders', 'always', (tx) => tx.execute(sql`SELECT lead_followup_reminders()`));
-    // kurz vor Monatsende: ungeprüfte Tage, die der Lohnexport zurückhält
-    if (timeOn && isModuleOn('payroll')) await runJob('attendance_review_remind', 'daily', (tx) => tx.execute(sql`SELECT attendance_review_remind(${localDay()}::date)`));
-    if (isModuleOn('qm')) await runJob('qm_reminders', 'always', (tx) => tx.execute(sql`SELECT qm_reminders(), qm_risk_reminders()`));
-    if (isModuleOn('lms')) await runJob('lms_reminders', 'always', (tx) => tx.execute(sql`SELECT lms_reminders()`));
-    if (isModuleOn('expenses')) await runJob('expense_remind', 'always', (tx) => tx.execute(sql`SELECT expense_remind()`));
-    if (isModuleOn('fleet')) await runJob('fleet_remind', 'always', (tx) => tx.execute(sql`SELECT fleet_remind()`));
-    // Führerscheinkontrolle: Stand nach Datum, Erinnerungen an Fahrer und Fuhrparkverantwortliche
-    if (isModuleOn('fleet')) await runJob('driver_license_remind', 'daily', (tx) => tx.execute(sql`SELECT driver_license_remind()`));
-    // Abnahme und Mängel: überfällige Mängel, abgelaufene Abnahmefristen, Gewährleistung endet mit offenen Mängeln
-    if (isModuleOn('acceptance')) await runJob('defect_remind', 'daily', (tx) => tx.execute(sql`SELECT defect_remind()`));
-    // Nachträge: Antwortfrist des Kunden verstrichen, zusätzliche Leistung bzw. Behinderung nicht rechtzeitig angekündigt
-    if (isModuleOn('change_orders')) await runJob('change_order_remind', 'daily', (tx) => tx.execute(sql`SELECT change_order_remind()`));
-    // Genehmigungen: erteilt → abgelaufen, Erinnerung vor Ablauf und bei geplanten Einsätzen ohne gültige Genehmigung
-    if (isModuleOn('permits')) await runJob('permit_remind', 'daily', (tx) => tx.execute(sql`SELECT permit_remind()`));
-    // Arbeitsmittel: Zustand nach Datum, Fehlerquote, Erinnerungen (Defektmeldungen gehen sofort raus)
-    if (isModuleOn('safety')) await runJob('equipment_remind', 'daily', (tx) => tx.execute(sql`SELECT equipment_remind()`));
-    // fällige Sicherheitseinbehalte, Bürgschaften, Anmeldungen der Bauabzugsteuer, auslaufende Freistellungen
-    await runJob('retention_remind', 'always', (tx) => tx.execute(sql`SELECT retention_remind()`));
-    // Meldebestände: einmal am Tag alles nachrechnen (Sicherheitsnetz), neu erreichte melden
-    if (isModuleOn('purchase')) {
-      await runJob('reorder_refresh', 'daily', (tx) => tx.execute(sql`SELECT reorder_refresh_all()`));
-      await runJob('reorder_notify', 'always', (tx) => tx.execute(sql`SELECT reorder_notify()`));
-    }
-    // Serviceverträge einmal am Tag: Laufzeiten, fällige Rechnungen (Entwürfe), Termine als Aufgaben
-    if (isModuleOn('contracts')) await runJob('contracts', 'daily', (tx) => runContractJobs(tx));
-    // Datenschutz: einmal im Monat abgelaufene Aufbewahrungsfristen melden (Löschvorschläge)
-    await runJob('privacy_remind', 'daily', (tx, lastDay) => privacyRemind(tx, lastDay));
-    // Verzeichnis-Abgleich (Entra ID) einmal am Tag – Graph kann dauern, daher nur der Merker in der Transaktion
-    const sync = await runJob('directory_sync', 'daily', async () => true);
-    if (sync.ran && sync.ok) setTimeout(() => void syncAllDirectories().catch((e) => log.error(errText(e))), 0);
+  { job: 'ticket_sla_reminders', label: 'Fristen der Tickets', on: modules('helpdesk'), kind: 'always', work: (tx) => tx.execute(sql`SELECT ticket_sla_reminders()`) },
+  { job: 'task_deadline_reminders', label: 'Erinnerung: Fristen der Aufgaben', on: always, kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT task_deadline_reminders()`) },
+  { job: 'backup_remind', label: 'Erinnerung: Datensicherung', on: always, kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT backup_remind()`) },
+  { job: 'lead_followup_reminders', label: 'Erinnerung: Wiedervorlage der Leads', on: modules('sales'), kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT lead_followup_reminders()`) },
+  // kurz vor Monatsende: ungeprüfte Tage, die der Lohnexport zurückhält
+  { job: 'attendance_review_remind', label: 'Erinnerung: ungeprüfte Tage', on: modules('attendance', 'payroll'), kind: 'daily', from6: true, work: (tx) => tx.execute(sql`SELECT attendance_review_remind(${localDay()}::date)`) },
+  { job: 'qm_reminders', label: 'Erinnerung: Qualitätsmanagement', on: modules('qm'), kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT qm_reminders(), qm_risk_reminders()`) },
+  { job: 'lms_reminders', label: 'Erinnerung: Schulungen', on: modules('lms'), kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT lms_reminders()`) },
+  { job: 'expense_remind', label: 'Erinnerung: Spesen', on: modules('expenses'), kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT expense_remind()`) },
+  { job: 'fleet_remind', label: 'Erinnerung: Fuhrpark', on: modules('fleet'), kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT fleet_remind()`) },
+  // Führerscheinkontrolle: Stand nach Datum, Erinnerungen an Fahrer und Fuhrparkverantwortliche
+  { job: 'driver_license_remind', label: 'Erinnerung: Führerscheine', on: modules('fleet'), kind: 'daily', from6: true, work: (tx) => tx.execute(sql`SELECT driver_license_remind()`) },
+  // Abnahme und Mängel: überfällige Mängel, abgelaufene Abnahmefristen, Gewährleistung endet mit offenen Mängeln
+  { job: 'defect_remind', label: 'Erinnerung: Abnahmen und Mängel', on: modules('acceptance'), kind: 'daily', from6: true, work: (tx) => tx.execute(sql`SELECT defect_remind()`) },
+  // Nachträge: Antwortfrist des Kunden verstrichen, zusätzliche Leistung bzw. Behinderung nicht rechtzeitig angekündigt
+  { job: 'change_order_remind', label: 'Erinnerung: Nachträge', on: modules('change_orders'), kind: 'daily', from6: true, work: (tx) => tx.execute(sql`SELECT change_order_remind()`) },
+  // Genehmigungen: erteilt → abgelaufen, Erinnerung vor Ablauf und bei geplanten Einsätzen ohne gültige Genehmigung
+  { job: 'permit_remind', label: 'Erinnerung: Genehmigungen', on: modules('permits'), kind: 'daily', from6: true, work: (tx) => tx.execute(sql`SELECT permit_remind()`) },
+  // Arbeitsmittel: Zustand nach Datum, Fehlerquote, Erinnerungen (Defektmeldungen gehen sofort raus)
+  { job: 'equipment_remind', label: 'Erinnerung: Arbeitsmittel', on: modules('safety'), kind: 'daily', from6: true, work: (tx) => tx.execute(sql`SELECT equipment_remind()`) },
+  // fällige Sicherheitseinbehalte, Bürgschaften, Anmeldungen der Bauabzugsteuer, auslaufende Freistellungen
+  { job: 'retention_remind', label: 'Erinnerung: Einbehalte und Bürgschaften', on: always, kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT retention_remind()`) },
+  // Meldebestände: einmal am Tag alles nachrechnen (Sicherheitsnetz), neu erreichte melden
+  { job: 'reorder_refresh', label: 'Meldebestände nachrechnen', on: modules('purchase'), kind: 'daily', from6: true, work: (tx) => tx.execute(sql`SELECT reorder_refresh_all()`) },
+  { job: 'reorder_notify', label: 'Erinnerung: Meldebestände', on: modules('purchase'), kind: 'always', from6: true, work: (tx) => tx.execute(sql`SELECT reorder_notify()`) },
+  // Serviceverträge einmal am Tag: Laufzeiten, fällige Rechnungen (Entwürfe), Termine als Aufgaben
+  { job: 'contracts', label: 'Serviceverträge (Laufzeiten, Rechnungen, Termine)', on: modules('contracts'), kind: 'daily', from6: true, work: (tx) => runContractJobs(tx) },
+  // Datenschutz: einmal im Monat abgelaufene Aufbewahrungsfristen melden (Löschvorschläge)
+  { job: 'privacy_remind', label: 'Erinnerung: Aufbewahrungsfristen', on: always, kind: 'daily', from6: true, work: privacyRemind },
+  // Verzeichnis-Abgleich (Entra ID) einmal am Tag – Graph kann dauern, daher nur der Merker in der Transaktion
+  { job: 'directory_sync', label: 'Verzeichnis-Abgleich', on: always, kind: 'daily', from6: true, work: async () => true, then: syncAllDirectories },
+];
+
+async function runAll() {
+  const res: Record<string, unknown> = {};
+  const morning = localHour() >= 6;
+  for (const j of JOBS) {
+    if (!j.on() || (j.from6 && !morning)) continue;
+    const r = await runJob(j.job, j.kind, j.work);
+    res[j.job] = r.result;
+    if (j.then && r.ran && r.ok) setTimeout(() => void j.then!().catch((e) => log.error(errText(e))), 0);
   }
-  return res as { closed?: number; checked?: number };
+  return { closed: res.attendance_auto_close as number | undefined, checked: res.attendance_mark_missing as number | undefined };
 }
 
 export async function runAttendanceJobs() {
@@ -136,4 +161,8 @@ export function startAttendanceJobs() {
       .catch((e) => log.error(errText(e)));
   setTimeout(run, 10_000).unref();
   setInterval(run, 15 * 60_000).unref();
+  // eigener Takt ohne die Sperre des Laufs: meldet auch, wenn der Lauf hängt oder nie beginnt
+  const watch = () => void watchJobs(JOBS).catch((e) => log.error(errText(e)));
+  setTimeout(watch, 60_000).unref();
+  setInterval(watch, 15 * 60_000).unref();
 }
