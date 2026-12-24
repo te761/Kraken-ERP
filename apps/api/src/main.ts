@@ -9,6 +9,7 @@ import { guardScormUpload } from './lms/uploadGuard';
 import { parseQuery } from './core/query';
 import { runMigrations } from './db/client';
 import { seed } from './db/seed';
+import { rebaseEvents } from './events/rebase';
 import { registerAllModels } from './models';
 import { listenCustomFields, loadCustomizing } from './core/customFields';
 import { listenModules, loadModules } from './core/modules';
@@ -28,6 +29,8 @@ async function bootstrap() {
     await seed();
     log.log('Datenbank aktuell');
   }
+  const moved = await rebaseEvents();
+  if (moved !== null) log.log(`Datenbank stammt von einem anderen Server: ${moved} Ereignisse und der Lesestand der Automatisierungen angepasst`);
   await loadCustomizing();
   listenCustomFields();
   await loadModules();

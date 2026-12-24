@@ -21,6 +21,7 @@ import { resolveOptions } from '../core/model';
 import { allModels, canSeeField, getModel, hasPermission } from '../core/registry';
 import { RecordsService } from '../core/records.service';
 import { db } from '../db/client';
+import { localCursor } from './rebase';
 import { errText } from '../core/logsafe';
 
 const camel = (s: string) => s.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
@@ -216,7 +217,7 @@ export class EventsController {
     if (!p.after) return { events: [], cursor: await this.events.current() };
 
     const [x, id] = p.after.split(':');
-    let cursor: [string, number] = [x, Number(id)];
+    let cursor = await localCursor([x, Number(id)]);
     const abort = { aborted: false };
     req.on('close', () => (abort.aborted = true));
     const deadline = Date.now() + p.wait * 1000;

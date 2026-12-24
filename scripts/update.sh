@@ -13,7 +13,8 @@ prev="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
 
 say "1/4 Sicherung …"
 before="$(find "$BACKUP_DIR" -maxdepth 1 -mindepth 1 -type d -name '????-??-??_??????*' 2>/dev/null | sort | tail -1 || true)"
-"$ROOT/scripts/backup.sh" || die "Sicherung fehlgeschlagen – es wird nichts aktualisiert"
+# Code 2: gesichert, nur die Kopie an den zweiten Ort fehlt (backup.sh hat gewarnt)
+"$ROOT/scripts/backup.sh" || [ $? = 2 ] || die "Sicherung fehlgeschlagen – es wird nichts aktualisiert"
 snap="$(find "$BACKUP_DIR" -maxdepth 1 -mindepth 1 -type d -name '????-??-??_??????*' | sort | tail -1)"
 [ "$snap" != "$before" ] || die "Keine neue Sicherung entstanden"
 

@@ -33,7 +33,7 @@ die() { warn "$*"; false; }
 step="Datenbank"
 db_dump > "$dir/db.dump.part"
 [ -s "$dir/db.dump.part" ] || die "Dump ist leer"
-db_list < "$dir/db.dump.part" | grep -q . || die "Dump nicht lesbar"
+db_check < "$dir/db.dump.part" || die "Dump nicht lesbar"
 mv "$dir/db.dump.part" "$dir/db.dump"
 
 step="Schlüssel (.env)"
