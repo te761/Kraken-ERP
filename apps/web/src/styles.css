@@ -453,12 +453,18 @@ td.right {
   border-top: 1px solid var(--line);
   border-radius: 0 0 8px 8px;
 }
+.menu-note strong {
+  display: block;
+  font-size: 0.93rem;
+  color: var(--ink);
+}
 .menu-note {
   margin: 0.25rem 0.7rem 0.4rem;
   font-size: 0.8rem;
   color: var(--ink-3);
 }
-@media (max-width: 1100px) {
+/* bis hier braucht das Menü der App den Platz: Namen stehen dann im Benutzermenü (Suche: .topbar-search) */
+@media (max-width: 1599px) {
   .topbar-company-name,
   .topbar-user-name {
     display: none;
@@ -6314,6 +6320,14 @@ select.au-ph {
   font-size: 0.72rem;
   color: var(--rail-ink);
 }
+@media (max-width: 1599px) {
+  .topbar-search {
+    width: 7.5rem;
+  }
+  .topbar-search kbd {
+    display: none;
+  }
+}
 @media (max-width: 1100px) {
   .topbar-search {
     width: 38px;
@@ -6322,8 +6336,7 @@ select.au-ph {
     border-color: transparent;
     background: transparent;
   }
-  .topbar-search-label,
-  .topbar-search kbd {
+  .topbar-search-label {
     display: none;
   }
 }

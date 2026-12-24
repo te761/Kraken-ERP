@@ -5252,6 +5252,36 @@ describe('Branchenneutral: eigene Felder, Vorlagenpakete, Nachschlagetabellen', 
     assert.equal((await admin.post('/packages/gibt-es-nicht/install')).status, 404);
   });
 
+  test('Neues Feld ist sofort nach der Antwort da, auch wenn nebenher anderes eingerichtet wird', async () => {
+    const ids = [];
+    const add = async (model, label) => {
+      const r = await admin.post('/models/custom_field', { model, label, type: 'char' });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      ids.push(r.data.id);
+      return r.data;
+    };
+    const other = await add('partner', 'Nebenbei');
+    let stop = false;
+    const noise = Promise.all(
+      [1, 2, 3].map(async (w) => {
+        for (let n = 0; !stop; n++) assert.equal((await admin.patch(`/models/custom_field/${other.id}`, { help: `${w}-${n}` })).status, 200);
+      }),
+    );
+    try {
+      const missing = [];
+      for (let i = 0; i < 40; i++) {
+        const f = await add('task', `Sofort ${i}`);
+        const base = await admin.get('/views/task/base');
+        if (!base.data.fields.some((x) => x.key === `x_${f.code}`)) missing.push(f.code);
+      }
+      assert.deepEqual(missing, []);
+    } finally {
+      stop = true;
+      await noise;
+      for (const id of ids) await admin.del(`/models/custom_field/${id}`);
+    }
+  });
+
   test('Eigenes Feld anlegen: erscheint in Meta, wird gespeichert, gefiltert, gesucht und sortiert', async () => {
     const r = await admin.post('/models/custom_field', {
       model: 'partner',

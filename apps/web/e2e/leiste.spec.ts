@@ -16,6 +16,29 @@ test('Offene Seite unter „Mehr“: „Mehr“ ist hervorgehoben', async ({ pag
   await expect(more).not.toHaveClass(/is-current/);
 });
 
+test('Mittlere Breite: Menüpunkte haben Vorrang vor Suchfeld und Namen', async ({ page }) => {
+  await page.goto('/m/automation');
+  const shown = async (width: number) => {
+    await page.setViewportSize({ width, height: 800 });
+    // nichts liegt unter der Suche
+    await expect
+      .poll(async () => {
+        const last = (await page.locator('.topbar-more').boundingBox())!;
+        return last.x + last.width <= (await page.locator('.topbar-right').boundingBox())!.x;
+      })
+      .toBe(true);
+    return page.locator('.topbar-menu > a').count();
+  };
+  for (const width of [1152, 1280, 1536]) await expect.poll(() => shown(width), { message: `${width} px` }).toBeGreaterThanOrEqual(5);
+
+  // Name und Unternehmen stehen dafür im Benutzermenü
+  const user = page.locator('.topbar-user');
+  await expect(user.locator('.topbar-user-name')).toBeHidden();
+  await user.getByRole('button').click();
+  await expect(user.locator('.menu-note')).toContainText('Administrator');
+  await expect(user.locator('.menu-note')).toContainText((await page.locator('.topbar-company-name').textContent())!);
+});
+
 test.describe('schmales Handy', () => {
   test.use({ ...as('kolonnenfuehrung'), viewport: { width: 320, height: 640 } });
 

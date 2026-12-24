@@ -7,7 +7,7 @@ import { customFields } from '../db/schema';
 import { defineModel, Options } from '../core/model';
 import { allModels, getModel, supportsCustomFields, tableOf } from '../core/registry';
 import { UserError } from '../core/errors';
-import { loadCustomFields } from '../core/customFields';
+import { loadCustomizing } from '../core/customFields';
 
 const areas = (): Options =>
   allModels()
@@ -109,13 +109,13 @@ export const customFieldModel = defineModel({
       if ('relation' in data) relationTable(data);
     },
     async afterCreate(_data, ctx) {
-      await loadCustomFields(ctx.tx);
+      await loadCustomizing(ctx.tx);
     },
     async afterWrite(_data, ctx) {
-      await loadCustomFields(ctx.tx);
+      await loadCustomizing(ctx.tx);
     },
     async afterDelete(_old, ctx) {
-      await loadCustomFields(ctx.tx);
+      await loadCustomizing(ctx.tx);
     },
   },
 });
