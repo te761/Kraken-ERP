@@ -137,10 +137,28 @@ test.describe('Board', () => {
     const { data: columns } = await api<{ id: number; title: string; folded: boolean }[]>(page, 'GET', '/models/task/kanban-columns');
     const { data: tasks } = await api(page, 'GET', '/models/task?limit=1000');
     expect(tasks.items.length).toBeGreaterThan(0);
+    const { data: me } = await api(page, 'GET', '/auth/me');
+    const { data: own } = await api(page, 'GET', `/models/task?limit=1000&f.assigneeIds=${me.employeeId}`);
+    expect(own.items.length).toBeGreaterThan(0);
+    expect(own.items.length).toBeLessThan(tasks.items.length);
+    const folded = new Set(columns.filter((c) => c.folded).map((c) => c.id));
+    const visible = (items: { stageId: number }[]) => items.filter((t) => !folded.has(t.stageId)).length;
+
+    // startet mit den eigenen, ohne leere Spalten
     await page.goto('/m/task');
+    const mine = page.getByRole('button', { name: 'Meine', exact: true });
+    await expect(mine).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.kb-card')).toHaveCount(visible(own.items));
+    await expect(page.locator('.kb-col')).toHaveCount(new Set(own.items.map((t: { stageId: number }) => t.stageId)).size);
+    expect(await tooWide(page)).toBe('');
+
+    // alle; die Wahl bleibt nach dem Neuladen
+    await page.getByRole('button', { name: 'Alle', exact: true }).click();
     await expect(page.locator('.kb-col')).toHaveCount(columns.length);
-    const open = new Set(columns.filter((c) => !c.folded).map((c) => c.id));
-    await expect(page.locator('.kb-card')).toHaveCount(tasks.items.filter((t: { stageId: number }) => open.has(t.stageId)).length);
+    await expect(page.locator('.kb-card')).toHaveCount(visible(tasks.items));
+    await page.reload();
+    await expect(page.locator('.kb-card')).toHaveCount(visible(tasks.items));
+    await expect(mine).toHaveAttribute('aria-pressed', 'false');
   });
 });
 

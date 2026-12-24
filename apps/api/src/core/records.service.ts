@@ -112,6 +112,14 @@ export class RecordsService {
       const key = rawKey;
       const col = cols[key];
       const f = def.fields[key];
+      // Mehrfachverknüpfung (z. B. Ausführende): mindestens einer der Datensätze ist verknüpft
+      if (f?.type === 'many2many' && f.through && !f.restricted) {
+        const ids = raw.split(',').map(Number);
+        if (ids.some((n) => !Number.isInteger(n))) throw new UserError(`Ungültiger Filterwert für "${key}"`);
+        const t = columns({ table: f.through.table } as ModelDef);
+        where.push(inArray(cols.id, db.select({ id: t[f.through.from] }).from(f.through.table as any).where(inArray(t[f.through.to], ids))));
+        continue;
+      }
       if (!col || (!f && key !== 'id')) throw new UserError(`Filter auf unbekanntes Feld "${key}"`);
       // Felder mit Feldrecht: ohne das Recht auch nicht filterbar (sonst ließen sich Werte erraten)
       if (f?.restricted && !canSeeField(user, f)) throw new UserError(`Filter auf "${key}" nicht möglich`);

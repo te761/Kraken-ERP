@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, FieldMeta, ListResult, ModelMeta, Rec } from '../api';
 import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { formatValue, matches } from '../format';
+import { useSession } from '../session';
 
 /** Spalte des Boards: Datensatz des Ziels (Verknüpfung) oder Auswahlwert (z. B. Phasen eines eigenen Bereichs) */
 type ColId = number | string;
@@ -14,6 +15,18 @@ interface Column {
   folded?: boolean;
   closed?: boolean;
 }
+/** „Meine“ oder „Alle“ je Board im Browser merken; ohne Speicher gilt die Wahl bis zum Verlassen */
+type Scope = 'mine' | 'all';
+const scopeKey = (model: string) => `erp.board.${model}`;
+function loadScope(model: string): Scope | null {
+  try {
+    const v = localStorage.getItem(scopeKey(model));
+    return v === 'mine' || v === 'all' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Karten ohne Wert */
 const NONE = '__none__';
 
@@ -55,14 +68,40 @@ export function KanbanView({ def }: { def: ModelMeta }) {
   });
 
   const include = kb.fields.filter((k) => def.fields.find((f) => f.key === k)?.type === 'many2many');
+
+  // „Meine“: Karten, auf denen ich stehe. Wer hier nur liest (z. B. Monteur), startet damit – sofern es welche gibt.
+  const { me } = useSession();
+  const peopleField = def.fields.find((f) => f.key === (kb.people ?? 'assigneeIds') && kb.fields.concat(kb.people ?? []).includes(f.key) && !f.restricted);
+  const myId = peopleField?.relation === 'employee' ? me?.employeeId : peopleField?.relation === 'user' ? me?.id : null;
+  const mineFilter = peopleField && myId && !params.has(`f.${peopleField.key}`) ? `f.${peopleField.key}` : null;
+  const [choice, setChoice] = useState<Scope | null>(() => loadScope(def.name));
+  const startWithMine = !!mineFilter && choice === null && !def.access.write;
+  const mineCount = useQuery({
+    queryKey: ['list', def.name, 'kanban-mine', myId],
+    queryFn: () => api<ListResult>(`/models/${def.name}?limit=1&${mineFilter}=${myId}`),
+    enabled: startWithMine,
+  });
+  const undecided = startWithMine && mineCount.isPending;
+  const mine = !!mineFilter && (choice === 'mine' || (startWithMine && !!mineCount.data?.total));
+  function choose(scope: Scope) {
+    setChoice(scope);
+    try {
+      localStorage.setItem(scopeKey(def.name), scope);
+    } catch {
+      /* siehe oben */
+    }
+  }
+
   const recordQuery = new URLSearchParams({ limit: '1000' });
   if (q) recordQuery.set('q', q);
   if (include.length) recordQuery.set('include', include.join(','));
   for (const [k, v] of params) if (k.startsWith('f.')) recordQuery.set(k, v);
+  if (mine) recordQuery.set(mineFilter!, String(myId));
   const listKey = ['list', def.name, 'kanban', recordQuery.toString()];
   const { data, error } = useQuery({
     queryKey: listKey,
     queryFn: () => api<ListResult>(`/models/${def.name}?${recordQuery}`),
+    enabled: !undecided,
   });
 
   const columns: Column[] = bySelection
@@ -81,6 +120,8 @@ export function KanbanView({ def }: { def: ModelMeta }) {
   const closedIds = new Set(columns.filter((c) => c.closed).map((c) => c.id));
   const filtered = [...params.keys()].some((k) => k.startsWith('f.'));
   const canMove = def.access.write;
+  // eigene Karten zum Nachsehen: leere Spalten (am Handy je eine Bildschirmbreite) weglassen – zum Ziehen braucht man sie
+  const shownColumns = mine && !canMove ? columns.filter((c) => byColumn.has(c.id)) : columns;
 
   async function move(card: Rec, columnId: ColId | null) {
     if ((card[kb.groupBy] ?? null) === columnId) return;
@@ -211,6 +252,15 @@ export function KanbanView({ def }: { def: ModelMeta }) {
     <div className="page page-wide">
       <PageHead icon={def.icon} app={def.app} title={def.labelPlural}>
           <ViewSwitch def={def} current="kanban" />
+          {mineFilter && (
+            <div className="viewswitch" role="group" aria-label="Welche Karten">
+              {(['mine', 'all'] as const).map((s) => (
+                <button key={s} type="button" aria-pressed={!undecided && mine === (s === 'mine')} onClick={() => choose(s)}>
+                  {s === 'mine' ? 'Meine' : 'Alle'}
+                </button>
+              ))}
+            </div>
+          )}
           <AdjustLink def={def} />
           <input
             type="search"
@@ -236,9 +286,19 @@ export function KanbanView({ def }: { def: ModelMeta }) {
       )}
       {(message || error || columnsQuery.error) && <p className="banner error" role="alert">{message ?? ((error ?? columnsQuery.error) as Error).message}</p>}
       {canMove && <p className="kb-hint">Karten zwischen Spalten ziehen – oder Karte auswählen und Alt + ← / → drücken.</p>}
+      {mine && data && !cards.length && (
+        <div className="empty">
+          <p>
+            {q ? `Keine Treffer für „${q}“ bei Ihren ${def.labelPlural}.` : `Ihnen sind keine ${def.labelPlural} zugeordnet.`}{' '}
+            <button type="button" className="link-btn" onClick={() => choose('all')}>
+              Alle zeigen
+            </button>
+          </p>
+        </div>
+      )}
       <div className="kb">
         {byColumn.has(NONE) && renderColumn(null)}
-        {columns.map((c) => renderColumn(c))}
+        {shownColumns.map((c) => renderColumn(c))}
       </div>
       {data && data.total > data.items.length && (
         <p className="banner">Es werden {data.items.length} von {data.total} angezeigt. Suche oder Filter grenzen die Auswahl ein.</p>
