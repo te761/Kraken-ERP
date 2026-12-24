@@ -1,5 +1,6 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { api, expect, test, unique } from './helpers';
+import { as } from './rollen';
 
 async function openContact(page: Page) {
   const r = await api(page, 'POST', '/models/partner', { name: unique() });
@@ -48,3 +49,76 @@ for (const width of [320, 390, 1280]) {
     await page.screenshot({ path: `e2e/results/mehr-${width}.png` });
   });
 }
+
+/** Nur über „Mehr“ erreichbar, im Bild, und erst nach der Rückfrage */
+async function deleteViaMore(page: Page, box: Locator) {
+  const del = box.getByRole('button', { name: 'Löschen', exact: true });
+  const more = box.getByRole('button', { name: 'Mehr', exact: true });
+  await expect(more).toBeVisible();
+  await expect(del).toHaveCount(0);
+  await more.click();
+  const panel = (await box.locator('.dropdown-panel').boundingBox())!;
+  expect(panel.x).toBeGreaterThanOrEqual(0);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  page.once('dialog', (d) => d.dismiss());
+  await del.click();
+  await expect(more).toBeVisible();
+  await more.click();
+  page.once('dialog', (d) => d.accept());
+  await del.click();
+}
+
+test('Liste: Archivieren und Löschen der Auswahl unter „Mehr“', async ({ page }) => {
+  const name = unique();
+  for (const n of [1, 2]) expect((await api(page, 'POST', '/models/partner', { name: `${name} ${n}` })).status).toBe(201);
+  await page.goto(`/m/partner?q=${name}`);
+  const rows = page.locator('tbody tr', { hasText: name });
+  await expect(rows).toHaveCount(2);
+  const bar = page.locator('.bulkbar');
+  await rows.first().getByRole('checkbox').check();
+  await expect(bar.getByRole('button', { name: 'Archivieren' })).toHaveCount(0);
+  await bar.getByRole('button', { name: 'Mehr', exact: true }).click();
+  await page.screenshot({ path: 'e2e/results/mehr-liste.png' });
+  await bar.getByRole('button', { name: 'Archivieren' }).click();
+  await expect(rows).toHaveCount(1);
+  await rows.first().getByRole('checkbox').check();
+  await deleteViaMore(page, bar);
+  await expect(rows).toHaveCount(0);
+});
+
+test.describe('am Handy', () => {
+  test.use(as('monteur'));
+  const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' });
+
+  test('Spesen: Entwurf und Dienstreise über „Mehr“ löschen', async ({ page }) => {
+    const trip = unique();
+    const e = await api(page, 'POST', '/expenses/self', { kind: 'receipt', day: today(), category: 'material', merchant: 'Baumarkt', description: 'Dübel', receiptAmount: 4711.37, submit: false });
+    expect(e.status, JSON.stringify(e.data)).toBe(201);
+    const t = await api(page, 'POST', '/expenses/trips', { name: trip, startDay: today(), endDay: today(), timeFrom: '06:00', timeTo: '20:00' });
+    expect(t.status, JSON.stringify(t.data)).toBe(201);
+    await page.goto('/spesen');
+    const entry = page.locator('.leave-item', { hasText: '4.711,37' }); // die Liste zeigt das Geschäft nicht
+    await entry.getByRole('button', { name: 'Mehr', exact: true }).click();
+    await page.screenshot({ path: 'e2e/results/mehr-spesen.png' });
+    await page.keyboard.press('Escape');
+    await deleteViaMore(page, entry);
+    await expect(entry).toHaveCount(0);
+    const head = page.locator('.exp-trip-head', { hasText: trip });
+    await deleteViaMore(page, head);
+    await expect(head).toHaveCount(0);
+  });
+
+  test('Tankung über „Mehr“ löschen', async ({ page }) => {
+    const station = unique();
+    const { data } = await api(page, 'GET', '/fleet/self');
+    const r = await api(page, 'POST', '/fleet/self/fueling', { vehicleId: data.vehicles[0].id, day: today(), liters: 40, amount: 70, station });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    await page.goto('/fuhrpark');
+    const item = page.locator('.fleet-list li', { hasText: station });
+    await item.getByRole('button', { name: 'Mehr', exact: true }).click();
+    await page.screenshot({ path: 'e2e/results/mehr-tankung.png' });
+    await page.keyboard.press('Escape');
+    await deleteViaMore(page, item);
+    await expect(item).toHaveCount(0);
+  });
+});

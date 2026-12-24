@@ -3,6 +3,7 @@ import { FormEvent, useState } from 'react';
 import { Fuel, Gauge, Upload } from 'lucide-react';
 import { api, ApiError, fileToUpload, fileUrl } from '../api';
 import { FilePick, RestoredNote, useKeptForm, type Picked } from '../components/KeptForm';
+import { Dropdown } from '../components/Layout';
 import { PageHead } from '../components/PageHead';
 
 /**
@@ -426,9 +427,11 @@ export function MyFleet() {
                       <button type="button" className="btn small" onClick={() => (setMessage(null), edit(f))}>
                         Ändern
                       </button>
-                      <button type="button" className="btn small" onClick={() => window.confirm('Tankung löschen?') && remove.mutate(f.id)}>
-                        Löschen
-                      </button>
+                      <Dropdown className="btn-menu small" closeOnPick label="Mehr" title="Weitere Aktionen" disabled={remove.isPending}>
+                        <button type="button" className="danger" onClick={() => window.confirm('Tankung löschen?') && remove.mutate(f.id)}>
+                          Löschen
+                        </button>
+                      </Dropdown>
                     </>
                   )}
                 </span>
