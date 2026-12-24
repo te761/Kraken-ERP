@@ -5,12 +5,14 @@
 #   - Webformulare der Automatisierungen (/api/hooks/…, auch die alte Adresse /prozesse/hook/…) kommen bei der API an
 #   - Dokumentenwandlung (Gotenberg): von der API aus nutzbar (Text → PDF), aber vom Web-Container nicht erreichbar, und sie
 #     selbst erreicht weder Web noch das Internet (Netz „docconv“, intern)
+#   - Sicherung und Wiederherstellung auf einem leeren Server (backup.sh, restore.sh): Anmeldung geht, Daten und Dateien sind da
 # Danach wird alles wieder entfernt (auch die Volumes). Aufruf: scripts/smoke.sh
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 ENV_FILE="$(mktemp)"
-trap 'docker compose --env-file "$ENV_FILE" down -v --remove-orphans >/dev/null 2>&1 || true; rm -f "$ENV_FILE"' EXIT
+BACKUPS="$(mktemp -d)"
+trap 'docker compose --env-file "$ENV_FILE" down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$ENV_FILE" "$BACKUPS"' EXIT
 rand() { openssl rand -base64 36 | tr -d '/+=\n' | cut -c1-40; }
 cat > "$ENV_FILE" <<ENV
 POSTGRES_PASSWORD=$(rand)
@@ -68,5 +70,24 @@ if "${DC[@]}" exec -T gotenberg sh -c 'command -v curl' >/dev/null 2>&1; then
 else
   echo "Hinweis: im Gotenberg-Abbild fehlt curl – Prüfung von innen übersprungen"
 fi
+
+# Sicherung → Server weg (auch das Datenbank-Volume) → leerer neuer Server → Wiederherstellung
+export KRAKEN_COMPOSE="docker compose --env-file $ENV_FILE" BACKUP_DIR="$BACKUPS"
+PASS=$(sed -n 's/^ADMIN_PASSWORD=//p' "$ENV_FILE")
+login() { curl -fsS -H 'content-type: application/json' -d "{\"login\":\"admin@example.com\",\"password\":\"$PASS\"}" "$BASE/api/auth/login" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'; }
+sql() { "${DC[@]}" exec -T db psql -U erp -d erp -XAtqc "$1"; }
+WHAT="Kontakt angelegt"
+expect_ok curl -fsS -H "authorization: Bearer $(login)" -H 'content-type: application/json' -d '{"name":"Smoke GmbH","isCustomer":true}' "$BASE/api/models/partner"
+sql "INSERT INTO attachments (model, record_id, name, mime_type, size, data) SELECT 'partner', id, 'smoke.bin', 'application/octet-stream', 4, '\\x00ff10ab' FROM partners WHERE name = 'Smoke GmbH'"
+if scripts/backup.sh; then echo "ok   Sicherung"; else echo "FEHL Sicherung"; fail=1; fi
+SAVED=$(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+"${DC[@]}" down -v >/dev/null 2>&1
+"${DC[@]}" up -d --wait db >/dev/null 2>&1
+if [ -n "$SAVED" ] && scripts/restore.sh "$SAVED" --yes; then echo "ok   Wiederherstellung auf leerem Server"; else echo "FEHL Wiederherstellung"; fail=1; fi
+WHAT="Anmeldung nach der Wiederherstellung"
+expect_ok test -n "$(login || true)"
+WHAT="Kontakt und Datei nach der Wiederherstellung"
+expect_ok test "$(sql "SELECT encode(a.data, 'hex') FROM attachments a JOIN partners p ON p.id = a.record_id WHERE p.name = 'Smoke GmbH'" || true)" = 00ff10ab
+
 if [ "$fail" != 0 ]; then docker compose --env-file "$ENV_FILE" logs --tail 80; fi
 exit "$fail"

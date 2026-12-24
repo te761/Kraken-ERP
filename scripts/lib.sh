@@ -35,9 +35,10 @@ fi
 db_dump() {
   if [ -n "$DIRECT" ]; then pg_dump -Fc --no-owner "$DIRECT"; else $DC exec -T db pg_dump -U erp -Fc --no-owner "$DBNAME"; fi
 }
-# Inhaltsverzeichnis eines Dumps (stdin) – prüft, dass die Datei lesbar ist
-db_list() {
-  if [ -n "$DIRECT" ]; then pg_restore --list; else $DC exec -T db pg_restore --list; fi
+# Liest einen Dump (stdin) einmal ganz, auch die Daten – prüft, dass sich die Datei einspielen lässt.
+# Ohne Pipe: „pg_restore --list | grep -q“ bricht pg_restore ab, sobald das Verzeichnis größer als der Pipe-Puffer (64 KB) ist.
+db_check() {
+  if [ -n "$DIRECT" ]; then pg_restore -f /dev/null; else $DC exec -T db pg_restore -f /dev/null; fi
 }
 # SQL gegen die Kraken-Datenbank
 db_sql() {
