@@ -440,6 +440,19 @@ td.right {
 .dropdown-panel > a.active {
   font-weight: 600;
 }
+.dropdown-panel > button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* Endgültiges: rot und abgesetzt */
+.dropdown-panel > button.danger {
+  color: var(--danger);
+}
+.dropdown-panel > * + button.danger {
+  margin-top: 0.35rem;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 8px 8px;
+}
 .menu-note {
   margin: 0.25rem 0.7rem 0.4rem;
   font-size: 0.8rem;
@@ -8755,7 +8768,7 @@ button.vl-section-head:hover {
   color: var(--ink-2);
   font-size: 0.85rem;
 }
-.print-menu .dropdown-btn {
+.btn-menu .dropdown-btn {
   min-height: 2.15rem;
   padding: 0.3rem 0.95rem;
   border: 1px solid var(--line-strong);
@@ -8763,7 +8776,7 @@ button.vl-section-head:hover {
   background: var(--surface);
   font-weight: 500;
 }
-.print-menu .dropdown-btn:disabled {
+.btn-menu .dropdown-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
