@@ -12,7 +12,7 @@
 export const HIDDEN_TABLES = [
   'api_keys', 'revoked_tokens', 'auth_version', 'odoo_import_state', 'auth_providers', 'auth_group_roles', 'attachments', 'audit_log', 'events', 'messages', 'notifications', 'mail_outbox',
   'inbox_messages', 'health_checks', 'injuries', 'injury_body_parts', 'partner_banks', 'payroll_exports', '__drizzle_migrations',
-  'lms_scorm_files', 'payroll_master_exports', 'job_runs', 'privacy_log', 'calendar_feeds',
+  'lms_scorm_files', 'payroll_master_exports', 'job_runs', 'mail_server', 'privacy_log', 'calendar_feeds',
   // Automatisierungen: Regeln (Adressen der Webformulare), Protokoll mit Inhalten der Datensätze, Lesestand
   'automations', 'automation_runs', 'automation_done', 'automation_cursor',
   // Angebotskalkulation: Einzelkosten und Zuschläge (Feldrecht „sale_order.costing“)

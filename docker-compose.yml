@@ -32,6 +32,9 @@ services:
   api:
     build: ./apps/api
     restart: unless-stopped
+    # beim Beenden eine laufende E-Mail fertig senden lassen; mit init kommt das Signal zum Beenden sicher an
+    init: true
+    stop_grace_period: 40s
     networks: [front, back, docconv]
     depends_on:
       db:

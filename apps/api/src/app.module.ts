@@ -1,3 +1,4 @@
+import { MailerShutdown } from './notify/mailer';
 import { Controller, Get, Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { sql } from 'drizzle-orm';
@@ -68,6 +69,7 @@ class HealthController {
     SearchService,
     ReaderService,
     DashboardsService,
+    MailerShutdown,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_INTERCEPTOR, useClass: RequestOnceInterceptor },
     { provide: APP_FILTER, useClass: ErrorFilter },
