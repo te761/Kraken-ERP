@@ -152,6 +152,17 @@ export const cachePut = (path: string, data: unknown) => {
   const k = ownKey(path);
   return k ? safe(() => tx(STORE_CACHE, 'readwrite', (s) => s.put(data, k)).then(() => undefined), undefined) : Promise.resolve(undefined);
 };
+/** So lange wartet eine Seite höchstens darauf, dass das Gelesene auf dem Gerät liegt */
+const PUT_WAIT_MS = 1_000;
+/**
+ * Ablegen und darauf warten: Was zu sehen ist, soll auch ohne Netz wieder da sein – sonst fehlte es, wenn gleich danach neu
+ * geladen wird oder das Handy die App beendet. Hängt der Speicher, geht es nach kurzer Zeit ohne ihn weiter.
+ */
+export async function cacheKeep(path: string, data: unknown): Promise<void> {
+  let timer: number | undefined;
+  await Promise.race([cachePut(path, data), new Promise<void>((resolve) => (timer = window.setTimeout(resolve, PUT_WAIT_MS)))]);
+  window.clearTimeout(timer);
+}
 export const cacheGet = <T>(path: string) => {
   const k = ownKey(path);
   return k ? safe(() => tx<T | undefined>(STORE_CACHE, 'readonly', (s) => s.get(k) as IDBRequest<T | undefined>), undefined) : Promise.resolve(undefined);

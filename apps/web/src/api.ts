@@ -1,4 +1,4 @@
-import { cacheGet, cachePut, canQueue, enqueue, flushQueue, isNetworkError, isUnreachable, NetworkError, waitingFor } from './offline';
+import { cacheGet, cacheKeep, canQueue, enqueue, flushQueue, isNetworkError, isUnreachable, NetworkError, waitingFor } from './offline';
 
 const TOKEN_KEY = 'erp.token';
 
@@ -93,6 +93,9 @@ const SLOW_UPLOAD_MS = 90_000;
 /** Seiten, die ohne schnelle Antwort mit dem zuletzt Gelesenen starten dürfen (keine Auswertungen und Listen) */
 const START_FROM_CACHE = /^\/(auth\/me|meta|attendance\/self|models\/\w+\/\d+)$/;
 
+/** Wer angemeldet ist, hängt nicht vom gewählten Unternehmen ab */
+const ME = '/auth/me';
+
 /** Kommt lange keine Antwort und ist etwas gespeichert, damit weitermachen; sonst weiter warten */
 async function readOrCached<T>(path: string, key: string): Promise<{ data: T; fresh: boolean }> {
   const net = apiDirect<T>(path).then((data) => ({ data, fresh: true }));
@@ -120,11 +123,11 @@ async function readOrCached<T>(path: string, key: string): Promise<{ data: T; fr
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; requestId?: string; baseUpdatedAt?: string } = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   // Zwischenspeicher je Unternehmensauswahl, damit nach dem Umschalten nichts Fremdes erscheint
-  const key = companySelection === 'all' ? path : `@${companySelection}${path}`;
+  const key = companySelection === 'all' || path === ME ? path : `@${companySelection}${path}`;
   if (method === 'GET') {
     try {
       const { data, fresh } = await readOrCached<T>(path, key);
-      if (fresh) void cachePut(key, data);
+      if (fresh) await cacheKeep(key, data);
       return data;
     } catch (err) {
       if (!isNetworkError(err)) throw err;
@@ -155,7 +158,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   try {
     const timeout = queue ? (method === 'POST' ? SLOW_UPLOAD_MS : SLOW_WRITE_MS) : path.startsWith('/attendance/self') ? SLOW_WRITE_MS : /^\/(leave|expenses|fleet\/self)\//.test(path) ? SLOW_UPLOAD_MS : undefined;
     const data = await apiDirect<T>(path, { method, body: opts.body, headers: { 'x-kraken-request-id': requestId, ...(opts.baseUpdatedAt ? { 'x-kraken-base-updated-at': opts.baseUpdatedAt } : {}) }, timeout });
-    if (queue && method === 'PATCH') void cachePut(key, data);
+    if (queue && method === 'PATCH') await cacheKeep(key, data);
     return data;
   } catch (err) {
     if (!isUnreachable(err)) throw err;
