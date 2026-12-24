@@ -16,6 +16,7 @@ import { actionSchema, createSchema, updateSchema } from './validation';
 import { checkRequired, withDefaults } from './views';
 import { customPrefilter, docExpression, searchTerms, termsCondition } from '../search/search';
 import { namesFor, relatedIds } from './history';
+import { loadCustomizing } from './customFields';
 import { checkApprovals, consumeApprovals, type FilterSql } from './approvals';
 
 export interface ListParams {
@@ -440,6 +441,7 @@ export class RecordsService {
       await def.hooks?.afterCreate?.({ ...data, id }, ctx);
       return id;
     });
+    await this.reloadCustomizing(def);
     return this.read(def, user, id);
   }
 
@@ -447,6 +449,7 @@ export class RecordsService {
     const data: Row = updateSchema(def).parse(input ?? {});
     this.checkRestrictedWrite(def, user, data);
     const changed = await userTransaction(user, (tx) => this.updateIn(tx, def, user, id, data, opts));
+    await this.reloadCustomizing(def);
     opts.onResult?.(changed);
     return this.read(def, user, id);
   }
@@ -506,6 +509,16 @@ export class RecordsService {
 
   async remove(def: ModelDef, user: UserContext, id: number) {
     await userTransaction(user, (tx) => this.removeIn(tx, def, user, id));
+    await this.reloadCustomizing(def);
+  }
+
+  /**
+   * Eigene Felder, Bereiche, Bezeichnungen usw. nach dem Commit neu laden, bevor die Antwort hinausgeht. Die Hooks laden schon im
+   * Vorgang; ein gleichzeitiger Ladevorgang, der die Änderung noch nicht sieht, kann das überschreiben. Bis zur Meldung der Datenbank
+   * (LISTEN kraken_custom_fields) fehlte dann z. B. das gerade angelegte Feld im Formular-Editor.
+   */
+  private async reloadCustomizing(def: ModelDef) {
+    if (def.reloadsMeta) await loadCustomizing();
   }
 
   private async removeIn(tx: Tx, def: ModelDef, user: UserContext, id: number) {
@@ -536,6 +549,7 @@ export class RecordsService {
         }
       }
     });
+    await this.reloadCustomizing(def);
     return { done, failed };
   }
 
