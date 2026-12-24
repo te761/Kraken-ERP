@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api, ApiError, getToken, Me, ModelMeta, setToken } from './api';
-import { clearOffline, pendingCount, setOfflineOwner } from './offline';
+import { cachePut, clearOffline, pendingCount, setOfflineOwner } from './offline';
 import type { TotpSetup } from './components/TwoFactor';
 
 /**
@@ -48,6 +48,15 @@ export async function confirmLogout(): Promise<boolean> {
   );
 }
 
+/**
+ * Wer angemeldet ist, auf dem Gerät merken – sonst startet die App ohne Netz nicht. Beim ersten Mal (gerade angemeldet) steht
+ * noch nicht fest, wem der Zwischenspeicher gehört; api() konnte die Antwort dann nicht selbst ablegen.
+ */
+function remember(m: Me) {
+  setOfflineOwner(m.id);
+  void cachePut('/auth/me', m);
+}
+
 const Ctx = createContext<Session | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -64,7 +73,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       api<Me>('/auth/me')
         .then((m) => {
           if (stopped) return;
-          setOfflineOwner(m.id);
+          remember(m);
           setMe(m);
           setUnavailable(false);
         })
@@ -104,7 +113,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const accept = useCallback((res: { token: string; user: Me }) => {
     setToken(res.token);
-    setOfflineOwner(res.user.id);
+    remember(res.user);
     setMe(res.user);
   }, []);
 

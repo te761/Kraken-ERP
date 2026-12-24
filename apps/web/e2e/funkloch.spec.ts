@@ -1,6 +1,6 @@
 import type { Page, Route } from '@playwright/test';
 import { api, expect, field, save, test, unique } from './helpers';
-import { as } from './rollen';
+import { as, ROLES } from './rollen';
 
 /*
  * Schlechte Verbindung auf der Baustelle: ohne Netz, Antwort verloren (der Server hat gespeichert, das Handy erfährt es nicht) und
@@ -40,23 +40,21 @@ async function newReport(page: Page, text: string) {
 const names = async (page: Page, id: number) =>
   (await api(page, 'GET', `/models/work_report/${id}/attachments`)).data.filter((a: { purpose?: string }) => a.purpose !== 'signature').map((a: { name: string }) => a.name).sort();
 
-/** Liegt die Antwort im Zwischenspeicher des Geräts (src/offline.ts)? */
-const isCached = (page: Page, path: string) =>
-  page.evaluate(
-    (path) =>
-      new Promise<boolean>((resolve, reject) => {
-        const open = indexedDB.open('kraken-offline');
-        open.onerror = () => reject(open.error);
-        open.onsuccess = () => {
-          const keys = open.result.transaction('cache').objectStore('cache').getAllKeys();
-          keys.onsuccess = () => {
-            open.result.close();
-            resolve(keys.result.some((k) => String(k).endsWith(`:${path}`)));
-          };
-        };
-      }),
-    path,
-  );
+/** Langsames Handy: Berichte brauchen 300 ms, bis sie im Zwischenspeicher (src/offline.ts) stehen; Neuladen vorher verwirft sie */
+const slowCache = (page: Page) =>
+  page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+      const r = key === undefined ? put.call(this, value) : put.call(this, value, key);
+      if (!/:\/models\/work_report\/\d+$/.test(String(key))) return r;
+      const until = performance.now() + 300;
+      const hold = () => void (performance.now() < until && (this.get('-').onsuccess = hold));
+      hold();
+      return r;
+    };
+  });
+/** Anfragen gehen hinaus, es kommt aber nichts zurück */
+const noAnswers = (page: Page) => page.route('**/api/**', () => undefined);
 
 /** Dialog „Unterschreiben“ ausfüllen, mit dem Finger unterschreiben */
 async function fillSignature(page: Page) {
@@ -212,14 +210,45 @@ test('Unterschreiben, während ein Foto noch wartet → erst das Foto, dann die 
 
 test('Ein Balken Empfang: ohne Antwort geht es mit den zuletzt geladenen Daten weiter', async ({ page }) => {
   const text = unique();
-  const id = await newReport(page, text);
-  // Gespeichert wird im Hintergrund: erst neu laden, wenn der Bericht im Zwischenspeicher liegt (auf langsamen Rechnern sonst zu früh)
-  await expect.poll(() => isCached(page, `/models/work_report/${id}`)).toBe(true);
-  // Anfragen gehen hinaus, es kommt aber nichts zurück
-  await page.route('**/api/**', () => undefined);
+  await slowCache(page);
+  await newReport(page, text);
+  // sofort, nachdem der Bericht zu sehen ist
+  await noAnswers(page);
   await page.reload();
   await expect(field(page, 'activities')).toHaveValue(text, { timeout: 20_000 });
   await expect(page.locator('.offline-bar')).toContainText('Schlechte Verbindung');
+});
+
+test('Gespeichert und gleich darauf kein Empfang: der neue Stand ist da, nicht der alte', async ({ page }) => {
+  await slowCache(page);
+  await newReport(page, unique());
+  const text = unique();
+  await field(page, 'activities').fill(text);
+  await page.getByRole('button', { name: 'Speichern', exact: true }).click();
+  await expect(page.getByText('Gespeichert', { exact: true })).toBeVisible();
+  await noAnswers(page);
+  await page.reload();
+  await expect(field(page, 'activities')).toHaveValue(text, { timeout: 20_000 });
+});
+
+test.describe('frisch angemeldet', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test('gleich danach kein Empfang: die App startet trotzdem mit dem geöffneten Bericht', async ({ page, browser }) => {
+    const other = await browser.newPage(as('monteur'));
+    const text = unique();
+    const id = await newReport(other, text);
+    await other.close();
+
+    await page.goto(`/m/work_report/${id}`);
+    await page.locator('input[autocomplete=username]').fill(ROLES.monteur.login);
+    await page.locator('input[type=password]').fill('Demo-Kraken-2026');
+    await page.keyboard.press('Enter');
+    await expect(field(page, 'activities')).toHaveValue(text);
+    await noAnswers(page);
+    await page.reload();
+    await expect(field(page, 'activities')).toHaveValue(text, { timeout: 25_000 });
+  });
 });
 
 test('Urlaubsantrag: übersteht Funkloch und Neuladen, nach verlorener Antwort nur einmal beantragt', async ({ page, context }) => {
