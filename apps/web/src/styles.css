@@ -6328,6 +6328,15 @@ select.au-ph {
     display: none;
   }
 }
+/* breiter, aber das Menü der App passt nicht ganz (Layout.tsx misst): genauso, sonst zeigte es ab 1600 px weniger Punkte als darunter */
+@media (min-width: 1600px) {
+  .topbar.is-tight :is(.topbar-company-name, .topbar-user-name, .topbar-search kbd) {
+    display: none;
+  }
+  .topbar.is-tight .topbar-search {
+    width: 7.5rem;
+  }
+}
 @media (max-width: 1100px) {
   .topbar-search {
     width: 38px;
