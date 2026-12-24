@@ -40,6 +40,24 @@ async function newReport(page: Page, text: string) {
 const names = async (page: Page, id: number) =>
   (await api(page, 'GET', `/models/work_report/${id}/attachments`)).data.filter((a: { purpose?: string }) => a.purpose !== 'signature').map((a: { name: string }) => a.name).sort();
 
+/** Liegt die Antwort im Zwischenspeicher des Geräts (src/offline.ts)? */
+const isCached = (page: Page, path: string) =>
+  page.evaluate(
+    (path) =>
+      new Promise<boolean>((resolve, reject) => {
+        const open = indexedDB.open('kraken-offline');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const keys = open.result.transaction('cache').objectStore('cache').getAllKeys();
+          keys.onsuccess = () => {
+            open.result.close();
+            resolve(keys.result.some((k) => String(k).endsWith(`:${path}`)));
+          };
+        };
+      }),
+    path,
+  );
+
 /** Dialog „Unterschreiben“ ausfüllen, mit dem Finger unterschreiben */
 async function fillSignature(page: Page) {
   await page.getByRole('button', { name: 'Unterschreiben', exact: true }).click();
@@ -194,7 +212,9 @@ test('Unterschreiben, während ein Foto noch wartet → erst das Foto, dann die 
 
 test('Ein Balken Empfang: ohne Antwort geht es mit den zuletzt geladenen Daten weiter', async ({ page }) => {
   const text = unique();
-  await newReport(page, text);
+  const id = await newReport(page, text);
+  // Gespeichert wird im Hintergrund: erst neu laden, wenn der Bericht im Zwischenspeicher liegt (auf langsamen Rechnern sonst zu früh)
+  await expect.poll(() => isCached(page, `/models/work_report/${id}`)).toBe(true);
   // Anfragen gehen hinaus, es kommt aber nichts zurück
   await page.route('**/api/**', () => undefined);
   await page.reload();
