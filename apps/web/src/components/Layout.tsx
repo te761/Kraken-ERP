@@ -211,8 +211,15 @@ function AppMenu({ app }: { app: AppDef }) {
 export function Dropdown(props: { className?: string; disabled?: boolean; /** nach einer Auswahl schließen */ closeOnPick?: boolean; label: React.ReactNode; title?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const location = useLocation();
   useEffect(() => setOpen(false), [location.pathname, location.search]);
+  // ragt die Liste rechts aus dem Fenster (Knopf am Rand, Handy), so weit nach links rücken
+  useLayoutEffect(() => {
+    if (!open || !panel.current) return;
+    const over = panel.current.getBoundingClientRect().right - (document.documentElement.clientWidth - 8);
+    if (over > 0) panel.current.style.marginLeft = `${-over}px`;
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent | KeyboardEvent) => {
@@ -233,7 +240,7 @@ export function Dropdown(props: { className?: string; disabled?: boolean; /** na
           <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
       </button>
-      {open && <div className="dropdown-panel" onClick={props.closeOnPick ? () => setOpen(false) : undefined}>{props.children}</div>}
+      {open && <div className="dropdown-panel" ref={panel} onClick={props.closeOnPick ? () => setOpen(false) : undefined}>{props.children}</div>}
     </div>
   );
 }

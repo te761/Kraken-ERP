@@ -123,6 +123,8 @@ test.describe('Grenzen', () => {
     await page.goto(`/m/partner/${data.items[0].id}`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(data.items[0].name);
     for (const b of ['Speichern', 'Löschen', 'Archivieren', 'Anpassen']) await expect(page.getByText(b, { exact: true })).toHaveCount(0);
+    // Löschen, Archivieren und Anpassen stehen unter „Mehr“ – ohne Rechte gibt es das Menü nicht
+    await expect(page.locator('.record-more')).toHaveCount(0);
     expect((await api(page, 'PATCH', `/models/partner/${data.items[0].id}`, { name: 'x' })).status).toBe(403);
   });
 });

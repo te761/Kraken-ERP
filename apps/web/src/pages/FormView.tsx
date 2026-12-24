@@ -336,6 +336,11 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   // Editor für Formulare und Listen braucht die volle Breite (Verlauf darunter)
   const wide = def.fields.some((f) => f.widget === 'formlayout' || f.widget === 'printlayout' || f.widget === 'printdocument');
 
+  const mayArchive = !isNew && !!def.archivable && def.access.write;
+  const archive = mayArchive && record?.active !== false;
+  const mayAdjust = adjust && def.name !== 'view_setting';
+  const mayDelete = !isNew && def.access.delete && !locked;
+
   /** 0 = Standard-PDF des Bereichs, sonst Dokumentvorlage */
   const print = (document: number) =>
     openPdf(`/models/${def.name}/${id}/pdf${document ? `?document=${document}` : ''}`).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }));
@@ -384,7 +389,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
           )}
           {!isNew &&
             (def.documents?.length ? (
-              <Dropdown className="print-menu" closeOnPick label="Drucken" disabled={dirty} title={dirty ? 'Erst speichern' : 'Welches Dokument?'}>
+              <Dropdown className="btn-menu print-menu" closeOnPick label="Drucken" disabled={dirty} title={dirty ? 'Erst speichern' : 'Welches Dokument?'}>
                 {[{ id: 0, name: 'Standard' }, ...def.documents].map((d) => (
                   <button key={d.id} type="button" onClick={() => print(d.id)}>
                     {d.name}
@@ -396,25 +401,35 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                 Drucken
               </button>
             ))}
-          {!isNew && def.archivable && def.access.write && (
-            <button type="button" className="btn" disabled={dirty || save.isPending} onClick={() => save.mutate({ active: record?.active === false })}>
-              {record?.active === false ? 'Wiederherstellen' : 'Archivieren'}
+          {mayArchive && record?.active === false && (
+            <button type="button" className="btn" disabled={dirty || save.isPending} onClick={() => save.mutate({ active: true })}>
+              Wiederherstellen
             </button>
           )}
-          {adjust && def.name !== 'view_setting' && (
-            <Link className="btn" to={`/anpassen/${def.name}`} title="Formular für alle anpassen: Felder anordnen, ausblenden, Pflichtfelder, Vorbelegungen">
-              Anpassen
-            </Link>
-          )}
-          {!isNew && def.access.delete && !locked && (
-            <button
-              type="button"
-              className="btn danger"
-              disabled={remove.isPending}
-              onClick={() => confirm(`„${title}“ endgültig löschen? Das lässt sich nicht rückgängig machen.`) && remove.mutate()}
-            >
-              Löschen
-            </button>
+          {/* Seltenes und Endgültiges nicht neben die täglichen Knöpfe */}
+          {(archive || mayAdjust || mayDelete) && (
+            <Dropdown className="btn-menu record-more" closeOnPick label="Mehr" title="Weitere Aktionen">
+              {archive && (
+                <button type="button" disabled={dirty || save.isPending} title={dirty ? 'Erst speichern' : undefined} onClick={() => save.mutate({ active: false })}>
+                  Archivieren
+                </button>
+              )}
+              {mayAdjust && (
+                <Link to={`/anpassen/${def.name}`} title="Formular für alle anpassen: Felder anordnen, ausblenden, Pflichtfelder, Vorbelegungen">
+                  Anpassen
+                </Link>
+              )}
+              {mayDelete && (
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={remove.isPending}
+                  onClick={() => confirm(`„${title}“ endgültig löschen? Das lässt sich nicht rückgängig machen.`) && remove.mutate()}
+                >
+                  Löschen
+                </button>
+              )}
+            </Dropdown>
           )}
       </PageHead>
 
