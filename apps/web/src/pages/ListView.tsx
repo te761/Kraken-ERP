@@ -222,7 +222,7 @@ function List({ def }: { def: ModelMeta }) {
       ...fields.map<ColumnDef<Rec>>((f) => ({
         id: f.key,
         header: f.label,
-        size: f.type === 'bool' ? 90 : ['money', 'decimal', 'int', 'date', 'minutes'].includes(f.type) ? 120 : 170,
+        size: columnSize(f, def.displayField),
         minSize: 60,
         meta: { field: f },
         cell: ({ row }) => {
@@ -233,7 +233,7 @@ function List({ def }: { def: ModelMeta }) {
         },
       })),
     ],
-    [fields],
+    [fields, def.displayField],
   );
 
   const table = useReactTable({
@@ -346,7 +346,6 @@ function List({ def }: { def: ModelMeta }) {
               <option value="all">Alle</option>
             </select>
           )}
-          <AdjustLink def={def} list />
           <details className="menu">
             <summary className="btn">Spalten</summary>
             <div className="menu-panel" role="group" aria-label="Sichtbare Spalten">
@@ -375,18 +374,16 @@ function List({ def }: { def: ModelMeta }) {
               {a.label}
             </button>
           ))}
-          <details className="menu">
-            <summary className="btn">Exportieren</summary>
-            <div className="menu-panel">
-              <button type="button" className="menu-item" disabled={busy || !total} onClick={() => runExport('xlsx', false)}>
-                Excel – alle {total} Einträge
-              </button>
-              <button type="button" className="menu-item" disabled={busy || !total} onClick={() => runExport('csv', false)}>
-                CSV – alle {total} Einträge
-              </button>
-              <p className="menu-note">Exportiert die sichtbaren Spalten mit aktueller Suche und Sortierung.</p>
-            </div>
-          </details>
+          <Dropdown className="btn-menu list-more" closeOnPick label="Mehr" title="Exportieren und Anpassen">
+            <button type="button" disabled={busy || !total} onClick={() => runExport('xlsx', false)}>
+              Als Excel exportieren ({total})
+            </button>
+            <button type="button" disabled={busy || !total} onClick={() => runExport('csv', false)}>
+              Als CSV exportieren ({total})
+            </button>
+            <p className="menu-note">Sichtbare Spalten mit aktueller Suche und Sortierung</p>
+            <AdjustLink def={def} list />
+          </Dropdown>
           {def.access.create && (
             <Link className="btn primary" to={`/m/${model}/new${filtered ? `?${defaultsFromFilters(params)}` : ''}`}>
               Neu
@@ -606,6 +603,14 @@ function phoneCells(cells: Cell<Rec, unknown>[]) {
     }
     return { cell, field, role: ++facts > PHONE_FACTS ? 'phone-off' : undefined };
   });
+}
+
+/** Breite einer Spalte, solange niemand sie zieht: Der Name bekommt Platz, Nummern brauchen weniger */
+function columnSize(f: FieldMeta, displayField: string) {
+  if (f.type === 'bool') return 90;
+  if (['money', 'decimal', 'int', 'date', 'minutes'].includes(f.type)) return 120;
+  if (f.key === 'number') return 140;
+  return f.key === displayField || f.key === 'name' ? 260 : 170;
 }
 
 function alignClass(f: FieldMeta) {

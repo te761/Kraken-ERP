@@ -64,7 +64,7 @@ Feldtypen: `char`, `text`, `email`, `phone`, `url`, `int`, `money`, `bool`, `dat
 - Anmeldung mit Schutz gegen Passwort-Raten, Passwörter mit scrypt gehasht
 - **Listen:** Spalten ein-/ausblenden (jedes Feld), Breite ziehen (Doppelklick setzt zurück), Einstellungen bleiben im Browser gespeichert
 - **Mehrfachauswahl:** markierte Datensätze exportieren, archivieren, wiederherstellen oder löschen
-- **Export** jeder Liste nach Excel oder CSV (für deutsches Excel: Semikolon, Komma, Umlaute) mit aktueller Suche und Spaltenauswahl. Einheitspreise und Mengen behalten alle gespeicherten Nachkommastellen, Zeitpunkte stehen in deutscher Zeit. Über 20.000 Datensätze meldet der Export, statt still abzuschneiden: dann filtern und in Teilen exportieren
+- **Export** jeder Liste (unter „Mehr“) nach Excel oder CSV (für deutsches Excel: Semikolon, Komma, Umlaute) mit aktueller Suche und Spaltenauswahl. Einheitspreise und Mengen behalten alle gespeicherten Nachkommastellen, Zeitpunkte stehen in deutscher Zeit. Über 20.000 Datensätze meldet der Export, statt still abzuschneiden: dann filtern und in Teilen exportieren
 - **Listen auf dem Handy:** je Datensatz eine Karte mit den ersten ausgefüllten Spalten, Sortierung über das Feld darüber
 - **Ungespeicherte Eingaben:** Das Formular fragt nach, bevor man es verlässt. Was während des Speicherns weiter eingegeben wird, bleibt stehen
 - **Störungen:** Antwortet der Server kurz nicht (z. B. beim Update), bleibt die Sitzung bestehen und die Oberfläche macht von selbst weiter. Lässt sich eine Seite nicht anzeigen, bleibt das Menü bedienbar
