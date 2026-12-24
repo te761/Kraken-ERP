@@ -90,7 +90,17 @@ export function Layout() {
             }
             title={me?.login}
           >
-            <p className="menu-note">{me?.login}</p>
+            {/* Name und Unternehmen stehen nur auf breiten Fenstern in der Leiste */}
+            <p className="menu-note">
+              <strong>{me?.name}</strong>
+              {me?.login}
+              {!multi && company && (
+                <>
+                  <br />
+                  {company.name}
+                </>
+              )}
+            </p>
             <Link to="/benachrichtigungen">Benachrichtigungen einstellen</Link>
             <Link to="/sicherheit">Anmeldung & Sicherheit</Link>
             <Link to="/kalender-abos">Kalender-Abos</Link>
