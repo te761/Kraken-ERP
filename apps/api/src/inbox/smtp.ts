@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { BlockList, isIPv4, isIPv6 } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import { SMTPServer } from 'smtp-server';
-import { acceptsRecipient, inboxBacklog, inboxBytesLastDay, queueMessage, resumePending, storeMail } from './intake';
+import { acceptsRecipient, inboxBacklog, inboxBytesLastDay, queueMessage, storeMail } from './intake';
 import { errText } from '../core/logsafe';
 
 const log = new Logger('Posteingang');
@@ -216,6 +216,5 @@ export function startSmtp(port: number) {
   }
   if (user && !tls) log.warn('SMTP-Anmeldung ohne TLS (INBOX_SMTP_TLS_KEY/_CERT): Benutzername und Passwort laufen unverschlüsselt durchs Netz');
   server.listen(port, () => log.log(`SMTP-Empfang (Eingangsrechnungen, Kundendienst) auf Port ${port}${user ? ' (mit Anmeldung)' : ''}${tls ? ' mit STARTTLS' : ''}`));
-  void resumePending().then((n) => n && log.log(`${n} liegengebliebene E-Mail(s) werden verarbeitet`)).catch((e) => log.error(`Liegengebliebene E-Mails: ${errText(e)}`));
   return server;
 }

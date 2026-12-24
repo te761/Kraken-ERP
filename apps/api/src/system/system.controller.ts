@@ -74,6 +74,11 @@ export class SystemController {
       const since = new Date(String(down.since)).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' });
       warnings.push(`Der Mailserver ist seit ${since} nicht nutzbar, ${Number(outbox.pending) + Number(mail.pending)} E-Mails warten: ${String(down.error).slice(0, 200)}`);
     }
+    const [inbox] = (await db.execute(sql`
+      SELECT count(*) FILTER (WHERE state = 'new' AND received_at < now() - interval '1 hour')::int AS waiting,
+             count(*) FILTER (WHERE state = 'error' AND received_at > now() - interval '7 days')::int AS failed FROM inbox_messages`)).rows as Row[];
+    if (Number(inbox.waiting) > 0) warnings.push(`${inbox.waiting} eingegangene E-Mails (Rechnungen, Tickets) warten seit über einer Stunde auf die Verarbeitung.`);
+    if (Number(inbox.failed) > 0) warnings.push(`${inbox.failed} eingegangene E-Mails der letzten 7 Tage konnten nicht verarbeitet werden (Rechnungseingang, Status „Fehler“).`);
     if (Number(mail.failed) > 0) warnings.push(`${mail.failed} E-Mail-Benachrichtigungen der letzten 7 Tage konnten nicht gesendet werden.`);
     if (Number(mail.pending) > 50) warnings.push(`${mail.pending} E-Mail-Benachrichtigungen warten auf den Versand.`);
     if (Number(outbox.failed) > 0) warnings.push(`${outbox.failed} Belegmails der letzten 7 Tage (Rechnungen, Mahnungen …) konnten nicht gesendet werden.`);

@@ -8,9 +8,9 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { Worker as Thread } from 'node:worker_threads';
-import { PNG } from 'pngjs';
 import { EInvoice, parseEInvoice } from './einvoice';
 import { assertReadableImage } from './imageSize';
+import type { PdfJob, PdfText } from './pdf';
 
 export interface DocumentFile {
   name: string;
@@ -29,16 +29,13 @@ export interface ReadResult {
 
 const MAX_OCR_PAGES = 5;
 const OCR_DPI = 300;
-/** Text wird aus höchstens so vielen Seiten bzw. Zeichen gelesen (eine Rechnung hat selten mehr als ein paar Seiten) */
-const MAX_TEXT_PAGES = 100;
-const MAX_TEXT_CHARS = 1_000_000;
-/** Seitenbild für die Texterkennung: höchstens so viele Pixel (eine als riesig angegebene Seite wird kleiner gerechnet) */
-const MAX_RENDER_PIXELS = 60_000_000;
 /** PDFs über dieser Größe werden nicht nach eingebetteten Dateien durchsucht (ZUGFeRD-PDFs sind klein; große sind Scans) */
 const MAX_EMBEDDED_SCAN = 20 * 1024 * 1024;
 /** Zeit und Speicher für die Suche nach der eingebetteten Rechnung; danach wird der Thread beendet */
 const EMBEDDED_MAX_GROWTH = 1024 * 1024 * 1024;
 const embeddedTimeout = () => Number(process.env.EMBEDDED_TIMEOUT_MS) || 20_000;
+/** höchstens so lange darf PDFium an einem PDF arbeiten (Text lesen bzw. Seiten zeichnen) */
+const pdfTimeout = () => Number(process.env.PDF_TIMEOUT_MS) || 60_000;
 /** höchstens so lange darf die Erkennung an einem Dokument arbeiten */
 const ocrTimeout = () => Number(process.env.OCR_TIMEOUT_MS) || 120_000;
 
@@ -104,67 +101,36 @@ export function embeddedInvoiceXml(pdf: Buffer): Promise<Buffer | null> {
 
 /* ───────────── PDF-Text und Seitenbilder (PDFium) ───────────── */
 
-type Pdfium = Awaited<ReturnType<typeof import('@hyzyla/pdfium').PDFiumLibrary.init>>;
-let pdfiumLib: Promise<Pdfium> | null = null;
-function pdfium() {
-  // CommonJS-Einstieg des Pakets (der Typ-Import oben ist nur für TypeScript)
-  pdfiumLib ??= (createRequire(__filename)('@hyzyla/pdfium') as typeof import('@hyzyla/pdfium')).PDFiumLibrary.init();
-  return pdfiumLib;
+/**
+ * PDFium in einem eigenen Thread je Aufruf (pdf.ts): Ein präpariertes PDF von 2 KB kann Sekunden bis Stunden rechnen lassen und stürzt
+ * dann mitunter ab – im Hauptthread stünde so lange der ganze Server, und nach dem Absturz wäre kein PDF mehr lesbar bis zum Neustart.
+ */
+function inPdfThread<T>(job: PdfJob): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const thread = new Thread(path.join(__dirname, 'pdfWorker.js'), { workerData: job, resourceLimits: { maxOldGenerationSizeMb: 512 }, stderr: true });
+    // Meldungen der Bibliothek beim Absturz gehören nicht ins Protokoll
+    thread.stderr.resume();
+    let done = false;
+    const end = (settle: () => void) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      void thread.terminate();
+      settle();
+    };
+    const timer = setTimeout(() => end(() => reject(new Error('PDF lesen dauerte zu lange'))), pdfTimeout());
+    thread.on('message', (m: { ok: boolean; result?: T; error?: string }) => end(() => (m.ok ? resolve(m.result as T) : reject(new Error(`PDF nicht lesbar: ${m.error}`)))));
+    thread.on('error', (e) => end(() => reject(new Error(`PDF nicht lesbar: ${e.message}`))));
+    thread.on('exit', (code) => end(() => reject(new Error(`PDF nicht lesbar (Thread beendet, ${code})`))));
+  });
 }
 
-async function pdfText(data: Buffer) {
-  const lib = await pdfium();
-  const doc = await lib.loadDocument(new Uint8Array(data));
-  try {
-    const pages = doc.getPageCount();
-    const texts: string[] = [];
-    let chars = 0;
-    for (let i = 0; i < Math.min(pages, MAX_TEXT_PAGES) && chars < MAX_TEXT_CHARS; i++) {
-      const t = doc.getPage(i).getText();
-      texts.push(t);
-      chars += t.length;
-    }
-    const text = texts.join('\n\f\n').slice(0, MAX_TEXT_CHARS);
-    // Scan: kaum lesbare Zeichen auf den Seiten
-    const meaningful = text.replace(/[^\p{L}\p{N}]/gu, '').length;
-    return { text, pages, needsOcr: meaningful < 40 * Math.min(pages, 2) };
-  } finally {
-    doc.destroy();
-  }
-}
+const pdfText = (data: Buffer) => inPdfThread<PdfText>({ kind: 'text', data });
 
 /** Seiten eines PDFs als PNG (z. B. für die Texterkennung oder die Vorschau) */
 export async function renderPdfPages(data: Buffer, opts: { dpi?: number; maxPages?: number } = {}): Promise<Buffer[]> {
-  const lib = await pdfium();
-  const doc = await lib.loadDocument(new Uint8Array(data));
-  const images: Buffer[] = [];
-  try {
-    const pages = doc.getPageCount();
-    for (let i = 0; i < Math.min(pages, opts.maxPages ?? MAX_OCR_PAGES); i++) {
-      const page = doc.getPage(i);
-      // als riesig angegebene Seite (z. B. 14 400 × 14 400 pt): kleiner rechnen statt Gigabyte zu belegen
-      const { originalWidth, originalHeight } = page.getOriginalSize();
-      const scale = Math.min((opts.dpi ?? OCR_DPI) / 72, Math.sqrt(MAX_RENDER_PIXELS / Math.max(1, originalWidth * originalHeight)));
-      const img = await page.render({
-        scale,
-        // die Bibliothek liefert die Pixel schon als RGBA
-        render: async ({ data: rgba, width, height }) => {
-          const png = new PNG({ width, height });
-          for (let p = 0; p < rgba.length; p += 4) {
-            png.data[p] = rgba[p];
-            png.data[p + 1] = rgba[p + 1];
-            png.data[p + 2] = rgba[p + 2];
-            png.data[p + 3] = 255;
-          }
-          return PNG.sync.write(png);
-        },
-      });
-      images.push(Buffer.from(img.data));
-    }
-  } finally {
-    doc.destroy();
-  }
-  return images;
+  const pages = await inPdfThread<Uint8Array[]>({ kind: 'render', data, dpi: opts.dpi ?? OCR_DPI, maxPages: opts.maxPages ?? MAX_OCR_PAGES });
+  return pages.map((p) => Buffer.from(p.buffer, p.byteOffset, p.byteLength));
 }
 
 async function ocrPdf(data: Buffer, pages: number) {

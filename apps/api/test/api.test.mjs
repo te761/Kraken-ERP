@@ -10362,7 +10362,8 @@ describe('Mitarbeiter-Privatdaten: Feldrecht employee.private (Issue #26)', () =
     assert.equal((await admin.patch(`/models/employee/${other.id}`, { jobTitle: 'Chefin', birthday: '1985-03-04' })).status, 200);
     let ev;
     for (let i = 0; i < 20 && !ev; i++) {
-      ev = (await spy.get(`/events?after=${start}&models=employee`)).data.events.find((e) => e.recordId === other.id);
+      ev = (await spy.get(`/events?after=${start}&models=employee`)).data.events.find((e) => e.recordId === other.id && e.changed?.includes('jobTitle'));
+      // ein früheres Ereignis derselben Person kann noch nachkommen (offene Transaktionen anderer Datenbanken halten es zurück)
       if (!ev) await new Promise((r) => setTimeout(r, 150));
     }
     assert.ok(ev, 'Ereignis kommt an');

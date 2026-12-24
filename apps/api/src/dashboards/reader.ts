@@ -106,6 +106,7 @@ export class ReaderService implements OnModuleInit, OnModuleDestroy {
     }
     await this.pool?.end().catch(() => undefined);
     this.pool = new Pool({ connectionString: url, max: 4, application_name: 'kraken-dashboards', options: DB_SESSION_OPTIONS });
+    this.pool.on('connect', (client) => void client.on('error', () => undefined));
     this.pool.on('error', (e) => this.log.warn(`Lese-Verbindung: ${e.message}`));
     await this.pool.query('SELECT 1');
     readerRole = this.role;
