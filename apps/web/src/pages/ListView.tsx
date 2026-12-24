@@ -14,6 +14,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ActionMeta, api, download, FieldMeta, ListResult, ModelMeta, Rec, saveFile } from '../api';
 import { ActionDialog } from '../components/ActionDialog';
+import { Dropdown } from '../components/Layout';
 import { formatValue, matches, stateTone } from '../format';
 import { AdjustLink, ViewSwitch } from '../components/ViewSwitch';
 import { KanbanView } from './KanbanView';
@@ -252,6 +253,7 @@ function List({ def }: { def: ModelMeta }) {
 
   const selectedIds = Object.keys(rowSelection).filter((k) => rowSelection[k]).map(Number);
   const selectedRows = (data?.items ?? []).filter((r) => rowSelection[String(r.id)]);
+  const bulkArchive = !!def?.archivable && def.access.write && selectedRows.some((r) => r.active !== false);
   const visibleColumns = fields.filter((f) => columnVisibility[f.key] !== false).map((f) => f.key);
   const total = data?.total ?? 0;
   const from = total ? page * PAGE + 1 : 0;
@@ -405,20 +407,25 @@ function List({ def }: { def: ModelMeta }) {
                 {a.label}
               </button>
             ))}
-          {def.archivable && def.access.write && selectedRows.some((r) => r.active !== false) && (
-            <button type="button" className="btn small" disabled={busy} onClick={() => runBulk('archive')}>
-              Archivieren
-            </button>
-          )}
           {def.archivable && def.access.write && selectedRows.some((r) => r.active === false) && (
             <button type="button" className="btn small" disabled={busy} onClick={() => runBulk('unarchive')}>
               Wiederherstellen
             </button>
           )}
-          {def.access.delete && (
-            <button type="button" className="btn small danger" disabled={busy} onClick={() => runBulk('delete')}>
-              Löschen
-            </button>
+          {/* wie im Formular: Seltenes und Endgültiges nicht neben die täglichen Knöpfe */}
+          {(bulkArchive || def.access.delete) && (
+            <Dropdown className="btn-menu small" closeOnPick label="Mehr" title="Weitere Aktionen" disabled={busy}>
+              {bulkArchive && (
+                <button type="button" onClick={() => runBulk('archive')}>
+                  Archivieren
+                </button>
+              )}
+              {def.access.delete && (
+                <button type="button" className="danger" onClick={() => runBulk('delete')}>
+                  Löschen
+                </button>
+              )}
+            </Dropdown>
           )}
           <button type="button" className="link-btn" onClick={() => setRowSelection({})}>
             Auswahl aufheben

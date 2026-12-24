@@ -3,6 +3,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { Banknote, Briefcase, Car, Receipt, Utensils, Wrench } from 'lucide-react';
 import { api, ApiError, fileToUpload, fileUrl, openPdf } from '../api';
 import { FilePick, RestoredNote, useKeptForm, type Picked } from '../components/KeptForm';
+import { Dropdown } from '../components/Layout';
 import { PageHead } from '../components/PageHead';
 
 /**
@@ -580,9 +581,11 @@ export function MyExpenses() {
                 {e.kind === 'lodging' ? 'Beleg ergänzen' : 'Ändern'}
               </button>
             ) : null}
-            <button type="button" className="btn small" disabled={act.isPending} onClick={() => confirm('Entwurf löschen?') && act.mutate({ id: e.id, what: 'delete' })}>
-              Löschen
-            </button>
+            <Dropdown className="btn-menu small" closeOnPick label="Mehr" title="Weitere Aktionen" disabled={act.isPending}>
+              <button type="button" className="danger" onClick={() => confirm('Entwurf löschen?') && act.mutate({ id: e.id, what: 'delete' })}>
+                Löschen
+              </button>
+            </Dropdown>
           </span>
         )}
         {(e.state === 'submitted' || e.state === 'rejected') && !e.exported && (
@@ -1229,14 +1232,11 @@ export function MyExpenses() {
                           </button>
                         )}
                         {rows.every((e) => e.state === 'draft') && t.advanceId == null && (
-                          <button
-                            type="button"
-                            className="btn small"
-                            disabled={tripAct.isPending}
-                            onClick={() => confirm('Dienstreise mit allen Einträgen löschen?') && tripAct.mutate({ id: t.id, what: 'delete' })}
-                          >
-                            Löschen
-                          </button>
+                          <Dropdown className="btn-menu small" closeOnPick label="Mehr" title="Weitere Aktionen" disabled={tripAct.isPending}>
+                            <button type="button" className="danger" onClick={() => confirm('Dienstreise mit allen Einträgen löschen?') && tripAct.mutate({ id: t.id, what: 'delete' })}>
+                              Löschen
+                            </button>
+                          </Dropdown>
                         )}
                       </span>
                     </div>

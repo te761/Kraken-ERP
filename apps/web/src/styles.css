@@ -8789,6 +8789,22 @@ button.vl-section-head:hover {
   background: var(--surface);
   font-weight: 500;
 }
+.btn-menu.small .dropdown-btn {
+  min-height: 1.85rem;
+  padding: 0.15rem 0.7rem;
+  font-size: 0.9rem;
+}
+.bulkbar .btn-menu .dropdown-btn {
+  background: transparent;
+  border-color: rgb(255 255 255 / 0.35);
+}
+.bulkbar .btn-menu .dropdown-btn:hover:not(:disabled) {
+  border-color: var(--brand);
+}
+/* die aufgeklappte Liste bleibt hell */
+.bulkbar .dropdown-panel {
+  color: var(--ink);
+}
 .btn-menu .dropdown-btn:disabled {
   opacity: 0.5;
   cursor: default;
