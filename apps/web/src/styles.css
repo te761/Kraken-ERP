@@ -3,7 +3,7 @@
  * Firmenfarbe 109/196/196 (#6DC4C4) als Akzent; Schaltflächen in dunklerem Petrol für lesbaren Kontrast.
  * Das eine prägende Element: die Navigation als Leitungsstrang mit Knotenpunkten (Netzbau).
  */
-/* Farben: Marine (Menüleiste), Blau (Aktion), helles Graublau (Seite), weiße Karten, getönte Symbole und Status */
+/* Farben: Marine (Menüleiste), Blau (Aktion), helles Graublau (Seite), weiße Karten, zweifarbige Symbole und getönter Status */
 :root {
   --brand: #3b82f6;
   --brand-soft: #eaf1ff;
@@ -211,10 +211,11 @@ td.right {
 .topbar-app:hover {
   background: var(--rail-2);
 }
-/* Symbol der App auf der dunklen Leiste: kräftiger Grund, weißes Zeichen */
-.topbar .app-icon {
-  background: var(--tone);
-  color: #fff;
+/* Symbol der App auf der Leiste, die immer dunkel ist: helle Linie wie im dunklen Design */
+.topbar .topbar-app .app-icon {
+  color: #e6ebf5;
+  --icon-soft: color-mix(in srgb, var(--tone) 60%, var(--rail));
+  --icon-strong: var(--tone);
 }
 .topbar-menu {
   position: relative;
@@ -254,7 +255,8 @@ td.right {
   background: var(--rail-2);
   color: #fff;
 }
-.topbar-menu > a.active {
+.topbar-menu > a.active,
+.topbar .topbar-more.is-current > .dropdown-btn {
   background: var(--action);
   color: #fff;
   font-weight: 600;
@@ -328,18 +330,30 @@ td.right {
   color: var(--ink);
 }
 
-/* Symbol auf getöntem Quadrat (components/AppIcon.tsx) */
+/* Zweifarbiges Symbol (components/AppIcon.tsx): Linie in currentColor, darunter helle und kräftige Fläche */
 .app-icon {
   display: inline-grid;
   place-items: center;
   flex: none;
-  color: var(--tone);
-  background: color-mix(in srgb, var(--tone) 13%, var(--surface));
+  color: #1e2846;
+  --icon-soft: color-mix(in srgb, var(--tone) 40%, #fff);
+  --icon-strong: color-mix(in srgb, var(--tone) 82%, #fff);
+}
+.app-icon svg {
+  display: block;
+  overflow: visible;
+}
+.app-icon-soft {
+  fill: var(--icon-soft);
+}
+.app-icon-strong {
+  fill: var(--icon-strong);
 }
 :root:not([data-theme='light']) .app-icon {
   @media (prefers-color-scheme: dark) {
-    color: color-mix(in srgb, var(--tone) 55%, #fff);
-    background: color-mix(in srgb, var(--tone) 24%, var(--surface));
+    color: #e6ebf5;
+    --icon-soft: color-mix(in srgb, var(--tone) 60%, var(--surface));
+    --icon-strong: var(--tone);
   }
 }
 
@@ -493,6 +507,12 @@ td.right {
   .topbar .topbar-search {
     width: 34px;
     flex: none;
+  }
+}
+/* sehr schmale Handys: ohne Pfeil am Benutzer, sonst ragt die Leiste über den Rand */
+@media (max-width: 359px) {
+  .topbar-user .dropdown-btn svg {
+    display: none;
   }
 }
 
@@ -1523,12 +1543,11 @@ input[type='checkbox'] {
 }
 
 .launcher-tile .app-icon {
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  transition: transform 0.15s ease;
 }
 
 .launcher-tile:hover .app-icon {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 14px color-mix(in srgb, var(--tone) 25%, transparent);
+  transform: translateY(-3px);
 }
 
 .launcher-tile:focus-visible {

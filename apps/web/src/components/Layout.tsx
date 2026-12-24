@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, matchPath, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { api, apiDirect, CompanySelection, getCompanySelection, setCompanySelection } from '../api';
 import { AppDef, appOfPath, useApps } from '../apps';
 import { confirmLogout, useMeta, useSession } from '../session';
@@ -170,8 +170,13 @@ function AppMenu({ app }: { app: AppDef }) {
   const { nav, measure, fits } = useFitting(app.entries.length, app.entries.map((e) => e.label).join('|'));
   const shown = app.entries.slice(0, fits);
   const more = app.entries.slice(fits);
+  const { pathname } = useLocation();
+  // Übersichten, unter deren Adresse andere Menüpunkte liegen: nur bei genauer Adresse hervorheben
+  const exact = (e: AppDef['entries'][number]) => ['/dashboards', '/schulungen', '/qm'].includes(e.to);
+  // offene Seite steckt unter „Mehr“: dann „Mehr“ hervorheben, sonst zeigt die Leiste nicht, wo man ist
+  const inMore = more.some((e) => matchPath({ path: e.to, end: exact(e) }, pathname));
   const item = (e: AppDef['entries'][number]) => (
-    <NavLink key={e.to} to={e.to} end={["/dashboards", "/schulungen", "/qm"].includes(e.to)}>
+    <NavLink key={e.to} to={e.to} end={exact(e)}>
       {e.label}
     </NavLink>
   );
@@ -189,7 +194,7 @@ function AppMenu({ app }: { app: AppDef }) {
         </div>
         {shown.map(item)}
         {more.length > 0 && (
-          <Dropdown className="topbar-more" label="Mehr" title="Weitere Menüpunkte">
+          <Dropdown className={`topbar-more${inMore ? ' is-current' : ''}`} label="Mehr" title="Weitere Menüpunkte">
             {more.map(item)}
           </Dropdown>
         )}
