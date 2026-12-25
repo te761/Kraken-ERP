@@ -62,7 +62,7 @@ export function SystemStatus() {
               : 'alle (MAIL_RECIPIENTS=known schränkt ein)'}
             .
           </p>
-          <div className="fleet-table-wrap">
+          <div className="fleet-table-wrap" tabIndex={0} role="region" aria-label="Tabelle, seitlich verschiebbar">
             <table className="fleet-table">
               <thead>
                 <tr><th>Absender</th><th className="num">Empfänger 1 Std.</th><th className="num">Empfänger 24 Std.</th><th className="num">wartend</th><th className="num">gesendet</th><th className="num">fehlgeschlagen</th></tr>
@@ -84,7 +84,7 @@ export function SystemStatus() {
           </div>
           <h2 className="perf-h">Regelmäßige Aufgaben</h2>
           <p className="muted">Laufen alle 15 Minuten oder einmal am Tag, Erinnerungen ab 6 Uhr. Bleibt eine länger als einen Tag aus oder schlägt fehl, bekommen die Administratoren eine Nachricht.</p>
-          <div className="fleet-table-wrap">
+          <div className="fleet-table-wrap" tabIndex={0} role="region" aria-label="Tabelle, seitlich verschiebbar">
             <table className="fleet-table" aria-label="Regelmäßige Aufgaben">
               <thead>
                 <tr><th>Aufgabe</th><th>Zuletzt gelaufen</th><th>Stand</th></tr>
@@ -101,7 +101,7 @@ export function SystemStatus() {
             </table>
           </div>
           <h2 className="perf-h">Sicherungen und Wiederherstellungen</h2>
-          <div className="fleet-table-wrap">
+          <div className="fleet-table-wrap" tabIndex={0} role="region" aria-label="Tabelle, seitlich verschiebbar">
             <table className="fleet-table">
               <thead>
                 <tr><th>Zeitpunkt</th><th>Art</th><th>Ergebnis</th><th className="num">Größe</th><th>Ablage und Hinweis</th></tr>
@@ -121,7 +121,7 @@ export function SystemStatus() {
             </table>
           </div>
           <h2 className="perf-h">Größte Tabellen</h2>
-          <div className="fleet-table-wrap">
+          <div className="fleet-table-wrap" tabIndex={0} role="region" aria-label="Tabelle, seitlich verschiebbar">
             <table className="fleet-table">
               <thead><tr><th>Tabelle</th><th className="num">Größe</th><th className="num">Zeilen (geschätzt)</th></tr></thead>
               <tbody>

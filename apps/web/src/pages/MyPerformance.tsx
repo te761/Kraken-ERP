@@ -79,7 +79,7 @@ export function MyPerformance() {
         </p>
       )}
       {self.isError && <p className="banner error">{(self.error as Error).message}</p>}
-      {data && !data.employee && <p className="banner error">Für dein Benutzerkonto ist kein Mitarbeiter hinterlegt.</p>}
+      {data && !data.employee && <p className="banner error">Für Ihr Benutzerkonto ist kein Mitarbeiter hinterlegt.</p>}
 
       {data && data.employee && (
         <>
@@ -106,9 +106,9 @@ export function MyPerformance() {
             ))}
           </div>
 
-          {away?.part === 'full' && <p className="banner">An diesem Tag bist du abwesend ({away.type}) – es gibt keine Vorgabe.</p>}
-          {away?.part === 'half' && <p className="banner">An diesem Tag bist du halbtags abwesend ({away.type}) – die Vorgabe ist halbiert.</p>}
-          {data.targets.length === 0 && <p className="muted">Für dich gibt es aktuell keine Tagesvorgabe.</p>}
+          {away?.part === 'full' && <p className="banner">An diesem Tag sind Sie abwesend ({away.type}) – es gibt keine Vorgabe.</p>}
+          {away?.part === 'half' && <p className="banner">An diesem Tag sind Sie halbtags abwesend ({away.type}) – die Vorgabe ist halbiert.</p>}
+          {data.targets.length === 0 && <p className="muted">Für Sie gibt es aktuell keine Tagesvorgabe.</p>}
           <ul className="perf-list">
             {data.targets.map((t) => {
               const o = outputOf(t);

@@ -61,7 +61,7 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
     case 'html':
       return (
         <Suspense fallback={<div className="rich-body ro-rich muted">Editor wird geladen …</div>}>
-          <RichText id={id} value={str} onChange={onChange} />
+          <RichText id={id} label={field.label} value={str} onChange={onChange} />
         </Suspense>
       );
     case 'int':

@@ -160,6 +160,10 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignments.data, leaves.data]);
 
+  // angetippter Einsatz: seine Konflikte stehen unter dem Hinweis (am Handy gibt es keinen Mauszeiger)
+  const [picked, setPicked] = useState<number | null>(null);
+  const pickedWhy = (picked !== null && conflicts.get(picked)) || [];
+
   // Zeitachse einmal anlegen
   useEffect(() => {
     if (!container.current) return;
@@ -170,6 +174,7 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
       if (typeof props.item === 'string' && props.item.startsWith('leave-')) return navigate(`/m/leave/${props.item.slice(6)}`);
       if (props.item) navigate(`/m/${def.name}/${props.item}`);
     });
+    tl.on('select', (props) => setPicked((props.items[0] as number | undefined) ?? null));
     return () => {
       tl.destroy();
       timeline.current = null;
@@ -406,11 +411,16 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
         </p>
       )}
       {conflictCount > 0 && (
-        <p className="banner error" role="status">
-          {conflictCount === 1 ? '1 Einsatz hat einen Konflikt' : `${conflictCount} Einsätze haben Konflikte`} (Überschneidung, Abwesenheit oder fehlende Genehmigung) – rot markiert. Mauszeiger auf den Balken zeigt den Grund.
-        </p>
+        <div className="banner error" role="status">
+          {conflictCount === 1 ? '1 Einsatz hat einen Konflikt' : `${conflictCount} Einsätze haben Konflikte`} (Überschneidung, Abwesenheit oder fehlende Genehmigung) – rot markiert. Den Balken antippen zeigt den Grund.
+          {pickedWhy.map((w) => (
+            <strong key={w} className="plan-why">
+              {w}
+            </strong>
+          ))}
+        </div>
       )}
-      <div className={`plan${loading ? ' busy' : ''}`} ref={container} aria-label="Plantafel" />
+      <div className={`plan${loading ? ' busy' : ''}`} ref={container} role="region" aria-label="Plantafel" />
       {!loading && emps.length === 0 && <p className="empty">Keine Mitarbeiter in dieser Auswahl.</p>}
       <p className="kb-hint">
         Doppelklick auf eine freie Fläche legt einen Einsatz an ({WORK_START}–{WORK_END} Uhr). Balken ziehen verschiebt – auch zu einem anderen Mitarbeiter; am Rand ziehen ändert die Dauer.

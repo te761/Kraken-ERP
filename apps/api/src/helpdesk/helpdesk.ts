@@ -243,7 +243,7 @@ export async function replyTicket(tx: Tx, user: UserContext, id: number, input: 
   if (t.requesterId) {
     const [u] = await tx.select({ name: users.name }).from(users).where(eq(users.id, t.requesterId));
     requester = u?.name ?? null;
-    const title = kind === 'solved' ? `Ticket gelöst: ${t.number}` : `Antwort zu deinem Ticket ${t.number}`;
+    const title = kind === 'solved' ? `Ticket gelöst: ${t.number}` : `Antwort zu Ihrem Ticket ${t.number}`;
     await tx.execute(sql`SELECT kraken_notify(ARRAY[${t.requesterId}::int], ${title}, ${input.message.trim().slice(0, 500)}, ${`/tickets/${id}`}, 'ticket_mine', 'ticket', ${id})`);
     await tx.execute(sql`SELECT set_config('kraken.ticket_replied', ${String(id)}, true)`);
   }

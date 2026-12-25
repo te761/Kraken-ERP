@@ -301,7 +301,7 @@ export function ProcessView() {
       </PageHead>
       {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
       {pdfErr && <p className="banner error">{pdfErr}</p>}
-      {p?.canEdit && p.stand === 'freigegeben' && <p className="banner">Du siehst die gültige, freigegebene Fassung. Änderungen machst du im Arbeitsstand.</p>}
+      {p?.canEdit && p.stand === 'freigegeben' && <p className="banner">Sie sehen die gültige, freigegebene Fassung. Änderungen machen Sie im Arbeitsstand.</p>}
       {p && !p.canEdit && p.release.state !== 'never' && p.stand === 'arbeitsstand' && <p className="banner">Diese Beschreibung ist noch nicht freigegeben (Arbeitsstand).</p>}
       {p && p.stand === 'nicht_freigegeben' && <p className="banner">Dieser Prozess ist noch nicht freigegeben – die Beschreibung erscheint hier nach der Freigabe.</p>}
       {p && (

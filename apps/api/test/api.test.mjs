@@ -6980,7 +6980,7 @@ describe('Ticket-Teams je Abteilung: interne Anliegen (IT) über Meine Tickets, 
     const r = await itler.post(`/models/ticket/${ticket.id}/actions/reply`, { message: 'Bitte einmal ab- und wieder anmelden.', wait: true });
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.match(r.data.message, /Mia Mitarbeiterin/);
-    const n = await waitFor(async () => (await ma.get('/notifications')).data.items.find((x) => x.title === `Antwort zu deinem Ticket ${ticket.number}`));
+    const n = await waitFor(async () => (await ma.get('/notifications')).data.items.find((x) => x.title === `Antwort zu Ihrem Ticket ${ticket.number}`));
     assert.ok(n, 'Benachrichtigung mit Antwort');
     assert.match(n.body, /ab- und wieder anmelden/);
     assert.equal(n.url, `/tickets/${ticket.id}`);

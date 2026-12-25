@@ -294,7 +294,7 @@ export function Scan() {
     <div className="page scan-page">
       <PageHead icon="scan" app="Lager" title="Scannen" sub="Etikett, Barcode oder Nummer – mit Kamera, Handscanner oder per Hand" />
 
-      <div className="scan-modes" role="tablist" aria-label="Was möchtest du tun?">
+      <div className="scan-modes" role="tablist" aria-label="Was möchten Sie tun?">
         {MODES.filter(([m]) => (m === 'take' || m === 'move' ? !!moveDef : m === 'count' ? !!inventoryDef : true)).map(([m, l]) => (
           <button key={m} type="button" role="tab" aria-selected={mode === m} className={mode === m ? 'on' : undefined} onClick={() => setMode(m)}>
             {l}

@@ -81,6 +81,7 @@ export function DataModel() {
         crumbs={[{ label: 'Dashboards', to: '/dashboards' }, { label: 'Datenmodell' }]}
       />
       {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
+      {q.isPending && <p className="muted">Lädt …</p>}
       {q.data && !q.data.available && <p className="banner error">{q.data.reason}</p>}
       {q.data && (
         <div className="dm-intro">

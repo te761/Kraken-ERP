@@ -63,7 +63,7 @@ export function PayrollPreview() {
               <ul>{d.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
             </section>
           )}
-          <div className="fleet-table-wrap">
+          <div className="fleet-table-wrap" tabIndex={0} role="region" aria-label="Tabelle, seitlich verschiebbar">
             <table className="fleet-table">
               <thead>
                 <tr>

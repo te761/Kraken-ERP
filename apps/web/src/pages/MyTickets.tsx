@@ -230,7 +230,7 @@ export function MyTicket() {
           </p>
           <ol className="mt-thread">
             <li className="mine">
-              <small className="muted">Du · {when(t.createdAt)}</small>
+              <small className="muted">Sie · {when(t.createdAt)}</small>
               <p>{t.description || t.name}</p>
               {t.files.map((f) => (
                 <button key={f.id} type="button" className="btn small" onClick={() => void download(`/my-tickets/${t.id}/files/${f.id}`)}>
@@ -241,7 +241,7 @@ export function MyTicket() {
             {t.thread.map((m) => (
               <li key={m.id} className={m.mine ? 'mine' : 'theirs'}>
                 <small className="muted">
-                  {m.mine ? 'Du' : m.author ?? t.team} · {when(m.at)}
+                  {m.mine ? 'Sie' : m.author ?? t.team} · {when(m.at)}
                 </small>
                 <p>{m.text}</p>
               </li>

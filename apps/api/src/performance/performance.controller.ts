@@ -106,7 +106,7 @@ export class PerformanceController {
   async enter(@CurrentUser() user: UserContext, @Body() body: unknown) {
     this.requireSelf(user);
     const emp = await this.employeeOf(user);
-    if (!emp) throw new UserError('Für dein Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
+    if (!emp) throw new UserError('Für Ihr Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
     const r = ENTRY.safeParse(body);
     if (!r.success) throw new UserError('Bitte Projekt, Leistungsart, Tag und Menge angeben', 400);
     const v = r.data;
@@ -116,11 +116,11 @@ export class PerformanceController {
     const [t] = (await db.execute(sql`
       SELECT id FROM work_targets WHERE employee_id = ${emp.id} AND project_id = ${v.projectId} AND unit_type_id = ${v.unitTypeId} AND active
         AND valid_from <= ${v.day}::date AND (valid_to IS NULL OR valid_to >= ${v.day}::date) LIMIT 1`)).rows;
-    if (!t) throw new UserError('Für diesen Tag gibt es keine Vorgabe für dich in diesem Projekt', 409);
+    if (!t) throw new UserError('Für diesen Tag gibt es keine Vorgabe für Sie in diesem Projekt', 409);
     const [away] = (await db.execute(sql`
       SELECT t.name FROM leaves l JOIN leave_types t ON t.id = l.type_id
       WHERE l.employee_id = ${emp.id} AND l.active AND l.state = 'approved' AND l.day_part = 'full' AND ${v.day}::date BETWEEN l.date_from AND l.date_to LIMIT 1`)).rows as Row[];
-    if (away) throw new UserError(`An diesem Tag bist du abwesend (${away.name}) – es gibt keine Vorgabe`, 409);
+    if (away) throw new UserError(`An diesem Tag sind Sie abwesend (${away.name}) – es gibt keine Vorgabe`, 409);
     const [hasOrders] = (await db.execute(sql`SELECT 1 FROM work_orders WHERE project_id = ${v.projectId} AND unit_type_id = ${v.unitTypeId} AND active LIMIT 1`)).rows;
     if (hasOrders) throw new UserError('In diesem Projekt zählen die erledigten Aufträge – die Tagesleistung kommt von dort', 409);
     const def = getModel('work_output')!;
@@ -252,7 +252,7 @@ export class PerformanceController {
   async report(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     this.requireSelf(user);
     const emp = await this.employeeOf(user);
-    if (!emp) throw new UserError('Für dein Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
+    if (!emp) throw new UserError('Für Ihr Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
     const r = REPORT.safeParse(body);
     if (!r.success) throw new UserError('Bitte erledigt oder nicht erledigt angeben', 400);
     if (r.data.day && (r.data.day > today() || r.data.day < addDays(today(), -EDIT_DAYS))) throw new UserError('Der Tag liegt außerhalb der letzten 7 Tage', 400);
@@ -265,7 +265,7 @@ export class PerformanceController {
   async reopen(@CurrentUser() user: UserContext, @Param('id', ParseIntPipe) id: number) {
     this.requireSelf(user);
     const emp = await this.employeeOf(user);
-    if (!emp) throw new UserError('Für dein Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
+    if (!emp) throw new UserError('Für Ihr Benutzerkonto ist kein Mitarbeiter hinterlegt', 409);
     await db.execute(sql`SELECT work_order_reopen(${id}, ${emp.id})`);
     return { message: 'Wieder offen' };
   }
