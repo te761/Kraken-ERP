@@ -67,6 +67,11 @@ export interface FieldDef {
   group?: string;
   /** Feld nur zeigen, wenn ein anderes Feld einen Wert hat, z. B. { isCompany: false }; Liste = einer der Werte. */
   showIf?: Record<string, unknown>;
+  /**
+   * Vorschlag im Formular beim Anlegen, bei Datumsfeldern auch „heute“ oder „heute+7“ (web/src/format.ts, relativeDay). Nur
+   * Oberfläche: API und Import müssen den Wert weiter selbst angeben. Eine Vorbelegung unter „Anpassen“ geht vor.
+   */
+  prefill?: string;
   /** Technisches Feld: nicht in Formular und Liste zeigen (z. B. von der Datenbank gepflegte Sperre). */
   hidden?: boolean;
   /** char: Vorschläge zum Auswählen, die Eingabe bleibt frei (z. B. vorhandene Menüs) */

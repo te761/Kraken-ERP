@@ -155,6 +155,15 @@ test.describe('Handy, neu anlegen', () => {
     await expect(page.locator('.form-message.error')).toBeInViewport();
   });
 
+  test('Bautagesbericht: Datum ist mit heute vorbelegt, ein mitgegebener Tag geht vor', async ({ page }) => {
+    await page.goto('/m/work_report/new');
+    const today = await page.evaluate(() => new Date().toLocaleDateString('sv-SE'));
+    await expect(field(page, 'date')).toHaveValue(today);
+    // so öffnet „Mein Tag“ den Bericht für einen anderen Tag
+    await page.goto('/m/work_report/new?default.date=2026-03-02');
+    await expect(field(page, 'date')).toHaveValue('2026-03-02');
+  });
+
   test('Uhrzeiten haben die Uhrzeit-Auswahl', async ({ page }) => {
     await page.goto('/m/work_report/new');
     await expect(field(page, 'workStart')).toHaveAttribute('type', 'time');

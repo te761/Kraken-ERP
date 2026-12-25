@@ -126,7 +126,7 @@ export class RecordsController {
           custom: f.custom ? true : undefined,
           // Feldrecht: ohne das Recht bleiben die Werte leer (außer in der eigenen Zeile) – die Oberfläche blendet sie dann aus
           restricted: f.restricted ? { canSee: canSeeField(user, f), self: f.restricted.self } : undefined,
-          default: t.default !== undefined ? t.default : staticDefault(m, key),
+          default: t.default !== undefined ? t.default : (f.prefill ?? staticDefault(m, key)),
         })),
       }));
   }
