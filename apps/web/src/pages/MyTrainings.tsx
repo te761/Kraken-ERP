@@ -153,35 +153,37 @@ export function MyTrainings() {
           <section aria-label="Nachweise">
             <h2 className="mt-h">Meine Nachweise</h2>
             {!d.done.length && <p className="muted">Noch keine.</p>}
-            <table className="lms-table">
-              <thead>
-                <tr>
-                  <th>Schulung</th>
-                  <th>Am</th>
-                  <th>Gültig bis</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {d.done.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      {c.title}
-                      {c.score != null && <small className="muted"> · {c.score} %</small>}
-                    </td>
-                    <td>{formatDate(c.completedOn)}</td>
-                    <td>{!c.verified ? <span className="pill tone-warn">wird geprüft</span> : c.validUntil ? <span className={c.validUntil < now ? 'lms-expired' : ''}>{formatDate(c.validUntil)}</span> : 'unbefristet'}</td>
-                    <td className="right">
-                      {c.verified && (
-                        <button type="button" className="btn small" onClick={() => void openPdf(`/lms/completions/${c.id}/certificate`)}>
-                          <Award size={14} aria-hidden /> Bescheinigung
-                        </button>
-                      )}
-                    </td>
+            {d.done.length > 0 && (
+              <table className="lms-table">
+                <thead>
+                  <tr>
+                    <th>Schulung</th>
+                    <th>Am</th>
+                    <th>Gültig bis</th>
+                    <th />
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {d.done.map((c) => (
+                    <tr key={c.id}>
+                      <td>
+                        {c.title}
+                        {c.score != null && <small className="muted"> · {c.score} %</small>}
+                      </td>
+                      <td>{formatDate(c.completedOn)}</td>
+                      <td>{!c.verified ? <span className="pill tone-warn">wird geprüft</span> : c.validUntil ? <span className={c.validUntil < now ? 'lms-expired' : ''}>{formatDate(c.validUntil)}</span> : 'unbefristet'}</td>
+                      <td className="right">
+                        {c.verified && (
+                          <button type="button" className="btn small" onClick={() => void openPdf(`/lms/completions/${c.id}/certificate`)}>
+                            <Award size={14} aria-hidden /> Bescheinigung
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
             {!upload && !!d.external.length && (
               <button type="button" className="btn" onClick={() => setUpload({ courseId: '', completedOn: now, validUntil: '', file: null })}>
                 <Upload size={16} aria-hidden /> Externen Nachweis hochladen

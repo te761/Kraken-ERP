@@ -57,7 +57,7 @@ Projekts und die der Aufgabe des Einsatzes; erledigte und archivierte zählen ni
 - „… gilt erst ab 05.01.2027“ – der Einsatz beginnt vor der Gültigkeit,
 - „… gültig nur bis 31.01.2027“ – der Einsatz endet danach (auch bei abgelaufenen Genehmigungen).
 
-Auf der **Plantafel** ist der Einsatz rot markiert (der Mauszeiger auf dem Balken zeigt den Grund), im **Kalender** der
+Auf der **Plantafel** ist der Einsatz rot markiert (Mauszeiger auf dem Balken oder Antippen zeigt den Grund), im **Kalender** der
 Einsatzplanung hervorgehoben. Kraken prüft neu, sobald der Einsatz verschoben oder einem anderen Projekt bzw. einer
 anderen Aufgabe zugeordnet wird und sobald sich an einer Genehmigung des Projekts etwas ändert (Stand, Gültigkeit,
 „vor Arbeitsbeginn nötig“, Aufgabe, Löschen). Der Hinweis verhindert nichts – geplant werden darf auch vorher, z. B.

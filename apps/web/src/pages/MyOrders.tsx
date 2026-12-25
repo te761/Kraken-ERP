@@ -77,11 +77,11 @@ export function MyOrders() {
         </p>
       )}
       {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
-      {d && !d.employee && <p className="banner error">Für dein Benutzerkonto ist kein Mitarbeiter hinterlegt.</p>}
+      {d && !d.employee && <p className="banner error">Für Ihr Benutzerkonto ist kein Mitarbeiter hinterlegt.</p>}
       {d?.employee && (
         <>
           <h2 className="perf-h">Zu erledigen ({d.todo.length})</h2>
-          {d.todo.length === 0 && <p className="muted">Dir ist aktuell kein Auftrag zugeteilt.</p>}
+          {d.todo.length === 0 && <p className="muted">Ihnen ist aktuell kein Auftrag zugeteilt.</p>}
           <ul className="perf-list">
             {d.todo.map((o) => (
               <li key={o.id} className="card perf-card ord-card">

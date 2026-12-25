@@ -159,12 +159,16 @@ export class DashboardsController {
              col_description(format('public.%I', c.table_name)::regclass, c.ordinal_position) AS comment
       FROM information_schema.columns c JOIN pg_tables p ON p.tablename = c.table_name AND p.schemaname = 'public'
       WHERE c.table_schema = 'public' ORDER BY c.table_name, c.ordinal_position`)).rows as { t: string; c: string; type: string; nullable: boolean; comment: string | null }[];
+    // direkt aus dem Katalog: dieselbe Auskunft über information_schema brauchte bei 550 Verweisen über 5 Sekunden
     const fks = (await db.execute(sql`
-      SELECT tc.table_name AS t, kcu.column_name AS c, ccu.table_name AS rt, ccu.column_name AS rc
-      FROM information_schema.table_constraints tc
-      JOIN information_schema.key_column_usage kcu ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema
-      JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-      WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'`)).rows as { t: string; c: string; rt: string; rc: string }[];
+      SELECT t.relname::text AS t, a.attname::text AS c, rt.relname::text AS rt, ra.attname::text AS rc
+      FROM pg_constraint k
+      JOIN pg_class t ON t.oid = k.conrelid
+      JOIN pg_class rt ON rt.oid = k.confrelid
+      CROSS JOIN LATERAL unnest(k.conkey, k.confkey) AS u(col, ref)
+      JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.col
+      JOIN pg_attribute ra ON ra.attrelid = k.confrelid AND ra.attnum = u.ref
+      WHERE k.contype = 'f' AND k.connamespace = 'public'::regnamespace`)).rows as { t: string; c: string; rt: string; rc: string }[];
     const fk = new Map(fks.map((f) => [`${f.t}.${f.c}`, `${f.rt}.${f.rc}`]));
     const tables = new Map<string, { name: string; model: string | null; label: string | null; app: string | null; columns: unknown[] }>();
     for (const c of cols) {

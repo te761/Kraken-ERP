@@ -61,7 +61,7 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
     case 'html':
       return (
         <Suspense fallback={<div className="rich-body ro-rich muted">Editor wird geladen …</div>}>
-          <RichText id={id} value={str} onChange={onChange} />
+          <RichText id={id} label={field.label} value={str} onChange={onChange} />
         </Suspense>
       );
     case 'int':
@@ -120,6 +120,8 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
     case 'secret':
       return <input id={id} type="password" autoComplete="new-password" value={str === '***' ? '' : str} placeholder={field.type === 'secret' ? 'unverändert' : undefined} onChange={(e) => onChange(e.target.value)} />;
     default: {
+      // Uhrzeit HH:MM: am Handy das Auswahlrad statt der Buchstabentastatur
+      if (field.widget === 'time') return <input id={id} type="time" value={str} onChange={(e) => onChange(e.target.value || null)} />;
       if (field.widget === 'scan') return <ScanInput id={id} value={str} maxLength={field.maxLength} onChange={(v) => onChange(v)} />;
       const type = field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : field.type === 'url' ? 'url' : 'text';
       // Vorschläge (z. B. vorhandene Menüs): auswählen oder frei eingeben

@@ -118,3 +118,45 @@ test('Rechner: Abschnitte sind immer offen', async ({ page }) => {
   await expect(page.locator('.sheet-section h2').first()).toBeVisible();
   await expect(page.locator('.sheet-section .fold')).toHaveCount(0);
 });
+
+test.describe('Handy, neu anlegen', () => {
+  test.use(as('monteur'));
+
+  test('Speichern ist beim Blättern immer erreichbar, Felder lösen keinen Zoom aus', async ({ page }) => {
+    await page.goto('/m/vehicle_accident/new');
+    const button = page.getByRole('button', { name: 'Speichern', exact: true });
+    await expect(button).toHaveCount(1);
+    for (const y of [0, 600, 99999]) {
+      await page.evaluate((top) => window.scrollTo(0, top), y);
+      await expect(button).toBeInViewport({ ratio: 1 });
+    }
+    // unter 16px vergrößert das iPhone die Seite beim Antippen
+    const small = await page.locator('main input:not([type=checkbox]), main select, main textarea').evaluateAll((all) => all.filter((e) => parseFloat(getComputedStyle(e).fontSize) < 16).length);
+    expect(small).toBe(0);
+  });
+
+  test('Was erst das System füllt, fehlt beim Anlegen; Ausfüllbares bleibt', async ({ page }) => {
+    await page.goto('/m/material_request/new');
+    await expect(page.locator('.sheet [data-field]').first()).toBeVisible();
+    await expect(page.locator('.sheet .ro', { hasText: /^—$/ })).toHaveCount(0);
+    const { data: meta } = await api(page, 'GET', '/meta');
+    const fields = meta.find((m: { name: string }) => m.name === 'material_request').fields;
+    const open = fields.filter((f: any) => !f.readonly && !f.hidden && !f.formHidden && !f.showIf && !f.viewIf && !f.restricted && f.type !== 'one2many');
+    expect(open.length).toBeGreaterThan(3);
+    for (const f of open) await expect(page.locator(`[data-field="${f.key}"]`), f.key).toHaveCount(1);
+  });
+
+  test('Nach einer Ablehnung steht das bemängelte Feld im Bild, die Meldung auch', async ({ page }) => {
+    await page.goto('/m/vehicle_accident/new');
+    await expect(page.locator('main textarea')).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 99999));
+    await page.getByRole('button', { name: 'Speichern', exact: true }).click();
+    await expect(page.locator('.field-error').first()).toBeInViewport();
+    await expect(page.locator('.form-message.error')).toBeInViewport();
+  });
+
+  test('Uhrzeiten haben die Uhrzeit-Auswahl', async ({ page }) => {
+    await page.goto('/m/work_report/new');
+    await expect(field(page, 'workStart')).toHaveAttribute('type', 'time');
+  });
+});

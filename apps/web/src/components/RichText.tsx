@@ -8,12 +8,12 @@ import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table
 import { Bold, Heading2, Heading3, Italic, List, ListOrdered, Minus, Quote, Redo2, Table as TableIcon, Undo2 } from 'lucide-react';
 import { useEffect } from 'react';
 
-export function RichText({ id, value, onChange }: { id?: string; value: string; onChange: (html: string) => void }) {
+export function RichText({ id, label, value, onChange }: { id?: string; label?: string; value: string; onChange: (html: string) => void }) {
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true } }), Table.configure({ resizable: false }), TableRow, TableHeader, TableCell],
     content: value || '',
     onUpdate: ({ editor: e }) => onChange(e.isEmpty ? '' : e.getHTML()),
-    editorProps: { attributes: { class: 'rich-body', ...(id ? { id } : {}), 'aria-multiline': 'true', role: 'textbox' } },
+    editorProps: { attributes: { class: 'rich-body', ...(id ? { id } : {}), ...(label ? { 'aria-label': label } : {}), 'aria-multiline': 'true', role: 'textbox' } },
   });
   // Wert von außen (z. B. Verwerfen) übernehmen
   useEffect(() => {

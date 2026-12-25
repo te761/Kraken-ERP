@@ -198,7 +198,7 @@ export function OrderPlanner() {
         </button>
       </div>
 
-      <div className="fleet-table-wrap">
+      <div className="fleet-table-wrap" tabIndex={0} role="region" aria-label="Tabelle, seitlich verschiebbar">
         <table className="fleet-table">
           <thead>
             <tr>

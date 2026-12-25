@@ -100,7 +100,7 @@ export function PerformanceOverview() {
       {d && d.people.length > 0 && (
         <>
           <h2 className="perf-h">Mitarbeiter im laufenden Monat</h2>
-          <div className="card perf-table">
+          <div className="card perf-table" tabIndex={0} role="region" aria-label="Tabelle, seitlich verschiebbar">
             <table>
               <thead>
                 <tr>

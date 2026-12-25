@@ -195,14 +195,14 @@ function AppMenu({ app }: { app: AppDef }) {
   const shown = app.entries.slice(0, fits);
   const more = app.entries.slice(fits);
   const { pathname } = useLocation();
-  // Übersichten, unter deren Adresse andere Menüpunkte liegen: nur bei genauer Adresse hervorheben
-  const exact = (e: AppDef['entries'][number]) => ['/dashboards', '/schulungen', '/qm'].includes(e.to);
+  // Liegt ein Menüpunkt unter der Adresse eines anderen (Aufträge zuteilen /auftraege, Meine Aufträge /auftraege/meine), zählt der genauere
+  const current = app.entries.filter((e) => e.to !== '/' && matchPath({ path: e.to, end: false }, pathname)).sort((a, b) => b.to.length - a.to.length)[0]?.to;
   // offene Seite steckt unter „Mehr“: dann „Mehr“ hervorheben, sonst zeigt die Leiste nicht, wo man ist
-  const inMore = more.some((e) => matchPath({ path: e.to, end: exact(e) }, pathname));
+  const inMore = more.some((e) => e.to === current);
   const item = (e: AppDef['entries'][number]) => (
-    <NavLink key={e.to} to={e.to} end={exact(e)}>
+    <Link key={e.to} to={e.to} className={e.to === current ? 'active' : undefined} aria-current={e.to === current ? 'page' : undefined}>
       {e.label}
-    </NavLink>
+    </Link>
   );
   return (
     <>

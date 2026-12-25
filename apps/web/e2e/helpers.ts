@@ -98,6 +98,10 @@ export async function fillField(page: Page, f: FieldMeta): Promise<'ok' | 'nicht
       await input.fill('e2e-geheim-1');
       return 'ok';
     default:
+      if ((await input.getAttribute('type')) === 'time') {
+        await input.fill('07:00');
+        return 'ok';
+      }
       await input.fill(unique().slice(0, f.maxLength ?? 60));
       return 'ok';
   }
