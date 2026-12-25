@@ -4,6 +4,7 @@
  * lassen sich aus Listen einfügen. Darunter: von Hand ausführen und das Ergebnis sehen.
  * Die Prüfung macht der Server beim Speichern (automation/spec.ts) – Fehler erscheinen oben im Editor.
  */
+import { NumberInput } from './NumberInput';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useId, useState } from 'react';
 import { api, FieldMeta, ModelMeta } from '../api';
@@ -451,7 +452,9 @@ function ValueInput(props: { field: FieldMeta; value: string; onChange: (v: stri
   const placeholder = value.includes('{{');
   const orPlaceholder = props.suggest.some((g) => g.items.length) ? ' oder Platzhalter' : '';
   let input: ReactNode;
-  if (placeholder) input = <input value={value} onChange={(e) => props.onChange(e.target.value)} />;
+  // Platzhalter zeigt das Zahlenfeld unverändert
+  if (f.type === 'money' || f.type === 'decimal') input = <NumberInput inputMode="text" value={value} minDigits={0} onChange={props.onChange} />;
+  else if (placeholder) input = <input value={value} onChange={(e) => props.onChange(e.target.value)} />;
   else if ((f.type === 'selection' || f.type === 'multiselect') && f.options) {
     input = props.multi || f.type === 'multiselect' ? (
       <Chips options={f.options} value={value ? value.split(',') : []} onChange={(v) => props.onChange(v.join(','))} add="+ Wert" />

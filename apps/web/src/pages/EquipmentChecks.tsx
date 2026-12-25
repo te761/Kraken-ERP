@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError, ListResult, openPdf, Rec } from '../api';
 import { PageHead } from '../components/PageHead';
 import { useCameraScanner } from '../scanner';
+import { toNumber } from '../number';
 
 /**
  * Prüfungen der Arbeitsmittel (Arbeitssicherheit › Prüfungen): Prüfliste nach Zustand, Gerät per Nummer oder Kamera finden,
@@ -59,10 +60,9 @@ const fmtDate = (v: unknown) => (v ? new Date(`${String(v).slice(0, 10)}T12:00:0
 const fmtNum = (v: number, digits = 3) => v.toLocaleString('de-DE', { maximumFractionDigits: digits });
 /** Eingabe mit Komma oder Punkt */
 const parse = (s: string) => {
-  const t = s.trim().replace(/\s/g, '');
-  if (!t) return null;
-  const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t);
-  return Number.isFinite(n) && n >= 0 ? n : NaN;
+  if (!s.trim()) return null;
+  const n = toNumber(s);
+  return n >= 0 ? n : NaN;
 };
 const where = (r: Rec) => {
   const d = (r._display ?? {}) as Record<string, string>;

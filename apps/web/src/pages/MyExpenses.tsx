@@ -5,6 +5,7 @@ import { api, ApiError, fileToUpload, fileUrl, openPdf } from '../api';
 import { FilePick, RestoredNote, useKeptForm, type Picked } from '../components/KeptForm';
 import { Dropdown } from '../components/Layout';
 import { PageHead } from '../components/PageHead';
+import { toNumber } from '../number';
 
 /**
  * „Meine Spesen“ (mobil zuerst): Verpflegung, Fahrten, Auslöse und Belege eintragen und einreichen –
@@ -226,10 +227,7 @@ const dateFmt = new Intl.DateTimeFormat('de-DE', {
 });
 const de = (iso: string) => dateFmt.format(new Date(`${iso.slice(0, 10)}T12:00:00`));
 const todayIso = () => new Date().toLocaleDateString('sv-SE');
-const num = (s: string) => {
-  const n = Number(s.replace(',', '.'));
-  return Number.isFinite(n) ? n : NaN;
-};
+const num = toNumber;
 const km = (n: number) => n.toLocaleString('de-DE', { maximumFractionDigits: 1 });
 const blankAdvance = (): AdvanceForm => ({ name: '', destination: '', countryId: '', projectId: '', startDay: todayIso(), endDay: todayIso(), amount: '', reason: '' });
 const blankTrip = (): TripForm => ({

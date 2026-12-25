@@ -5,6 +5,7 @@ import { api, ApiError, fileToUpload, fileUrl } from '../api';
 import { FilePick, RestoredNote, useKeptForm, type Picked } from '../components/KeptForm';
 import { Dropdown } from '../components/Layout';
 import { PageHead } from '../components/PageHead';
+import { toNumber } from '../number';
 
 /**
  * „Tanken und Kilometer“ (mobil zuerst): Tankung mit Beleg-Foto eintragen, Kilometerstand melden,
@@ -111,10 +112,7 @@ interface Form {
   files: Picked[];
 }
 
-const num = (s: string) => {
-  const n = Number(s.replace(',', '.'));
-  return Number.isFinite(n) ? n : 0;
-};
+const num = (s: string) => toNumber(s) || 0;
 const de = (v: string | number | null | undefined, digits = 2) => (v === null || v === undefined || v === '' ? '–' : Number(v).toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 const dateDe = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
 const STATUS: Record<string, string> = { imported: 'neu', merged: 'ergänzt', duplicate: 'doppelt', nomatch: 'kein Fahrzeug', invalid: 'ungültig' };

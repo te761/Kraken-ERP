@@ -3,6 +3,7 @@ import { ChangeEvent, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError, fileToUpload } from '../api';
 import { PageHead } from '../components/PageHead';
+import { toNumber } from '../number';
 
 /**
  * Bankabgleich: Kontoauszug (camt.053/052/054) einlesen, Eindeutiges ordnet Kraken selbst zu,
@@ -341,7 +342,7 @@ function OpenItemSearch(props: { kind: 'in' | 'out'; free: number; date: string;
   const items = useMemo(() => data?.items ?? [], [data]);
 
   if (choice) {
-    const pay = Number(amount.replace(',', '.')) || 0;
+    const pay = toNumber(amount) || 0;
     const diff = Math.round((choice.amount - pay) * 100) / 100;
     const skontoOk = !!choice.skontoUntil && props.date <= choice.skontoUntil && diff > 0 && diff <= (choice.skontoAmount ?? 0) + 0.01;
     // Kunde hat 15 % Bauabzugsteuer einbehalten: Rest = 15 % von Zahlung plus Rest (die Datenbank prüft genauso)

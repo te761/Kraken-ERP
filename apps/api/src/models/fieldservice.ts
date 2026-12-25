@@ -79,7 +79,7 @@ export const workReportModel = defineModel({
         ['storm', 'Wind / Sturm'],
       ],
     },
-    temperature: { label: 'Temperatur (°C)', type: 'int', group: 'main' },
+    temperature: { label: 'Temperatur (°C)', type: 'int', widget: 'signed', group: 'main' },
     activities: { label: 'Ausgeführte Arbeiten', type: 'text', search: true, group: 'work' },
     obstacles: { label: 'Behinderungen und Besonderheiten', type: 'text', group: 'work' },
     lineIds: { label: 'Leistungen und Material', type: 'one2many', relation: 'work_report_line', inverse: 'reportId', group: 'lines' },

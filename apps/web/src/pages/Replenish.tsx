@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { PageHead } from '../components/PageHead';
+import { toNumber } from '../number';
 
 /**
  * Nachbestellen: erreichte Meldebestände, gruppiert wie die Belege, die daraus entstehen – je Lieferant und Lieferort
@@ -55,11 +56,6 @@ interface Doc {
 const n3 = (v: string | number | null) => (v == null || v === '' ? '—' : Number(v).toLocaleString('de-DE', { maximumFractionDigits: 3 }));
 const eur = (v: number) => v.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
 const price = (v: string | null) => (v == null ? '—' : Number(v).toLocaleString('de-DE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 4 }));
-/** Eingabe mit Komma oder Punkt; mit Komma sind Punkte Tausendertrennzeichen (wie bei den LV-Preisen) */
-const parse = (s: string) => {
-  const t = s.trim();
-  return Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t);
-};
 const toInput = (v: string) => Number(v).toLocaleString('de-DE', { maximumFractionDigits: 3, useGrouping: false });
 
 export function Replenish() {
@@ -82,12 +78,12 @@ export function Replenish() {
   const groups = list.data?.groups ?? [];
   const can = (g: Group) => !g.blocked && (g.kind === 'buy' ? list.data?.can.buy : list.data?.can.refill);
   const qtyOf = (l: Line) => qty[l.ruleId] ?? toInput(l.qty);
-  const valid = (l: Line) => parse(qtyOf(l)) > 0;
+  const valid = (l: Line) => toNumber(qtyOf(l)) > 0;
   const picked = (g: Group) => (can(g) ? g.lines.filter((l) => !off.has(l.ruleId) && valid(l)) : []);
-  const amount = (l: Line) => (l.price == null || !valid(l) ? 0 : Math.round(parse(qtyOf(l)) * Number(l.price) * 100) / 100);
+  const amount = (l: Line) => (l.price == null || !valid(l) ? 0 : Math.round(toNumber(qtyOf(l)) * Number(l.price) * 100) / 100);
   const run = (gs: Group[]) => {
     setDone(null);
-    create.mutate(gs.flatMap((g) => picked(g).map((l) => ({ ruleId: l.ruleId, qty: parse(qtyOf(l)) }))));
+    create.mutate(gs.flatMap((g) => picked(g).map((l) => ({ ruleId: l.ruleId, qty: toNumber(qtyOf(l)) }))));
   };
   const allPicked = groups.flatMap(picked);
   const toggle = (id: number) =>

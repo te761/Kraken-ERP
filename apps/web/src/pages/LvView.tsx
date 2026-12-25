@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { api, download, openPdf } from '../api';
 import { PageHead } from '../components/PageHead';
+import { parseNumber } from '../number';
 
 /**
  * Leistungsverzeichnis eines Angebots: Titel, Positionen und Hinweise mit Ordnungszahl, Zwischensummen und Zusammenstellung.
@@ -37,11 +38,8 @@ const eur = (n: number) => n.toLocaleString('de-DE', { style: 'currency', curren
 const qty = (s: string) => Number(s).toLocaleString('de-DE', { maximumFractionDigits: 2 });
 /** Eingabe wie „1.234,50“ oder „1234.5“ → „1234.50“; leer/ungültig → null */
 export function parsePrice(text: string): string | null {
-  const t = text.replace(/\s|€/g, '');
-  if (!t) return '0.00';
-  const normal = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t;
-  if (!/^-?\d+(\.\d+)?$/.test(normal)) return null;
-  return Number(normal).toFixed(2);
+  const n = parseNumber(text);
+  return n === null ? null : Number(n).toFixed(2);
 }
 
 const STATE: Record<string, string> = { draft: 'Angebot', sent: 'Angebot versendet', confirmed: 'Beauftragt', done: 'Abgeschlossen', cancel: 'Storniert' };
