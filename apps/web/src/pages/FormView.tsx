@@ -319,6 +319,10 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   }
 
   const phone = usePhone();
+  // Handy: nach einer Ablehnung zum ersten bemängelten Feld, sonst steht der Hinweis außerhalb des Bildes
+  useEffect(() => {
+    if (phone && Object.keys(fieldErrors).length) document.querySelector('#record-form .field-error')?.closest('.field, .sheet-section')?.scrollIntoView({ block: 'center' });
+  }, [phone, fieldErrors]);
   const folding = useSections(def.name, isNew);
   const [unfolded, setUnfolded] = useState<string[]>([]); // Abschnitte, die auch leere Felder zeigen
 
@@ -340,8 +344,14 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   // Handy: Abschnitte lassen sich zuklappen. Ganz leere sind es von selbst (Listen und Editoren nie: ob etwas drin ist, wissen
   // nur sie). Maßgeblich ist der gespeicherte Stand, damit beim Ausfüllen nichts zugeht; ein Abschnitt mit Fehler ist immer offen.
   const blank = (f: FieldMeta) => !['one2many', 'json', 'signature', 'password', 'secret'].includes(f.type) && (record?.[f.key] == null || record[f.key] === '' || record[f.key] === false || (Array.isArray(record[f.key]) && !(record[f.key] as unknown[]).length));
-  const foldable = phone && sections.length > 1;
-  const view = sections.map((s) => {
+  // Beim Anlegen am Handy: Was erst das System füllt (Nummer, „Freigegeben am“, „Mängel 0“), fehlt noch ganz und kostet nur Weg
+  const pending = (f: FieldMeta) => {
+    const v = values[f.key];
+    return isNew && phone && !!f.readonly && !fieldErrors[f.key] && !['one2many', 'json', 'signature'].includes(f.type) && (v == null || v === '' || v === false || Number(v) === 0);
+  };
+  const shown = sections.map((s) => ({ ...s, fields: s.fields.filter((f) => !pending(f)) })).filter((s) => s.fields.length);
+  const foldable = phone && shown.length > 1;
+  const view = shown.map((s) => {
     const empty = !isNew && s.fields.every(blank);
     const wrong = s.fields.some((f) => Object.keys(fieldErrors).some((k) => k === f.key || k.startsWith(`${f.key}.`)));
     const typed = !isNew && s.fields.some((f) => f.key in draft);
@@ -367,6 +377,19 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   /** 0 = Standard-PDF des Bereichs, sonst Dokumentvorlage */
   const print = (document: number) =>
     openPdf(`/models/${def.name}/${id}/pdf${document ? `?document=${document}` : ''}`).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }));
+
+  const saveButtons = canEdit && (
+    <>
+      <button type="submit" form="record-form" className="btn primary" disabled={!dirty || save.isPending}>
+        {save.isPending ? 'Speichert …' : 'Speichern'}
+      </button>
+      {dirty && !isNew && (
+        <button type="button" className="btn" onClick={() => { setDraft({}); setDraftDisplay({}); setFieldErrors({}); setMessage(null); }}>
+          Verwerfen
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div className="page form-page">
@@ -398,18 +421,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                   {runningKey === a.key ? 'Bitte warten …' : a.label}
                 </button>
               ))}
-          {canEdit && (
-            <>
-              <button type="submit" form="record-form" className="btn primary" disabled={!dirty || save.isPending}>
-                {save.isPending ? 'Speichert …' : 'Speichern'}
-              </button>
-              {dirty && !isNew && (
-                <button type="button" className="btn" onClick={() => { setDraft({}); setDraftDisplay({}); setFieldErrors({}); setMessage(null); }}>
-                  Verwerfen
-                </button>
-              )}
-            </>
-          )}
+          {!phone && saveButtons}
           {!isNew &&
             (def.documents?.length ? (
               <Dropdown className="btn-menu print-menu" closeOnPick label="Drucken" disabled={dirty} title={dirty ? 'Erst speichern' : 'Welches Dokument?'}>
@@ -457,7 +469,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
       </PageHead>
 
       {message && (
-        <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
+        <p className={`banner form-message ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
           {message.text}
         </p>
       )}
@@ -636,6 +648,8 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
         {!isNew && id && <History def={def} id={id} canNote={(def.access.note ?? def.access.write) && !locked} />}
         {dialog && <ActionDialog action={dialog} record={{ ...values, id: Number(id) }} defaultsUrl={`/models/${def.name}/${id}/actions/${dialog.key}/defaults`} onRun={(input) => runAction(dialog, input)} onClose={() => setDialog(null)} />}
       </div>
+      {/* Handy: Speichern bleibt am unteren Rand, statt nach langem Ausfüllen wieder nach oben zu müssen */}
+      {phone && saveButtons && (isNew || dirty) && <div className="save-bar">{saveButtons}</div>}
     </div>
   );
 }

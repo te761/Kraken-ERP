@@ -1298,6 +1298,42 @@ input[type='checkbox'] {
   font: 400 0.82rem var(--font);
   color: var(--ink-3);
 }
+/* Handy: Speichern am unteren Rand, Meldung unter der Menüleiste – beides bleibt beim Blättern sichtbar */
+.save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  padding: 0.6rem 0 calc(0.6rem + env(safe-area-inset-bottom));
+  background: var(--surface);
+  /* über die ganze Breite, ohne die Seite zu verbreitern */
+  box-shadow: 0 0 0 100vmax var(--surface);
+  clip-path: inset(0 -100vmax);
+}
+.save-bar .btn {
+  min-height: 2.75rem;
+}
+.save-bar .btn.primary {
+  flex: 1;
+  justify-content: center;
+  text-align: center;
+}
+.form-page:has(> .save-bar) {
+  padding-bottom: 0;
+}
+@media (max-width: 640px) {
+  .form-message {
+    position: sticky;
+    top: calc(var(--topbar-h) + 0.4rem);
+    z-index: 16;
+  }
+  .form-page .field {
+    scroll-margin: 8rem 0 6rem;
+  }
+}
+
 .spare-fields {
   min-height: 2rem;
   margin-top: 0.4rem;
@@ -8959,4 +8995,31 @@ button.vl-section-head:hover {
 }
 .review-day .exp-row-actions {
   margin-top: 0.6rem;
+}
+
+/*
+ * Finger statt Maus: Unter 16px Schrift vergrößert das iPhone die ganze Seite, sobald man ein Feld antippt, und bleibt so.
+ * !important, weil viele Bauteile eigene kleinere Größen setzen; die größeren stehen darunter.
+ */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea,
+  .rich-body[contenteditable='true'] {
+    font-size: 16px !important;
+  }
+
+  .scan-manual input,
+  .scan-field input,
+  .scan-field select {
+    font-size: 1.1rem !important;
+  }
+
+  .perf-entry input {
+    font-size: 1.25rem !important;
+  }
+
+  .code-input {
+    font-size: 1.35rem !important;
+  }
 }

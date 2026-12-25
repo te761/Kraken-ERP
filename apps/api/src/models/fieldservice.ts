@@ -62,8 +62,8 @@ export const workReportModel = defineModel({
       through: { table: workReportCrew, from: 'reportId', to: 'employeeId' },
       group: 'main',
     },
-    workStart: { label: 'Arbeitsbeginn', type: 'char', maxLength: 5, group: 'main', help: 'HH:MM' },
-    workEnd: { label: 'Arbeitsende', type: 'char', maxLength: 5, group: 'main', help: 'HH:MM' },
+    workStart: { label: 'Arbeitsbeginn', type: 'char', maxLength: 5, group: 'main', widget: 'time' },
+    workEnd: { label: 'Arbeitsende', type: 'char', maxLength: 5, group: 'main', widget: 'time' },
     breakMinutes: { label: 'Pause (Minuten)', type: 'int', group: 'main' },
     weather: {
       label: 'Wetter',
