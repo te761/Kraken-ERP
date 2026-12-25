@@ -43,7 +43,7 @@ Die Administratoren bekommen nach dem Update einmal einen Hinweis in der App.
 
 # Abhängigkeiten
 
-- In der API sind die Unterabhängigkeiten von `exceljs` (`unzipper`, `uuid`, `glob`) auf behobene Versionen angehoben, ebenso das `esbuild` des veralteten Laders, den `drizzle-kit` noch mitbringt, aber nicht mehr nutzt (`overrides` in `apps/api/package.json`; nur Entwicklungswerkzeug).
+- In der API sind die Unterabhängigkeiten von `exceljs` (`unzipper`, `uuid`, `glob`) auf behobene Versionen angehoben, ebenso `domutils` (über `mailparser` und `htmlparser2`; die gemeldeten Funktionen ruft Kraken nicht auf) und das `esbuild` des veralteten Laders, den `drizzle-kit` noch mitbringt, aber nicht mehr nutzt (`overrides` in `apps/api/package.json`; nur Entwicklungswerkzeug).
 
 
 ## Korrekturen aus der Logik-Prüfung

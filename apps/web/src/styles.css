@@ -1291,6 +1291,11 @@ input[type='checkbox'] {
   font: 400 0.82rem var(--font);
   color: var(--ink-3);
 }
+.spare-fields {
+  min-height: 2rem;
+  margin-top: 0.4rem;
+  font-size: 0.88rem;
+}
 .fold-all {
   justify-self: end;
   min-height: 2rem;

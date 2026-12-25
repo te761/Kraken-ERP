@@ -1,4 +1,5 @@
 import { api, expect, field, test, unique } from './helpers';
+import { as } from './rollen';
 
 /* Platz sparen, ohne etwas zu verstecken: leere Spalten in Listen, zugeklappte Abschnitte am Handy */
 
@@ -76,6 +77,39 @@ test.describe('Handy', () => {
     await expect(field(page, 'name')).toBeHidden();
     await page.getByRole('button', { name: 'Speichern', exact: true }).click();
     await expect(field(page, 'name')).toBeVisible();
+  });
+});
+
+test.describe('Handy, nur lesen', () => {
+  test.use(as('monteur'));
+
+  test('Formular: leere Felder ohne Schreibrecht sind ausgeblendet und lassen sich zeigen', async ({ page }) => {
+    await page.goto('/m/task/1');
+    const main = page.locator('.sheet-section').filter({ has: page.locator('[data-field="name"]') });
+    const parent = page.locator('[data-field="parentId"]');
+    await expect(main.locator('[data-field="projectId"]')).toBeVisible();
+    await expect(parent).toHaveCount(0);
+
+    await main.getByRole('button', { name: /leere?s? Felde?r? anzeigen/ }).click();
+    await expect(parent).toBeVisible();
+    await main.getByRole('button', { name: /ausblenden/ }).click();
+    await expect(parent).toHaveCount(0);
+  });
+
+  test('Formular: Was man ausfüllen darf, bleibt auch leer sichtbar', async ({ page }) => {
+    const { data } = await api(page, 'GET', '/models/work_report?f.state=draft&limit=1');
+    const id = data.items[0].id;
+    const { data: meta } = await api(page, 'GET', '/meta');
+    const fields = meta.find((m: { name: string }) => m.name === 'work_report').fields;
+    const plain = fields.filter((f: any) => !f.readonly && !f.hidden && !f.showIf && !f.viewIf && !f.formHidden && ['char', 'text', 'decimal', 'int'].includes(f.type)).map((f: any) => f.key);
+    expect(plain.length).toBeGreaterThan(1);
+    // in der Demo sind alle ausgefüllt: für diesen Test leer liefern
+    await page.route(`**/api/models/work_report/${id}`, async (route) => {
+      const r = await route.fetch();
+      await route.fulfill({ response: r, json: { ...(await r.json()), ...Object.fromEntries(plain.map((k: string) => [k, null])) } });
+    });
+    await page.goto(`/m/work_report/${id}`);
+    for (const key of plain) await expect(page.locator(`[data-field="${key}"]`), key).toHaveCount(1);
   });
 });
 

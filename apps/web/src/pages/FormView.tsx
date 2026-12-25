@@ -320,6 +320,7 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
 
   const phone = usePhone();
   const folding = useSections(def.name, isNew);
+  const [unfolded, setUnfolded] = useState<string[]>([]); // Abschnitte, die auch leere Felder zeigen
 
   if (loadError) {
     return (
@@ -345,7 +346,12 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     const wrong = s.fields.some((f) => Object.keys(fieldErrors).some((k) => k === f.key || k.startsWith(`${f.key}.`)));
     const typed = !isNew && s.fields.some((f) => f.key in draft);
     const can = foldable && !!s.label;
-    return { ...s, empty, can, open: !can || wrong || folding.isOpen(s.key, !empty || typed) };
+    // Leeres, das man nicht ausfüllen kann, kostet am Handy nur Weg. Ja/Nein bleibt (auch „Nein“ ist eine Angabe), ebenso ein
+    // Abschnitt, in dem sonst nichts stünde.
+    const idle = phone && !isNew ? s.fields.filter((f) => f.type !== 'bool' && (!canEdit || f.readonly) && blank(f) && !(f.key in draft) && !fieldErrors[f.key]) : [];
+    const spare = idle.length < s.fields.length ? idle : [];
+    const fields = unfolded.includes(s.key) ? s.fields : s.fields.filter((f) => !spare.includes(f));
+    return { ...s, fields, spare: spare.length, empty, can, open: !can || wrong || folding.isOpen(s.key, !empty || typed) };
   });
   const canFold = view.filter((s) => s.can);
   const anyOpen = canFold.some((s) => s.open);
@@ -608,6 +614,16 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
                     record={values}
                   />
                 ),
+              )}
+              {s.spare > 0 && (
+                <button
+                  type="button"
+                  className="link-btn spare-fields"
+                  aria-expanded={unfolded.includes(s.key)}
+                  onClick={() => setUnfolded((u) => (u.includes(s.key) ? u.filter((k) => k !== s.key) : [...u, s.key]))}
+                >
+                  {s.spare === 1 ? '1 leeres Feld' : `${s.spare} leere Felder`} {unfolded.includes(s.key) ? 'ausblenden' : 'anzeigen'}
+                </button>
               )}
             </section>
           ))}
