@@ -155,8 +155,71 @@ test.describe('Handy, neu anlegen', () => {
     await expect(page.locator('.form-message.error')).toBeInViewport();
   });
 
+  test('Bautagesbericht: Datum ist mit heute vorbelegt, ein mitgegebener Tag geht vor', async ({ page }) => {
+    await page.goto('/m/work_report/new');
+    const today = await page.evaluate(() => new Date().toLocaleDateString('sv-SE'));
+    await expect(field(page, 'date')).toHaveValue(today);
+    // so öffnet „Mein Tag“ den Bericht für einen anderen Tag
+    await page.goto('/m/work_report/new?default.date=2026-03-02');
+    await expect(field(page, 'date')).toHaveValue('2026-03-02');
+  });
+
   test('Uhrzeiten haben die Uhrzeit-Auswahl', async ({ page }) => {
     await page.goto('/m/work_report/new');
     await expect(field(page, 'workStart')).toHaveAttribute('type', 'time');
+  });
+});
+
+test.describe('Handy, Datensatz ansehen', () => {
+  test.use(as('monteur'));
+
+  test('Eingebettete Listen: alle Angaben im Bild, auch die Menge', async ({ page }) => {
+    const { data } = await api(page, 'GET', '/models/material_request_line?limit=1');
+    const line = data.items[0];
+    await page.goto(`/m/material_request/${line.requestId}`);
+    const card = page.locator('.o2m tbody tr').first();
+    await expect(card).toBeVisible();
+    await expect(card.locator('td.phone-title')).toHaveCount(1);
+    await card.scrollIntoViewIfNeeded();
+    await expect(card.locator('td[data-label="Menge"]')).toBeInViewport({ ratio: 0.9 });
+    const box = await page.locator('.o2m').first().evaluate((e) => [e.scrollWidth, e.clientWidth]);
+    expect(box[0]).toBeLessThanOrEqual(box[1]);
+  });
+
+  test('Lange eingebettete Liste: erst fünf, der Rest auf Knopfdruck', async ({ page }) => {
+    await page.route('**/api/models/material_request_line?f.requestId=*', async (route) => {
+      const r = await route.fetch();
+      const body = await r.json();
+      const items = Array.from({ length: 12 }, (_, i) => ({ ...body.items[0], id: 900000 + i }));
+      await route.fulfill({ response: r, json: { ...body, items, total: 12 } });
+    });
+    const { data } = await api(page, 'GET', '/models/material_request_line?limit=1');
+    await page.goto(`/m/material_request/${data.items[0].requestId}`);
+    const rows = page.locator('.o2m tbody tr');
+    await expect(rows).toHaveCount(5);
+    await page.getByRole('button', { name: '7 weitere anzeigen' }).click();
+    await expect(rows).toHaveCount(12);
+  });
+
+  test('Kein Abschnitt ohne Inhalt, wenn das Leserecht fehlt', async ({ page }) => {
+    await page.goto('/m/vehicle/1');
+    await expect(page.locator('.sheet-section .fold').first()).toBeVisible();
+    await expect(page.locator('.o2m').first()).toBeVisible();
+    const blank = await page.locator('.sheet-section:not(.is-closed)').evaluateAll((all) => all.filter((s) => s.querySelector('.fold') && !s.querySelector('.field, .o2m, .spare-fields')).map((s) => s.textContent));
+    expect(blank).toEqual([]);
+  });
+});
+
+test.describe('Handy, viele Aktionen', () => {
+  test.use({ ...as('monteur'), storageState: 'e2e/.auth/admin.json' });
+
+  test('Die wichtigste Aktion bleibt, der Rest steht unter „Mehr“', async ({ page }) => {
+    const { data } = await api(page, 'GET', '/models/sale_order?f.state=confirmed&limit=1');
+    await page.goto(`/m/sale_order/${data.items[0].id}`);
+    const bar = page.locator('.page-head .toolbar');
+    await expect(bar.getByRole('button', { name: 'Rechnung erstellen', exact: true })).toBeVisible();
+    await expect(bar.getByRole('button')).toHaveCount(2);
+    await bar.getByRole('button', { name: 'Mehr' }).click();
+    for (const name of ['Stornieren', 'Drucken', 'Löschen']) await expect(bar.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
   });
 });

@@ -27,8 +27,10 @@ export function FieldRow(props: FieldProps) {
   const { field, error } = props;
   const id = useId();
   const wide = ['text', 'html', 'multiselect', 'signature'].includes(field.type);
+  // nur zum Lesen und kurz: am Handy steht der Wert neben der Beschriftung (styles.css)
+  const short = props.readOnly && !wide && field.type !== 'many2many';
   return (
-    <div className={`field${wide ? ' wide' : ''}${error ? ' invalid' : ''}`} data-field={field.key}>
+    <div className={`field${wide ? ' wide' : ''}${short ? ' is-ro' : ''}${error ? ' invalid' : ''}`} data-field={field.key}>
       <label htmlFor={id} className={field.required && !props.readOnly ? 'req' : undefined}>
         {field.label}
       </label>

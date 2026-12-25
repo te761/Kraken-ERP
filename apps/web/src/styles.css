@@ -982,18 +982,18 @@ input[type='checkbox'] {
     box-shadow: none;
     overflow: visible;
   }
-  .records .grid {
+  :is(.records, .o2m) .grid {
     display: block;
     width: 100% !important;
   }
-  .records .grid thead {
+  :is(.records, .o2m) .grid thead {
     display: none;
   }
-  .records .grid tbody {
+  :is(.records, .o2m) .grid tbody {
     display: grid;
     gap: 0.55rem;
   }
-  .records .grid tbody tr {
+  :is(.records, .o2m) .grid tbody tr {
     position: relative;
     display: grid;
     gap: 0.2rem;
@@ -1006,7 +1006,7 @@ input[type='checkbox'] {
     border-color: var(--action);
     background: var(--brand-soft);
   }
-  .records .grid tbody td {
+  :is(.records, .o2m) .grid tbody td {
     display: flex;
     gap: 0.6rem;
     width: auto;
@@ -1019,30 +1019,48 @@ input[type='checkbox'] {
     overflow-wrap: anywhere;
     font-size: 0.92rem;
   }
-  .records .grid tbody td::before {
+  :is(.records, .o2m) .grid tbody td::before {
     content: attr(data-label);
     flex: 0 0 38%;
     color: var(--ink-3);
     font-size: 0.85rem;
   }
-  .records .grid tbody td.phone-title {
+  :is(.records, .o2m) .grid tbody td.phone-title {
     order: -1;
     font-size: 1rem;
     font-weight: 600;
   }
-  .records .grid tbody td.phone-title::before,
-  .records .grid tbody td.select::before {
+  :is(.records, .o2m) .grid tbody td.phone-title::before,
+  :is(.records, .o2m) .grid tbody td.select::before {
     content: none;
   }
-  .records .grid tbody td.phone-off {
+  :is(.records, .o2m) .grid tbody td.phone-off {
     display: none;
   }
-  .records .grid tbody td.select {
+  :is(.records, .o2m) .grid tbody td.select {
     position: absolute;
     top: 0;
     right: 0;
     /* große Tippfläche um das Häkchen */
     padding: 0.75rem;
+  }
+  .o2m .grid {
+    border: 0;
+  }
+  .o2m .grid tbody tr {
+    padding-right: 0.85rem;
+  }
+  .o2m-actions {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  /* Überschriften und Hinweise zwischen den Positionen haben keine Beschriftung */
+  .o2m .grid tbody tr:is(.o2m-section, .o2m-note) {
+    display: flex;
+    background: var(--muted-soft);
+  }
+  .o2m .grid tbody tr:is(.o2m-section, .o2m-note) td::before {
+    content: none;
   }
 }
 
@@ -9021,5 +9039,52 @@ button.vl-section-head:hover {
 
   .code-input {
     font-size: 1.35rem !important;
+  }
+}
+
+/* Handy: Was man nur liest, steht in einer Zeile – Beschriftung links, Wert rechts, wie in den Karten der Listen */
+@media (max-width: 640px) {
+  .sheet .field.is-ro {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 0.6rem;
+    padding: 0.1rem 0;
+  }
+  .sheet .field.is-ro > label {
+    padding-top: 0.27rem;
+    font-size: 0.88rem;
+    overflow-wrap: anywhere;
+    hyphens: auto;
+  }
+  .sheet .field.is-ro .ro:not(.pill) {
+    min-height: 0;
+    padding: 0.2rem 0;
+  }
+  .sheet .field.is-ro .check {
+    margin-top: 0.2rem !important;
+  }
+}
+
+/* Finger statt Maus: kleine Knöpfe mit größerer Tippfläche */
+@media (pointer: coarse) {
+  .btn.small {
+    min-height: 2.4rem;
+  }
+  .combo-clear,
+  .combo-open {
+    width: 2.1rem;
+    height: 2.1rem;
+  }
+  .combo-clear {
+    right: 2.1rem;
+  }
+  .combo-open {
+    right: 0;
+  }
+  .combo input {
+    padding-right: 4.3rem;
+  }
+  .tag button {
+    min-width: 2rem;
+    min-height: 2rem;
   }
 }

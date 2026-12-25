@@ -54,7 +54,7 @@ export const workReportModel = defineModel({
     number: { label: 'Nummer', type: 'char', readonly: true, list: true, search: true, group: 'main' },
     taskId: { label: 'Aufgabe', type: 'many2one', relation: 'task', required: true, list: true, group: 'main' },
     projectId: { label: 'Projekt', type: 'many2one', relation: 'project', readonly: true, list: true, group: 'main' },
-    date: { label: 'Datum', type: 'date', required: true, list: true, group: 'main' },
+    date: { label: 'Datum', type: 'date', required: true, list: true, group: 'main', prefill: 'heute' },
     crewIds: {
       label: 'Kolonne',
       type: 'many2many',
