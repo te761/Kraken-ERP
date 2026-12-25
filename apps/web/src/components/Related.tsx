@@ -3,12 +3,19 @@ import { FormEvent, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, FieldMeta, HistoryEntry, ListResult, ModelMeta } from '../api';
 import { formatDateTime, formatValue } from '../format';
+import { usePhone } from '../sections';
 import { useModel } from '../session';
+
+/** Handy: So viele Karten einer eingebetteten Liste stehen da, der Rest auf Knopfdruck (ein paar mehr lohnen keinen Knopf) */
+const PHONE_ROWS = 5;
+const PHONE_SLACK = 3;
 
 /** Untergeordnete Datensätze (one2many), z. B. Ansprechpartner eines Kunden. */
 export function One2Many({ field, parentId, readOnly = false }: { field: FieldMeta; parentId: number | null; readOnly?: boolean }) {
   const target = useModel(field.relation);
   const navigate = useNavigate();
+  const phone = usePhone();
+  const [all, setAll] = useState(false);
   const filter = `f.${field.inverse}=${parentId}`;
   const { data, isPending, error } = useQuery({
     queryKey: ['list', field.relation, filter],
@@ -33,6 +40,18 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
     .filter(filled)
     .slice(0, 7);
   const ozFirst = cols[0]?.key === 'positionNo';
+  // Handy (Karten statt Tabelle, styles.css): erste Textspalte ist die Überschrift, Leeres entfällt
+  const phoneRole = (f: FieldMeta, r: ListResult['items'][number]) => {
+    const empty = (x: FieldMeta) => r[x.key] === null || r[x.key] === undefined || r[x.key] === '' || r[x.key] === false;
+    if (empty(f)) return 'phone-off';
+    const title = cols.find((x) => x.key !== 'positionNo' && ['char', 'text', 'many2one'].includes(x.type) && !empty(x));
+    if (f === title) return 'phone-title';
+    // z. B. Beschreibung = Name des Produkts: nicht zweimal
+    const text = (x: FieldMeta) => formatValue(x, r[x.key], r._display?.[x.key]);
+    return title && text(f) === text(title) ? 'phone-off' : undefined;
+  };
+  const rows = data?.items ?? [];
+  const short = phone && !all && rows.length > PHONE_ROWS + PHONE_SLACK;
 
   return (
     <div className="o2m">
@@ -48,13 +67,13 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
                 <tr>{cols.map((f) => <th key={f.key}>{f.label}</th>)}</tr>
               </thead>
               <tbody>
-                {data.items.map((r) => {
+                {(short ? rows.slice(0, PHONE_ROWS) : rows).map((r) => {
                   const open = () => navigate(`/m/${target.name}/${r.id}`);
                   const kind = typed ? String(r.displayType ?? 'item') : 'item';
                   return (
                     <tr key={r.id} tabIndex={0} className={kind !== 'item' ? `o2m-${kind}` : undefined} onClick={open} onKeyDown={(e) => e.key === 'Enter' && open()}>
                       {kind === 'item' ? (
-                        cols.map((f) => <td key={f.key}>{f.type === 'bool' ? (r[f.key] ? '✓' : '') : formatValue(f, r[f.key], r._display?.[f.key])}</td>)
+                        cols.map((f) => <td key={f.key} data-label={f.label} className={phoneRole(f, r)}>{f.type === 'bool' ? (r[f.key] ? '✓' : '') : formatValue(f, r[f.key], r._display?.[f.key])}</td>)
                       ) : (
                         <>
                           {ozFirst && <td>{String(r.positionNo ?? '')}</td>}
@@ -71,12 +90,17 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
           )}
           {data && !data.items.length && <p className="muted">Noch keine {field.label}.</p>}
           <div className="o2m-actions">
+            {short && (
+              <button type="button" className="btn small" onClick={() => setAll(true)}>
+                {rows.length - PHONE_ROWS} weitere anzeigen
+              </button>
+            )}
             {target.access.create && !readOnly && (
               <Link className="btn small" to={`/m/${target.name}/new?${defaults}`}>
                 {target.label} hinzufügen
               </Link>
             )}
-            {data && data.total > data.items.length && (
+            {data && !short && data.total > data.items.length && (
               <Link to={`/m/${target.name}?${filter}`}>Alle {data.total} anzeigen</Link>
             )}
           </div>

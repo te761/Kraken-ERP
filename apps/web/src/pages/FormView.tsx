@@ -339,7 +339,10 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   // Felder mit Feldrecht, die der Benutzer nicht sehen darf, nur zeigen, wenn es der eigene Datensatz ist (dann kommen Werte mit)
   const ownRecord = (f: FieldMeta) => !!f.restricted?.self && values[f.restricted.self] === me?.id;
   const visible = (f: FieldMeta) =>
-    !f.hidden && !f.formHidden && (!f.restricted || f.restricted.canSee || ownRecord(f)) && matches(f.showIf, values) && matches(f.viewIf, values);
+    !f.hidden && !f.formHidden &&
+    // Liste eines Bereichs ohne Leserecht: One2Many zeigt nichts, übrig bliebe eine Überschrift ohne Inhalt
+    (f.type !== 'one2many' || !models || models.some((m) => m.name === f.relation)) &&
+    (!f.restricted || f.restricted.canSee || ownRecord(f)) && matches(f.showIf, values) && matches(f.viewIf, values);
   const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
   // Handy: Abschnitte lassen sich zuklappen. Ganz leere sind es von selbst (Listen und Editoren nie: ob etwas drin ist, wissen
   // nur sie). Maßgeblich ist der gespeicherte Stand, damit beim Ausfüllen nichts zugeht; ein Abschnitt mit Fehler ist immer offen.
@@ -378,6 +381,25 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const print = (document: number) =>
     openPdf(`/models/${def.name}/${id}/pdf${document ? `?document=${document}` : ''}`).catch((err) => setMessage({ kind: 'error', text: (err as Error).message }));
 
+  // Handy: Mehr als eine Zeile Knöpfe schiebt den Inhalt aus dem Bild. Dann bleibt der wichtigste stehen, der Rest geht unter „Mehr“.
+  const actions = isNew ? [] : def.actions.filter((a) => matches(a.visibleIf, record));
+  const crowded = phone && !isNew && actions.length + (archive || mayAdjust || mayDelete ? 1 : 0) > 2;
+  const kept = actions.find((a) => a.primary) ?? actions[0];
+  const tucked = (a: ActionMeta) => crowded && a !== kept && a.key !== runningKey;
+  const actionButton = (a: ActionMeta, className?: string) => (
+    <button
+      key={a.key}
+      type="button"
+      className={className}
+      disabled={dirty || runningKey !== null}
+      aria-busy={runningKey === a.key || undefined}
+      title={dirty ? 'Erst speichern' : a.approval ? 'Braucht unter Umständen eine Freigabe – siehe Freigabe-Leiste' : undefined}
+      onClick={() => startAction(a)}
+    >
+      {runningKey === a.key ? 'Bitte warten …' : a.label}
+    </button>
+  );
+
   const saveButtons = canEdit && (
     <>
       <button type="submit" form="record-form" className="btn primary" disabled={!dirty || save.isPending}>
@@ -405,24 +427,10 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
           </>
         }
       >
-          {!isNew &&
-            def.actions
-              .filter((a) => matches(a.visibleIf, record))
-              .map((a) => (
-                <button
-                  key={a.key}
-                  type="button"
-                  className={`btn${a.primary ? ' primary' : ''}`}
-                  disabled={dirty || runningKey !== null}
-                  aria-busy={runningKey === a.key || undefined}
-                  title={dirty ? 'Erst speichern' : a.approval ? 'Braucht unter Umständen eine Freigabe – siehe Freigabe-Leiste' : undefined}
-                  onClick={() => startAction(a)}
-                >
-                  {runningKey === a.key ? 'Bitte warten …' : a.label}
-                </button>
-              ))}
+          {actions.filter((a) => !tucked(a)).map((a) => actionButton(a, `btn${a.primary ? ' primary' : ''}`))}
           {!phone && saveButtons}
           {!isNew &&
+            !crowded &&
             (def.documents?.length ? (
               <Dropdown className="btn-menu print-menu" closeOnPick label="Drucken" disabled={dirty} title={dirty ? 'Erst speichern' : 'Welches Dokument?'}>
                 {[{ id: 0, name: 'Standard' }, ...def.documents].map((d) => (
@@ -442,8 +450,15 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
             </button>
           )}
           {/* Seltenes und Endgültiges nicht neben die täglichen Knöpfe */}
-          {(archive || mayAdjust || mayDelete) && (
+          {(archive || mayAdjust || mayDelete || crowded) && (
             <Dropdown className="btn-menu record-more" closeOnPick label="Mehr" title="Weitere Aktionen">
+              {actions.filter(tucked).map((a) => actionButton(a))}
+              {crowded &&
+                [{ id: 0, name: '' }, ...(def.documents ?? [])].map((d) => (
+                  <button key={d.id} type="button" disabled={dirty} title={dirty ? 'Erst speichern' : undefined} onClick={() => print(d.id)}>
+                    {d.name ? `Drucken: ${d.name}` : 'Drucken'}
+                  </button>
+                ))}
               {archive && (
                 <button type="button" disabled={dirty || save.isPending} title={dirty ? 'Erst speichern' : undefined} onClick={() => save.mutate({ active: false })}>
                   Archivieren
