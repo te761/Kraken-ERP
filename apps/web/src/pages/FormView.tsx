@@ -18,6 +18,7 @@ import { FormLayout, FormLayoutEditor, ListLayout, ListLayoutEditor } from '../c
 import { History, One2Many } from '../components/Related';
 import { displayName, matches, relativeDay } from '../format';
 import { useMeta, useModel, useSession } from '../session';
+import { usePhone, useSections } from '../sections';
 
 export function FormView() {
   const { model = '', id: idParam = '' } = useParams();
@@ -317,6 +318,9 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
     setMessage(null);
   }
 
+  const phone = usePhone();
+  const folding = useSections(def.name, isNew);
+
   if (loadError) {
     return (
       <div className="page">
@@ -332,6 +336,19 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
   const visible = (f: FieldMeta) =>
     !f.hidden && !f.formHidden && (!f.restricted || f.restricted.canSee || ownRecord(f)) && matches(f.showIf, values) && matches(f.viewIf, values);
   const sections = buildSections(def).map((s) => ({ ...s, fields: s.fields.filter(visible) })).filter((s) => s.fields.length);
+  // Handy: Abschnitte lassen sich zuklappen. Ganz leere sind es von selbst (Listen und Editoren nie: ob etwas drin ist, wissen
+  // nur sie). Maßgeblich ist der gespeicherte Stand, damit beim Ausfüllen nichts zugeht; ein Abschnitt mit Fehler ist immer offen.
+  const blank = (f: FieldMeta) => !['one2many', 'json', 'signature', 'password', 'secret'].includes(f.type) && (record?.[f.key] == null || record[f.key] === '' || record[f.key] === false || (Array.isArray(record[f.key]) && !(record[f.key] as unknown[]).length));
+  const foldable = phone && sections.length > 1;
+  const view = sections.map((s) => {
+    const empty = !isNew && s.fields.every(blank);
+    const wrong = s.fields.some((f) => Object.keys(fieldErrors).some((k) => k === f.key || k.startsWith(`${f.key}.`)));
+    const typed = !isNew && s.fields.some((f) => f.key in draft);
+    const can = foldable && !!s.label;
+    return { ...s, empty, can, open: !can || wrong || folding.isOpen(s.key, !empty || typed) };
+  });
+  const canFold = view.filter((s) => s.can);
+  const anyOpen = canFold.some((s) => s.open);
   const title = isNew ? `${def.label} anlegen` : displayName(record, def.displayField);
   // Editor für Formulare und Listen braucht die volle Breite (Verlauf darunter)
   const wide = def.fields.some((f) => f.widget === 'formlayout' || f.widget === 'printlayout' || f.widget === 'printdocument');
@@ -486,9 +503,28 @@ function Form({ def, idParam }: { def: ModelMeta; idParam: string }) {
 
       <div className={`form-layout${wide ? ' wide' : ''}`}>
         <form id="record-form" className="sheet" onSubmit={submit} noValidate inert={isNew && save.isPending}>
-          {sections.map((s) => (
-            <section key={s.key} className={`sheet-section${s.fields.some((f) => f.type === 'one2many' || f.type === 'json') ? ' full' : ''}`}>
-              {s.label && <h2>{s.label}</h2>}
+          {canFold.length > 2 && (
+            <button type="button" className="link-btn fold-all" onClick={() => folding.set(canFold.map((s) => s.key), !anyOpen)}>
+              {anyOpen ? 'Alle zuklappen' : 'Alle aufklappen'}
+            </button>
+          )}
+          {view.map((s) => (
+            <section key={s.key} className={`sheet-section${s.open ? '' : ' is-closed'}${s.fields.some((f) => f.type === 'one2many' || f.type === 'json') ? ' full' : ''}`}>
+              {s.label && (
+                <h2>
+                  {s.can ? (
+                    <button type="button" className="fold" aria-expanded={s.open} onClick={() => folding.set([s.key], !s.open)}>
+                      {s.label}
+                      {s.empty && !s.open && <span className="fold-note">leer</span>}
+                      <svg width="14" height="14" viewBox="0 0 10 10" aria-hidden="true">
+                        <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  ) : (
+                    s.label
+                  )}
+                </h2>
+              )}
               {s.fields.map((f) =>
                 f.type === 'one2many' ? (
                   <One2Many key={f.key} field={f} parentId={id} readOnly={locked || !!f.readonly} />

@@ -140,6 +140,20 @@ export class RecordsController {
     return this.records.list(def, user, { ...listParams(query), sort: query.sort || listSort(def), limit, include });
   }
 
+  /**
+   * Spalten des Boards (z. B. Aufgabenphasen): Name und Reihenfolge sieht jeder, der die Karten sieht – auch ohne Leserecht
+   * auf die Phasen selbst (z. B. Monteur). Ohne sie bliebe sein Board leer.
+   */
+  @Get('models/:model/kanban-columns')
+  async kanbanColumns(@CurrentUser() user: UserContext, @Param('model') model: string) {
+    const def = this.model(model, user, 'read');
+    const relation = def.kanban && def.fields[def.kanban.groupBy]?.relation;
+    const target = relation && isModelOn(relation) ? getModel(relation) : undefined;
+    if (!target) throw new NotFoundException({ message: 'Dieser Bereich hat kein Board mit Phasen' });
+    const { items } = await this.records.list(target, user, { ...listParams({}), sort: listSort(target), limit: 200 });
+    return items.map((r) => ({ id: r.id, title: String(r[target.displayField] ?? ''), folded: !!r.folded, closed: !!r.closed }));
+  }
+
   /** Excel- oder CSV-Export mit denselben Filtern wie die Liste; optional nur ausgewählte Zeilen und Spalten. */
   @Get('models/:model/export')
   async export(

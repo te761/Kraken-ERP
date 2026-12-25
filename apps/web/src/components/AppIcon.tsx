@@ -4,6 +4,7 @@
  */
 import type { CSSProperties } from 'react';
 import {
+  Bell,
   BookOpen,
   Map as MapIcon,
   PlugZap,
@@ -68,6 +69,7 @@ const WideChart = createLucideIcon('WideChart', [
 /** Symbolnamen aus den Modellbeschreibungen (icon: '…') → Linien-Symbol; jedes braucht seine Farbflächen in iconFills.ts */
 const GLYPHS: Record<IconName, LucideIcon> = {
   kraken: LayoutGrid,
+  bell: Bell,
   chart: WideChart,
   map: MapIcon,
   users: Users,

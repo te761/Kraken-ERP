@@ -3,7 +3,9 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
+import { Link } from 'react-router-dom';
 import { PageHead } from '../components/PageHead';
+import { useSession } from '../session';
 
 /** Karte: Projekte und Aufträge mit Standort; Aufträge anklicken oder mit einem Rechteck auswählen und einem Monteur zuteilen. */
 type OrderState = 'open' | 'assigned' | 'done';
@@ -61,7 +63,11 @@ const line = (text: string, cls?: string) => {
 export default function MapView() {
   const qc = useQueryClient();
   const [project, setProject] = useState('');
-  const q = useQuery({ queryKey: ['map', project], queryFn: () => api<Data>(`/map/points${project ? `?projectId=${project}` : ''}`) });
+  // alter Link oder Lesezeichen, obwohl das Modul aus ist
+  const { me } = useSession();
+  const off = !!me && !me.modules?.includes('map');
+  const mayTurnOn = !!me?.permissions.includes('*');
+  const q = useQuery({ queryKey: ['map', project], queryFn: () => api<Data>(`/map/points${project ? `?projectId=${project}` : ''}`), enabled: !off });
   const d = q.data;
   const [shown, setShown] = useState<Record<OrderState | 'projects', boolean>>({ open: true, assigned: true, done: false, projects: true });
   const [picked, setPicked] = useState<Set<number>>(new Set());
@@ -223,8 +229,15 @@ export default function MapView() {
           {message.text}
         </p>
       )}
-      {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
-      {q.isPending && <p className="muted">Karte wird geladen …</p>}
+      {off ? (
+        <div className="empty">
+          <p>Das Modul Karte ist ausgeschaltet.</p>
+          {mayTurnOn && <Link to="/einstellungen/module">Module öffnen</Link>}
+        </div>
+      ) : (
+        q.isError && <p className="banner error">{(q.error as Error).message}</p>
+      )}
+      {q.isPending && !off && <p className="muted">Karte wird geladen …</p>}
       {d && (
         <>
           <div className="map-filter">
@@ -296,7 +309,7 @@ export default function MapView() {
           )}
         </>
       )}
-      <div ref={el} className="map-canvas" role="region" aria-label="Karte mit Projekten und Aufträgen" />
+      <div ref={el} hidden={off || (q.isError && !d)} className="map-canvas" role="region" aria-label="Karte mit Projekten und Aufträgen" />
       {d && d.projects.length + d.orders.length === 0 && <p className="muted">Noch keine Standorte. Adresse am Projekt oder an den Aufträgen eintragen und die Adressen abgleichen.</p>}
     </div>
   );

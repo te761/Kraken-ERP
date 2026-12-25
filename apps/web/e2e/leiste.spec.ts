@@ -39,6 +39,26 @@ test('Mittlere Breite: Menüpunkte haben Vorrang vor Suchfeld und Namen', async 
   await expect(user.locator('.menu-note')).toContainText((await page.locator('.topbar-company-name').textContent())!);
 });
 
+test('Breites Fenster zeigt nie weniger Menüpunkte als ein schmaleres', async ({ page }) => {
+  await page.goto('/m/automation');
+  const entries = page.locator('.topbar-menu > a');
+  const settled = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+  let before = 0;
+  for (const width of [1280, 1440, 1599, 1600, 1700, 1920, 2560]) {
+    await page.setViewportSize({ width, height: 800 });
+    await settled();
+    const n = await entries.count();
+    expect(n, `${width} px`).toBeGreaterThanOrEqual(before);
+    before = n;
+  }
+  // kleines Menü: Platz für Name und Unternehmen
+  await page.setViewportSize({ width: 1600, height: 800 });
+  await expect(page.locator('.topbar-user-name')).toBeHidden();
+  await page.goto('/m/partner');
+  await expect(page.locator('.topbar-user-name')).toBeVisible();
+  await expect(page.locator('.topbar-company-name')).toBeVisible();
+});
+
 test.describe('schmales Handy', () => {
   test.use({ ...as('kolonnenfuehrung'), viewport: { width: 320, height: 640 } });
 

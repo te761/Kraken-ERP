@@ -90,7 +90,7 @@ export function Layout() {
             }
             title={me?.login}
           >
-            {/* Name und Unternehmen stehen nur auf breiten Fenstern in der Leiste */}
+            {/* Name und Unternehmen stehen nur in der Leiste, wenn neben dem Menü Platz ist */}
             <p className="menu-note">
               <strong>{me?.name}</strong>
               {me?.login}
@@ -152,24 +152,38 @@ const MORE_WIDTH = 90;
 /**
  * Wie viele Menüpunkte nebeneinander passen: gemessen an einer unsichtbaren Kopie der Leiste. Eine feste Zahl passte auf
  * schmalen Fenstern nicht („Mehr“ lag unter der Suche) und ließ auf breiten Platz frei.
+ * Passen neben langem Suchfeld und Namen nicht alle, bekommt die Leiste is-tight (styles.css): Menüpunkte gehen vor.
  */
 function useFitting(count: number, key: string) {
   const nav = useRef<HTMLElement>(null);
   const measure = useRef<HTMLDivElement>(null);
   const [fits, setFits] = useState(count);
   useLayoutEffect(() => {
+    const bar = nav.current?.parentElement;
     const update = () => {
-      const room = nav.current?.clientWidth ?? 0;
-      if (!room || !measure.current) return; // Handy: Leiste ausgeblendet
+      if (!nav.current?.clientWidth || !measure.current) return; // Handy: Leiste ausgeblendet
       const ends = Array.from(measure.current.children, (c) => (c as HTMLElement).offsetLeft + (c as HTMLElement).offsetWidth);
-      if ((ends.at(-1) ?? 0) <= room) return setFits(ends.length);
+      const all = ends.at(-1) ?? 0;
+      bar?.classList.remove('is-tight');
+      if (all > nav.current.clientWidth) bar?.classList.add('is-tight');
+      const room = nav.current.clientWidth;
+      if (all <= room) return setFits(ends.length);
       setFits(ends.filter((e) => e <= room - MORE_WIDTH).length);
     };
     update();
-    const ro = new ResizeObserver(update);
+    // erst im nächsten Bild: update() ändert selbst die Breite, die hier beobachtet wird
+    let frame = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    });
     if (nav.current) ro.observe(nav.current);
     if (measure.current) ro.observe(measure.current); // Schrift nachgeladen
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(frame);
+      bar?.classList.remove('is-tight');
+    };
   }, [key, count]);
   return { nav, measure, fits };
 }

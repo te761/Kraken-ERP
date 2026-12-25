@@ -9,9 +9,13 @@
   --brand-soft: #eaf1ff;
   --action: #2563eb;
   --action-hover: #1d4ed8;
+  /* gefüllte Fläche mit weißer Schrift; dunkel kräftiger als die Schriftfarbe --action */
+  --action-fill: #2563eb;
+  --action-fill-hover: #1d4ed8;
   --ink: #0f172a;
   --ink-2: #475569;
-  --ink-3: #64748b;
+  /* leiser Text: auf Weiß, Seite und getönten Flächen mindestens 4,5 : 1 (e2e/kontrast.spec.ts) */
+  --ink-3: #56657b;
   --rail: #141c34;
   --rail-2: #1e2846;
   --rail-ink: #c3cbe0;
@@ -21,7 +25,7 @@
   --line-strong: #cbd5e1;
   --danger: #c0262d;
   --danger-soft: #fdecec;
-  --ok: #15803d;
+  --ok: #147a3a;
   --ok-soft: #e7f6ec;
   --warn: #b45309;
   --warn-soft: #fef3e2;
@@ -59,11 +63,13 @@
 :root:not([data-theme='light']) {
   @media (prefers-color-scheme: dark) {
     --brand-soft: #172447;
-    --action: #4f86f7;
+    --action: #5b8ff8;
     --action-hover: #6b9bff;
+    --action-fill: #2f68e4;
+    --action-fill-hover: #2559cf;
     --ink: #e6ebf5;
     --ink-2: #a3aec4;
-    --ink-3: #8390a8;
+    --ink-3: #97a3ba;
     --rail: #0a1022;
     --rail-2: #18213b;
     --paper: #0d1324;
@@ -257,7 +263,7 @@ td.right {
 }
 .topbar-menu > a.active,
 .topbar .topbar-more.is-current > .dropdown-btn {
-  background: var(--action);
+  background: var(--action-fill);
   color: #fff;
   font-weight: 600;
 }
@@ -314,7 +320,7 @@ td.right {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: var(--action);
+  background: var(--action-fill);
   color: #fff;
   font-size: 0.78rem;
   font-weight: 700;
@@ -452,6 +458,10 @@ td.right {
   margin-top: 0.35rem;
   border-top: 1px solid var(--line);
   border-radius: 0 0 8px 8px;
+}
+/* Zeile für den Hinweis im Menü „Mehr“ */
+.dropdown-panel > .menu-note {
+  margin: 0 0.7rem 0.4rem;
 }
 .menu-note strong {
   display: block;
@@ -609,11 +619,10 @@ td.right {
 
 .crumbs a {
   color: var(--ink-2);
-  text-decoration: none;
 }
 
 .crumbs a:hover {
-  text-decoration: underline;
+  color: var(--action);
 }
 
 .badge {
@@ -724,13 +733,13 @@ input[type='checkbox'] {
 }
 
 .btn.primary {
-  background: var(--action);
-  border-color: var(--action);
+  background: var(--action-fill);
+  border-color: var(--action-fill);
   color: #fff;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: var(--action-hover);
+  background: var(--action-fill-hover);
   border-color: var(--action-hover);
 }
 
@@ -939,6 +948,14 @@ input[type='checkbox'] {
   display: none;
 }
 @media (max-width: 640px) {
+  /* Archiv, Spalten, Mehr und Neu in einer Zeile */
+  .toolbar:has(.list-more) > select {
+    flex: 1 1 5rem;
+    min-width: 0;
+  }
+  .toolbar:has(.list-more) :is(.btn, .dropdown-btn) {
+    padding-inline: 0.7rem;
+  }
   .phone-sort {
     display: flex;
     align-items: center;
@@ -1035,6 +1052,16 @@ input[type='checkbox'] {
   font-size: 0.85rem;
   color: var(--ink-3);
   text-align: right;
+}
+
+.empty-columns {
+  margin-right: 1rem;
+}
+.menu-check-all {
+  margin-top: 0.35rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
 }
 
 /* Spaltenbreite ziehen */
@@ -1230,6 +1257,45 @@ input[type='checkbox'] {
   margin-bottom: 0.6rem;
   border-bottom: 1px solid var(--line);
   color: var(--ink-2);
+}
+
+/* Handy: Abschnitte zuklappen (sections.ts) */
+.sheet-section.is-closed > :not(h2) {
+  display: none;
+}
+.sheet-section.is-closed > h2 {
+  margin-bottom: 0;
+}
+.fold {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fold svg {
+  margin-left: auto;
+  flex: none;
+}
+.fold[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.fold-note {
+  font: 400 0.82rem var(--font);
+  color: var(--ink-3);
+}
+.fold-all {
+  justify-self: end;
+  min-height: 2rem;
+  padding-top: 0.5rem;
+  font-size: 0.88rem;
 }
 
 .field {
@@ -1590,7 +1656,7 @@ input[type='checkbox'] {
   display: grid;
   place-items: center;
   border-radius: 999px;
-  background: #ff3b30;
+  background: #d92d20;
   color: #fff;
   font-size: 0.74rem;
   font-weight: 600;
@@ -1742,7 +1808,11 @@ input[type='checkbox'] {
   background: var(--surface);
 }
 
-.viewswitch a {
+.viewswitch :is(a, button) {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
   padding: 0.3rem 0.8rem;
   min-height: 2.15rem;
   display: inline-flex;
@@ -1752,11 +1822,12 @@ input[type='checkbox'] {
   font-weight: 500;
 }
 
-.viewswitch a + a {
+.viewswitch :is(a, button) + :is(a, button) {
   border-left: 1px solid var(--line-strong);
 }
 
-.viewswitch a[aria-current='page'] {
+.viewswitch a[aria-current='page'],
+.viewswitch button[aria-pressed='true'] {
   background: var(--rail);
   color: #fff;
 }
@@ -2108,6 +2179,20 @@ input[type='checkbox'] {
 .plan .vis-item.proj-6 { background-color: #f4e3f1; border-color: #c27ab5; }
 .plan .vis-item.proj-7 { background-color: #ecebe4; border-color: #9c9884; }
 .plan .vis-item.proj-none { background-color: #eef2f2; border-color: #b9c7c9; }
+/* dunkel: dieselben Töne tief, damit die helle Schrift lesbar bleibt */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    .plan .vis-item.proj-0 { background-color: #1c3566; }
+    .plan .vis-item.proj-1 { background-color: #4a3a16; }
+    .plan .vis-item.proj-2 { background-color: #33304f; }
+    .plan .vis-item.proj-3 { background-color: #24402a; }
+    .plan .vis-item.proj-4 { background-color: #4a2629; }
+    .plan .vis-item.proj-5 { background-color: #233a55; }
+    .plan .vis-item.proj-6 { background-color: #46263f; }
+    .plan .vis-item.proj-7 { background-color: #3a3a32; }
+    .plan .vis-item.proj-none { background-color: var(--muted-soft); }
+  }
+}
 /* Abwesenheiten: schraffiert hinter den Einsätzen, beantragte heller */
 .plan .vis-item.vis-background.leave-bg {
   background: repeating-linear-gradient(135deg, rgb(122 140 143 / 0.22) 0 6px, rgb(122 140 143 / 0.08) 6px 12px);
@@ -2524,7 +2609,7 @@ input[type='checkbox'] {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--action);
+  background: var(--action-fill);
   transition: width 0.2s ease;
 }
 
@@ -2625,7 +2710,7 @@ input[type='checkbox'] {
 }
 
 .fd-seg button.on {
-  background: var(--action);
+  background: var(--action-fill);
   color: #fff;
   font-weight: 600;
 }
@@ -3200,7 +3285,7 @@ select.au-ph {
 }
 
 .scan-modes button.on {
-  background: var(--action);
+  background: var(--action-fill);
   color: #fff;
 }
 
@@ -3467,7 +3552,7 @@ select.au-ph {
 
 .file-xml {
   display: block;
-  margin-top: 0.2rem;
+  min-height: 1.6rem;
   font-size: 0.78rem;
 }
 
@@ -4178,7 +4263,7 @@ select.au-ph {
   display: inline-grid;
   place-items: center;
   border-radius: 999px;
-  background: #ff3b30;
+  background: #d92d20;
   color: #fff;
   font-size: 0.74rem;
   font-weight: 700;
@@ -4287,7 +4372,7 @@ select.au-ph {
   box-shadow: var(--focus);
 }
 .notice.is-unread {
-  border-left-color: #ff3b30;
+  border-left-color: #d92d20;
 }
 .notice:not(.is-unread) strong {
   font-weight: 500;
@@ -4346,7 +4431,7 @@ select.au-ph {
   gap: 0.4rem;
 }
 .bank-tabs button.on {
-  background: var(--action);
+  background: var(--action-fill);
   color: #fff;
 }
 .bank-tabs button:focus-visible {
@@ -4841,7 +4926,7 @@ select.au-ph {
 }
 .area-bars span {
   display: block;
-  background: var(--action);
+  background: var(--action-fill);
   border-radius: 2px 2px 0 0;
 }
 .area-bars span.neg {
@@ -6076,7 +6161,7 @@ select.au-ph {
   }
 }
 .org-members li.is-lead .org-initials {
-  background: var(--action);
+  background: var(--action-fill);
   color: #fff;
 }
 
@@ -6108,7 +6193,7 @@ select.au-ph {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--action);
+  background: var(--action-fill);
 }
 .lost-reasons {
   margin-top: 1.25rem;
@@ -6251,7 +6336,7 @@ select.au-ph {
   transition: transform 0.15s;
 }
 .mod-switch input:checked {
-  background: var(--action);
+  background: var(--action-fill);
 }
 .mod-switch input:checked::after {
   transform: translateX(1.1rem);
@@ -6326,6 +6411,15 @@ select.au-ph {
   }
   .topbar-search kbd {
     display: none;
+  }
+}
+/* breiter, aber das Menü der App passt nicht ganz (Layout.tsx misst): genauso, sonst zeigte es ab 1600 px weniger Punkte als darunter */
+@media (min-width: 1600px) {
+  .topbar.is-tight :is(.topbar-company-name, .topbar-user-name, .topbar-search kbd) {
+    display: none;
+  }
+  .topbar.is-tight .topbar-search {
+    width: 7.5rem;
   }
 }
 @media (max-width: 1100px) {
@@ -6503,7 +6597,7 @@ select.au-ph {
   border-radius: var(--card-radius);
 }
 .dash-grid .react-grid-item.react-grid-placeholder {
-  background: var(--action);
+  background: var(--action-fill);
   opacity: 0.15;
   border-radius: var(--card-radius);
 }
@@ -6839,7 +6933,7 @@ select.au-ph {
   cursor: pointer;
 }
 .seg button.on {
-  background: var(--action);
+  background: var(--action-fill);
   color: #fff;
 }
 .seg button:disabled {
@@ -8409,7 +8503,7 @@ button.vl-section-head:hover {
   right: 0;
   height: 3px;
   border-radius: 2px;
-  background: var(--action);
+  background: var(--action-fill);
 }
 .vl-field.drop-before::before,
 .vl-empty.drop-before::before {

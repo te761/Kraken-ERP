@@ -122,3 +122,26 @@ test.describe('am Handy', () => {
     await expect(item).toHaveCount(0);
   });
 });
+
+test('Liste: Exportieren und Anpassen unter „Mehr“', async ({ page }) => {
+  await page.goto('/m/partner');
+  const more = page.locator('.list-more');
+  await more.getByRole('button', { name: 'Mehr', exact: true }).click();
+  await expect(more.getByRole('link', { name: 'Anpassen' })).toHaveAttribute('href', '/anpassen/partner#liste');
+  const file = page.waitForEvent('download');
+  await more.getByRole('button', { name: /Als Excel exportieren/ }).click();
+  expect((await file).suggestedFilename()).toMatch(/^Kontakte_.*\.xlsx$/);
+  await expect(more.locator('.dropdown-panel')).toHaveCount(0);
+});
+
+test.describe('Handy', () => {
+  test.use(as('monteur'));
+
+  test('Liste: Archiv, Spalten, Mehr und Neu stehen in einer Zeile', async ({ page }) => {
+    await page.goto('/m/work_report');
+    const items = page.locator('.toolbar > select, .toolbar > .menu, .toolbar > .list-more, .toolbar > .btn.primary');
+    await expect(items).toHaveCount(4);
+    const middle = await items.evaluateAll((all) => all.map((e) => e.getBoundingClientRect()).map((r) => r.top + r.height / 2));
+    expect(Math.max(...middle) - Math.min(...middle)).toBeLessThan(4);
+  });
+});

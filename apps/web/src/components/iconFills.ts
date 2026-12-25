@@ -16,6 +16,7 @@ const CLIPBOARD: IconFill = { soft: rect(4, 4, 16, 18, 2), strong: rect(8, 2, 8,
 const CALENDAR_HEAD = 'M3 9V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4z';
 
 export const ICON_FILLS = {
+  bell: { soft: 'M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326z', strong: 'M10.268 21a2 2 0 0 0 3.464 0zM3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673l-1.2-1.527H4.46z' },
   kraken: { soft: rect(14, 3, 7, 7, 1) + rect(3, 14, 7, 7, 1), strong: rect(3, 3, 7, 7, 1) + rect(14, 14, 7, 7, 1) },
   chart: { soft: rect(3.5, 12, 4.5, 9, 1) + rect(16, 8, 4.5, 13, 1), strong: rect(9.75, 3, 4.5, 18, 1) },
   map: {

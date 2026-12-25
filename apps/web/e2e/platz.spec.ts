@@ -1,0 +1,86 @@
+import { api, expect, field, test, unique } from './helpers';
+
+/* Platz sparen, ohne etwas zu verstecken: leere Spalten in Listen, zugeklappte Abschnitte am Handy */
+
+test('Liste: Spalten ohne einen einzigen Wert sind ausgeblendet, mit Hinweis und Weg zurück', async ({ page }) => {
+  // eigener Bereich dieses Tests: nach dem Namen suchen reicht nicht, die Regel gilt für die ganze Liste
+  const head = (label: string) => page.locator('.records thead').getByRole('button', { name: label, exact: true });
+  await page.route('**/api/models/project?*', async (route) => {
+    const r = await route.fetch();
+    const body = await r.json();
+    for (const row of body.items) row.code = null;
+    await route.fulfill({ response: r, json: body });
+  });
+  await page.goto('/m/project');
+  const { data: meta } = await api(page, 'GET', '/meta');
+  const label = meta.find((m: { name: string }) => m.name === 'project').fields.find((f: { key: string }) => f.key === 'code').label;
+
+  await expect(page.locator('.empty-columns')).toContainText(label);
+  await expect(head('Name')).toBeVisible();
+  await expect(head(label)).toHaveCount(0);
+
+  await page.locator('.empty-columns').getByRole('button', { name: 'Einblenden' }).click();
+  await expect(head(label)).toBeVisible();
+  await page.reload();
+  await expect(head(label)).toBeVisible();
+
+  await page.locator('summary', { hasText: 'Spalten' }).click();
+  await page.getByLabel('Leere Spalten ausblenden').check();
+  await expect(head(label)).toHaveCount(0);
+});
+
+test('Liste: Steht die Spalte auf einer anderen Seite vielleicht nicht leer, bleibt sie', async ({ page }) => {
+  await page.route('**/api/models/project?*', async (route) => {
+    const r = await route.fetch();
+    const body = await r.json();
+    for (const row of body.items) row.code = null;
+    await route.fulfill({ response: r, json: { ...body, total: 500 } });
+  });
+  await page.goto('/m/project');
+  await expect(page.locator('.pager')).toBeVisible();
+  await expect(page.locator('.records thead').getByRole('button', { name: 'Kurzbezeichnung', exact: true })).toBeVisible();
+});
+
+test.describe('Handy', () => {
+  test.use({ viewport: { width: 390, height: 800 } });
+
+  test('Formular: leere Abschnitte sind zu, gefüllte offen; die eigene Wahl bleibt', async ({ page }) => {
+    const { data } = await api(page, 'POST', '/models/partner', { name: unique(), city: 'Unna' });
+    await page.goto(`/m/partner/${data.id}`);
+    const fold = (name: string) => page.locator('.sheet-section').getByRole('button', { name });
+    await expect(fold('Adresse')).toHaveAttribute('aria-expanded', 'true');
+    await expect(fold('Kommunikation')).toHaveAttribute('aria-expanded', 'false');
+    await expect(fold('Kommunikation')).toContainText('leer');
+    await expect(field(page, 'email')).toBeHidden();
+
+    await fold('Kommunikation').click();
+    await field(page, 'email').fill('kein-at-zeichen');
+    await fold('Adresse').click();
+    await expect(field(page, 'city')).toBeHidden();
+    await page.reload();
+    await expect(fold('Adresse')).toHaveAttribute('aria-expanded', 'false');
+    await expect(fold('Kommunikation')).toHaveAttribute('aria-expanded', 'true');
+
+    await page.getByRole('button', { name: 'Alle zuklappen' }).click();
+    await expect(page.locator('.sheet-section.is-closed .field').first()).toBeHidden();
+    await expect(fold('Allgemein')).toHaveAttribute('aria-expanded', 'false');
+    await page.getByRole('button', { name: 'Alle aufklappen' }).click();
+    await expect(page.locator('.sheet-section.is-closed')).toHaveCount(0);
+  });
+
+  test('Formular: Ein Fehler öffnet den zugeklappten Abschnitt', async ({ page }) => {
+    await page.goto('/m/partner/new');
+    await expect(page.locator('.sheet-section.is-closed')).toHaveCount(0); // beim Anlegen ist alles offen
+    await field(page, 'city').fill('Unna');
+    await page.locator('.sheet-section').getByRole('button', { name: 'Allgemein' }).click();
+    await expect(field(page, 'name')).toBeHidden();
+    await page.getByRole('button', { name: 'Speichern', exact: true }).click();
+    await expect(field(page, 'name')).toBeVisible();
+  });
+});
+
+test('Rechner: Abschnitte sind immer offen', async ({ page }) => {
+  await page.goto('/m/partner/1');
+  await expect(page.locator('.sheet-section h2').first()).toBeVisible();
+  await expect(page.locator('.sheet-section .fold')).toHaveCount(0);
+});
