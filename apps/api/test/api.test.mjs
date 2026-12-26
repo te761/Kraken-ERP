@@ -5707,10 +5707,10 @@ describe('Vertretung: während einer Abwesenheit entscheidet und erfährt die Ve
   });
 
   test('Genehmigerin fehlt: Antrag geht auch an die Vertretung, die ihn in ihrer Liste sieht und entscheiden darf', async () => {
-    // die Chefin ist krank (gilt sofort)
+    // die Chefin ist krank (gilt sofort); seit einer Woche, damit auch über Feiertage und Wochenende ein Arbeitstag dabei ist
     const sick = types.find((t) => t.kind === 'sick');
-    sickLeave = (await admin.post('/models/leave', { employeeId: chefEmp.id, typeId: sick.id, dateFrom: day(-1), dateTo: day(1) })).data;
-    assert.equal(sickLeave.state, 'approved');
+    sickLeave = (await admin.post('/models/leave', { employeeId: chefEmp.id, typeId: sick.id, dateFrom: day(-7), dateTo: day(1) })).data;
+    assert.equal(sickLeave.state, 'approved', JSON.stringify(sickLeave));
     assert.equal((await sql('SELECT kraken_stand_in($1) AS who', [chefUser.id]))[0].who, vertretungUser.id);
 
     const vacation = types.find((t) => t.kind === 'vacation');

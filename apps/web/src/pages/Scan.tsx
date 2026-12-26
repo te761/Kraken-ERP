@@ -6,6 +6,7 @@ import { Combobox } from '../components/Fields';
 import { PageHead } from '../components/PageHead';
 import { useCameraScanner } from '../scanner';
 import { useModel } from '../session';
+import { parseNumber } from '../number';
 
 /**
  * Scannen (mobil zuerst): QR-Etikett am Lagerplatz, Barcode am Produkt, Kabelstück- oder Belegnummer.
@@ -46,6 +47,8 @@ interface Ref {
 }
 
 const num = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 3 });
+/** getippte Menge für den Server; Ungültiges unverändert, damit er es ablehnt */
+const read = (s: string) => parseNumber(s) ?? s;
 const qtyText = (v: string | number, uom?: string | null) => `${num.format(Number(v))}${uom ? ` ${uom}` : ''}`;
 
 function load<T>(key: string, fallback: T): T {
@@ -242,14 +245,14 @@ export function Scan() {
         method: 'POST',
         body: {
           productId: product.id,
-          quantity: qty,
+          quantity: read(qty),
           fromLocationId: from.id,
           toLocationId: target.id,
           taskId: task?.id ?? null,
           reference: mode === 'take' ? 'Entnahme (Scan)' : 'Umlagerung (Scan)',
         },
       });
-      const text = `${qtyText(qty.replace(',', '.'), product.uom)} ${product.name}: ${from.name} → ${target.name}`;
+      const text = `${qtyText(read(qty), product.uom)} ${product.name}: ${from.name} → ${target.name}`;
       setProduct(null);
       setQty('');
       if (mode === 'move') setTo(null);
@@ -263,7 +266,7 @@ export function Scan() {
     run(async () => {
       const r = await api<{ message: string }>(`/models/cable_piece/${piece!.id}/actions/cut`, {
         method: 'POST',
-        body: { length: qty, taskId: task?.id ?? null, reference: task ? undefined : 'Scan' },
+        body: { length: read(qty), taskId: task?.id ?? null, reference: task ? undefined : 'Scan' },
       });
       setPiece(null);
       setQty('');
@@ -273,8 +276,8 @@ export function Scan() {
   const count = () =>
     run(async () => {
       if (!inventory || !countLoc || !product) throw new Error('Bitte Inventur, Platz und Produkt wählen');
-      await api('/scan/count', { method: 'POST', body: { inventoryId: inventory.id, locationId: countLoc.id, productId: product.id, countedQty: qty } });
-      const text = `${product.name}: ${qtyText(qty.replace(',', '.'), product.uom)} gezählt`;
+      await api('/scan/count', { method: 'POST', body: { inventoryId: inventory.id, locationId: countLoc.id, productId: product.id, countedQty: read(qty) } });
+      const text = `${product.name}: ${qtyText(read(qty), product.uom)} gezählt`;
       setProduct(null);
       setQty('');
       void counted.refetch();

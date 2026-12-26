@@ -4,6 +4,7 @@ import { RichView } from './RichView';
 import { Link } from 'react-router-dom';
 import { api, FieldMeta, ListResult } from '../api';
 import { formatMinutes, formatValue, fromLocalInput, stateTone, toLocalInput } from '../format';
+import { NumberInput } from './NumberInput';
 import { SignatureInput } from './Signature';
 import { useModel } from '../session';
 import { useCameraScanner } from '../scanner';
@@ -67,9 +68,20 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
         </Suspense>
       );
     case 'int':
-      return <input id={id} type="number" step={1} value={str} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
+      // kein type="number": Der Browser machte aus „81.000“ 81. Die Zifferntastatur des iPhones hat kein Minus (widget 'signed')
+      return (
+        <NumberInput
+          id={id}
+          inputMode={field.widget === 'signed' ? 'text' : 'numeric'}
+          value={value}
+          minDigits={0}
+          grouping={false}
+          onChange={(t) => onChange(t === '' ? null : Number.isInteger(Number(t)) ? Number(t) : t)}
+        />
+      );
     case 'money':
-      return <input id={id} inputMode="decimal" className="right num" value={str} onChange={(e) => onChange(e.target.value)} />;
+    case 'decimal':
+      return <NumberInput id={id} className="right num" value={value} minDigits={Math.min(field.digits ?? 2, 2)} onChange={onChange} />;
     case 'bool':
       return (
         <input id={id} type="checkbox" className="check" checked={!!value} disabled={readOnly} onChange={(e) => onChange(e.target.checked)} />
@@ -80,8 +92,7 @@ function FieldInput({ field, value, display, readOnly, onChange, id, record }: F
       return (
         <input id={id} type="datetime-local" step={900} value={toLocalInput(value)} onChange={(e) => onChange(fromLocalInput(e.target.value))} />
       );
-    case 'decimal':
-      return <input id={id} inputMode="decimal" className="right num" value={str} onChange={(e) => onChange(e.target.value)} />;
+
     case 'minutes':
       return (
         <input

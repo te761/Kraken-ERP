@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from 'react';
 import { api, fileToUpload, fileUrl } from '../api';
 import { toLocalInput, fromLocalInput } from '../format';
 import { SignatureInput } from './Signature';
+import { NumberInput } from './NumberInput';
 import { Combobox } from './Fields';
 import { useModel } from '../session';
 
@@ -159,14 +160,14 @@ function FormDataField(props: { field: FormField; value: unknown; readOnly: bool
     case 'int':
       input = (
         <span className="fd-unit">
-          <input
+          <NumberInput
             id={id}
             inputMode={f.type === 'int' ? 'numeric' : 'decimal'}
             className="num"
-            value={str.replace('.', ',')}
+            value={value}
+            minDigits={0}
             readOnly={readOnly}
-            onChange={(e) => {
-              const t = e.target.value.replace(',', '.').trim();
+            onChange={(t) => {
               if (t === '') return onChange(null);
               const n = Number(t);
               onChange(Number.isFinite(n) ? (f.type === 'int' ? Math.trunc(n) : n) : t);

@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError, fileToUpload, fileUrl, ListResult } from '../api';
 import { Combobox } from '../components/Fields';
 import { PageHead } from '../components/PageHead';
+import { toNumber } from '../number';
 
 /**
  * Aufmaßblätter: Sammelscans der ausgefüllten Vordrucke hochladen, Kraken liest sie und ordnet sie dem Beleg zu;
@@ -257,9 +258,9 @@ function SheetReview({ id }: { id: number }) {
           measurementId: target || null,
           lines: [
             ...Object.entries(amounts)
-              .map(([k, v]) => ({ orderLineId: Number(k), quantity: Number(v.replace(',', '.')) || 0 }))
+              .map(([k, v]) => ({ orderLineId: Number(k), quantity: toNumber(v) || 0 }))
               .filter((l) => l.quantity > 0),
-            ...extra.filter((e) => e.description.trim() && Number(e.quantity.replace(',', '.')) > 0).map((e) => ({ orderLineId: null, quantity: Number(e.quantity.replace(',', '.')), description: e.description.trim() })),
+            ...extra.filter((e) => e.description.trim() && toNumber(e.quantity) > 0).map((e) => ({ orderLineId: null, quantity: toNumber(e.quantity), description: e.description.trim() })),
           ],
         },
       }),
