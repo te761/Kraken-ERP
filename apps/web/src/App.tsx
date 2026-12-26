@@ -1,11 +1,12 @@
 import { type ComponentType, lazy, Suspense, useEffect } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Route, Routes, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { FormView } from './pages/FormView';
 import { Kiosk } from './pages/Kiosk';
 import { Home } from './pages/Home';
 import { ListView } from './pages/ListView';
 import { Login } from './pages/Login';
+import { NotFound } from './pages/NotFound';
 import { MyDay } from './pages/MyDay';
 import { useSession } from './session';
 
@@ -225,7 +226,7 @@ function AppRoutes() {
         <Route path="datenmodell" element={<DataModel />} />
         <Route path="m/:model" element={<ListView />} />
         <Route path="m/:model/:id" element={<FormView />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
   );

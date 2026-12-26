@@ -3740,7 +3740,7 @@ describe('Lohnexport DATEV LODAS: Monatsdatei mit Stunden und Abwesenheiten', ()
       '20;01.10.2026;4712;12;42;Mo;4,00;;U;',
     ]);
     assert.match(text, /\* Hinweis: Olaf Ohnenummer: Personalnummer „A-17“ passt nicht zu LODAS/);
-    assert.match(text, /\* Hinweis: Abwesenheitsart „Kind krank“ hat keinen LODAS-Ausfallschlüssel – 1 Tage nicht übergeben/);
+    assert.match(text, /\* Hinweis: Abwesenheitsart „Kind krank“ hat keinen LODAS-Ausfallschlüssel – 1 Tag nicht übergeben/);
     assert.match(r.data.message, /LODAS-Datei für 10\/2026: \d+ Mitarbeiter/);
     // Nachweis mit Datei
     const rec = (await admin.get('/models/payroll_export?limit=5')).data.items[0];

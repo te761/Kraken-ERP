@@ -421,7 +421,7 @@ export async function buildLodasExport(tx: Tx, companyId: number, month: string)
   if (noPayoutWage) warnings.push(`Für ausgezahlte Überstunden fehlt die LODAS-Lohnart (Einstellungen › Unternehmen) – ${noPayoutWage} ${noPayoutWage === 1 ? 'Auszahlung' : 'Auszahlungen'} nicht übergeben, sie bleiben offen.`);
   if (noCenter) warnings.push(`${noCenter} ${noCenter === 1 ? 'Stundenbuchung' : 'Stundenbuchungen'} ohne Kostenstelle (kein Einsatz auf einem Projekt mit Kostenstelle, keine Standard-Kostenstelle) – ohne Kostenstelle übergeben.`);
   for (const [type, n] of missingKey) {
-    warnings.push(`Abwesenheitsart „${type}“ hat keinen LODAS-Ausfallschlüssel – ${String(n).replace('.', ',')} Tage nicht übergeben (Zeiterfassung › Abwesenheitsarten).`);
+    warnings.push(`Abwesenheitsart „${type}“ hat keinen LODAS-Ausfallschlüssel – ${String(n).replace('.', ',')} ${n === 1 ? 'Tag' : 'Tage'} nicht übergeben (Zeiterfassung › Abwesenheitsarten).`);
   }
 
   const text =

@@ -120,7 +120,7 @@ export function PerformanceOverview() {
                     <td className="num">{p.ordersAssigned || '–'}</td>
                     <td className="num">{eur(p.bonus)}</td>
                     <td className="num">{eur(p.approved)}</td>
-                    <td className="num">{p.open ? `${p.open} Tage` : '–'}</td>
+                    <td className="num">{p.open ? `${p.open} ${p.open === 1 ? 'Tag' : 'Tage'}` : '–'}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,3 +1,4 @@
+import { NotFound } from './NotFound';
 import { DuplicateHint } from '../components/DuplicateHint';
 import { PageHead } from '../components/PageHead';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +25,7 @@ export function FormView() {
   const { model = '', id: idParam = '' } = useParams();
   const def = useModel(model);
   const { isPending: metaPending } = useMeta();
-  if (!def) return <div className="page"><p className="muted">{metaPending ? 'Lädt …' : 'Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.'}</p></div>;
+  if (!def) return metaPending ? <div className="page"><p className="muted">Lädt …</p></div> : <NotFound area />;
   // key: beim Wechsel des Datensatzes Formularzustand zurücksetzen
   return <Form key={`${model}/${idParam}`} def={def} idParam={idParam} />;
 }

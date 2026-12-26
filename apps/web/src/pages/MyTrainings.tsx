@@ -191,7 +191,7 @@ export function MyTrainings() {
             )}
           </section>
 
-          {!!d.catalog.length && (
+          {d.catalog.some((c) => !d.open.some((o) => o.courseId === c.id)) && (
             <section aria-label="Weitere Kurse">
               <h2 className="mt-h">Weitere Online-Kurse</h2>
               <ul className="lms-cards">

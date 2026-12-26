@@ -234,7 +234,7 @@ function ReleaseBox({ p, onSubmit, stand, setStand }: { p: Detail; onSubmit: () 
         </p>
       )}
       {r.state === 'changed' && <p className="muted">Der Arbeitsstand weicht von der gültigen Fassung {r.released?.revision} ab. Alle ohne Änderungsrecht sehen weiter die gültige Fassung.</p>}
-      {r.state === 'never' && <p className="muted">Noch keine freigegebene Fassung – es wird der Arbeitsstand gezeigt.</p>}
+      {r.state === 'never' && <p className="muted">Noch keine freigegebene Fassung{p.canEdit && ' – es wird der Arbeitsstand gezeigt'}.</p>}
       {r.open && r.state === 'review' && <p className="muted">Fassung {r.open.revision} wird von {r.open.reviewer} geprüft, danach gibt {r.open.approver} frei.</p>}
       {r.open && r.state === 'approval' && <p className="muted">Fassung {r.open.revision} ist geprüft; {r.open.approver} gibt frei.</p>}
       {r.state === 'rejected' && r.open?.comment && <p className="muted">Rückmeldung: „{r.open.comment}“</p>}
