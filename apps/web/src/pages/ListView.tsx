@@ -1,3 +1,4 @@
+import { NotFound } from './NotFound';
 import { PageHead } from '../components/PageHead';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -31,7 +32,7 @@ export function ListView() {
   const def = useModel(model);
   const { isPending: metaPending } = useMeta();
   const [params] = useSearchParams();
-  if (!def) return <div className="page"><p className="muted">{metaPending ? 'Lädt …' : 'Diesen Bereich gibt es nicht oder Ihnen fehlen die Rechte.'}</p></div>;
+  if (!def) return metaPending ? <div className="page"><p className="muted">Lädt …</p></div> : <NotFound area />;
   const view = params.get('view') ?? def.defaultView;
   // key: Spalten- und Auswahlzustand je Modell neu aufbauen
   if (view === 'kanban' && def.kanban) return <KanbanView key={model} def={def} />;
@@ -588,10 +589,10 @@ function List({ def }: { def: ModelMeta }) {
             ) : filtered ? (
               <p>Kein Eintrag passt zum Filter.</p>
             ) : active === 'false' ? (
-              <p>Keine archivierten {def.labelPlural}.</p>
+              <p>Keine archivierten Einträge.</p>
             ) : (
               <p>
-                Noch keine {def.labelPlural}.{' '}
+                Noch keine Einträge in „{def.labelPlural}“.{' '}
                 {def.access.create && <Link to={`/m/${model}/new`}>{def.label} anlegen</Link>}
               </p>
             )}

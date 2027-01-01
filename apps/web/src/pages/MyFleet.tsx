@@ -126,7 +126,7 @@ export function MyFleet() {
   const odometer = useKeptForm<{ vehicleId: string; day: string; km: string }>('fleet/odometer');
   const { form, setForm } = fueling;
   const { form: km, setForm: setKm } = odometer;
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string; fields?: Record<string, string> } | null>(null);
+  const [message, setMessage] = useState<{ kind: 'ok' | 'warn' | 'error'; text: string; fields?: Record<string, string> } | null>(null);
   const [csv, setCsv] = useState<{ name: string; text: string } | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const fieldErr = (k: string) => message?.fields?.[k];
@@ -167,7 +167,7 @@ export function MyFleet() {
     },
     onSuccess: (r) => {
       fueling.close();
-      setMessage({ kind: 'ok', text: r.message });
+      setMessage({ kind: 'warning' in r && r.warning ? 'warn' : 'ok', text: r.message });
       refresh();
     },
     onError: fail,
@@ -177,7 +177,7 @@ export function MyFleet() {
       odometer.send('melden', (requestId) => api('/fleet/self/odometer', { method: 'POST', body: { vehicleId: Number(k.vehicleId), day: k.day, km: Math.round(num(k.km)) }, requestId })),
     onSuccess: (r) => {
       odometer.close();
-      setMessage({ kind: 'ok', text: r.message });
+      setMessage({ kind: 'warning' in r && r.warning ? 'warn' : 'ok', text: r.message });
       refresh();
     },
     onError: fail,
@@ -219,7 +219,7 @@ export function MyFleet() {
     <div className="page myexp">
       <PageHead icon="truck" app="Fuhrpark" title="Tanken und Kilometer" />
       {message && (
-        <p className={message.kind === 'ok' ? 'banner ok' : 'banner error'} role={message.kind === 'error' ? 'alert' : 'status'}>
+        <p className={`banner ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
           {message.text}
         </p>
       )}
@@ -504,10 +504,8 @@ export function MyFleet() {
             <section className="card fleet-import" aria-label="Kartenabrechnung einlesen">
               <h2>Kartenabrechnung einlesen</h2>
               <p className="muted">CSV-Datei von DKV, Shell, UTA o. ä. Die Spalten werden erkannt, Tankungen anhand von Kartennummer oder Kennzeichen zugeordnet. Schon erfasste Tankungen werden nicht doppelt angelegt, von Hand erfasste ergänzt.</p>
-              <label className="exp-photo">
-                <span>
-                  <Upload size={18} aria-hidden /> CSV-Datei wählen
-                </span>
+              <label className="btn file-btn">
+                <Upload size={18} aria-hidden /> CSV-Datei wählen
                 <input
                   type="file"
                   accept=".csv,.txt,text/csv"
@@ -519,8 +517,8 @@ export function MyFleet() {
                     runImport.mutate({ text: await file.text(), dryRun: true });
                   }}
                 />
-                {csv && <span className="muted">{csv.name}</span>}
               </label>
+              {csv && <p className="muted">{csv.name}</p>}
               {result && (
                 <div aria-live="polite">
                   <p>

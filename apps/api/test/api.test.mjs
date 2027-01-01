@@ -1280,9 +1280,13 @@ describe('Faktura: Angebot, ZUGFeRD, Mahnung, DATEV', () => {
     assert.match(csv[1], /"Umsatz \(ohne Soll\/Haben-Kz\)"/);
     // Januar-Rechnung über 2000 € + 19 % = 2380,00 an Debitor, Erlöskonto 8400
     assert.ok(csv.some((l) => /^2380,00;"S";"EUR";;;;\d+;8400;;1001;/.test(l)), csv.join('\n'));
-    // Gutschrift (Storno) erscheint im Haben, § 13b auf 8337
-    assert.ok(csv.some((l) => /;"H";/.test(l)));
-    assert.ok(csv.some((l) => /;8337;/.test(l)));
+    // Gutschrift (Storno) erscheint im Haben, § 13b auf 8337 – beide tragen das Datum von heute, also das laufende Jahr
+    const year = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }).slice(0, 4);
+    const now = await admin.post('/models/invoice/list-actions/datev', { from: `${year}-01-01`, to: `${year}-12-31`, includeExported: true });
+    assert.equal(now.status, 200, JSON.stringify(now.data));
+    const current = Buffer.from(now.data.file.base64, 'base64').toString('latin1').split('\r\n');
+    assert.ok(current.some((l) => /;"H";/.test(l)));
+    assert.ok(current.some((l) => /;8337;/.test(l)));
   });
 });
 
@@ -3230,10 +3234,17 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     assert.equal(n.status, 201, JSON.stringify(n.data));
     assert.equal(Number(n.data.days), 10, 'Resturlaub laut Konto');
     assert.deepEqual([Number((await y26()).carried), Number((await y26()).expired), Number((await y26()).remaining)], [10, 5, 30]); // 5 vom Übertrag genommen, 5 verfallen
-    assert.equal(Number((await admin.get(`/models/employee/${tina.id}`)).data.vacationDaysLeft), 30);
+    // am Mitarbeiter steht das Konto des laufenden Jahres
+    const shown = async () => Number((await admin.get(`/models/employee/${tina.id}`)).data.vacationDaysLeft);
+    const thisYear = async () => Number((await pgc.query('SELECT remaining FROM leave_vacation_balance($1, $2)', [tina.id, Number(today.slice(0, 4))])).rows[0].remaining);
+    const before = await shown();
+    assert.equal(before, await thisYear());
+    if (today < '2027') assert.equal(before, 30);
     // Korrektur (z. B. Zusatzurlaub) wirkt sofort
     assert.equal((await admin.post('/models/leave_adjustment', { employeeId: tina.id, year: 2026, days: '5', reason: 'Zusatzurlaub' })).status, 201);
-    assert.equal(Number((await admin.get(`/models/employee/${tina.id}`)).data.vacationDaysLeft), 35);
+    assert.equal(Number((await y26()).remaining), 35);
+    assert.equal(await shown(), await thisYear());
+    if (today < '2027-04') assert.equal(await shown(), before + 5, 'auch als Übertrag aus 2026');
     // Feiertage zählen nicht: 21.12.2026–08.01.2027 = 13 Arbeitstage (25./26.12. und 1.1. frei)
     const c = await admin.post('/models/leave', { employeeId: tina.id, typeId: types.vacation, dateFrom: '2026-12-21', dateTo: '2027-01-08' });
     assert.equal(Number(c.data.days), 13);
@@ -3740,7 +3751,7 @@ describe('Lohnexport DATEV LODAS: Monatsdatei mit Stunden und Abwesenheiten', ()
       '20;01.10.2026;4712;12;42;Mo;4,00;;U;',
     ]);
     assert.match(text, /\* Hinweis: Olaf Ohnenummer: Personalnummer „A-17“ passt nicht zu LODAS/);
-    assert.match(text, /\* Hinweis: Abwesenheitsart „Kind krank“ hat keinen LODAS-Ausfallschlüssel – 1 Tage nicht übergeben/);
+    assert.match(text, /\* Hinweis: Abwesenheitsart „Kind krank“ hat keinen LODAS-Ausfallschlüssel – 1 Tag nicht übergeben/);
     assert.match(r.data.message, /LODAS-Datei für 10\/2026: \d+ Mitarbeiter/);
     // Nachweis mit Datei
     const rec = (await admin.get('/models/payroll_export?limit=5')).data.items[0];
@@ -4900,7 +4911,7 @@ describe('Geschäftsbereiche, Projektvorlagen mit Fristen, Geräte beim Kunden, 
     const xml = await (await fetch(`${BASE}/attachments/${files.find((f) => f.purpose === 'xrechnung').id}`, { headers: { authorization: `Bearer ${token}` } })).text();
     assert.match(xml, /<ram:CategoryCode>Z<\/ram:CategoryCode>/);
     // DATEV: KOST1 aus dem Geschäftsbereich (Feld 37)
-    const ex = await admin.post('/models/invoice/list-actions/datev', { from: '2026-01-01', to: '2026-12-31' });
+    const ex = await admin.post('/models/invoice/list-actions/datev', { from: `${posted.data.record.invoiceDate.slice(0, 4)}-01-01`, to: `${posted.data.record.invoiceDate.slice(0, 4)}-12-31` });
     const rows = Buffer.from(ex.data.file.base64, 'base64').toString('latin1').split('\r\n');
     assert.match(rows[1], /;"KOST1 - Kostenstelle"$/);
     const mine = rows.filter((r) => r.includes(`"${posted.data.record.number}"`));
@@ -5630,9 +5641,11 @@ describe('Serviceverträge: Laufzeit, Kündigung, wiederkehrende Rechnungen, Ter
     const due = (await contract({ name: 'fällig', startDate: monthsAgo(3), billingMonths: '3', serviceMonths: '3', serviceLeadDays: 30 })).data;
     await admin.post('/models/service_contract_line', { contractId: due.id, description: 'Quartalspauschale', quantity: '1', unitPrice: '30', taxRate: '19' });
     await act(due.id, 'activate');
+    // Verträge früherer Tests haben feste Daten: Was davon inzwischen ausgelaufen ist, endet in diesem Lauf mit
+    const [{ n: expired }] = await sql(`SELECT count(*)::int AS n FROM service_contracts WHERE (state = 'notice' OR (state = 'active' AND coalesce(renew_months, 0) = 0)) AND end_date < $1`, [iso(new Date())]);
     const r = await admin.post('/models/service_contract/list-actions/run_due', {});
     assert.equal(r.status, 200, JSON.stringify(r.data));
-    assert.match(r.data.message, /2 Rechnungen als Entwurf, 1 Termin angelegt, 1 verlängert, 1 beendet/);
+    assert.match(r.data.message, new RegExp(`2 Rechnungen als Entwurf, 1 Termin angelegt, 1 verlängert, ${expired} beendet`));
     const x = await get(renew.id);
     assert.equal(x.state, 'active');
     assert.ok(x.endDate > iso(new Date()), 'Laufzeit reicht in die Zukunft');
@@ -5713,8 +5726,9 @@ describe('Vertretung: während einer Abwesenheit entscheidet und erfährt die Ve
     assert.equal(sickLeave.state, 'approved', JSON.stringify(sickLeave));
     assert.equal((await sql('SELECT kraken_stand_in($1) AS who', [chefUser.id]))[0].who, vertretungUser.id);
 
+    // mehrere Tage, damit auch rund um Feiertage (Karfreitag) ein Arbeitstag dabei ist
     const vacation = types.find((t) => t.kind === 'vacation');
-    request = (await admin.post('/models/leave', { employeeId: staffEmp.id, typeId: vacation.id, dateFrom: workday(20), dateTo: workday(20) })).data;
+    request = (await admin.post('/models/leave', { employeeId: staffEmp.id, typeId: vacation.id, dateFrom: workday(20), dateTo: workday(25) })).data;
     assert.equal(request.state, 'requested');
     assert.equal(request.approverId, chefUser.id);
 
@@ -5761,7 +5775,7 @@ describe('Vertretung: während einer Abwesenheit entscheidet und erfährt die Ve
     // zweiter Antrag, Chefin wieder da
     assert.equal((await admin.post(`/models/leave/${sickLeave.id}/actions/cancel`, {})).status, 200);
     const vacation = types.find((t) => t.kind === 'vacation');
-    const next = (await admin.post('/models/leave', { employeeId: staffEmp.id, typeId: vacation.id, dateFrom: workday(40), dateTo: workday(40) })).data;
+    const next = (await admin.post('/models/leave', { employeeId: staffEmp.id, typeId: vacation.id, dateFrom: workday(40), dateTo: workday(45) })).data;
     assert.equal(next.state, 'requested', JSON.stringify(next));
     assert.ok(!(await vertretung.get('/leave/approvals')).data.some((a) => a.id === next.id));
     assert.equal((await vertretung.post(`/leave/approvals/${next.id}`, { decision: 'approve' })).status, 403);
@@ -9479,7 +9493,8 @@ describe('Leistungsvorgaben: Kontingent, Tagesvorgabe, Tagesleistung, Bonus, Fre
     assert.equal((await dieter.get('/performance/overview')).data.quotas.find((x) => x.id === big.id).status, 'behind');
     assert.equal((await admin.patch(`/models/work_quota/${big.id}`, { active: false })).status, 200);
     const p = o.people.find((x) => x.name === 'Max Leistung');
-    assert.ok(p.quantity >= 46 && p.approved >= 9);
+    // je Monat: Am Monatsersten zählt die Leistung von gestern (20) schon zum Vormonat
+    assert.ok(p.quantity >= (ago(1).slice(0, 7) === ago(0).slice(0, 7) ? 46 : 26) && p.approved >= 9, JSON.stringify(p));
   });
 
   test('Lohnexport: freigegebener Bonus als Betrag mit eigener Lohnart; ohne Lohnart Hinweis; danach gesperrt', async () => {
@@ -10609,7 +10624,12 @@ describe('Einkauf und Vertrieb (Issue #21): Freitextpositionen, DATEV-Übergabe,
     r = await act('invoice', old, 'post');
     assert.equal(r.status, 200, JSON.stringify(r.data));
     assert.match(r.data.message, new RegExp(`Achtung: das Rechnungsdatum ${dmy(addDays(today, -45))} liegt 45 Tage zurück – fällig seit \\d\\d\\.\\d\\d\\.\\d{4}`));
-    assert.match(r.data.message, new RegExp(`die Rechnung ${nowNumber} vom ${dmy(today)} hat ein späteres Datum – die Nummern stehen nicht in Datumsfolge`));
+    // Nummern laufen je Jahr: Bis Mitte Februar liegt die alte Rechnung im Vorjahr, die von heute zählt dann nicht
+    if (addDays(today, -45).slice(0, 4) === today.slice(0, 4)) {
+      assert.match(r.data.message, new RegExp(`die Rechnung ${nowNumber} vom ${dmy(today)} hat ein späteres Datum – die Nummern stehen nicht in Datumsfolge`));
+    } else {
+      assert.ok(!r.data.message.includes(nowNumber), r.data.message);
+    }
     const notes = (await pgc.query(`SELECT body FROM messages WHERE model = 'invoice' AND record_id = $1`, [old])).rows.map((m) => m.body).join('\n');
     assert.match(notes, /liegt 45 Tage zurück/);
   });
