@@ -50,10 +50,13 @@ const monthStart = (offsetMonths = 0) => {
 };
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const isoDow = (d: string) => ((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
-/** die letzten n Werktage (Mo–Fr) vor heute, älteste zuerst */
+/** Feiertage am Sitz der Firma (Vorjahr bis nächstes Jahr), gefüllt beim Start */
+const holidays = new Set<string>();
+const isWorkday = (d: string) => isoDow(d) <= 5 && !holidays.has(d);
+/** die letzten n Arbeitstage (Mo–Fr ohne Feiertage) vor heute, älteste zuerst */
 function pastWorkdays(n: number): string[] {
   const out: string[] = [];
-  for (let i = 1; out.length < n && i < 200; i++) if (isoDow(day(-i)) <= 5) out.push(day(-i));
+  for (let i = 1; out.length < n && i < 200; i++) if (isWorkday(day(-i))) out.push(day(-i));
   return out.reverse();
 }
 /** Ausbildungsbeginn: der letzte 1. August, der lange genug her ist, damit alle Demo-Zeiten danach liegen */
@@ -61,10 +64,10 @@ function trainingStart(): string {
   const year = Number(day(-90).slice(0, 4));
   return day(-90) >= `${year}-08-01` ? `${year}-08-01` : `${year - 1}-08-01`;
 }
-/** die nächsten n Werktage (Mo–Fr) ab heute + offset Tage */
+/** die nächsten n Arbeitstage ab heute + offset Tage */
 function futureWorkdays(n: number, offset: number): string[] {
   const out: string[] = [];
-  for (let i = offset; out.length < n && i < offset + 200; i++) if (isoDow(day(i)) <= 5) out.push(day(i));
+  for (let i = offset; out.length < n && i < offset + 200; i++) if (isWorkday(day(i))) out.push(day(i));
   return out;
 }
 
@@ -140,6 +143,10 @@ export class Showcase {
     this.admin = { id: Number(admin.id), name: String(admin.name), login: String(admin.login), companyId: this.companyId, companyIds: companies, permissions: new Set(['*']) };
 
     await this.section('Grundeinstellungen, Benutzer und Rollen', () => this.basics());
+    // nach den Grundeinstellungen: dort steht das Bundesland
+    const year = Number(day().slice(0, 4));
+    const free = await q(sql`SELECT h.day::text AS day FROM companies c, generate_series(${year - 1}::int, ${year + 1}::int) y, kraken_holidays(y, c.holiday_state) h WHERE c.id = ${this.companyId}`);
+    for (const h of free) holidays.add(String(h.day));
     await this.section('Vorlagenpaket Energie/Netzbau', () => this.packages());
     await this.section('Vertrieb (Leads)', () => this.sales());
     await this.section('Aufträge, Aufmaß und Rechnungen', () => this.billing());

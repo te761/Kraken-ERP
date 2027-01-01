@@ -3263,6 +3263,64 @@ describe('Abwesenheiten: Urlaub beantragen und genehmigen, Krankmeldung, Urlaubs
     assert.ok([400, 409].includes(fixed.status), JSON.stringify(fixed.data));
   });
 
+  test('Urlaub über den Jahreswechsel: offene Anträge mindern den Übertrag, verfallender Übertrag reicht nur bis zum Stichtag', async () => {
+    const year = Number(today.slice(0, 4));
+    const mk = async (firstName, entryDate) => (await admin.post('/models/employee', { firstName, lastName: 'Jahreswechsel', weeklyHours: '40', entryDate, vacationDays: '30' })).data.id;
+    const ask = (employeeId, dateFrom, dateTo) => admin.post('/models/leave', { employeeId, typeId: types.vacation, dateFrom, dateTo });
+    const left = async (id, y) => Number((await pgc.query('SELECT remaining FROM leave_vacation_balance($1, $2)', [id, y])).rows[0].remaining);
+    // 1. dieselben Tage im alten und im neuen Jahr (Reihenfolge der Genehmigung egal)
+    const [a, b] = [year + 1, year + 2];
+    const emp = await mk('Ole', `${a}-01-01`);
+    await pgc.query(`INSERT INTO leave_adjustments (employee_id, year, days, reason) VALUES ($1, $2, -25, 'schon genommen')`, [emp, a]);
+    assert.equal(await left(emp, a), 5);
+    const dec = await ask(emp, `${a}-12-01`, `${a}-12-07`); // 5 Arbeitstage
+    assert.equal(dec.status, 201, JSON.stringify(dec.data));
+    assert.equal(Number(dec.data.days), 5);
+    let r = await ask(emp, `${b}-06-15`, `${b}-08-10`); // über 30 Tage
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Nicht genug Resturlaub ${b} \\(frei: 30,0 Tage`));
+    // umgekehrt: erst das neue Jahr mit Übertrag verplant, dann ein Antrag im alten
+    assert.equal((await act(admin, 'leave', dec.data.id, 'reject', { reason: 'Test' })).status, 200);
+    const full = await ask(emp, `${b}-06-15`, `${b}-07-31`);
+    assert.equal(full.status, 201, JSON.stringify(full.data));
+    const over = 35 - Number(full.data.days); // so viel Übertrag bliebe noch frei
+    assert.ok(over >= 0 && over < 5, `Tage ${full.data.days}`);
+    r = await ask(emp, `${a}-12-01`, `${a}-12-07`);
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, new RegExp(`Übertrag ist ${b} schon verplant, dort fehlten dann ${5 - over},0 Tage`));
+    // 2. Übertrag mit Hinweis: vor dem Stichtag nutzbar, danach nicht
+    const two = await mk('Ida', `${year - 1}-01-01`);
+    await pgc.query(`INSERT INTO leave_adjustments (employee_id, year, days, reason) VALUES ($1, $2, 0.5, 'Konto ab dem Vorjahr')`, [two, year - 1]);
+    assert.equal((await admin.post('/models/vacation_notice', { employeeId: two, year: year - 1, notifiedOn: `${year - 1}-11-02` })).status, 201);
+    r = await ask(two, `${year}-06-15`, `${year}-08-10`);
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.match(r.data.message, /Nicht genug Resturlaub/);
+    if (today <= `${year}-03-31`) assert.match(r.data.message, new RegExp(`Übertrag aus dem Vorjahr verfällt am 31\\.03\\.${year}`));
+    assert.equal((await ask(two, `${year}-02-01`, `${year}-02-26`)).status, 201, 'bis zum Stichtag aus dem Übertrag');
+    r = await ask(two, `${year}-07-01`, `${year}-07-31`);
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+  });
+
+  test('Urlaubskonto ohne Einträge: Wer später eintrat als die Einführung, behält den Rest im neuen Jahr; davor bleibt es unbekannt', async () => {
+    await pgc.query('BEGIN');
+    try {
+      const carried = async (entry, created, y) => {
+        const { rows: [e] } = await pgc.query(`INSERT INTO employees (first_name, last_name, entry_date, vacation_days, created_at) VALUES ('Neu', 'Übertrag', $1, 30, $2) RETURNING id`, [entry, created]);
+        const { rows: [b] } = await pgc.query(`SELECT b.carried, p.remaining FROM leave_vacation_balance($1, $2) b, leave_vacation_balance($1, $2 - 1) p`, [e.id, y]);
+        return [Number(b.carried), Number(b.remaining)];
+      };
+      await pgc.query(`UPDATE leaves SET created_at = '2023-05-01' WHERE id = (SELECT min(id) FROM leaves)`);
+      assert.deepEqual(await carried('2024-10-01', '2024-09-20', 2025), [8, 8]);
+      // schon vor der Einführung da: das angefangene Jahr ist unbekannt, das erste volle zählt
+      assert.equal((await carried('2015-01-01', '2023-04-01', 2024))[0], 0);
+      assert.equal((await carried('2015-01-01', '2023-04-01', 2025))[0], 30);
+      // erst Jahre nach dem Eintritt angelegt
+      assert.equal((await carried('2024-01-01', '2026-02-01', 2026))[0], 0);
+    } finally {
+      await pgc.query('ROLLBACK');
+    }
+  });
+
   test('Urlaub (Issue #15): Resturlaub beim Ändern und Genehmigen geprüft, Krankheit im Urlaub gibt Tage zurück, Austritt nach 30.6.', async () => {
     const emp = (await admin.post('/models/employee', { firstName: 'Ute', lastName: 'Urlaub', weeklyHours: '40', entryDate: '2020-01-01' })).data;
     const bal = async (y) => (await pgc.query('SELECT * FROM leave_vacation_balance($1, $2)', [emp.id, y])).rows[0];
@@ -10425,7 +10483,7 @@ describe('Mitarbeiter-Privatdaten: Feldrecht employee.private (Issue #26)', () =
     assert.equal((await admin.patch(`/models/employee/${other.id}`, { jobTitle: 'Chefin', birthday: '1985-03-04' })).status, 200);
     let ev;
     for (let i = 0; i < 20 && !ev; i++) {
-      ev = (await spy.get(`/events?after=${start}&models=employee`)).data.events.find((e) => e.recordId === other.id && e.changed?.includes('jobTitle'));
+      ev = (await spy.get(`/events?after=${start}&models=employee`)).data.events.find((e) => e.recordId === other.id && e.data.jobTitle === 'Chefin');
       // ein früheres Ereignis derselben Person kann noch nachkommen (offene Transaktionen anderer Datenbanken halten es zurück)
       if (!ev) await new Promise((r) => setTimeout(r, 150));
     }
