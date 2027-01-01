@@ -50,17 +50,27 @@ const monthStart = (offsetMonths = 0) => {
 };
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const isoDow = (d: string) => ((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
-/** die letzten n Werktage (Mo–Fr) vor heute, älteste zuerst */
+/** Feiertage am Sitz der Firma (Vorjahr bis nächstes Jahr), gefüllt beim Start */
+const holidays = new Set<string>();
+const isWorkday = (d: string) => isoDow(d) <= 5 && !holidays.has(d);
+/** die letzten n Arbeitstage (Mo–Fr ohne Feiertage) vor heute, älteste zuerst */
 function pastWorkdays(n: number): string[] {
   const out: string[] = [];
-  for (let i = 1; out.length < n && i < 200; i++) if (isoDow(day(-i)) <= 5) out.push(day(-i));
+  for (let i = 1; out.length < n && i < 200; i++) if (isWorkday(day(-i))) out.push(day(-i));
   return out.reverse();
 }
-/** die nächsten n Werktage (Mo–Fr) ab heute + offset Tage */
+/** die nächsten n Arbeitstage ab heute + offset Tage */
 function futureWorkdays(n: number, offset: number): string[] {
   const out: string[] = [];
-  for (let i = offset; out.length < n && i < offset + 200; i++) if (isoDow(day(i)) <= 5) out.push(day(i));
+  for (let i = offset; out.length < n && i < offset + 200; i++) if (isWorkday(day(i))) out.push(day(i));
   return out;
+}
+
+/** Ausbildungsbeginn: der letzte 1. August, der mindestens 60 Tage zurückliegt (die Zeiterfassung der Demo reicht gut 6 Wochen zurück) */
+function apprenticeStart(): string {
+  const ref = day(-60);
+  const year = Number(ref.slice(0, 4));
+  return ref >= `${year}-08-01` ? `${year}-08-01` : `${year - 1}-08-01`;
 }
 
 export interface ShowcaseReport {
@@ -135,6 +145,10 @@ export class Showcase {
     this.admin = { id: Number(admin.id), name: String(admin.name), login: String(admin.login), companyId: this.companyId, companyIds: companies, permissions: new Set(['*']) };
 
     await this.section('Grundeinstellungen, Benutzer und Rollen', () => this.basics());
+    // nach den Grundeinstellungen: dort steht das Bundesland
+    const year = Number(day().slice(0, 4));
+    const free = await q(sql`SELECT h.day::text AS day FROM companies c, generate_series(${year - 1}::int, ${year + 1}::int) y, kraken_holidays(y, c.holiday_state) h WHERE c.id = ${this.companyId}`);
+    for (const h of free) holidays.add(String(h.day));
     await this.section('Vorlagenpaket Energie/Netzbau', () => this.packages());
     await this.section('Vertrieb (Leads)', () => this.sales());
     await this.section('Aufträge, Aufmaß und Rechnungen', () => this.billing());
@@ -195,7 +209,7 @@ export class Showcase {
     for (const [name, hours, pnr, badge, wage, manager] of staff) {
       await this.u('employee', empIds[name], {
         weeklyHours: String(hours), workDays: hours <= 20 ? '123' : hours <= 32 ? '1234' : '12345', personnelNumber: pnr, badge, wageType: wage,
-        entryDate: name === 'Tim Neumann' ? `${day().slice(0, 4)}-08-01` : '2021-03-01', surchargeEligible: wage === 'hourly',
+        entryDate: name === 'Tim Neumann' ? apprenticeStart() : '2021-03-01', surchargeEligible: wage === 'hourly',
         employmentType: name === 'Tim Neumann' ? 'trainee' : name === 'Hannah Vogel' ? 'student' : name === 'Gisela Brandt' ? 'mini' : hours < 40 ? 'part' : 'full',
         managerId: manager ? empIds[manager] : null,
         vacationDays: '30',

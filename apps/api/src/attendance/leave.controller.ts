@@ -127,12 +127,13 @@ export class LeaveController {
     if (!rows.length) return [];
     // Resturlaub und gleichzeitig Abwesende für alle offenen Anträge auf einmal (vorher zwei Abfragen je Antrag, bis zu 200)
     const idList = (ids: number[]) => `{${ids.join(',')}}`;
+    // alle offenen Anträge zählen als genommen, auch die des Vorjahrs (sie mindern den Übertrag)
     const deducting = rows.filter((l) => l.deductsVacation).map((l) => l.id);
     const balances = deducting.length
       ? (
-          await db.execute<{ id: number; remaining: string | null; planned: string | null }>(sql`
-            SELECT r.id, b.remaining, b.planned FROM leaves r
-            CROSS JOIN LATERAL leave_vacation_balance(r.employee_id, extract(year FROM r.date_from)::int) b
+          await db.execute<{ id: number; remaining: string | null }>(sql`
+            SELECT r.id, b.remaining FROM leaves r
+            CROSS JOIN LATERAL leave_vacation_account(r.employee_id, extract(year FROM r.date_from)::int, kraken_local_day(now()), true, NULL) b
             WHERE r.id = ANY(${idList(deducting)}::int[])`)
         ).rows
       : [];
@@ -160,7 +161,7 @@ export class LeaveController {
         days: Number(l.days),
         note: l.note,
         requestedAt: l.createdAt,
-        remainingAfter: balance ? Number(balance.remaining ?? 0) - Number(balance.planned ?? 0) : null,
+        remainingAfter: balance ? Number(balance.remaining ?? 0) : null,
         alsoAbsent: overlap.rows.filter((o) => o.forId === l.id).map(({ forId: _f, ...o }) => o),
         standInFor: l.standInFor ?? null,
       };
