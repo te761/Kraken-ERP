@@ -88,7 +88,7 @@ export function One2Many({ field, parentId, readOnly = false }: { field: FieldMe
               </tbody>
             </table>
           )}
-          {data && !data.items.length && <p className="muted">Noch keine {field.label}.</p>}
+          {data && !data.items.length && <p className="muted">{field.label}: noch keine Einträge.</p>}
           <div className="o2m-actions">
             {short && (
               <button type="button" className="btn small" onClick={() => setAll(true)}>

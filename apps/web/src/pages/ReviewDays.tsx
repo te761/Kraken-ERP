@@ -140,7 +140,7 @@ export function ReviewDays() {
             {d.name} – {dayDe(d.day)}
           </strong>
           <span className="num">
-            {formatMinutes(d.netMinutes)} <span className="muted">von {formatMinutes(d.targetMinutes)} Std.</span>
+            {formatMinutes(d.netMinutes)} <span className="muted">{d.targetMinutes ? `von ${formatMinutes(d.targetMinutes)} Std.` : 'Std.'}</span>
           </span>
         </div>
         <p className="fleet-warn">

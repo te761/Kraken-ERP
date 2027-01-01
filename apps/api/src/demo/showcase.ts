@@ -59,18 +59,16 @@ function pastWorkdays(n: number): string[] {
   for (let i = 1; out.length < n && i < 200; i++) if (isWorkday(day(-i))) out.push(day(-i));
   return out.reverse();
 }
+/** Ausbildungsbeginn: der letzte 1. August, der lange genug her ist, damit alle Demo-Zeiten danach liegen */
+function trainingStart(): string {
+  const year = Number(day(-90).slice(0, 4));
+  return day(-90) >= `${year}-08-01` ? `${year}-08-01` : `${year - 1}-08-01`;
+}
 /** die nächsten n Arbeitstage ab heute + offset Tage */
 function futureWorkdays(n: number, offset: number): string[] {
   const out: string[] = [];
   for (let i = offset; out.length < n && i < offset + 200; i++) if (isWorkday(day(i))) out.push(day(i));
   return out;
-}
-
-/** Ausbildungsbeginn: der letzte 1. August, der mindestens 60 Tage zurückliegt (die Zeiterfassung der Demo reicht gut 6 Wochen zurück) */
-function apprenticeStart(): string {
-  const ref = day(-60);
-  const year = Number(ref.slice(0, 4));
-  return ref >= `${year}-08-01` ? `${year}-08-01` : `${year - 1}-08-01`;
 }
 
 export interface ShowcaseReport {
@@ -209,7 +207,7 @@ export class Showcase {
     for (const [name, hours, pnr, badge, wage, manager] of staff) {
       await this.u('employee', empIds[name], {
         weeklyHours: String(hours), workDays: hours <= 20 ? '123' : hours <= 32 ? '1234' : '12345', personnelNumber: pnr, badge, wageType: wage,
-        entryDate: name === 'Tim Neumann' ? apprenticeStart() : '2021-03-01', surchargeEligible: wage === 'hourly',
+        entryDate: name === 'Tim Neumann' ? trainingStart() : '2021-03-01', surchargeEligible: wage === 'hourly',
         employmentType: name === 'Tim Neumann' ? 'trainee' : name === 'Hannah Vogel' ? 'student' : name === 'Gisela Brandt' ? 'mini' : hours < 40 ? 'part' : 'full',
         managerId: manager ? empIds[manager] : null,
         vacationDays: '30',
@@ -491,7 +489,10 @@ export class Showcase {
   // ───────────── Zeiterfassung, Urlaub, Krankheit ─────────────
   private async attendance() {
     const e = this.ids.emp as Record<string, number>;
-    const days = pastWorkdays(28);
+    // Feiertage auslassen: Eine Abwesenheit nur an einem Feiertag lehnt Kraken ab
+    const holidays = new Set((await q(sql`SELECT h.day::text AS day FROM generate_series(-1, 1) o, kraken_holidays(${Number(day().slice(0, 4))}::int + o, 'NW') h`)).map((h) => String(h.day)));
+    const open = (d: string) => !holidays.has(d);
+    const days = pastWorkdays(40).filter(open).slice(-28);
     const field = ['Andreas Kowalski', 'Mehmet Yılmaz', 'Sven Richter', 'Ivan Petrov', 'Daniel Wolff', 'Emre Şahin', 'Lukas Fischer', 'Rafał Zieliński', 'Jonas Klein', 'Ahmet Öztürk', 'Tim Neumann', 'Werner Krause', 'Nina Hartmann'];
     const office = ['Martin Berger', 'Tobias Schulte', 'Katarzyna Nowak', 'Laura Becker', 'Petra Wagner', 'Hannah Vogel', 'Gisela Brandt'];
     // Teilzeit: eigene Zeiten und nur an ihren Arbeitstagen
@@ -503,7 +504,7 @@ export class Showcase {
     };
     const petra = this.who('petra');
     // Urlaubsantrag in knapp zwei Wochen über drei Werktage: ein fester Abstand träfe am 20.12. nur Neujahr und Wochenende
-    const soon = futureWorkdays(3, 12);
+    const soon = futureWorkdays(10, 12).filter(open).slice(0, 3);
     // Abwesenheiten zuerst (an diesen Tagen kein Stempel)
     const leaves: [string, number, string, string, boolean][] = [
       ['Ivan Petrov', 1, days[5], days[9], true],
