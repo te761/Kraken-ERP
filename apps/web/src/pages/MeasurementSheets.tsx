@@ -113,7 +113,7 @@ function SheetList() {
             ? `${s.processing} werden gelesen …`
             : todo
               ? `${todo} zu prüfen${s.assigned ? `, davon ${s.assigned} schon zugeordnet` : ''}`
-              : 'Nichts zu prüfen'
+              : summary.data && 'Nichts zu prüfen'
         }
       >
         <button type="button" className="btn primary" onClick={() => input.current?.click()} disabled={upload.isPending}>
@@ -276,7 +276,13 @@ function SheetReview({ id }: { id: number }) {
   });
   const suggested = useMemo(() => new Map((r?.sheet.recognized?.quantities ?? []).map((q) => [q.orderLineId, q])), [r]);
 
-  if (!r) return <div className="page">{review.isError ? <p className="banner error">{(review.error as Error).message}</p> : <p className="muted">Wird geladen …</p>}</div>;
+  if (!r)
+    return (
+      <div className="page">
+        <PageHead icon="scan" app="Faktura" title="Aufmaßblatt" crumbs={[{ label: 'Aufmaßblätter', to: '/aufmassblaetter' }, { label: '…' }]} />
+        {review.isError ? <p className="banner error">{(review.error as Error).message}</p> : <p className="muted">Wird geladen …</p>}
+      </div>
+    );
   const s = r.sheet;
   const editable = ['new', 'assigned', 'error'].includes(s.state);
   const canTake = editable && !!r.order && r.order.state === 'confirmed';

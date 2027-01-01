@@ -79,71 +79,74 @@ export function ScormPackage() {
           {msg.text}
         </p>
       )}
-      <section className="lms-pkg-card">
-        {p ? (
-          <>
-            <div className="lms-pkg-head">
-              <FileArchive size={22} aria-hidden />
-              <div>
-                <strong>{p.title}</strong>
-                <small className="muted">
-                  SCORM {p.version} · {p.fileName} · {p.fileCount} Dateien · {mb(p.size)} · hochgeladen {new Date(p.createdAt).toLocaleDateString('de-DE')}
-                </small>
+      {course.error && <p className="banner error">{(course.error as Error).message}</p>}
+      {!course.error && (
+        <section className="lms-pkg-card">
+          {p ? (
+            <>
+              <div className="lms-pkg-head">
+                <FileArchive size={22} aria-hidden />
+                <div>
+                  <strong>{p.title}</strong>
+                  <small className="muted">
+                    SCORM {p.version} · {p.fileName} · {p.fileCount} Dateien · {mb(p.size)} · hochgeladen {new Date(p.createdAt).toLocaleDateString('de-DE')}
+                  </small>
+                </div>
               </div>
-            </div>
-            <table className="lms-table">
-              <thead>
-                <tr>
-                  <th>Lerneinheit</th>
-                  <th>Startdatei</th>
-                  <th className="right">Bestehensgrenze</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {p.scos.map((s, i) => (
-                  <tr key={s.id}>
-                    <td>{s.title}</td>
-                    <td className="muted">{s.href}</td>
-                    <td className="right">{s.masteryScore != null ? `${s.masteryScore} % (Paket)` : `${course.data?.passPercent ?? 80} % (Kurs)`}</td>
-                    <td className="right">
-                      <button type="button" className="btn small" onClick={() => setPreview(preview === i ? null : i)}>
-                        <Eye size={14} aria-hidden /> {preview === i ? 'Vorschau schließen' : 'Vorschau'}
-                      </button>
-                    </td>
+              <table className="lms-table">
+                <thead>
+                  <tr>
+                    <th>Lerneinheit</th>
+                    <th>Startdatei</th>
+                    <th className="right">Bestehensgrenze</th>
+                    <th />
                   </tr>
-                ))}
-              </tbody>
-            </table>
-            <p className="muted lms-hint">
-              Bestanden ist eine Lerneinheit, wenn der Kurs „bestanden“ meldet – oder „abgeschlossen“ und die Punktzahl die Grenze erreicht. Ein neues Paket gilt sofort; laufende Durchgänge mit dem alten Paket enden, vorhandene Nachweise bleiben.
-            </p>
-          </>
-        ) : (
-          <p className="muted">Noch kein Paket. Laden Sie die ZIP-Datei hoch, die Ihr Autorenwerkzeug (z. B. Articulate, iSpring, Captivate, Lectora) als SCORM 1.2 oder SCORM 2004 exportiert.</p>
-        )}
-        <input
-          ref={input}
-          type="file"
-          accept=".zip,application/zip"
-          hidden
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) upload(f);
-          }}
-        />
-        <div className="lms-pkg-actions">
-          <button type="button" className="btn primary" disabled={progress !== null || course.data?.kind !== 'scorm'} onClick={() => input.current?.click()}>
-            <Upload size={16} aria-hidden /> {p ? 'Neues Paket hochladen' : 'Paket hochladen'}
-          </button>
-          {progress !== null && (
-            <span className="lms-progress" role="status">
-              <progress max={100} value={progress} /> {progress < 100 ? `${progress} %` : 'wird geprüft und entpackt …'}
-            </span>
+                </thead>
+                <tbody>
+                  {p.scos.map((s, i) => (
+                    <tr key={s.id}>
+                      <td>{s.title}</td>
+                      <td className="muted">{s.href}</td>
+                      <td className="right">{s.masteryScore != null ? `${s.masteryScore} % (Paket)` : `${course.data?.passPercent ?? 80} % (Kurs)`}</td>
+                      <td className="right">
+                        <button type="button" className="btn small" onClick={() => setPreview(preview === i ? null : i)}>
+                          <Eye size={14} aria-hidden /> {preview === i ? 'Vorschau schließen' : 'Vorschau'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="muted lms-hint">
+                Bestanden ist eine Lerneinheit, wenn der Kurs „bestanden“ meldet – oder „abgeschlossen“ und die Punktzahl die Grenze erreicht. Ein neues Paket gilt sofort; laufende Durchgänge mit dem alten Paket enden, vorhandene Nachweise bleiben.
+              </p>
+            </>
+          ) : (
+            <p className="muted">Noch kein Paket. Laden Sie die ZIP-Datei hoch, die Ihr Autorenwerkzeug (z. B. Articulate, iSpring, Captivate, Lectora) als SCORM 1.2 oder SCORM 2004 exportiert.</p>
           )}
-        </div>
-      </section>
+          <input
+            ref={input}
+            type="file"
+            accept=".zip,application/zip"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) upload(f);
+            }}
+          />
+          <div className="lms-pkg-actions">
+            <button type="button" className="btn primary" disabled={progress !== null || course.data?.kind !== 'scorm'} onClick={() => input.current?.click()}>
+              <Upload size={16} aria-hidden /> {p ? 'Neues Paket hochladen' : 'Paket hochladen'}
+            </button>
+            {progress !== null && (
+              <span className="lms-progress" role="status">
+                <progress max={100} value={progress} /> {progress < 100 ? `${progress} %` : 'wird geprüft und entpackt …'}
+              </span>
+            )}
+          </div>
+        </section>
+      )}
       {p && preview !== null && p.scos[preview] && (
         <section aria-label="Vorschau">
           <h2 className="mt-h">Vorschau: {p.scos[preview].title}</h2>

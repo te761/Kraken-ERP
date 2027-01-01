@@ -182,6 +182,9 @@ export async function transferBefore(record: string) {
   if (n) throw new ApiError(`Keine Verbindung – ${n === 1 ? 'eine Änderung oder ein Foto wartet' : `${n} Änderungen oder Fotos warten`} noch auf Übertragung. Das muss vorher ankommen.`, 0);
 }
 
+/** Meldung zu einer Fehlerseite des Webservers, z. B. während eines Updates */
+const failed = (status: number) => ([502, 503, 504].includes(status) ? 'Der Server antwortet gerade nicht – bitte gleich noch einmal versuchen' : `Fehler ${status}`);
+
 /** Direkter Netzaufruf ohne Zwischenspeicher; timeout in ms = danach gilt der Server als nicht erreichbar */
 export async function apiDirect<T = unknown>(path: string, opts: { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number } = {}): Promise<T> {
   const headers: Record<string, string> = { ...authHeaders(), ...opts.headers };
@@ -221,7 +224,7 @@ export async function apiDirect<T = unknown>(path: string, opts: { method?: stri
       setToken(null);
       window.dispatchEvent(new Event('erp:logout'));
     }
-    throw new ApiError(data.message ?? `Fehler ${res.status}`, res.status, data.fields);
+    throw new ApiError(data.message ?? failed(res.status), res.status, data.fields);
   }
   return data as T;
 }
@@ -386,7 +389,7 @@ async function fetchFile(path: string, body?: unknown): Promise<{ blob: Blob; na
   );
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new ApiError(data.message ?? `Fehler ${res.status}`, res.status);
+    throw new ApiError(data.message ?? failed(res.status), res.status);
   }
   const cd = res.headers.get('content-disposition') ?? '';
   const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1];

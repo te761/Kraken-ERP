@@ -42,9 +42,9 @@ export function PanelView(props: {
     <section className={`dash-panel type-${panel.type}${link && !props.editing ? ' has-link' : ''}`} aria-label={panel.title || 'Panel'}>
       <header className="dash-panel-head">
         {props.editing && <GripVertical size={16} className="drag-grip" aria-hidden />}
-        <h3 title={panel.options.description}>
+        <h2 title={panel.options.description}>
           {link && !props.editing ? <Link to={link}>{panel.title || 'Ohne Titel'}</Link> : panel.title || 'Ohne Titel'}
-        </h3>
+        </h2>
         {q.data?.allCompanies && (
           <span className="dash-area-ignored" title="Diese SQL-Abfrage schränkt nicht auf Ihre Unternehmen ein – sie zeigt die Daten aller Unternehmen">
             alle Unternehmen
