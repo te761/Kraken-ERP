@@ -11666,7 +11666,8 @@ describe('Nachkalkulation je Projekt: Erlöse, Lohn, Material, Fremdleistungen, 
     assert.equal((await asg(empB.id, project.id, '07:00', '11:00')).status, 201);
     assert.equal((await asg(empB.id, other.id, '11:00', '15:00')).status, 201);
     // geplant in der Zukunft: zählt nur als geplant
-    assert.equal((await admin.post('/models/assignment', { employeeId: empA.id, projectId: project.id, start: '2027-03-02T07:00:00+01:00', end: '2027-03-02T11:00:00+01:00' })).status, 201);
+    const later = new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10);
+    assert.equal((await admin.post('/models/assignment', { employeeId: empA.id, projectId: project.id, start: `${later}T07:00:00Z`, end: `${later}T11:00:00Z` })).status, 201);
     assert.equal((await admin.post('/models/attendance', { employeeId: empB.id, checkIn: `${D1}T07:00:00+02:00`, checkOut: `${D1}T14:30:00+02:00`, note: 'Test Kalkulation' })).status, 201);
     // C: Bautagesbericht ohne Einsatz, 07:00–12:30 mit 30 Min. Pause = 5 Std.
     const rep = await admin.post('/models/work_report', { taskId: task, date: D2, workStart: '07:00', workEnd: '12:30', breakMinutes: 30, crewIds: [empC.id] });
@@ -11768,7 +11769,7 @@ describe('Nachkalkulation je Projekt: Erlöse, Lohn, Material, Fremdleistungen, 
   test('Lohn: gestempelte Zeit verteilt auf die Einsätze, sonst geplante Zeit, Bautagesbericht an Tagen ohne Einsatz', async () => {
     const d = (await admin.get(`/projects/${project.id}/costing`)).data;
     const by = Object.fromEntries(d.labour.map((l) => [l.employeeId, l]));
-    // A: nicht gestempelt → 8 Std. aus dem Einsatz; die 4 Std. im März 2027 sind nur geplant
+    // A: nicht gestempelt → 8 Std. aus dem Einsatz; die 4 Std. in 60 Tagen sind nur geplant
     assert.deepEqual([by[empA.id].hours, by[empA.id].unclockedHours, by[empA.id].plannedHours, by[empA.id].rate, by[empA.id].cost], [8, 8, 12, 60, 480]);
     // B: gestempelte Arbeitszeit des Tages zur Hälfte (4 von 8 geplanten Stunden) auf dem Projekt, Satz des Unternehmens
     const net = Number((await pgc.query('SELECT net_minutes FROM attendance_days WHERE employee_id = $1 AND day = $2', [empB.id, D1])).rows[0].net_minutes);
