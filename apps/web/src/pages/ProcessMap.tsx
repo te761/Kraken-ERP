@@ -221,9 +221,9 @@ function ReleaseBox({ p, onSubmit, stand, setStand }: { p: Detail; onSubmit: () 
   const canSubmit = p.canEdit && !['review', 'approval'].includes(r.state) && r.state !== 'released';
   return (
     <section>
-      <h3>
+      <h2>
         <BadgeCheck size={16} aria-hidden /> Prüfung und Freigabe
-      </h3>
+      </h2>
       <p>
         <span className={`rel-pill ${r.state}`}>{REL_TEXT[r.state]}</span>
         {r.released && <span className="muted"> Fassung {r.released.revision}</span>}
@@ -311,19 +311,19 @@ export function ProcessView() {
             {(p.inputs || p.outputs) && (
               <div className="pm-io">
                 <div>
-                  <h3>Eingaben</h3>
+                  <h2>Eingaben</h2>
                   <p>{p.inputs || '–'}</p>
                 </div>
                 <ChevronRight size={22} aria-hidden />
                 <div>
-                  <h3>Ergebnisse</h3>
+                  <h2>Ergebnisse</h2>
                   <p>{p.outputs || '–'}</p>
                 </div>
               </div>
             )}
             {p.hasDiagram && bpmn.data?.xml && (
               <>
-                <h3>Ablaufdiagramm (BPMN)</h3>
+                <h2>Ablaufdiagramm (BPMN)</h2>
                 <Suspense fallback={<p className="muted">Diagramm wird geladen …</p>}>
                   <BpmnPreview xml={bpmn.data.xml} />
                 </Suspense>
@@ -334,19 +334,19 @@ export function ProcessView() {
             )}
             {p.description && (
               <>
-                <h3>Ablauf</h3>
+                <h2>Ablauf</h2>
                 <RichView html={p.description} />
               </>
             )}
             {p.kpis && (
               <>
-                <h3>Kennzahlen</h3>
+                <h2>Kennzahlen</h2>
                 <p className="pre">{p.kpis}</p>
               </>
             )}
             {!!p.children.length && (
               <>
-                <h3>Teilprozesse</h3>
+                <h2>Teilprozesse</h2>
                 <ul className="pm-list">
                   {p.children.map((c) => (
                     <li key={c.id}>
@@ -361,9 +361,9 @@ export function ProcessView() {
           <aside className="pm-side">
             <ReleaseBox p={p} onSubmit={() => setReleasing(true)} stand={stand} setStand={setStand} />
             <section>
-              <h3>
+              <h2>
                 <BookOpen size={16} aria-hidden /> Dokumente
-              </h3>
+              </h2>
               {p.documents.length ? (
                 <ul className="pm-list">
                   {p.documents.map((d) => (
@@ -379,9 +379,9 @@ export function ProcessView() {
               )}
             </section>
             <section>
-              <h3>
+              <h2>
                 <GraduationCap size={16} aria-hidden /> Schulungen
-              </h3>
+              </h2>
               {p.courses.length ? (
                 <ul className="pm-list">
                   {p.courses.map((c) => (
@@ -394,9 +394,9 @@ export function ProcessView() {
             </section>
             {!!p.assessments.length && (
               <section>
-                <h3>
+                <h2>
                   <ShieldAlert size={16} aria-hidden /> Gefährdungen und Risiken
-                </h3>
+                </h2>
                 <ul className="pm-list">
                   {p.assessments.map((a) => {
                     const lv = LEVEL(a.maxRisk);
@@ -414,9 +414,9 @@ export function ProcessView() {
             )}
             {p.automations.length > 0 && (
               <section>
-                <h3>
+                <h2>
                   <Workflow size={16} aria-hidden /> Automatisiert
-                </h3>
+                </h2>
                 <ul>
                   {p.automations.map((a) => (
                     <li key={a.id}>

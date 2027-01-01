@@ -79,6 +79,8 @@ export interface ErrorBody {
 export function errorBody(err: unknown, log: Logger): { status: number; body: ErrorBody } {
   if (err instanceof HttpException) {
     const body = err.getResponse();
+    // ParseIntPipe von Nest: /models/project/abc
+    if (/^Validation failed \(numeric string/.test(err.message)) return { status: err.getStatus(), body: { message: 'Diese Adresse ist ungültig' } };
     return { status: err.getStatus(), body: typeof body === 'string' ? { message: body } : (body as ErrorBody) };
   }
   if (err instanceof ZodError) return { status: 400, body: { message: 'Bitte die markierten Felder prüfen', fields: fieldErrors(err) } };

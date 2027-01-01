@@ -421,7 +421,7 @@ export default function PlanningView({ def }: { def: ModelMeta }) {
         </div>
       )}
       <div className={`plan${loading ? ' busy' : ''}`} ref={container} role="region" aria-label="Plantafel" />
-      {!loading && emps.length === 0 && <p className="empty">Keine Mitarbeiter in dieser Auswahl.</p>}
+      {!loading && employees.data && emps.length === 0 && <p className="empty">Keine Mitarbeiter in dieser Auswahl.</p>}
       <p className="kb-hint">
         Doppelklick auf eine freie Fläche legt einen Einsatz an ({WORK_START}–{WORK_END} Uhr). Balken ziehen verschiebt – auch zu einem anderen Mitarbeiter; am Rand ziehen ändert die Dauer.
         Doppelklick auf einen Balken öffnet ihn, Entf löscht den ausgewählten.

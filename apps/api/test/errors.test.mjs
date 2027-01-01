@@ -39,3 +39,12 @@ test('Feld aus dem Schlüssel: Unternehmensspalte übersprungen, Ausdrücke erka
   assert.equal(uniqueField('Key (md5(name))=(x) already exists.'), undefined);
   assert.equal(uniqueField(undefined), undefined);
 });
+
+test('Ungültige Nummer in der Adresse: deutsche Meldung statt der englischen von Nest', async () => {
+  const { ParseIntPipe } = createRequire(import.meta.url)('@nestjs/common');
+  const err = await new ParseIntPipe().transform('abc', { type: 'param' }).catch((e) => e);
+  let body;
+  const res = { status: () => res, json: (b) => (body = b) };
+  new ErrorFilter().catch(err, { switchToHttp: () => ({ getResponse: () => res }) });
+  assert.deepEqual(body, { message: 'Diese Adresse ist ungültig' });
+});

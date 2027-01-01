@@ -6,6 +6,7 @@ import { AppDef, appOfPath, useApps } from '../apps';
 import { confirmLogout, useMeta, useSession } from '../session';
 import { AppIcon } from './AppIcon';
 import { ErrorBoundary } from './ErrorBoundary';
+import { LoadErrorBar } from './LoadErrorBar';
 import { OfflineBar } from './OfflineBar';
 import { GlobalSearch } from './GlobalSearch';
 
@@ -38,6 +39,7 @@ export function Layout() {
       queryFn: () => api<{ unread: number }>('/notifications/count'),
       refetchInterval: 60_000,
       refetchOnWindowFocus: true,
+      meta: { quiet: true },
       enabled: !!me,
     }).data?.unread ?? 0;
   const multi = (me?.companies.length ?? 0) > 1;
@@ -135,6 +137,7 @@ export function Layout() {
       </header>
       <main className="main">
         <OfflineBar />
+        <LoadErrorBar />
         {error ? <p className="banner error">Menü konnte nicht geladen werden: {String((error as Error).message)}</p> : (
           // key: ein Fehler auf einer Seite bleibt auf dieser Seite, das Menü geht weiter
           <ErrorBoundary key={location.pathname}>

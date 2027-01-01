@@ -754,7 +754,7 @@ export function ListLayoutEditor({
       <div className="vl-work">
         <div className="vl-canvas single">
           <section className="vl-section">
-            <h4 className="vl-section-head">Spalten in dieser Reihenfolge</h4>
+            <h2 className="vl-section-head">Spalten in dieser Reihenfolge</h2>
             <ol className="vl-fields">
               {cols.map((k, i) => (
                 <li
