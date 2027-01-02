@@ -9,6 +9,7 @@
  */
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Content } from 'pdfmake/interfaces';
+import { nextFreeNumber } from '../core/sequences';
 import { equipment, equipmentKinds, equipmentTests } from '../db/schema';
 import type { Tx } from '../db/client';
 import { defineModel, Options, UserContext } from '../core/model';
@@ -314,7 +315,7 @@ export const equipmentModel = defineModel({
   hooks: {
     async beforeCreate(data, ctx) {
       if (typeof data.number === 'string') data.number = data.number.trim();
-      if (!data.number) data.number = await ctx.nextSequence('equipment');
+      if (!data.number) data.number = await nextFreeNumber(ctx.tx, 'equipment', equipment.number);
     },
   },
 });

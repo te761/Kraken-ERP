@@ -1,6 +1,7 @@
 import { departments, employeeFunctionLinks, employees } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel } from '../core/model';
+import { nextFreeNumber } from '../core/sequences';
 import { recomputeAction } from './attendance';
 import { HOLIDAY_STATES } from './base';
 import { anonymizedAtField, privacyAction } from './privacy';
@@ -165,7 +166,7 @@ export const employeeModel = defineModel({
   actions: [recomputeAction, privacyAction('employee')],
   hooks: {
     async beforeCreate(data, ctx) {
-      if (!data.personnelNumber) data.personnelNumber = await ctx.nextSequence('employee');
+      if (!data.personnelNumber) data.personnelNumber = await nextFreeNumber(ctx.tx, 'employee', employees.personnelNumber);
       checkDates(data, {});
     },
     beforeWrite(data, old) {

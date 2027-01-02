@@ -3,7 +3,7 @@ import { useDeferredValue, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { PageHead } from '../components/PageHead';
-import { useMeta } from '../session';
+import { useMeta, useModel } from '../session';
 
 /**
  * Nachkalkulation: was ein Projekt einbringt – Erlöse aus gebuchten Rechnungen gegen Lohn, Material, Fremdleistungen
@@ -24,6 +24,7 @@ interface Summary {
   result: number;
   margin: number | null;
   hours: number;
+  unclockedHours: number;
   plannedHours: number;
   commitments: number;
 }
@@ -40,10 +41,24 @@ interface Head {
   endDate: string | null;
 }
 type Row = Head & Summary;
+interface UnclockedDay {
+  employeeId: number;
+  name: string;
+  day: string;
+  start: string;
+  end: string;
+  hours: number;
+  cost: number;
+  assignmentId: number;
+  /** angefangene Anwesenheit ohne anrechenbare Zeit, z. B. Gehen vergessen */
+  attendanceId: number | null;
+  holiday: string | null;
+}
 interface Detail {
   project: Head;
   summary: Summary;
   labour: { employeeId: number; name: string; hours: number; clockedHours: number; bookedHours: number; unclockedHours: number; reportHours: number; plannedHours: number; rate: number | null; ownRate: boolean; cost: number }[];
+  unclocked: UnclockedDay[];
   material: { productId: number; name: string; uom: string | null; qty: number; price: number | null; amount: number }[];
   vendor: { billId: number; number: string | null; vendorRef: string | null; date: string | null; partner: string | null; description: string; lines: number; amount: number }[];
   expenses: { kind: string; count: number; amount: number }[];
@@ -238,7 +253,10 @@ export function ProjectCosting() {
                   </td>
                   <td className={`right num strong ${sign(r.result) ?? ''}`}>{r.revenue || r.costs ? eur0(r.result) : '—'}</td>
                   <td className={`right num ${r.margin != null && r.margin < 0 ? 'neg' : ''}`}>{pct(r.margin)}</td>
-                  <td className="right num">{r.hours ? hrs(r.hours) : '—'}</td>
+                  <td className="right num">
+                    {r.hours ? hrs(r.hours) : '—'}
+                    {r.unclockedHours > 0 && <small className="cost-sub">{hrs(r.unclockedHours)} ohne Stempelung</small>}
+                  </td>
                   <td className="right num">{r.unbilled ? eur0(r.unbilled) : '—'}</td>
                   <td className="right num">{r.commitments ? eur0(r.commitments) : '—'}</td>
                 </tr>
@@ -408,6 +426,8 @@ export function ProjectCostingDetail() {
             {s.bonus > 0 && <p className="muted cost-foot">Dazu freigegebene Leistungsboni: {eur(s.bonus)}.</p>}
           </Section>
 
+          {d.unclocked.length > 0 && <UnclockedDays projectId={d.project.id} days={d.unclocked} />}
+
           <div className="cost-cols">
             <Section title="Material" empty={!d.material.length && 'Kein Material an den Einsatzort gebucht.'}>
               <table className="cost-list">
@@ -517,6 +537,100 @@ function Tile({ label, value, note, tone }: { label: string; value: string; note
       <strong className={`cost-tile-value ${tone ?? ''}`}>{value}</strong>
       {note && <span className="cost-tile-note">{note}</span>}
     </div>
+  );
+}
+
+const weekday = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' });
+const clock = (iso: string) => new Date(iso).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+const FIRST_DAYS = 10;
+
+/** Tage, an denen mangels Stempelung die geplante Zeit als Lohn zählt: prüfen und gleich berichtigen */
+function UnclockedDays({ projectId, days }: { projectId: number; days: UnclockedDay[] }) {
+  const [all, setAll] = useState(false);
+  const mayAttendance = !!useModel('attendance')?.access.create;
+  const mayLeave = !!useModel('leave')?.access.create;
+  const mayAssignment = !!useModel('assignment');
+  const shown = all ? days : days.slice(0, FIRST_DAYS);
+  const sum = (k: 'hours' | 'cost') => days.reduce((a, d) => a + d[k], 0);
+  return (
+    <Section title={`Tage ohne Stempelung (${days.length})`}>
+      <p className="muted cost-intro">
+        Hier zählt die geplante Zeit als Lohn. War jemand da, die Zeit nachtragen. War jemand nicht da, eine Abwesenheit eintragen oder den Einsatz ändern.
+      </p>
+      <div className="cost-scroll" tabIndex={0} role="region" aria-label="Tage ohne Stempelung, seitlich verschiebbar">
+        <table className="cost-list cost-days">
+          <thead>
+            <tr>
+              <th>Tag</th>
+              <th>Mitarbeiter</th>
+              <th className="right">Stunden</th>
+              <th className="right">Kosten</th>
+              <th>Berichtigen</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((d) => {
+              const who = `${d.name}, ${dateDe(d.day)}`;
+              const time = new URLSearchParams({ 'default.employeeId': String(d.employeeId), 'default.checkIn': d.start, 'default.checkOut': d.end, 'default.projectId': String(projectId) });
+              const leave = new URLSearchParams({ 'default.employeeId': String(d.employeeId), 'default.dateFrom': d.day, 'default.dateTo': d.day });
+              return (
+                <tr key={`${d.employeeId}-${d.day}`}>
+                  <td className="num">
+                    {weekday(d.day)} {dateDe(d.day)}
+                    <small className="cost-sub">
+                      geplant {clock(d.start)}–{clock(d.end)}
+                      {d.holiday && ` · Feiertag (${d.holiday})`}
+                    </small>
+                  </td>
+                  <td>{d.name}</td>
+                  <td className="right num">{hrs(d.hours)}</td>
+                  <td className="right num">{d.cost ? eur(d.cost) : '—'}</td>
+                  <td>
+                    <span className="cost-fix">
+                      {d.attendanceId ? (
+                        <Link to={`/m/attendance/${d.attendanceId}`} aria-label={`Anwesenheit prüfen: ${who}`}>
+                          Anwesenheit prüfen
+                        </Link>
+                      ) : (
+                        mayAttendance && (
+                          <Link to={`/m/attendance/new?${time}`} aria-label={`Zeit nachtragen: ${who}`}>
+                            Zeit nachtragen
+                          </Link>
+                        )
+                      )}
+                      {mayLeave && (
+                        <Link to={`/m/leave/new?${leave}`} aria-label={`Abwesenheit eintragen: ${who}`}>
+                          Abwesenheit
+                        </Link>
+                      )}
+                      {mayAssignment && (
+                        <Link to={`/m/assignment/${d.assignmentId}`} aria-label={`Einsatz öffnen: ${who}`}>
+                          Einsatz
+                        </Link>
+                      )}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td>Summe</td>
+              <td />
+              <td className="right num">{hrs(sum('hours'))}</td>
+              <td className="right num">{sum('cost') ? eur(sum('cost')) : '—'}</td>
+              <td />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      {days.length > FIRST_DAYS && (
+        <button type="button" className="btn small cost-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? 'Weniger anzeigen' : `Alle ${days.length} Tage anzeigen`}
+        </button>
+      )}
+    </Section>
   );
 }
 

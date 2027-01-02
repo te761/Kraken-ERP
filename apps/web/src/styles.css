@@ -5126,7 +5126,7 @@ select.au-ph {
 }
 .cost-cols {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
   gap: 0 0.75rem;
 }
 .cost-card {
@@ -9167,4 +9167,45 @@ button.vl-section-head:hover {
 .banner a:not(.btn) {
   color: inherit;
   text-decoration: underline;
+}
+
+/* Nachkalkulation: Tage ohne Stempelung */
+.cost-card > .cost-intro {
+  margin: 0 0 0.5rem;
+}
+.cost-fix {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.9rem;
+}
+.cost-more {
+  margin-top: 0.6rem;
+}
+/* am Handy stehen die Links zum Berichtigen unter dem Tag statt rechts außerhalb des Bildes */
+@media (max-width: 640px) {
+  .cost-days :is(thead, tbody, tfoot) {
+    display: block;
+  }
+  .cost-days tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.2fr) minmax(0, 0.9fr) minmax(0, 1fr);
+    border-bottom: 1px solid var(--line);
+  }
+  .cost-days :is(th, td) {
+    padding-inline: 0.25rem;
+    border: 0;
+  }
+  .cost-days td:first-child {
+    white-space: normal;
+  }
+  .cost-days tbody td:last-child {
+    grid-column: 1 / -1;
+    padding-top: 0;
+  }
+  .cost-days :is(thead th, tfoot td):last-child {
+    display: none;
+  }
+  .cost-fix a {
+    padding: 0.35rem 0;
+  }
 }
