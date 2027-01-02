@@ -31,6 +31,7 @@ Was bringt ein Projekt tatsächlich ein? Die Nachkalkulation stellt Erlöse und 
 - **Gestempelt und auf ein Projekt gebucht** (siehe *Projektzeit* unten): zählt bei diesem Projekt.
 - **Gestempelt ohne Projekt:** Diese Arbeitszeit wird auf die Einsätze des Tages verteilt, nach deren Dauer. Wer vormittags auf Projekt A und nachmittags auf Projekt B eingeplant ist, verteilt seine gestempelte Zeit also auf beide. Ohne Einsatz an dem Tag zählt sie bei keinem Projekt.
 - **Ohne Stempelung:** Für vergangene Einsätze zählt die geplante Zeit. An Urlaubs- und Krankheitstagen zählt nichts. Künftige Einsätze und der heutige Tag ohne Stempelung erscheinen nur als *geplant*.
+  Auch wer ohne eingetragene Abwesenheit nicht erschienen ist, zählt so mit. Die Einzelansicht listet diese Tage deshalb unter **Tage ohne Stempelung** auf, mit Stunden und Kosten. Von dort lässt sich je nach Rechten die Zeit nachtragen (mit den geplanten Zeiten vorbelegt), eine Abwesenheit eintragen oder der Einsatz öffnen. In der Übersicht steht die Summe unter den Stunden des Projekts.
 - **Bautagesbericht:** An Tagen ohne jeden Einsatz und ohne gebuchte Zeit zählt die Arbeitszeit aus dem Bericht (Beginn bis Ende abzüglich Pause) für jedes Mitglied der Kolonne.
 
 Gemeint ist immer die Arbeitszeit nach Abzug der Pause nach ArbZG. Sie verteilt sich anteilig auf die gestempelten Abschnitte: Wer 3 von 8,5 gestempelten Stunden auf Projekt B gebucht hat, bringt B 3/8,5 seiner Arbeitszeit.

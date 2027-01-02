@@ -229,6 +229,29 @@ describe('Mitarbeiter und Produkte', () => {
     assert.equal(dup.status, 409);
   });
 
+  test('Automatische Nummern überspringen von Hand vergebene (Personal-, Kontakt- und Debitorennummer)', async () => {
+    const made = [];
+    const mk = async (model, data) => {
+      const r = await admin.post(`/models/${model}`, data);
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      made.push([model, r.data.id]);
+      return r.data;
+    };
+    const plus = (s, n) => String(Number(s.replace(/\D/g, '')) + n).padStart(s.replace(/\D/g, '').length, '0');
+    const first = await mk('employee', { lastName: 'Nummer A' });
+    await mk('employee', { lastName: 'Nummer B', personnelNumber: plus(first.personnelNumber, 1) });
+    await mk('employee', { lastName: 'Nummer C', personnelNumber: plus(first.personnelNumber, 2) });
+    assert.equal((await mk('employee', { lastName: 'Nummer D' })).personnelNumber, plus(first.personnelNumber, 3));
+
+    const p = await mk('partner', { name: 'Nummer A', isCustomer: true });
+    const ref = p.ref.replace(/\d+$/, (n) => plus(n, 1));
+    await mk('partner', { name: 'Nummer B', ref, isCustomer: true, debitorNumber: p.debitorNumber + 1 });
+    const q = await mk('partner', { name: 'Nummer C', isCustomer: true });
+    assert.equal(q.ref, p.ref.replace(/\d+$/, (n) => plus(n, 2)));
+    assert.equal(q.debitorNumber, p.debitorNumber + 2);
+    for (const [model, id] of made.reverse()) assert.equal((await admin.del(`/models/${model}/${id}`)).status, 204);
+  });
+
   test('Produkt: Standardwerte und Beträge', async () => {
     const { data: units } = await admin.get('/models/uom?q=Stk');
     const r = await admin.post('/models/product', { name: 'Hauseinführung', uomId: units.items[0].id, salePrice: '189,5' });
@@ -11842,6 +11865,38 @@ describe('Nachkalkulation je Projekt: Erlöse, Lohn, Material, Fremdleistungen, 
     assert.equal(d.summary.labour, Math.round(labour * 100) / 100);
   });
 
+  test('Tage ohne Stempelung: einzeln aufgelistet; Abwesenheit oder nachgetragene Zeit nimmt den Tag heraus', async () => {
+    const get = async () => (await admin.get(`/projects/${project.id}/costing`)).data;
+    let d = await get();
+    // nur A am 06.10.; B hat gestempelt, C steht im Bautagesbericht, der Einsatz in der Zukunft fehlt
+    assert.deepEqual(d.unclocked.map(({ assignmentId, ...u }) => (assert.ok(assignmentId > 0), u)), [
+      { employeeId: empA.id, name: d.labour.find((l) => l.employeeId === empA.id).name, day: D1, start: `${D1}T05:00:00Z`, end: `${D1}T13:00:00Z`, hours: 8, cost: 480, attendanceId: null, holiday: null },
+    ]);
+    assert.equal(d.summary.unclockedHours, 8);
+    assert.ok(d.warnings.some((w) => /^8 Stunden ohne Stempelung/.test(w)));
+    const before = d.summary.labour;
+
+    // krank gemeldet: zählt nicht mehr
+    const sick = (await admin.get('/models/leave_type?limit=50')).data.items.find((t) => t.kind === 'sick').id;
+    const l = await admin.post('/models/leave', { employeeId: empA.id, typeId: sick, dateFrom: D1, dateTo: D1 });
+    assert.equal(l.status, 201, JSON.stringify(l.data));
+    d = await get();
+    assert.deepEqual(d.unclocked, []);
+    assert.equal(d.summary.labour, before - 480);
+    assert.equal((await act('leave', l.data.id, 'cancel')).status, 200);
+    assert.equal((await get()).unclocked.length, 1);
+
+    // Zeit nachgetragen: zählt als gestempelt
+    const t = await admin.post('/models/attendance', { employeeId: empA.id, projectId: project.id, checkIn: `${D1}T05:00:00Z`, checkOut: `${D1}T13:00:00Z`, note: 'nachgetragen' });
+    assert.equal(t.status, 201, JSON.stringify(t.data));
+    d = await get();
+    assert.deepEqual(d.unclocked, []);
+    assert.ok(d.labour.find((x) => x.employeeId === empA.id).clockedHours > 0);
+    // zurück auf den Ausgangsstand für die folgenden Tests
+    assert.ok([200, 204].includes((await admin.del(`/models/attendance/${t.data.id}`)).status));
+    assert.equal((await get()).summary.labour, before);
+  });
+
   test('Material, Fremdleistungen, Spesen, Obligo und Ergebnis', async () => {
     const d = (await admin.get(`/projects/${project.id}/costing`)).data;
     const s = d.summary;
@@ -11889,7 +11944,7 @@ describe('Nachkalkulation je Projekt: Erlöse, Lohn, Material, Fremdleistungen, 
     const detail = (await admin.get(`/projects/${project.id}/costing`)).data.summary;
     assert.equal(row.name, 'Kalkulation Glasfaser Süd');
     assert.equal(row.partner, 'Stadtwerke Kalkulation');
-    for (const k of ['revenue', 'costs', 'result', 'labour', 'material', 'vendor', 'expenses', 'commitments', 'hours']) assert.equal(row[k], detail[k], k);
+    for (const k of ['revenue', 'costs', 'result', 'labour', 'material', 'vendor', 'expenses', 'commitments', 'hours', 'unclockedHours']) assert.equal(row[k], detail[k], k);
     assert.ok(r.data.items.some((p) => p.id === other.id));
     assert.ok(!(await admin.get('/projects/costing?f.state=done&q=Kalkulation')).data.items.some((p) => p.id === project.id));
   });

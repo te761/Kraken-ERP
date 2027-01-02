@@ -1,6 +1,7 @@
 import { partnerBanks, partners } from '../db/schema';
 import { UserError } from '../core/errors';
 import { defineModel, HookContext } from '../core/model';
+import { nextFreeNumber } from '../core/sequences';
 import { COUNTRIES } from './base';
 import { anonymizedAtField, privacyAction } from './privacy';
 
@@ -19,8 +20,8 @@ function checkMandate(data: Record<string, unknown>) {
 /** DATEV-Personenkonten: Debitoren 10000–69999, Kreditoren 70000–99999 (SKR03/04-Standard). */
 async function assignDatevNumbers(data: Record<string, unknown>, old: Record<string, unknown>, ctx: HookContext) {
   const merged = { ...old, ...data };
-  if (merged.isCustomer && merged.debitorNumber == null) data.debitorNumber = Number(await ctx.nextSequence('debitor'));
-  if (merged.isSupplier && merged.creditorNumber == null) data.creditorNumber = Number(await ctx.nextSequence('creditor'));
+  if (merged.isCustomer && merged.debitorNumber == null) data.debitorNumber = Number(await nextFreeNumber(ctx.tx, 'debitor', partners.debitorNumber));
+  if (merged.isSupplier && merged.creditorNumber == null) data.creditorNumber = Number(await nextFreeNumber(ctx.tx, 'creditor', partners.creditorNumber));
 }
 
 export const partnerModel = defineModel({
@@ -174,14 +175,14 @@ export const partnerModel = defineModel({
     async beforeCreate(data, ctx) {
       checkMandate(data);
       data.isCompany ??= !data.parentId;
-      if (!data.ref) data.ref = await ctx.nextSequence('partner');
+      if (!data.ref) data.ref = await nextFreeNumber(ctx.tx, 'partner', partners.ref);
       await assignDatevNumbers(data, {}, ctx);
     },
     async beforeWrite(data, old, ctx) {
       if (data.parentId != null && data.parentId === old.id) {
         throw new UserError('Ein Kontakt kann nicht zu sich selbst gehören', 400, { parentId: 'Ungültig' });
       }
-      if (data.ref === null) data.ref = await ctx.nextSequence('partner');
+      if (data.ref === null) data.ref = await nextFreeNumber(ctx.tx, 'partner', partners.ref);
       checkMandate(data);
       await assignDatevNumbers(data, old, ctx);
     },

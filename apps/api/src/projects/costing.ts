@@ -92,11 +92,9 @@ async function measurementRows(tx: Tx, p: string, c: string) {
 
 /* ───────────── Lohn ───────────── */
 
-async function labourRows(tx: Tx, p: string, c: string) {
-  return rows(
-    tx,
-    sql`
-    WITH pa AS (
+/** Einsätze je Projekt, Mitarbeiter und Tag – gemeinsam für die Summen und die Liste der Tage ohne Stempelung */
+const plannedDays = (p: string, c: string) => sql`
+    pa AS (
       SELECT a.employee_id, a.start AT TIME ZONE 'Europe/Berlin' AS s, a."end" AT TIME ZONE 'Europe/Berlin' AS e
       FROM assignments a
       WHERE a.project_id = ANY(${p}::int[]) AND a.active AND a."end" > a.start AND ${inCompanies('a', c)}
@@ -104,7 +102,35 @@ async function labourRows(tx: Tx, p: string, c: string) {
       -- Mitarbeiter-Tage mit einem Einsatz auf einem der Projekte
       SELECT DISTINCT pa.employee_id, d::date AS day
       FROM pa CROSS JOIN LATERAL generate_series(pa.s::date::timestamp, (pa.e - interval '1 microsecond')::date::timestamp, interval '1 day') d
-    ), bk AS (
+    ), w AS (
+      -- Einsätze auf den Projekten je Tag, Sekunden innerhalb des Tages (über die Tage aufgefächert statt jeder Tag gegen
+      -- jeden Einsatz des Mitarbeiters – sonst wächst der Aufwand mit dem Quadrat der Einsätze)
+      SELECT x.employee_id, x.project_id, x.id, g.day,
+             greatest(x.s, g.day::timestamp) AS s, least(x.e, g.day::timestamp + interval '1 day') AS e,
+             extract(epoch FROM least(x.e, g.day::timestamp + interval '1 day') - greatest(x.s, g.day::timestamp)) AS secs
+      FROM (
+        SELECT a.id, a.employee_id, a.project_id, a.start AT TIME ZONE 'Europe/Berlin' AS s, a."end" AT TIME ZONE 'Europe/Berlin' AS e
+        FROM assignments a WHERE a.project_id = ANY(${p}::int[]) AND a.active AND a."end" > a.start
+      ) x
+      CROSS JOIN LATERAL (SELECT x.s::date + n AS day FROM generate_series(0, (x.e - interval '1 microsecond')::date - x.s::date) n) g
+    ), planned AS (
+      SELECT w.project_id, w.employee_id, w.day, sum(w.secs) / 60.0 AS minutes, min(w.id) AS assignment_id, min(w.s) AS s, max(w.e) AS e
+      FROM w JOIN pd ON pd.employee_id = w.employee_id AND pd.day = w.day
+      GROUP BY 1, 2, 3
+    ), planned_days AS (
+      -- geplant (alle Einsätze) und, für vergangene Tage ohne Stempelung und ohne Abwesenheit, die geplante Zeit als Ersatz
+      SELECT pl.*,
+             CASE WHEN pl.day >= current_date OR ad.net_minutes > 0 OR coalesce(ad.leave_minutes, 0) > 0 THEN 0
+                  ELSE pl.minutes END AS unclocked
+      FROM planned pl
+      LEFT JOIN attendance_days ad ON ad.employee_id = pl.employee_id AND ad.day = pl.day
+    )`;
+
+async function labourRows(tx: Tx, p: string, c: string) {
+  return rows(
+    tx,
+    sql`
+    WITH ${plannedDays(p, c)}, bk AS (
       -- Mitarbeiter-Tage mit Stempelzeit, die auf eines der Projekte gebucht ist
       SELECT DISTINCT t.employee_id, kraken_local_day(t.check_in) AS day
       FROM attendances t WHERE t.project_id = ANY(${p}::int[]) AND t.active AND ${inCompanies('t', c)}
@@ -116,28 +142,9 @@ async function labourRows(tx: Tx, p: string, c: string) {
       FROM rng r CROSS JOIN LATERAL attendance_project_minutes(r.employee_id, r.d0, r.d1) x
       WHERE x.project_id = ANY(${p}::int[])
       GROUP BY 1, 2
-    ), w AS (
-      -- Einsätze auf den Projekten je Tag, Sekunden innerhalb des Tages (über die Tage aufgefächert statt jeder Tag gegen
-      -- jeden Einsatz des Mitarbeiters – sonst wächst der Aufwand mit dem Quadrat der Einsätze)
-      SELECT x.employee_id, x.project_id, g.day,
-             extract(epoch FROM least(x.e, g.day::timestamp + interval '1 day') - greatest(x.s, g.day::timestamp)) AS secs
-      FROM (
-        SELECT a.employee_id, a.project_id, a.start AT TIME ZONE 'Europe/Berlin' AS s, a."end" AT TIME ZONE 'Europe/Berlin' AS e
-        FROM assignments a WHERE a.project_id = ANY(${p}::int[]) AND a.active AND a."end" > a.start
-      ) x
-      CROSS JOIN LATERAL (SELECT x.s::date + n AS day FROM generate_series(0, (x.e - interval '1 microsecond')::date - x.s::date) n) g
-    ), planned AS (
-      SELECT w.project_id, w.employee_id, w.day, sum(w.secs) / 60.0 AS minutes
-      FROM w JOIN pd ON pd.employee_id = w.employee_id AND pd.day = w.day
-      GROUP BY 1, 2, 3
     ), by_day AS (
-      -- geplant (alle Einsätze) und, für vergangene Tage ohne Stempelung und ohne Abwesenheit, die geplante Zeit als Ersatz
-      SELECT pl.project_id, pl.employee_id, pl.minutes AS planned, 0::numeric AS clocked, 0::numeric AS booked,
-             CASE WHEN pl.day >= current_date OR ad.net_minutes > 0 OR coalesce(ad.leave_minutes, 0) > 0 THEN 0
-                  ELSE pl.minutes END AS unclocked,
-             0::numeric AS reported
-      FROM planned pl
-      LEFT JOIN attendance_days ad ON ad.employee_id = pl.employee_id AND ad.day = pl.day
+      SELECT project_id, employee_id, minutes AS planned, 0::numeric AS clocked, 0::numeric AS booked, unclocked, 0::numeric AS reported
+      FROM planned_days
       UNION ALL
       SELECT clk.project_id, clk.employee_id, 0, clk.minutes, clk.booked, 0, 0 FROM clk
       UNION ALL
@@ -169,6 +176,25 @@ async function labourRows(tx: Tx, p: string, c: string) {
     LEFT JOIN companies pc ON pc.id = pr.company_id
     LEFT JOIN LATERAL (SELECT default_hourly_cost FROM companies ORDER BY id LIMIT 1) c0 ON true
     ORDER BY e.full_name`,
+  );
+}
+
+/** Vergangene Tage, für die mangels Stempelung und Abwesenheit die geplante Zeit zählt – zum Prüfen, neueste zuerst */
+async function unclockedRows(tx: Tx, p: string, c: string) {
+  return rows(
+    tx,
+    sql`
+    WITH ${plannedDays(p, c)}
+    SELECT d.project_id, d.employee_id, e.full_name AS name, d.day::text AS day, d.unclocked, d.assignment_id,
+           to_char(d.s AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS start,
+           to_char(d.e AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "end",
+           -- angefangen, aber ohne anrechenbare Zeit (z. B. Gehen vergessen)
+           (SELECT min(t.id) FROM attendances t WHERE t.employee_id = d.employee_id AND t.active AND kraken_local_day(t.check_in) = d.day) AS attendance_id,
+           kraken_holiday(d.day, coalesce(e.holiday_state, co.holiday_state)) AS holiday
+    FROM planned_days d JOIN employees e ON e.id = d.employee_id
+    LEFT JOIN companies co ON co.id = coalesce(e.company_id, (SELECT min(id) FROM companies))
+    WHERE d.unclocked > 0
+    ORDER BY d.day DESC, e.full_name`,
   );
 }
 
@@ -289,6 +315,8 @@ export interface CostingSummary {
   /** Ergebnis in % der Erlöse; null ohne Erlöse */
   margin: number | null;
   hours: number;
+  /** davon ohne Stempelung: geplante Zeit vergangener Einsätze */
+  unclockedHours: number;
   plannedHours: number;
   /** bestellt, noch nicht als Kosten erfasst (nicht in den Kosten) */
   commitments: number;
@@ -309,9 +337,25 @@ export interface LabourLine {
   cost: number;
 }
 
+/** Tag, an dem die geplante Zeit eines Einsatzes zählt, weil niemand gestempelt hat */
+export interface UnclockedDay {
+  employeeId: number;
+  name: string;
+  day: string;
+  start: string;
+  end: string;
+  hours: number;
+  cost: number;
+  assignmentId: number;
+  attendanceId: number | null;
+  /** Name des Feiertags */
+  holiday: string | null;
+}
+
 export interface CostingDetail {
   summary: CostingSummary;
   labour: LabourLine[];
+  unclocked: UnclockedDay[];
   material: { productId: number; name: string; uom: string | null; qty: number; price: number | null; amount: number }[];
   vendor: { billId: number; number: string | null; vendorRef: string | null; date: string | null; partner: string | null; description: string; lines: number; amount: number }[];
   expenses: { kind: string; count: number; amount: number }[];
@@ -323,7 +367,7 @@ export interface CostingDetail {
 
 const empty = (): CostingSummary => ({
   orderValue: 0, unbilled: 0, approvedMeasurements: 0, revenue: 0, labour: 0, bonus: 0, material: 0, vendor: 0, expenses: 0,
-  costs: 0, result: 0, margin: null, hours: 0, plannedHours: 0, commitments: 0,
+  costs: 0, result: 0, margin: null, hours: 0, unclockedHours: 0, plannedHours: 0, commitments: 0,
 });
 
 function labourLine(r: Row): LabourLine {
@@ -378,6 +422,7 @@ function summarize(data: Awaited<ReturnType<typeof load>>, projectIds: number[])
     const l = labourLine(r);
     s.labour += l.cost;
     s.hours += l.hours;
+    s.unclockedHours += l.unclockedHours;
     s.plannedHours += l.plannedHours;
   }
   for (const r of data.bonus) at(r) && (at(r)!.bonus += num(r.amount));
@@ -386,7 +431,7 @@ function summarize(data: Awaited<ReturnType<typeof load>>, projectIds: number[])
   for (const r of data.expenses) at(r) && (at(r)!.expenses += num(r.amount));
   for (const r of data.commitments) at(r) && (at(r)!.commitments += num(r.amount));
   for (const s of out.values()) {
-    for (const k of ['orderValue', 'unbilled', 'approvedMeasurements', 'revenue', 'labour', 'bonus', 'material', 'vendor', 'expenses', 'hours', 'plannedHours', 'commitments'] as const) s[k] = r2(s[k]);
+    for (const k of ['orderValue', 'unbilled', 'approvedMeasurements', 'revenue', 'labour', 'bonus', 'material', 'vendor', 'expenses', 'hours', 'unclockedHours', 'plannedHours', 'commitments'] as const) s[k] = r2(s[k]);
     s.costs = r2(s.labour + s.bonus + s.material + s.vendor + s.expenses);
     s.result = r2(s.revenue - s.costs);
     s.margin = s.revenue > 0 ? Math.round((s.result / s.revenue) * 1000) / 10 : null;
@@ -413,13 +458,27 @@ export async function costingDetail(tx: Tx, projectId: number, companyIds: numbe
         'Kostensatz am Mitarbeiter oder als Vorgabe am Unternehmen eintragen.',
     );
   }
-  const unclocked = r2(labour.reduce((s, l) => s + l.unclockedHours, 0));
-  if (unclocked > 0) warnings.push(`${unclocked.toLocaleString('de-DE')} Stunden ohne Stempelung – dafür zählt die geplante Zeit der Einsätze.`);
+  const unclocked = summary.unclockedHours;
+  if (unclocked > 0) warnings.push(`${unclocked.toLocaleString('de-DE')} Stunden ohne Stempelung – dafür zählt die geplante Zeit der Einsätze. Die Tage stehen unten zum Prüfen.`);
+  const rate = new Map(labour.map((l) => [l.employeeId, l.rate]));
+  const days = unclocked > 0 ? await unclockedRows(tx, ints([projectId]), ints(companyIds)) : [];
   const noPrice = data.material.filter((m) => m.price == null || num(m.price) === 0);
   if (noPrice.length) warnings.push(`${noPrice.length} Produkt(e) ohne Einkaufspreis – das Material zählt ohne Kosten: ${noPrice.slice(0, 5).map((m) => m.name).join(', ')}${noPrice.length > 5 ? ' …' : ''}`);
   return {
     summary,
     labour,
+    unclocked: days.map((r) => ({
+      employeeId: num(r.employee_id),
+      name: String(r.name ?? ''),
+      day: String(r.day),
+      start: String(r.start),
+      end: String(r.end),
+      hours: r2(num(r.unclocked) / 60),
+      cost: r2((num(r.unclocked) / 60) * (rate.get(num(r.employee_id)) ?? 0)),
+      assignmentId: num(r.assignment_id),
+      attendanceId: r.attendance_id == null ? null : num(r.attendance_id),
+      holiday: (r.holiday as string | null) ?? null,
+    })),
     material: data.material.map((r) => ({
       productId: num(r.product_id),
       name: String(r.name ?? ''),
